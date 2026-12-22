@@ -9,17 +9,19 @@
   import CopyButton from './CopyButton.svelte';
   import Chip from './Chip.svelte';
   import { commandClassLook, visibleProse } from '../text.ts';
-  import { tr } from '../../generated/i18n/tr.ts';
+  import { say, tr, trn } from '../../generated/i18n/tr.ts';
 
   let { command, folder }: { command: CommandPreview; folder: string | null } = $props();
 
   const classLook = $derived(commandClassLook(command.class));
 
+  // Digits are written without grouping, as before.
   function secs(n: number): string {
-    if (n < 120) return `${String(n)} seconds`;
+    if (n < 120) return trn(n, '{n} seconds', '{n} seconds', { n: String(n) });
     const m = Math.floor(n / 60);
     const s = n % 60;
-    return s === 0 ? `${String(m)} minutes` : `${String(m)} minutes ${String(s)} seconds`;
+    const minutes = trn(m, '{n} minute', '{n} minutes', { n: String(m) });
+    return s === 0 ? minutes : trn(s, '{minutes} {n} seconds', '{minutes} {n} seconds', { minutes, n: String(s) });
   }
 
   // Line breaks in typed text are kept, so the rest can be out of sight: the count says it is there.
@@ -32,7 +34,7 @@
       <dt class="muted">{tr('Risk')}</dt>
       <dd class="risk" data-testid="command-class" data-class={command.class}>
         <Chip look={classLook} />
-        {#if command.class_why}<span data-testid="command-class-why"><SafeText value={command.class_why} max={200} /></span>{/if}
+        {#if command.class_why}<span data-testid="command-class-why"><SafeText value={say(command.class_why)} max={200} /></span>{/if}
       </dd>
     </div>
   {/if}
@@ -68,7 +70,7 @@
     </div>
   {/if}
   <div>
-    <dt class="muted">{command.input ? (lines > 1 ? `Text, ${String(lines)} lines` : 'Text') : 'Exact line'}</dt>
+    <dt class="muted">{command.input ? (lines > 1 ? trn(lines, 'Text, {n} line', 'Text, {n} lines', { n: String(lines) }) : tr('Text')) : tr('Exact line')}</dt>
     <dd class="line">
       <code class="mono" data-testid="command-line"><SafeText value={command.line} max={9000} /></code>
       <CopyButton text={visibleProse(command.line)} what={tr('Copy the line')} testid="command-line-copy" />
@@ -86,10 +88,13 @@
       {#if command.input}
         {tr('The program already runs. It gets this text as if you typed it.')}
       {:else if command.background}
-        In the background. {command.limit_secs !== undefined ? `Stopped after ${secs(command.limit_secs)} at the latest.` : 'No time limit.'}
+        {command.limit_secs !== undefined
+          ? tr('In the background. Stopped after {time} at the latest.', { time: secs(command.limit_secs) })
+          : tr('In the background. No time limit.')}
       {:else}
-        Galamay waits up to {secs(command.wait_secs)} for it;
-        {command.at_limit === 'background' ? 'if it still runs then, it goes on in the background.' : 'if it still runs then, it is stopped.'}
+        {command.at_limit === 'background'
+          ? tr('Galamay waits up to {time} for it; if it still runs then, it goes on in the background.', { time: secs(command.wait_secs) })
+          : tr('Galamay waits up to {time} for it; if it still runs then, it is stopped.', { time: secs(command.wait_secs) })}
       {/if}
     </dd>
   </div>

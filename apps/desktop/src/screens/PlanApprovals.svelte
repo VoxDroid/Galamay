@@ -10,7 +10,7 @@
   import SafeText from '../lib/components/SafeText.svelte';
   import Glyph from '../lib/components/Glyph.svelte';
   import Alert from '../lib/components/Alert.svelte';
-  import { tr } from '../generated/i18n/tr.ts';
+  import { say, tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -52,7 +52,7 @@
           oninput={(e) => (notes[id] = e.currentTarget.value)}
         ></textarea>
       </label>
-      {#if errors[id]}<Alert kind="failed" text={errors[id] ?? ''} ondismiss={() => (errors[id] = undefined)} testid="plan-error" />{/if}
+      {#if errors[id]}<Alert kind="failed" text={say(errors[id] ?? '')} ondismiss={() => (errors[id] = undefined)} testid="plan-error" />{/if}
       <div class="buttons">
         <button type="button" class="btn btn-accent" data-testid="plan-approve" disabled={busy} onclick={() => void answer(p, true)}
           ><Glyph name="approve" size={16} /> {tr('Approve the plan')}</button
@@ -61,7 +61,7 @@
           ><Glyph name="deny" size={16} /> {tr('Reject')}</button
         >
       </div>
-      <p class="muted sm" data-testid="plan-effect">Approving ends plan mode: the chat goes back to {backTo(p)}. Rejecting keeps plan mode on.</p>
+      <p class="muted sm" data-testid="plan-effect">{tr('Approving ends plan mode: the chat goes back to {level}. Rejecting keeps plan mode on.', { level: backTo(p) })}</p>
     </section>
   {/each}
 {/if}

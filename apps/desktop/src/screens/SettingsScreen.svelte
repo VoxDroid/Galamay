@@ -21,9 +21,10 @@
   import CopyButton from '../lib/components/CopyButton.svelte';
   import InstructionFiles from './InstructionFiles.svelte';
   import { refocus } from '../lib/focus.ts';
-  import { CONTROL_MODE_WORDS, CONTROL_WORDS, SAFETY_WORDS, WEB_WORDS, plural } from '../lib/text.ts';
+  import { CONTROL_MODE_WORDS, CONTROL_WORDS, SAFETY_WORDS, WEB_WORDS } from '../lib/text.ts';
   import type { ProcessSettings } from '../lib/types.ts';
-  import { tr } from '../generated/i18n/tr.ts';
+  import Tr from '../generated/i18n/Tr.svelte';
+  import { say, tr, trn } from '../generated/i18n/tr.ts';
 
   let { app, go, part }: { app: AppState; go?: (s: Screen) => void; part?: Screen } = $props();
 
@@ -34,16 +35,16 @@
   const running = $derived(app.runningProcesses.length);
 
   const CHOICES: { value: CloseWindow; label: string; detail: string }[] = [
-    { value: 'ask', label: 'Ask every time', detail: 'Choose between the tray and quitting each time you close the window.' },
+    { value: 'ask', label: tr('Ask every time'), detail: tr('Choose between the tray and quitting each time you close the window.') },
     {
       value: 'tray',
-      label: 'Keep running in the tray',
-      detail: 'The window closes and Galamay stays connected. Open it again from the tray icon, or by starting Galamay again.',
+      label: tr('Keep running in the tray'),
+      detail: tr('The window closes and Galamay stays connected. Open it again from the tray icon, or by starting Galamay again.'),
     },
     {
       value: 'quit',
-      label: 'Quit Galamay',
-      detail: 'Galamay stops. The extension cannot reach it until you start Galamay again.',
+      label: tr('Quit Galamay'),
+      detail: tr('Galamay stops. The extension cannot reach it until you start Galamay again.'),
     },
   ];
 
@@ -274,12 +275,12 @@
   }
 
   const KEYS: { keys: string; does: string }[] = [
-    { keys: 'Ctrl+1 to Ctrl+6', does: 'Open Home, Pairing, Folders, Approvals, History or Settings' },
-    { keys: 'Ctrl+7, Ctrl+8, Ctrl+9', does: 'Open Processes, Help or About' },
-    { keys: 'Tab, Shift+Tab', does: 'Move to the next or the previous control' },
-    { keys: 'Enter or Space', does: 'Press the button that has the focus' },
-    { keys: 'Hold Enter or Space', does: 'Allow a delete or a replacement, which needs a held press' },
-    { keys: 'Escape', does: 'Close an open question without answering it, as Cancel does' },
+    { keys: tr('Ctrl+1 to Ctrl+6'), does: tr('Open Home, Pairing, Folders, Approvals, History or Settings') },
+    { keys: 'Ctrl+7, Ctrl+8, Ctrl+9', does: tr('Open Processes, Help or About') },
+    { keys: 'Tab, Shift+Tab', does: tr('Move to the next or the previous control') },
+    { keys: tr('Enter or Space'), does: tr('Press the button that has the focus') },
+    { keys: tr('Hold Enter or Space'), does: tr('Allow a delete or a replacement, which needs a held press') },
+    { keys: 'Escape', does: tr('Close an open question without answering it, as Cancel does') },
   ];
 
   // Commands: kept by the engine in process-settings.json.
@@ -305,11 +306,11 @@
     e.preventDefault();
     const n = Number(waitText);
     if (!Number.isInteger(n) || n < 60 || n > 3600) {
-      procError = 'The longest wait is a whole number of seconds from 60 to 3,600.';
+      procError = tr('The longest wait is a whole number of seconds from 60 to 3,600.');
       return;
     }
     await setProc({ max_wait_secs: n });
-    if (!procError) procNote = `A command in the foreground can now wait up to ${n.toLocaleString('en')} seconds.`;
+    if (!procError) procNote = tr('A command in the foreground can now wait up to {seconds} seconds.', { seconds: n });
   }
 
   async function clearLogs(): Promise<void> {
@@ -318,7 +319,7 @@
     refocus(() => clearButton);
     if (r.ok) {
       procError = null;
-      procNote = r.files === 1 ? '1 log file was deleted.' : `${r.files.toLocaleString('en')} log files were deleted.`;
+      procNote = trn(r.files, '{n} log file was deleted.', '{n} log files were deleted.');
     } else {
       procError = r.error.message;
     }
@@ -336,7 +337,7 @@
 </script>
 
 <section aria-labelledby="settings-title" class="screen" data-testid="settings">
-  <h1 id="settings-title" class="display d2">{TITLES[part ?? 'settings'] ?? 'Settings'}</h1>
+  <h1 id="settings-title" class="display d2">{TITLES[part ?? 'settings'] ?? tr('Settings')}</h1>
 
   {#if shows('settings')}
   <fieldset class="choices" disabled={modeBusy || app.mode === null} data-testid="mode-choices">
@@ -368,7 +369,7 @@
     {#if app.mode === null}<p class="muted sm">{tr("The mode can be changed while Galamay's engine runs.")}</p>{/if}
     {#if app.modeNote}<p class="sm muted" role="status" data-testid="settings-mode-note">{app.modeNote}</p>{/if}
   </fieldset>
-  {#if modeError}<Alert kind="failed" text={modeError} ondismiss={() => (modeError = null)} testid="mode-error" />{/if}
+  {#if modeError}<Alert kind="failed" text={say(modeError)} ondismiss={() => (modeError = null)} testid="mode-error" />{/if}
   {#if raising}<ModeConfirm {app} to={raising} onclose={closeRaise} />{/if}
 
   <ul class="places">
@@ -378,7 +379,7 @@
           <Glyph name={p.glyph} size={24} />
           <span class="words"><span class="strong">{p.label}</span> <span class="muted sm">{p.detail}</span></span>
           {#if p.id === 'processes' && running > 0}
-            <span class="count" data-palette="running" data-testid="processes-count" aria-label={plural(running, 'running', 'running')}>{running}</span>
+            <span class="count" data-palette="running" data-testid="processes-count" aria-label={trn(running, '{n} running', '{n} running')}>{running}</span>
           {/if}
           <span class="chev muted"><Glyph name="expand" size={16} /></span>
         </button>
@@ -404,7 +405,7 @@
     {/each}
     <p class="muted sm">{tr("While Galamay's engine is not running, closing the window always quits.")}</p>
   </fieldset>
-  {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="settings-error" />{/if}
+  {#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} testid="settings-error" />{/if}
 
   <fieldset class="boxes" disabled={busy}>
     <legend class="display d1">{tr('When you sign in')}</legend>
@@ -423,7 +424,7 @@
       </span>
     </label>
   </fieldset>
-  {#if startError}<Alert kind="failed" text={startError} ondismiss={() => (startError = null)} testid="start-error" />{/if}
+  {#if startError}<Alert kind="failed" text={say(startError)} ondismiss={() => (startError = null)} testid="start-error" />{/if}
 
   <fieldset class="boxes" disabled={busy}>
     <legend class="display d1">{tr('While the window is closed')}</legend>
@@ -446,7 +447,7 @@
       </span>
     </label>
   </fieldset>
-  {#if notifyError}<Alert kind="failed" text={notifyError} ondismiss={() => (notifyError = null)} testid="notify-error" />{/if}
+  {#if notifyError}<Alert kind="failed" text={say(notifyError)} ondismiss={() => (notifyError = null)} testid="notify-error" />{/if}
 
   <h2 class="display d1 sub">{tr('Keyboard')}</h2>
   <dl class="facts keys" data-testid="settings-keys">
@@ -530,15 +531,17 @@
     {/if}
     <form class="wait sm" novalidate onsubmit={(e) => void setWait(e)}>
       <label
-        ><span class="strong">Longest wait for a command</span>
-        <input type="number" min="60" max="3600" step="1" bind:value={waitText} data-testid="max-wait" disabled={procBusy} /> seconds</label
+        ><Tr text={'<b>Longest wait for a command</b> {field} seconds'}>
+          {#snippet b(words)}<span class="strong">{words}</span>{/snippet}
+          {#snippet field()}<input type="number" min="60" max="3600" step="1" bind:value={waitText} data-testid="max-wait" disabled={procBusy} />{/snippet}
+        </Tr></label
       >
       <button type="submit" class="text-btn" data-testid="max-wait-save" disabled={procBusy}>{tr('Save')}</button>
       <span class="muted">{tr('From 60 to 3,600. How long Galamay may wait for a command in the foreground before the AI gets its result.')}</span>
     </form>
   {/if}
-  {#if procError}<Alert kind="failed" text={procError} ondismiss={() => (procError = null)} testid="commands-settings-error" />{/if}
-  {#if procNote && !procError}<Alert kind="done" text={procNote} ondismiss={() => (procNote = null)} testid="commands-settings-note" />{/if}
+  {#if procError}<Alert kind="failed" text={say(procError)} ondismiss={() => (procError = null)} testid="commands-settings-error" />{/if}
+  {#if procNote && !procError}<Alert kind="done" text={say(procNote)} ondismiss={() => (procNote = null)} testid="commands-settings-note" />{/if}
 
   <CommandRules {app} />
   {/if}
@@ -572,7 +575,7 @@
       </span>
     </label>
   </fieldset>
-  {#if attachError}<Alert kind="failed" text={attachError} ondismiss={() => (attachError = null)} testid="attach-error" />{/if}
+  {#if attachError}<Alert kind="failed" text={say(attachError)} ondismiss={() => (attachError = null)} testid="attach-error" />{/if}
 
   <fieldset class="boxes" disabled={app.busy.has('safety') || !app.safetySettings || maskAsk} data-testid="safety-settings">
     <legend class="display d1">{tr('Safety')}</legend>
@@ -618,7 +621,7 @@
       {SAFETY_WORDS.offDetail}
     </Confirm>
   {/if}
-  {#if safetyError}<Alert kind="failed" text={safetyError} ondismiss={() => (safetyError = null)} testid="safety-error" />{/if}
+  {#if safetyError}<Alert kind="failed" text={say(safetyError)} ondismiss={() => (safetyError = null)} testid="safety-error" />{/if}
 
   <AccessSettings {app} />
   <fieldset class="boxes" disabled={app.busy.has('safety') || !app.safetySettings} data-testid="notes-settings">
@@ -692,11 +695,12 @@
     {#if searchSource === 'searxng'}
       <label class="hosts">
         <span class="strong">{WEB_WORDS.searxUrlLabel}</span>
+        <!-- i18n: same -->
         <input
           type="url"
           autocomplete="off"
           spellcheck="false"
-          placeholder={tr('https://search.example.org')}
+          placeholder="https://search.example.org"
           data-testid="web-search-url"
           value={searxAddress}
           oninput={(e) => (searxText = e.currentTarget.value)}
@@ -726,7 +730,7 @@
       {WEB_WORDS.localDetail}
     </Confirm>
   {/if}
-  {#if webError}<Alert kind="failed" text={webError} ondismiss={() => (webError = null)} testid="web-error" />{/if}
+  {#if webError}<Alert kind="failed" text={say(webError)} ondismiss={() => (webError = null)} testid="web-error" />{/if}
 
   {/if}
   {#if shows('developers')}
@@ -768,7 +772,7 @@
               class="text-btn sm"
               data-testid="control-token-toggle"
               aria-pressed={tokenShown}
-              onclick={() => (tokenShown = !tokenShown)}>{tokenShown ? 'Hide' : 'Show'}</button
+              onclick={() => (tokenShown = !tokenShown)}>{tokenShown ? tr('Hide') : tr('Show')}</button
             >
             <CopyButton text={endpoint.token} what={tr("Copy the control server's token")} testid="control-token-copy" />
           </dd>
@@ -833,7 +837,7 @@
       {CONTROL_WORDS.sendDetail}
     </Confirm>
   {/if}
-  {#if controlError}<Alert kind="failed" text={controlError} ondismiss={() => (controlError = null)} testid="control-error" />{/if}
+  {#if controlError}<Alert kind="failed" text={say(controlError)} ondismiss={() => (controlError = null)} testid="control-error" />{/if}
   {#if controlNote && !controlError}<Alert kind="note" text={controlNote} ondismiss={() => (controlNote = null)} testid="control-note" />{/if}
   {/if}
 </section>

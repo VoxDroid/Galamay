@@ -179,7 +179,8 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Duck.ai (built from a recording; first tasks went through on 2026-12-22, the long test has not been run. The AI there tends to call the site's own web search instead of Galamay, so its instructions have a line about it; its Stop button is found by its English label only, so in another language no reply is passed on) | done |
 | Copilot, Meta AI, Arena, Kagi (on 2026-12-22 the last three asked the user to sign in first; Kagi is a paid service) | later |
 | Public compatibility table: each site, how far it was tested and what is known not to work (`docs/providers.md`, short in the README) | done |
-| Other languages | later |
+| Fourteen languages besides English, for the window, the side panel and the chip (translated by a computer, not checked by native speakers) | now |
+| Languages written from right to left, such as Arabic, and others such as Hindi (layout and fonts first) | later |
 
 ## J. Unattended work
 

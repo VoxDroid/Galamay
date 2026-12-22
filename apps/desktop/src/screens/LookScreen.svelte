@@ -6,7 +6,7 @@
   import { SPACINGS, STYLES, TEXT_SIZES, THEMES } from '../lib/look.ts';
   import Alert from '../lib/components/Alert.svelte';
   import { LANGUAGES } from '../generated/i18n/languages.ts';
-  import { tr } from '../generated/i18n/tr.ts';
+  import { say, tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -35,7 +35,7 @@
 
 <section aria-labelledby="look-title" class="screen" data-testid="look">
   <h1 id="look-title" class="display d2">{tr('Look')}</h1>
-  {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="look-error" />{/if}
+  {#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} testid="look-error" />{/if}
   <section class="language" aria-labelledby="language-title">
     <h2 id="language-title" class="display d1">{tr('Language')}</h2>
     <span class="select"

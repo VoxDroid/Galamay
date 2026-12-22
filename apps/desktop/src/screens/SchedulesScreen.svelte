@@ -9,7 +9,7 @@
   import { chatWords } from '../lib/chat.ts';
   import { SCHEDULE_WORDS as WORDS, UPDATE_EXTENSION, WEEKDAYS, lastRunWords, scheduleWords, whenMs } from '../lib/text.ts';
   import { onMount, tick } from 'svelte';
-  import { tr } from '../generated/i18n/tr.ts';
+  import { say, tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -123,8 +123,8 @@
   <p class="explain">{WORDS.explain}</p>
   <p class="explain sm muted">{WORDS.limits}</p>
   {#if app.unattended?.update_extension}<Alert kind="failed" text={UPDATE_EXTENSION} testid="schedules-update-extension" />{/if}
-  {#if app.unattendedError}<Alert kind="failed" text={app.unattendedError} testid="schedules-load-error" />{/if}
-  {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="schedules-error" />{/if}
+  {#if app.unattendedError}<Alert kind="failed" text={say(app.unattendedError)} testid="schedules-load-error" />{/if}
+  {#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} testid="schedules-error" />{/if}
 
   {#if app.unattended !== null && schedules.length === 0}
     <p class="muted" data-testid="schedules-empty">{WORDS.none}</p>
@@ -138,10 +138,10 @@
             {#if s.prompt}<span class="mono">/{s.prompt}</span>{:else}<SafeText value={s.text ?? ''} max={200} />{/if}
           </p>
           <p class="sm" data-testid="schedule-when">
-            {scheduleWords(s.when)}{#if !s.paused && s.next}<span class="muted">, next {whenMs(s.next)}</span>{/if}
+            {scheduleWords(s.when)}{#if !s.paused && s.next}<span class="muted">{tr(', next {time}', { time: whenMs(s.next) })}</span>{/if}
           </p>
           {#if s.paused}<p class="sm" data-testid="schedule-paused">{s.failures >= 3 ? WORDS.pausedByFailures : WORDS.paused}</p>{/if}
-          {#if s.waiting}<p class="sm" data-testid="schedule-waiting" role="status">{tr('Waiting: {waiting}.', { waiting: s.waiting })}</p>{/if}
+          {#if s.waiting}<p class="sm" data-testid="schedule-waiting" role="status">{tr('Waiting: {waiting}.', { waiting: say(s.waiting) })}</p>{/if}
           {#if s.last}<p class="sm muted" data-testid="schedule-last">{lastRunWords(s.last)}</p>{/if}
           {#if !s.chat_open}<p class="sm muted" data-testid="schedule-closed">{WORDS.notOpen}</p>{/if}
           {#if s.prompt && app.prompts !== null && !prompts.some((p) => p.name === s.prompt)}<p class="sm">{WORDS.gone(s.prompt)}</p>{/if}
@@ -150,9 +150,9 @@
             <button type="button" class="text-btn sm" data-testid="schedule-pause" aria-label="{s.paused ? WORDS.goOn : WORDS.pause}: {s.name}" disabled={acting} onclick={() => void act(app.pauseSchedule(s.id, !s.paused))}
               >{s.paused ? WORDS.goOn : WORDS.pause}</button
             >
-            <button type="button" class="text-btn sm" data-testid="schedule-edit" aria-label="Edit {s.name}" disabled={acting} onclick={() => void edit(s)}>{tr('Edit')}</button>
-            <button type="button" class="text-btn sm" data-testid="schedule-remove" aria-label="{removing === s.id ? WORDS.sure : 'Remove'}: {s.name}" disabled={acting} onclick={() => void remove(s)}
-              >{removing === s.id ? WORDS.sure : 'Remove'}</button
+            <button type="button" class="text-btn sm" data-testid="schedule-edit" aria-label={tr('Edit {name}', { name: s.name })} disabled={acting} onclick={() => void edit(s)}>{tr('Edit')}</button>
+            <button type="button" class="text-btn sm" data-testid="schedule-remove" aria-label="{removing === s.id ? WORDS.sure : tr('Remove')}: {s.name}" disabled={acting} onclick={() => void remove(s)}
+              >{removing === s.id ? WORDS.sure : tr('Remove')}</button
             >
           </div>
         </li>

@@ -11,14 +11,14 @@
   import Alert from '../lib/components/Alert.svelte';
   import { visibleProse } from '../lib/text.ts';
   import { untrack } from 'svelte';
-  import { tr } from '../generated/i18n/tr.ts';
+  import { say, tr } from '../generated/i18n/tr.ts';
 
   /** Most lines kept on screen. */
   const KEEP = 2000;
   /** Lines asked for at once. */
   const PAGE = 500;
   /** Read before an error line by screen readers. */
-  const ERR_WORD = 'Error output: ';
+  const ERR_WORD = `${tr('Error output:')} `;
 
   let { app, process }: { app: AppState; process: ProcessInfo } = $props();
 
@@ -101,9 +101,9 @@
     </label>
     <CopyButton text={lines.map((l) => visibleProse(l.text)).join('\n')} what={tr('Copy the output shown')} testid="output-copy" />
   </div>
-  {#if gap}<p class="muted sm" data-testid="output-gap"><SafeText value={gap} max={300} /></p>{/if}
-  {#if dropped}<p class="muted sm">Only the newest {KEEP.toLocaleString('en')} lines are shown here; the log holds all of it.</p>{/if}
-  {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="output-error" />{/if}
+  {#if gap}<p class="muted sm" data-testid="output-gap"><SafeText value={say(gap)} max={300} /></p>{/if}
+  {#if dropped}<p class="muted sm">{tr('Only the newest {count} lines are shown here; the log holds all of it.', { count: KEEP })}</p>{/if}
+  {#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} testid="output-error" />{/if}
   {#if lines.length === 0}
     <p class="muted sm" data-testid="output-none">{tr('No output yet.')}</p>
   {:else}

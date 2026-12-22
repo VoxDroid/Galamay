@@ -13,7 +13,8 @@
   import CopyButton from '../lib/components/CopyButton.svelte';
   import { refocus } from '../lib/focus.ts';
   import { browserText, charCount, codeGroups, countdown, originText, pairingClosedText, whenMs } from '../lib/text.ts';
-  import { tr } from '../generated/i18n/tr.ts';
+  import Tr from '../generated/i18n/Tr.svelte';
+  import { say, tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -61,7 +62,7 @@
     e.preventDefault();
     const name = nameDraft.trim();
     if (charCount(name) > NAME_MAX) {
-      nameError = `A name can have at most ${String(NAME_MAX)} characters; this one has ${String(charCount(name))}.`;
+      nameError = tr('A name can have at most {max} characters; this one has {count}.', { max: String(NAME_MAX), count: String(charCount(name)) });
       return;
     }
     const r = await app.renamePairing(name === '' ? null : name);
@@ -136,13 +137,13 @@
     {tr('Pairing lets the Galamay extension in your browser talk to this app. Only the browser you pair can connect, and only from this computer.')}
   </p>
 
-  {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} />{/if}
+  {#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} />{/if}
 
   {#if lock && lockLeft > 0}
     <div class="state" data-testid="pairing-lock">
       <p class="strong">{tr('Pairing is locked after several wrong codes')}</p>
       <p data-testid="pairing-lock-left">
-        It can be tried again in <span class="mono strong">{countdown(lockLeft)}</span>. The lock lasts longer each time it happens.
+        <Tr text={'It can be tried again in {time}. The lock lasts longer each time it happens.'}>{#snippet time()}<span class="mono strong">{countdown(lockLeft)}</span>{/snippet}</Tr>
       </p>
       <p class="muted sm">
         {tr('Several codes in a row were wrong or not finished. If these were your own typing mistakes you can end the lock now. If you do not know where they came from, leave it locked: a program on this computer may be guessing.')}
@@ -158,14 +159,14 @@
   {:else if pairing && left > 0}
     <div class="code-panel" data-testid="pairing-code-panel">
       <p class="lg">{tr('In your browser, open the Galamay side panel and choose Pair with the app. Type this code on the page that opens:')}</p>
-      <p class="code" data-testid="pairing-code" aria-label={`Pairing code ${pairing.code.split('').join(' ')}`}>
+      <p class="code" data-testid="pairing-code" aria-label={tr('Pairing code {code}', { code: pairing.code.split('').join(' ') })}>
         <span>{codeGroups(pairing.code)[0]}</span><span>{codeGroups(pairing.code)[1]}</span>
       </p>
       <p class="copy-code"><CopyButton text={pairing.code} what={tr('Copy the pairing code')} testid="pairing-copy" /></p>
       <div class="timer">
         <div class="bar" aria-hidden="true"><div class="bar-fill" style:transform={`scaleX(${String(fraction)})`}></div></div>
         <p class="sm" data-testid="pairing-left">
-          Works once, for <span class="mono strong">{countdown(left)}</span> more.
+          <Tr text={'Works once, for {time} more.'}>{#snippet time()}<span class="mono strong">{countdown(left)}</span>{/snippet}</Tr>
         </p>
         <p class="sm muted" data-testid="pairing-tries">
           {tr('After five tries that were wrong or not finished, the code stops working even if time is left. Then get a new code.')}
@@ -186,11 +187,11 @@
     <div class="state" data-testid="paired">
       <p class="lg strong paired"><Glyph name="connected" size={20} /> {tr('Paired')}</p>
       <p>
-        {app.justPaired ? 'Your browser is now paired with Galamay.' : 'This app is paired with the Galamay extension'}
+        {app.justPaired ? tr('Your browser is now paired with Galamay.') : tr('This app is paired with the Galamay extension')}
         <span class="mono untrusted-path faint sm">{originText(paired)}</span>
       </p>
       <p class="muted">
-        {s.connected ? 'It is connected right now.' : 'It is not connected right now. It connects by itself while the browser is open.'}
+        {s.connected ? tr('It is connected right now.') : tr('It is not connected right now. It connects by itself while the browser is open.')}
       </p>
     </div>
     <dl class="facts" data-testid="pairing-facts">
@@ -221,13 +222,13 @@
               <span class="muted" data-testid="pairing-name-value">{tr('No name given')}</span>
             {/if}
             <button type="button" class="text-btn sm" data-testid="pairing-rename" bind:this={renameButton} disabled={nameBusy} onclick={startRename}
-              >{pairingName ? 'Rename' : 'Give it a name'}</button
+              >{pairingName ? tr('Rename') : tr('Give it a name')}</button
             >
             {#if pairingName}
               <button type="button" class="text-btn sm" data-testid="pairing-name-clear" disabled={nameBusy} onclick={() => void clearName()}>{tr('Clear name')}</button>
             {/if}
           {/if}
-          {#if nameError}<Alert kind="failed" text={nameError} ondismiss={() => (nameError = null)} testid="pairing-name-error" />{/if}
+          {#if nameError}<Alert kind="failed" text={say(nameError)} ondismiss={() => (nameError = null)} testid="pairing-name-error" />{/if}
         </dd>
       </div>
       <div>
@@ -287,16 +288,16 @@
       {/if}
       <ol class="how muted">
         <li>
-          Install the Galamay extension in Chrome or Edge: under Releases on the
-          <button type="button" class="text-btn inline" data-testid="pairing-project-page" onclick={() => void openPage()}>project page</button>,
-          download the file for Chrome and Edge and unpack it into a folder that stays. On the browser's extensions page, turn on developer mode, choose Load unpacked and pick that folder.
+          <Tr text="Install the Galamay extension in Chrome or Edge: under Releases on the <link>project page</link>, download the file for Chrome and Edge and unpack it into a folder that stays. On the browser's extensions page, turn on developer mode, choose Load unpacked and pick that folder.">
+            {#snippet link(words)}<button type="button" class="text-btn inline" data-testid="pairing-project-page" onclick={() => void openPage()}>{words}</button>{/snippet}
+          </Tr>
         </li>
         <li>{tr('Press Start pairing. A six-digit code appears here.')}</li>
         <li>
           {tr('In the browser, open the Galamay side panel, choose Pair with the app, and type the code on the page that opens. It works once, for two minutes and at most five tries.')}
         </li>
       </ol>
-      {#if pageError}<Alert kind="failed" text={pageError} ondismiss={() => (pageError = null)} testid="pairing-page-error" />{/if}
+      {#if pageError}<Alert kind="failed" text={say(pageError)} ondismiss={() => (pageError = null)} testid="pairing-page-error" />{/if}
     </div>
     <div>
       <button type="button" class="btn btn-ink" data-testid="start-pairing" disabled={app.busy.has('pairing') || (lock !== null && lockLeft > 0)} onclick={start}

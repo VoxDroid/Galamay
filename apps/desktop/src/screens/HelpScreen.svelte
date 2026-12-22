@@ -10,16 +10,16 @@
   const paired = $derived(app.status?.paired_origin != null);
   const granted = $derived(app.scopes.length > 0);
   const EXAMPLES: readonly { ask: string; what: string }[] = [
-    { ask: 'List what is in my folder and tell me what each file is.', what: 'It only looks. A good first try.' },
-    { ask: 'Make a file called shopping.md with what I need for pancakes.', what: 'It makes one new file, after you allow it.' },
-    { ask: 'Put the photos in my folder into one folder for each month.', what: 'It moves files. You can undo all of it at once.' },
-    { ask: 'Find every file that mentions "invoice" and write a short list of them in invoices.md.', what: 'It reads many files and writes one.' },
-    { ask: 'Run the tests in my project, find out why they fail and fix it.', what: 'It runs commands and edits the code. Turn commands on for the folder first.' },
+    { ask: tr('List what is in my folder and tell me what each file is.'), what: tr('It only looks. A good first try.') },
+    { ask: tr('Make a file called shopping.md with what I need for pancakes.'), what: tr('It makes one new file, after you allow it.') },
+    { ask: tr('Put the photos in my folder into one folder for each month.'), what: tr('It moves files. You can undo all of it at once.') },
+    { ask: tr('Find every file that mentions "invoice" and write a short list of them in invoices.md.'), what: tr('It reads many files and writes one.') },
+    { ask: tr('Run the tests in my project, find out why they fail and fix it.'), what: tr('It runs commands and edits the code. Turn commands on for the folder first.') },
   ];
   const PROGRAMS: readonly { ask: string; what: string }[] = [
-    { ask: 'Build a small wooden house in my Blender scene.', what: 'It works in the Blender you have open.' },
-    { ask: 'Make the door in my Roblox game open when someone touches it.', what: 'It writes the script in Roblox Studio.' },
-    { ask: 'Open my site in the browser and check that the form works.', what: 'It uses a web browser of its own.' },
+    { ask: tr('Build a small wooden house in my Blender scene.'), what: tr('It works in the Blender you have open.') },
+    { ask: tr('Make the door in my Roblox game open when someone touches it.'), what: tr('It writes the script in Roblox Studio.') },
+    { ask: tr('Open my site in the browser and check that the form works.'), what: tr('It uses a web browser of its own.') },
   ];
 </script>
 

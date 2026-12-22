@@ -12,6 +12,7 @@
   import { Stage, TAG_WIDTH, type Rect, type Rest } from '../stage.ts';
   import { hasArm } from '../look.ts';
   import { cutEnd, proseParts, tagWords, toolInfo } from '../text.ts';
+  import { tr, trn } from '../../generated/i18n/tr.ts';
   import Glyph from './Glyph.svelte';
   import Pieces from './Pieces.svelte';
   import type { GlyphName } from '../../generated/glyphs.ts';
@@ -32,12 +33,12 @@
     const plans = app.pendingPlans.length;
     const first = calls[0];
     if (calls.length + plans > 1) {
-      return { key: `many:${String(calls.length + plans)}`, glyph: 'needs-approval', text: `${String(calls.length + plans)} questions are waiting`, tone: 'ask' };
+      return { key: `many:${String(calls.length + plans)}`, glyph: 'needs-approval', text: trn(calls.length + plans, '{n} question is waiting', '{n} questions are waiting', { n: String(calls.length + plans) }), tone: 'ask' };
     }
     if (first) {
       return { key: `${first.task}:${first.c.call_id}`, glyph: toolInfo(first.c.tool).glyph, text: tagWords(first.c), tone: 'ask' };
     }
-    return plans === 1 ? { key: 'plan', glyph: 'needs-approval', text: 'A plan is waiting for your answer', tone: 'ask' } : null;
+    return plans === 1 ? { key: 'plan', glyph: 'needs-approval', text: tr('A plan is waiting for your answer'), tone: 'ask' } : null;
   });
 
   let root = $state<HTMLElement | null>(null);
@@ -181,8 +182,17 @@
       if (!stage || app.screen !== 'approvals' || open > 0 || !card) return;
       const from = rectOf(card);
       const into = document.querySelector('[data-testid="tab-history"]');
-      const what = a.calls.length > 1 ? `${String(a.calls.length)} changes` : a.text;
-      shown = { key: 'answered', glyph: a.allow ? 'approve' : 'deny', text: `${a.allow ? 'Allowed' : 'Denied'}: ${what}`, tone: a.allow ? 'yes' : 'no' };
+      const n = a.calls.length;
+      const many = { n: String(n) };
+      const text =
+        n > 1
+          ? a.allow
+            ? trn(n, 'Allowed: {n} change', 'Allowed: {n} changes', many)
+            : trn(n, 'Denied: {n} change', 'Denied: {n} changes', many)
+          : a.allow
+            ? tr('Allowed: {what}', { what: a.text })
+            : tr('Denied: {what}', { what: a.text });
+      shown = { key: 'answered', glyph: a.allow ? 'approve' : 'deny', text, tone: a.allow ? 'yes' : 'no' };
       void tick().then(() => {
         if (!stage || !root) return;
         stage.carry(from, a.allow && into ? rectOf(into) : null, () => {

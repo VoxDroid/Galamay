@@ -6,8 +6,8 @@
   import Alert from '../lib/components/Alert.svelte';
   import Confirm from '../lib/components/Confirm.svelte';
   import SafeText from '../lib/components/SafeText.svelte';
-  import { plural } from '../lib/text.ts';
-  import { tr } from '../generated/i18n/tr.ts';
+  import Tr from '../generated/i18n/Tr.svelte';
+  import { say, tr, trn } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -22,26 +22,47 @@
   const line = $derived.by(() => {
     switch (u.state) {
       case 'not_set_up':
-        return 'This copy was not made by a release, so it cannot look for updates. New versions are on the project page.';
+        return tr('This copy was not made by a release, so it cannot look for updates. New versions are on the project page.');
       case 'not_looked':
-        return 'Galamay has not looked for a newer version yet.';
+        return tr('Galamay has not looked for a newer version yet.');
       case 'looking':
-        return 'Asking GitHub for the newest version.';
+        return tr('Asking GitHub for the newest version.');
       case 'newest':
-        return 'You have the newest version.';
+        return tr('You have the newest version.');
       case 'downloading':
-        return u.percent === null ? 'Downloading the update.' : `Downloading the update: ${String(u.percent)} percent.`;
+        return u.percent === null ? tr('Downloading the update.') : tr('Downloading the update: {percent} percent.', { percent: u.percent });
       case 'installing':
-        return 'Galamay closes now and opens again when the update is in.';
+        return tr('Galamay closes now and opens again when the update is in.');
       case 'available':
       case 'failed':
         return null;
     }
   });
 
-  const stops = $derived(
-    [tasks > 0 ? plural(tasks, 'task', 'tasks') : null, running > 0 ? plural(running, 'program', 'programs') : null].filter((x) => x !== null).join(' and '),
-  );
+  /** What closing would stop, as a whole sentence; empty when nothing runs. */
+  const stops = $derived.by(() => {
+    if (tasks > 0 && running > 0) {
+      return tr('{tasks} and {programs} still running. Closing Galamay does what quitting does: the settings under Commands say what happens to programs.', {
+        tasks: trn(tasks, '{n} task', '{n} tasks'),
+        programs: trn(running, '{n} program', '{n} programs'),
+      });
+    }
+    if (tasks > 0) {
+      return trn(
+        tasks,
+        '{n} task still running. Closing Galamay does what quitting does: the settings under Commands say what happens to programs.',
+        '{n} tasks still running. Closing Galamay does what quitting does: the settings under Commands say what happens to programs.',
+      );
+    }
+    if (running > 0) {
+      return trn(
+        running,
+        '{n} program still running. Closing Galamay does what quitting does: the settings under Commands say what happens to programs.',
+        '{n} programs still running. Closing Galamay does what quitting does: the settings under Commands say what happens to programs.',
+      );
+    }
+    return '';
+  });
 
   async function look(): Promise<void> {
     error = null;
@@ -62,7 +83,7 @@
     try {
       await app.backend.openNewestRelease();
     } catch {
-      error = 'The page could not be opened.';
+      error = tr('The page could not be opened.');
     }
   }
 
@@ -79,7 +100,8 @@
   {#if line}<p role="status" data-testid="update-line">{line}</p>{/if}
 
   {#if u.state === 'available'}
-    <p class="lg strong" data-testid="update-line">Galamay <SafeText value={u.version} max={40} oneLine /> is out.</p>
+    {@const version = u.version}
+    <p class="lg strong" data-testid="update-line"><Tr text={'Galamay {release} is out.'}>{#snippet release()}<SafeText value={version} max={40} oneLine />{/snippet}</Tr></p>
     {#if u.notes}<div class="notes" data-testid="update-notes"><SafeText value={u.notes} max={1200} /></div>{/if}
     {#if u.by_hand}
       <p data-testid="update-by-hand">{tr("This copy is portable, so you replace it yourself: download the portable zip, quit Galamay from its tray icon, and unpack the zip over this copy's folder. Your folders, history and pairing stay.")}</p>
@@ -93,16 +115,16 @@
         oncancel={() => (asking = null)}
         testid="update-confirm"
       >
-        Galamay downloads the update, checks its signature, closes, and opens again in a moment.
-        {#if stops}<span class="strong" data-testid="update-stops">{stops} still running. Closing Galamay does what quitting does: the settings under Commands say what happens to programs.</span>{/if}
+        {tr('Galamay downloads the update, checks its signature, closes, and opens again in a moment.')}
+        {#if stops}<span class="strong" data-testid="update-stops">{stops}</span>{/if}
       </Confirm>
     {:else}
       <div><button type="button" class="btn btn-ink" disabled={busy} data-testid="update-install" onclick={() => (asking = u.version)}>{tr('Update to {version}', { version: u.version })}</button></div>
     {/if}
   {:else if u.state === 'failed'}
-    <Alert kind="failed" text={u.message} testid="update-failed" />
+    <Alert kind="failed" text={say(u.message)} testid="update-failed" />
   {/if}
-  {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="update-error" />{/if}
+  {#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} testid="update-error" />{/if}
 
   {#if u.state === 'not_looked' || u.state === 'newest' || u.state === 'failed'}
     <div><button type="button" class="btn btn-outline" disabled={busy} data-testid="update-look" onclick={() => void look()}>{tr('Look for updates')}</button></div>
@@ -111,8 +133,8 @@
     <label class="auto">
       <input type="checkbox" checked={app.lookForUpdates} disabled={app.busy.has('look-for-updates')} data-testid="look-for-updates" onchange={(e) => void setAuto(e)} />
       <span>
-        Look for updates by itself
-        <span class="muted sm">Twice a day Galamay asks GitHub whether a newer version exists. GitHub sees your internet address, as with any page you open there, and nothing about your files or chats. You always decide when to install.</span>
+        {tr('Look for updates by itself')}
+        <span class="muted sm">{tr('Twice a day Galamay asks GitHub whether a newer version exists. GitHub sees your internet address, as with any page you open there, and nothing about your files or chats. You always decide when to install.')}</span>
       </span>
     </label>
   {/if}

@@ -10,7 +10,7 @@
   import Alert from '../lib/components/Alert.svelte';
   import { AWAY_WORDS, HELPER_WORDS, PROGRAM_ACCESS_WORDS, ROLE_WORDS, UPDATE_EXTENSION } from '../lib/text.ts';
   import { onMount } from 'svelte';
-  import { tr } from '../generated/i18n/tr.ts';
+  import { say, tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -89,7 +89,7 @@
 {#if app.chatAccess.length > 0}
   <h2 class="display d1 sub">{ACCESS_WORDS.chatsHeading}</h2>
   <p class="muted sm lead">{ACCESS_WORDS.chatsLead}</p>
-  {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="chat-access-error" />{/if}
+  {#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} testid="chat-access-error" />{/if}
   <ul class="chats" data-testid="chat-access">
     {#each app.chatAccess as c (c.chat.chat)}
       {@const id = c.chat.chat}

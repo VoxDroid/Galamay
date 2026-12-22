@@ -11,7 +11,7 @@
   import { refocus } from '../lib/focus.ts';
   import { allowedByText } from '../lib/modes.ts';
   import { STEP_LOOK, commandClassLook, isCommand, nativePathsIn, reversibleStep, toolInfo, visibleProse, when } from '../lib/text.ts';
-  import { tr } from '../generated/i18n/tr.ts';
+  import { say, tr } from '../generated/i18n/tr.ts';
 
   let {
     entry,
@@ -39,7 +39,7 @@
   <header class="head">
     <span class="muted glyph"><Glyph name={tool.glyph} size={16} /></span>
     <span class="strong sm">{tool.words}</span>
-    <span class="faint xs">{tr('step {step}', { step: entry.step })}</span>
+    <span class="faint xs">{tr('step {step}', { step: String(entry.step) })}</span>
     <span class="spacer"></span>
     {#if !reversibleStep(entry)}
       <span class="sm strong" data-testid="step-no-undo">{tr('Cannot be undone')}</span>
@@ -51,7 +51,7 @@
     {#if classLook}<span data-testid="step-class" data-class={entry.class}><Chip look={classLook} /></span>{/if}
     <Chip {look} />
   </header>
-  <p class="summary"><SafeText value={nativePathsIn(entry.summary, named)} max={300} /></p>
+  <p class="summary"><SafeText value={nativePathsIn(say(entry.summary), named)} max={300} /></p>
   {#if entry.paths.length > 0}
     <ul class="paths">
       {#each entry.paths as p, i (i)}
@@ -61,8 +61,8 @@
   {/if}
   {#if entry.note}
     <p class="sm muted note">
-      <SafeText value={nativePathsIn(entry.note, named)} max={500} />
-      <CopyButton text={visibleProse(nativePathsIn(entry.note, named))} what={tr('Copy this note')} testid="step-note-copy" />
+      <SafeText value={nativePathsIn(say(entry.note), named)} max={500} />
+      <CopyButton text={visibleProse(nativePathsIn(say(entry.note), named))} what={tr('Copy this note')} testid="step-note-copy" />
     </p>
   {/if}
   <p class="faint xs">

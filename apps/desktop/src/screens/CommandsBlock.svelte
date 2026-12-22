@@ -8,7 +8,8 @@
   import Alert from '../lib/components/Alert.svelte';
   import { COMMAND_WORDS, commandLine, commandValues } from '../lib/text.ts';
   import { onMount, tick } from 'svelte';
-  import { tr } from '../generated/i18n/tr.ts';
+  import Tr from '../generated/i18n/Tr.svelte';
+  import { say, tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -81,8 +82,8 @@
 <section aria-labelledby="my-commands-title" class="block" data-testid="my-commands">
   <h2 id="my-commands-title" class="display d1">{COMMAND_WORDS.title}</h2>
   <p class="explain">{COMMAND_WORDS.explain}</p>
-  {#if app.myCommandsError}<Alert kind="failed" text={app.myCommandsError} testid="my-commands-load-error" />{/if}
-  {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="my-commands-error" />{/if}
+  {#if app.myCommandsError}<Alert kind="failed" text={say(app.myCommandsError)} testid="my-commands-load-error" />{/if}
+  {#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} testid="my-commands-error" />{/if}
   {#if commands.length > 0 && folders.length === 0}<p class="sm muted" data-testid="my-commands-off">{COMMAND_WORDS.off}</p>{/if}
 
   {#if app.myCommands !== null && commands.length === 0 && editing === undefined}
@@ -92,15 +93,16 @@
       {#each commands as c (c.name)}
         <li class="card prompt" data-testid="my-command-row" data-name={c.name}>
           <div class="words">
-            <span class="mono strong">{tr('my.{name}', { name: c.name })}</span>
+            <!-- i18n: same -->
+            <span class="mono strong">my.{c.name}</span>
             <span class="sm text"><SafeText value={c.description} max={200} /></span>
             <code class="mono sm text" data-testid="my-command-line"><SafeText value={commandLine(c)} max={260} /></code>
-            <span class="sm muted text">in <SafeText value={c.cwd} max={160} /></span>
+            <span class="sm muted text"><Tr text={'in {folder}'}>{#snippet folder()}<SafeText value={c.cwd} max={160} />{/snippet}</Tr></span>
           </div>
           <div class="actions">
-            <button type="button" class="text-btn sm" data-testid="my-command-edit" aria-label="Edit {c.name}" disabled={busy} onclick={() => void edit(c)}>{tr('Edit')}</button>
-            <button type="button" class="text-btn sm" data-testid="my-command-delete" aria-label="{deleting === c.name ? COMMAND_WORDS.sure : 'Delete'} {c.name}" disabled={busy} onclick={() => void remove(c)}
-              >{deleting === c.name ? COMMAND_WORDS.sure : 'Delete'}</button
+            <button type="button" class="text-btn sm" data-testid="my-command-edit" aria-label={tr('Edit {name}', { name: c.name })} disabled={busy} onclick={() => void edit(c)}>{tr('Edit')}</button>
+            <button type="button" class="text-btn sm" data-testid="my-command-delete" aria-label={deleting === c.name ? `${COMMAND_WORDS.sure} ${c.name}` : tr('Delete {name}', { name: c.name })} disabled={busy} onclick={() => void remove(c)}
+              >{deleting === c.name ? COMMAND_WORDS.sure : tr('Delete')}</button
             >
           </div>
         </li>
@@ -129,7 +131,7 @@
         <span class="strong">{tr('Arguments, one per line')}</span>
         <textarea rows="4" spellcheck="false" bind:value={form.args} data-testid="my-command-args"></textarea>
         <span class="sm muted">{COMMAND_WORDS.argsHelp}</span>
-        {#if values.length > 0}<span class="sm" data-testid="my-command-values">The AI fills in: {values.join(', ')}.</span>{/if}
+        {#if values.length > 0}<span class="sm" data-testid="my-command-values">{tr('The AI fills in: {values}.', { values: values.join(', ') })}</span>{/if}
       </label>
       <label>
         <span class="strong">{tr('Folder it runs in')}</span>

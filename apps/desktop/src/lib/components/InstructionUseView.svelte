@@ -4,7 +4,8 @@
   // file's text is shown here.
   import PathText from './PathText.svelte';
   import SafeText from './SafeText.svelte';
-  import { INSTRUCTION_WORDS, plural } from '../text.ts';
+  import { INSTRUCTION_WORDS } from '../text.ts';
+  import { say, trn } from '../../generated/i18n/tr.ts';
   import type { ChatInstructions } from '../types.ts';
 
   let { use }: { use: ChatInstructions } = $props();
@@ -18,13 +19,13 @@
         <li class="sm" data-testid="instruction-use-file">
           {#if f.user_wide}<span class="muted">{INSTRUCTION_WORDS.userWide}</span>{/if}
           <PathText value={f.path} />
-          <span class="muted">{plural(f.chars, 'character', 'characters')}{f.cut ? INSTRUCTION_WORDS.cut : ''}{f.masked > 0 ? INSTRUCTION_WORDS.masked(f.masked) : ''}</span>
+          <span class="muted">{trn(f.chars, '{n} character', '{n} characters')}{f.cut ? INSTRUCTION_WORDS.cut : ''}{f.masked > 0 ? INSTRUCTION_WORDS.masked(f.masked) : ''}</span>
         </li>
       {/each}
     </ul>
   {/if}
   {#each use.skipped as s, i (i)}
-    <p class="sm muted" data-testid="instruction-use-skipped"><SafeText value={s} max={300} oneLine /></p>
+    <p class="sm muted" data-testid="instruction-use-skipped"><SafeText value={say(s)} max={300} oneLine /></p>
   {/each}
   {#if use.skills > 0}
     <p class="sm" data-testid="instruction-use-skills">{INSTRUCTION_WORDS.skillsListed(use.skills)}</p>

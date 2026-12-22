@@ -357,10 +357,10 @@ async fn pump(app: AppHandle, core: Arc<AppCore>, mut rx: broadcast::Receiver<Ui
             app.state::<StartHidden>().0.store(false, Ordering::SeqCst);
             show_main(&app);
         }
-        if approvals_changed || mode_changed || running || processes_changed {
-            if let Some(tray) = app.tray_by_id(TRAY) {
-                tray_tip(&tray, &core).await;
-            }
+        if (approvals_changed || mode_changed || running || processes_changed)
+            && let Some(tray) = app.tray_by_id(TRAY)
+        {
+            tray_tip(&tray, &core).await;
         }
         if let Some((text, open)) = notice {
             let hidden = app

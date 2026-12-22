@@ -6,23 +6,25 @@
   // sign. Lines left out in between show as a gap. All of it is plain text.
   import type { ContentPreview } from '../types.ts';
   import SafeText from './SafeText.svelte';
-  import { plural } from '../text.ts';
 
   import type { Action } from 'svelte/action';
-  import { tr } from '../../generated/i18n/tr.ts';
+  import { say, tr, trn } from '../../generated/i18n/tr.ts';
 
   /** `end`: marks the end of the lines' box, for an approval that unlocks once it was on screen. */
   let { content, end }: { content: ContentPreview; end?: Action<Element> } = $props();
 
   const heading = $derived(
     content.kind === 'new'
-      ? 'The start of the new file'
+      ? tr('The start of the new file')
       : content.kind === 'diff'
-        ? `The changed lines: ${plural(content.added, 'line', 'lines')} added, ${plural(content.removed, 'line', 'lines')} removed`
-        : 'What is written',
+        ? tr('The changed lines: {added}, {removed}', {
+            added: trn(content.added, '{n} line added', '{n} lines added'),
+            removed: trn(content.removed, '{n} line removed', '{n} lines removed'),
+          })
+        : tr('What is written'),
   );
   const MARK = { add: '+', del: '-', same: ' ', gap: '' } as const;
-  const WORD = { add: 'Added: ', del: 'Removed: ', same: '', gap: '' } as const;
+  const WORD = { add: `${tr('Added:')} `, del: `${tr('Removed:')} `, same: '', gap: '' } as const;
 </script>
 
 <div class="content" data-testid="content-preview" data-kind={content.kind}>
@@ -33,7 +35,7 @@
     <ol class="lines mono sm" aria-label={heading}>
       {#each content.lines as l, i (i)}
         {#if l.op === 'gap'}
-          <li class="gap muted" data-op="gap"><SafeText value={l.text} max={200} /></li>
+          <li class="gap muted" data-op="gap"><SafeText value={say(l.text)} max={200} /></li>
         {:else}
           <li class="ln" data-op={l.op}>
             <span class="num faint" aria-hidden="true">{l.new ?? l.old ?? ''}</span>

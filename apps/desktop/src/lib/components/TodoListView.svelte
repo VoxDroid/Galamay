@@ -5,9 +5,9 @@
   // so it is shown as text only.
   import Chip from './Chip.svelte';
   import SafeText from './SafeText.svelte';
-  import { plural, todoLook } from '../text.ts';
+  import { todoLook } from '../text.ts';
   import type { TodoList } from '../types.ts';
-  import { tr } from '../../generated/i18n/tr.ts';
+  import { tr, trn } from '../../generated/i18n/tr.ts';
 
   let { list }: { list: TodoList } = $props();
 
@@ -17,7 +17,12 @@
 <div class="todo" data-testid="todo-list">
   <p class="sm strong">{tr("The AI's task list for this chat")}</p>
   <p class="xs muted" data-testid="todo-count">
-    {done} of {plural(list.items.length, 'item', 'items')} done. The AI writes this list for itself; it cannot be changed here.
+    {trn(
+      list.items.length,
+      '{done} of {n} item done. The AI writes this list for itself; it cannot be changed here.',
+      '{done} of {n} items done. The AI writes this list for itself; it cannot be changed here.',
+      { done: String(done) },
+    )}
   </p>
   <ol class="items">
     {#each list.items as item, i (i)}

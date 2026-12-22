@@ -8,7 +8,7 @@
   import Alert from '../lib/components/Alert.svelte';
   import { ROLE_WORDS } from '../lib/text.ts';
   import { onMount, tick } from 'svelte';
-  import { tr } from '../generated/i18n/tr.ts';
+  import { say, tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -76,8 +76,8 @@
 <section aria-labelledby="roles-title" class="block" data-testid="roles">
   <h2 id="roles-title" class="display d1">{ROLE_WORDS.title}</h2>
   <p class="explain">{ROLE_WORDS.explain}</p>
-  {#if app.rolesError}<Alert kind="failed" text={app.rolesError} testid="roles-load-error" />{/if}
-  {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="roles-error" />{/if}
+  {#if app.rolesError}<Alert kind="failed" text={say(app.rolesError)} testid="roles-load-error" />{/if}
+  {#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} testid="roles-error" />{/if}
 
   {#if app.roles !== null && roles.length === 0}
     <p class="muted" data-testid="roles-empty">{ROLE_WORDS.none}</p>
@@ -91,9 +91,9 @@
             {#if r.words !== ''}<span class="sm text"><SafeText value={r.words} max={260} /></span>{/if}
           </div>
           <div class="actions">
-            <button type="button" class="text-btn sm" data-testid="role-edit" aria-label="Edit {r.name}" disabled={busy} onclick={() => void edit(r)}>{tr('Edit')}</button>
-            <button type="button" class="text-btn sm" data-testid="role-delete" aria-label="{deleting === r.name ? ROLE_WORDS.sure : 'Delete'} {r.name}" disabled={busy} onclick={() => void remove(r)}
-              >{deleting === r.name ? ROLE_WORDS.sure : 'Delete'}</button
+            <button type="button" class="text-btn sm" data-testid="role-edit" aria-label={tr('Edit {name}', { name: r.name })} disabled={busy} onclick={() => void edit(r)}>{tr('Edit')}</button>
+            <button type="button" class="text-btn sm" data-testid="role-delete" aria-label={deleting === r.name ? `${ROLE_WORDS.sure} ${r.name}` : tr('Delete {name}', { name: r.name })} disabled={busy} onclick={() => void remove(r)}
+              >{deleting === r.name ? ROLE_WORDS.sure : tr('Delete')}</button
             >
           </div>
         </li>

@@ -7,7 +7,7 @@
   import Alert from '../lib/components/Alert.svelte';
   import { INSTRUCTION_WORDS } from '../lib/text.ts';
   import { onMount } from 'svelte';
-  import { tr } from '../generated/i18n/tr.ts';
+  import { say, tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -90,7 +90,7 @@
     <button type="button" class="btn btn-outline" data-testid="user-instructions-open" disabled={saving} onclick={() => void openFile()}>{tr('Open file')}</button>
   </div>
 </form>
-{#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="instruction-error" />{/if}
+{#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} testid="instruction-error" />{/if}
 {#if note && !error}<Alert kind="done" text={note} ondismiss={() => (note = null)} testid="instruction-note" />{/if}
 
 <style>

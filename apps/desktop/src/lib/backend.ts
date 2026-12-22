@@ -3,6 +3,7 @@
 // the app.
 
 import { Channel, invoke } from '@tauri-apps/api/core';
+import { tr } from '../generated/i18n/tr.ts';
 import type {
   Look,
   NativeWords,
@@ -277,7 +278,7 @@ export class AppFailure extends Error {
     }
     return new AppFailure(
       'failed',
-      'Something went wrong inside Galamay. Try again; if it keeps happening, quit Galamay from the tray and start it again.',
+      tr('Something went wrong inside Galamay. Try again; if it keeps happening, quit Galamay from the tray and start it again.'),
     );
   }
 }

@@ -10,8 +10,8 @@
   // With `copy`, a Copy button copies the whole path as shown whole.
   import Pieces from './Pieces.svelte';
   import CopyButton from './CopyButton.svelte';
-  import { PATH_SHOWN_WHOLE, charCount, displayPath, piecesText, plural, shownPath, splitShortened } from '../text.ts';
-  import { tr } from '../../generated/i18n/tr.ts';
+  import { PATH_SHOWN_WHOLE, charCount, displayPath, piecesText, shownPath, splitShortened } from '../text.ts';
+  import { tr, trn } from '../../generated/i18n/tr.ts';
 
   let {
     value,
@@ -48,7 +48,7 @@
   {/if}
   {#if cut.cut}
     <button type="button" class="text-btn sm toggle" onclick={() => (whole = !whole)}>
-      {whole ? 'Show less' : `Show all ${plural(charCount(split.path), 'character', 'characters')}`}
+      {whole ? tr('Show less') : trn(charCount(split.path), 'Show all {n} character', 'Show all {n} characters')}
     </button>
   {/if}
   {#if copy}<CopyButton text={piecesText(full.pieces)} what={copy} testid={copyTestid} />{/if}

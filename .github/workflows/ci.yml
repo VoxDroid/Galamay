@@ -106,6 +106,10 @@ jobs:
         working-directory: apps/desktop
         run: pnpm check:emoji
 
+      - name: Languages
+        working-directory: i18n
+        run: pnpm check --complete && pnpm test
+
   # The Rust code has parts of its own for these systems; the rest of the
   # checks say the same everywhere.
   unix:

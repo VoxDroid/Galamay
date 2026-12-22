@@ -11,7 +11,7 @@
   import PathText from '../lib/components/PathText.svelte';
   import SafeText from '../lib/components/SafeText.svelte';
   import { tick } from 'svelte';
-  import { tr } from '../generated/i18n/tr.ts';
+  import { say, tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -53,7 +53,7 @@
 
   function connect(r: ReadyServer): void {
     if (r.kind === 'address' && r.token?.needed && token.trim() === '') {
-      error = 'Paste the access token first.';
+      error = tr('Paste the access token first.');
       return;
     }
     error = null;
@@ -99,7 +99,9 @@
             {:else if program === ''}
               {@const command = installs(open.launcher)}
               {#if command}
-                <p>Install {open.launcher.from}, which starts it: open a terminal{onWindows() ? ' (press the Windows key, type "terminal", press Enter)' : ''} and run this.</p>
+                <p>{onWindows()
+                  ? tr('Install {from}, which starts it: open a terminal (press the Windows key, type "terminal", press Enter) and run this.', { from: open.launcher.from })
+                  : tr('Install {from}, which starts it: open a terminal and run this.', { from: open.launcher.from })}</p>
                 <p class="command"><code class="mono">{command}</code> <CopyButton text={command} what={tr('Copy the command')} /></p>
               {:else if 'text' in open.launcher.elsewhere}
                 <p>{tr('Install {from}, which starts it. {text}', { from: open.launcher.from, text: open.launcher.elsewhere.text })}</p>
@@ -131,7 +133,7 @@
                 <p class="command"><q>{open.ask}</q> <CopyButton text={open.ask} what={tr('Copy the example')} /></p>
               {:else if status?.state === 'failed'}
                 <p class="strong">{tr('It did not connect.')}</p>
-                {#if status.error}<p class="sm"><SafeText value={status.error} max={400} /></p>{/if}
+                {#if status.error}<p class="sm"><SafeText value={say(status.error)} max={400} /></p>{/if}
                 <p>{tr('Check the steps above, then try again.')}</p>
                 <button type="button" class="btn btn-ink" data-testid="ready-retry" disabled={app.busy.has(`server:${open.name}`)} onclick={() => void app.reconnectServer(open.name)}>{tr('Try again')}</button>
               {:else if status?.state === 'off' || status?.state === 'blocked'}
@@ -142,18 +144,18 @@
               {/if}
             </div>
           {:else if asking}
-            <Confirm question={`Connect ${open.title}?`} confirmLabel={tr('Connect')} {busy} testid="ready-confirm" onconfirm={() => void save(open)} oncancel={() => (asking = false)}>
+            <Confirm question={tr('Connect {title}?', { title: open.title })} confirmLabel={tr('Connect')} {busy} testid="ready-confirm" onconfirm={() => void save(open)} oncancel={() => (asking = false)}>
               {#if open.kind === 'program'}
                 <p>
-                  Galamay will start this program with your rights each time it runs.
-                  {open.launcher ? 'It downloads the server from the internet, and newer versions of it later.' : ''}
+                  {tr('Galamay will start this program with your rights each time it runs.')}
+                  {open.launcher ? tr('It downloads the server from the internet, and newer versions of it later.') : ''}
                 </p>
                 <p class="sm"><PathText value={program ?? ''} /> <code class="mono">{open.args.join(' ')}</code></p>
               {:else}
-                <p>What the AI writes in its calls is sent to this address{token.trim() ? ', with your token' : ''}:</p>
+                <p>{token.trim() ? tr('What the AI writes in its calls is sent to this address, with your token:') : tr('What the AI writes in its calls is sent to this address:')}</p>
                 <p class="sm"><code class="mono">{open.url}</code></p>
               {/if}
-              <p>Its tools are not limited to your folders, and what they do cannot be undone here. {open.note ?? ''}</p>
+              <p>{tr('Its tools are not limited to your folders, and what they do cannot be undone here.')} {open.note ?? ''}</p>
             </Confirm>
           {:else}
             <button type="button" class="btn btn-ink" data-testid="ready-connect" disabled={busy || (open.kind === 'program' && !program)} onclick={() => connect(open)}>{tr('Connect {title}', { title: open.title })}</button>
@@ -161,7 +163,7 @@
           {/if}
         </li>
       </ol>
-      {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="ready-error" />{/if}
+      {#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} testid="ready-error" />{/if}
     </div>
   {/if}
 </section>

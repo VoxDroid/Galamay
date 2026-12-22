@@ -12,7 +12,8 @@
   import SafeText from '../lib/components/SafeText.svelte';
   import { exampleFolder, nativePathsIn, when } from '../lib/text.ts';
   import { onMount } from 'svelte';
-  import { tr } from '../generated/i18n/tr.ts';
+  import Tr from '../generated/i18n/Tr.svelte';
+  import { say, tr, trn } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -81,10 +82,10 @@
       if (!stopped.ok) error = stopped.error.message;
     }
     note = on
-      ? 'Commands are on in this folder. Each command still asks you first, except in Bypass or where one of your rules allows it.'
+      ? tr('Commands are on in this folder. Each command still asks you first, except in Bypass or where one of your rules allows it.')
       : them.length > 0
-        ? 'Commands are off in this folder, and its processes were stopped.'
-        : 'Commands are off in this folder. Processes already running go on; stop them under Settings, Processes.';
+        ? tr('Commands are off in this folder, and its processes were stopped.')
+        : tr('Commands are off in this folder. Processes already running go on; stop them under Settings, Processes.');
   }
 
   async function askRemove(s: ScopeView): Promise<void> {
@@ -137,7 +138,7 @@
     e.preventDefault();
     const t = typed.trim();
     if (t === '') {
-      error = `Type the location of a folder first, for example ${exampleFolder()}.`;
+      error = tr('Type the location of a folder first, for example {folder}.', { folder: exampleFolder() });
       return;
     }
     error = null;
@@ -149,7 +150,7 @@
     const { path, access } = pending;
     const r = await app.addFolder(path, access);
     if (r.ok) {
-      note = access === 'read' ? 'Folder granted, read only.' : 'Folder granted, read and write.';
+      note = access === 'read' ? tr('Folder granted, read only.') : tr('Folder granted, read and write.');
       pending = null;
       typed = '';
       error = null;
@@ -163,7 +164,7 @@
     widen = null;
     if (r.ok) {
       error = null;
-      note = access === 'read' ? 'Changed to read only.' : 'Changed to read and write.';
+      note = access === 'read' ? tr('Changed to read only.') : tr('Changed to read and write.');
     } else {
       error = r.error.message;
     }
@@ -205,8 +206,8 @@
     </p>
   </div>
 
-  {#if error}<Alert kind="failed" text={nativePathsIn(error, [pending?.path, ...app.scopes.map((s) => s.path)])} ondismiss={() => (error = null)} testid="folders-error" />{/if}
-  {#if note && !error}<Alert kind="done" text={note} ondismiss={() => (note = null)} testid="folders-note" />{/if}
+  {#if error}<Alert kind="failed" text={nativePathsIn(say(error), [pending?.path, ...app.scopes.map((s) => s.path)])} ondismiss={() => (error = null)} testid="folders-error" />{/if}
+  {#if note && !error}<Alert kind="done" text={say(note)} ondismiss={() => (note = null)} testid="folders-note" />{/if}
 
   {#if pending}
     <div class="grant raised reach" data-testid="grant-panel" bind:this={panel}>
@@ -238,10 +239,10 @@
           disabled={pending.access === null || busy}
           onclick={grant}
           >{pending.access === 'read_write'
-            ? 'Grant read and write'
+            ? tr('Grant read and write')
             : pending.access === 'read'
-              ? 'Grant read only'
-              : 'Choose the access first'}</button
+              ? tr('Grant read only')
+              : tr('Choose the access first')}</button
         >
       </div>
     </div>
@@ -280,8 +281,8 @@
             <div class="main">
               <PathText value={s.path} copy={tr('Copy the folder path')} copyTestid="folder-copy" />
               <p class="sm meta">
-                <span class="strong" data-testid="folder-access">{s.access === 'read' ? 'Read only' : 'Read and write'}</span>
-                <span class="faint">granted {when(s.added_at)}</span>
+                <span class="strong" data-testid="folder-access">{s.access === 'read' ? tr('Read only') : tr('Read and write')}</span>
+                <span class="faint">{tr('granted {time}', { time: when(s.added_at) })}</span>
               </p>
               {#if s.access === 'read_write' && s.exists}
                 <label class="sm commands">
@@ -298,8 +299,7 @@
               {#if !s.exists}
                 <p class="sm missing" data-testid="folder-missing">
                   <Glyph name="failed" size={16} />
-                  <span><span class="strong">Missing.</span> This folder is not there any more. Nothing in it can be used. If it comes back
-                    under the same name, it must be granted again; remove it from the list to tidy up.</span>
+                  <span><Tr text="<b>Missing.</b> This folder is not there any more. Nothing in it can be used. If it comes back under the same name, it must be granted again; remove it from the list to tidy up.">{#snippet b(words)}<span class="strong">{words}</span>{/snippet}</Tr></span>
                 </p>
               {/if}
             </div>
@@ -336,11 +336,9 @@
                 }}
               >
                 <span data-testid="commands-off-running"
-                  >{runningIn(s.path).length === 1
-                    ? '1 process the AI started in this folder still runs.'
-                    : `${String(runningIn(s.path).length)} processes the AI started in this folder still run.`}</span
+                  >{trn(runningIn(s.path).length, '{n} process the AI started in this folder still runs.', '{n} processes the AI started in this folder still run.')}</span
                 >
-                Turning commands off does not stop them by itself.
+                {tr('Turning commands off does not stop them by itself.')}
               </Confirm>
             </div>
           {:else if widen === s.path}
@@ -371,8 +369,8 @@
                   refocus(() => rows[s.path]?.querySelector<HTMLElement>('[data-testid="remove-folder"]'));
                 }}
               >
-                <span data-testid="remove-preview"><SafeText value={removal ?? ''} max={2000} /></span>
-                Nothing in the folder is deleted.
+                <span data-testid="remove-preview"><SafeText value={say(removal ?? '')} max={2000} /></span>
+                {tr('Nothing in the folder is deleted.')}
               </Confirm>
             </div>
           {:else}

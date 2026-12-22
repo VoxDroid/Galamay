@@ -10,7 +10,7 @@
   import CopyButton from '../lib/components/CopyButton.svelte';
   import { refocus } from '../lib/focus.ts';
   import { TOOL_SERVER_WORDS, whenMs } from '../lib/text.ts';
-  import { tr } from '../generated/i18n/tr.ts';
+  import { say, tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -104,7 +104,7 @@
   </label>
 
   {#if server?.problem}
-    <Alert kind="failed" text={server.problem} testid="tool-server-problem" />
+    <Alert kind="failed" text={say(server.problem)} testid="tool-server-problem" />
   {/if}
   {#if server?.enabled}
     {#if server.problem}
@@ -135,7 +135,7 @@
               class="text-btn sm"
               data-testid="tool-server-token-toggle"
               aria-pressed={shown !== null}
-              onclick={() => void toggleShown()}>{shown === null ? 'Show' : 'Hide'}</button
+              onclick={() => void toggleShown()}>{shown === null ? tr('Show') : tr('Hide')}</button
             >
             <CopyButton text={token} what={tr("Copy the tool server's token")} testid="tool-server-token-copy" />
           </dd>
@@ -166,7 +166,7 @@
           <li data-testid="tool-server-program">
             <div class="who">
               <ChatName chat={p.chat} />
-              <p class="muted sm">Connected {whenMs(p.connected_at)}. Last used {whenMs(p.last_used_at)}.</p>
+              <p class="muted sm">{tr('Connected {since}. Last used {last}.', { since: whenMs(p.connected_at), last: whenMs(p.last_used_at) })}</p>
             </div>
             <button
               type="button"
@@ -208,7 +208,7 @@
     {TOOL_SERVER_WORDS.newTokenDetail}
   </Confirm>
 {/if}
-{#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="tool-server-error" />{/if}
+{#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} testid="tool-server-error" />{/if}
 {#if note && !error}<Alert kind="note" text={note} ondismiss={() => (note = null)} testid="tool-server-note" />{/if}
 
 <style>

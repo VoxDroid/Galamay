@@ -3,11 +3,12 @@
   // safe choice comes first and takes the focus, so Enter never confirms by
   // accident. Escape, while the focus is in it, is the safe choice too.
   import type { Snippet } from 'svelte';
+  import { tr } from '../../generated/i18n/tr.ts';
 
   let {
     question,
     confirmLabel,
-    cancelLabel = 'Cancel',
+    cancelLabel = tr('Cancel'),
     changesFiles = false,
     risky = false,
     busy = false,

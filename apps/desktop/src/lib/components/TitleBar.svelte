@@ -73,7 +73,7 @@
     <button type="button" class="wb" aria-label={tr('Minimize')} data-testid="win-min" onclick={() => void app.windowControl('minimize')}
       ><Glyph name="win-min" size={16} /></button
     >
-    <button type="button" class="wb" aria-label={full ? 'Restore' : 'Maximize'} data-testid="win-max" onclick={() => void fill()}
+    <button type="button" class="wb" aria-label={full ? tr('Restore') : tr('Maximize')} data-testid="win-max" onclick={() => void fill()}
       ><Glyph name="win-max" size={16} /></button
     >
     <button type="button" class="wb close" aria-label={tr('Close')} data-testid="win-close" onclick={() => void app.windowControl('close')}

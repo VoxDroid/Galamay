@@ -7,7 +7,7 @@
   import type { AppState } from '../lib/state.svelte.ts';
   import Mark from '../lib/components/Mark.svelte';
   import Alert from '../lib/components/Alert.svelte';
-  import { tr } from '../generated/i18n/tr.ts';
+  import { say, tr, trn } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -41,9 +41,6 @@
     cancel();
   }
 
-  function count(n: number): string {
-    return n === 1 ? '1 process started by the AI is' : `${String(n)} processes started by the AI are`;
-  }
 </script>
 
 <svelte:window {onkeydown} />
@@ -56,17 +53,16 @@
   </div>
   <div id="quit-text" class="text">
     {#if left === 0}
-      <p data-testid="quit-running">{count(running.length)} still running. Quitting Galamay stops them.</p>
+      <p data-testid="quit-running">{trn(running.length, '{n} process started by the AI is still running. Quitting Galamay stops them.', '{n} processes started by the AI are still running. Quitting Galamay stops them.')}</p>
     {:else}
       <p data-testid="quit-running">
-        {count(running.length)} still running.
-        {#if stopped > 0}Quitting Galamay stops {stopped === 1 ? '1 of them' : `${String(stopped)} of them`}.{/if}
-        {left === 1 ? '1 background process is' : `${String(left)} background processes are`} left running, as Settings says; once Galamay
-        has quit it can no longer stop or watch them.
+        {trn(running.length, '{n} process started by the AI is still running.', '{n} processes started by the AI are still running.')}
+        {#if stopped > 0}{trn(stopped, 'Quitting Galamay stops {n} of them.', 'Quitting Galamay stops {n} of them.')}{/if}
+        {trn(left, '{n} background process is left running, as Settings says; once Galamay has quit it can no longer stop or watch them.', '{n} background processes are left running, as Settings says; once Galamay has quit it can no longer stop or watch them.')}
       </p>
     {/if}
   </div>
-  {#if error}<Alert kind="failed" text={error} testid="quit-error" />{/if}
+  {#if error}<Alert kind="failed" text={say(error)} testid="quit-error" />{/if}
   <div class="actions">
     <button type="button" class="btn btn-ink" data-testid="quit-cancel" bind:this={cancelButton} disabled={busy} onclick={cancel}>{tr('Cancel')}</button>
     <button type="button" class="btn btn-outline" data-testid="quit-yes" disabled={busy} onclick={() => void quit()}>{tr('Quit Galamay')}</button>

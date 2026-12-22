@@ -5,8 +5,8 @@
   import Chip from '../lib/components/Chip.svelte';
   import PathText from '../lib/components/PathText.svelte';
   import SafeText from '../lib/components/SafeText.svelte';
-  import { nativePathsIn, plural } from '../lib/text.ts';
-  import { tr } from '../generated/i18n/tr.ts';
+  import { nativePathsIn } from '../lib/text.ts';
+  import { say, tr, trn } from '../generated/i18n/tr.ts';
 
   let { report }: { report: UndoReport } = $props();
 
@@ -17,28 +17,31 @@
   <div class="head">
     <Chip
       look={clean
-        ? { palette: 'done', glyph: 'undone', word: 'undone' }
-        : { palette: 'failed', glyph: 'failed', word: 'partly undone' }}
+        ? { palette: 'done', glyph: 'undone', word: tr('undone') }
+        : { palette: 'failed', glyph: 'failed', word: tr('partly undone') }}
     />
     <p class="strong" data-testid="undo-restored">
       {#if report.restored === 0 && clean}
         {tr('There was nothing left to undo.')}
       {:else}
-        Restored {plural(report.restored, 'change', 'changes')}.
+        {trn(report.restored, 'Restored {n} change.', 'Restored {n} changes.')}
       {/if}
     </p>
   </div>
   {#if !clean}
     <p class="sm">
-      {plural(report.failed.length, 'change was', 'changes were')} not undone. Galamay never overwrites or deletes something
-      that changed after it made its change, so these were left as they are:
+      {trn(
+        report.failed.length,
+        '{n} change was not undone. Galamay never overwrites or deletes something that changed after it made its change, so these were left as they are:',
+        '{n} changes were not undone. Galamay never overwrites or deletes something that changed after it made its change, so these were left as they are:',
+      )}
     </p>
     <ul class="failed" data-testid="undo-failed">
       {#each report.failed as f, i (i)}
         <li>
-          <span class="faint xs">{tr('step {step}', { step: f.step })}</span>
+          <span class="faint xs">{tr('step {step}', { step: String(f.step) })}</span>
           <PathText value={f.path} />
-          <span class="sm"><SafeText value={nativePathsIn(f.reason, [f.path])} max={400} /></span>
+          <span class="sm"><SafeText value={nativePathsIn(say(f.reason), [f.path])} max={400} /></span>
         </li>
       {/each}
     </ul>

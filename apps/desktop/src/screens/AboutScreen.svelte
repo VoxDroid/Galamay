@@ -9,7 +9,7 @@
   import CopyButton from '../lib/components/CopyButton.svelte';
   import Alert from '../lib/components/Alert.svelte';
   import Updates from './Updates.svelte';
-  import { tr } from '../generated/i18n/tr.ts';
+  import { say, tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -49,7 +49,7 @@
     </div>
   </dl>
   <Updates {app} />
-  {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="about-error" />{/if}
+  {#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} testid="about-error" />{/if}
 </section>
 
 <style>

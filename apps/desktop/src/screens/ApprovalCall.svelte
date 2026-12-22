@@ -28,9 +28,9 @@
     needsHold,
     webTarget,
   } from '../lib/approval.ts';
-  import { OP_WORDS, RULE_WORDS, allowLabel, folderContentsLine, kindOfChange, nativePathsIn, plural, toolInfo } from '../lib/text.ts';
+  import { OP_WORDS, RULE_WORDS, allowLabel, folderContentsLine, kindOfChange, nativePathsIn, toolInfo } from '../lib/text.ts';
   import { seen } from '../lib/seen.ts';
-  import { tr } from '../generated/i18n/tr.ts';
+  import { say, tr, trn } from '../generated/i18n/tr.ts';
 
   let {
     app,
@@ -184,9 +184,9 @@
     </div>
   </div>
   {#if call.reason !== row.reason}
-    <p class="sm muted" data-testid="row-reason"><SafeText value={nativePathsIn(call.reason, paths)} max={400} /></p>
+    <p class="sm muted" data-testid="row-reason"><SafeText value={nativePathsIn(say(call.reason), paths)} max={400} /></p>
   {/if}
-  {#if error}<Alert kind="failed" text={nativePathsIn(error, paths)} ondismiss={() => (error = null)} testid="approval-error" />{/if}
+  {#if error}<Alert kind="failed" text={nativePathsIn(say(error), paths)} ondismiss={() => (error = null)} testid="approval-error" />{/if}
   {#if sent}<span class="muted sm" role="status">{tr('Answer sent.')}</span>{/if}
   <div class="end" aria-hidden="true" use:end></div>
 </article>
@@ -196,14 +196,14 @@
     <span class="tool-glyph"><Glyph name={tool.glyph} size={16} /></span>
     <span class="strong sm tool">{tool.words}</span>
     <span class="spacer"></span>
-    <Chip look={{ palette: 'approval', glyph: 'needs-approval', word: 'needs approval' }} />
+    <Chip look={{ palette: 'approval', glyph: 'needs-approval', word: tr('needs approval') }} />
   </header>
 
   <div class="prompt raised">
     {#if changedNote}
       <Alert text={changedNote} kind="note" ondismiss={() => app.dismissChanged(task, call.call_id)} testid="request-changed" />
     {/if}
-    <p class="lg question" data-testid="approval-summary"><SafeText value={nativePathsIn(call.summary, paths)} max={400} /></p>
+    <p class="lg question" data-testid="approval-summary"><SafeText value={nativePathsIn(say(call.summary), paths)} max={400} /></p>
 
     {#if extra}
       <div class="change" data-testid="extra-section">
@@ -225,13 +225,13 @@
             </div>
           </dl>
         {/if}
-        <p class="strong sm">{question ? 'The text to send' : 'Arguments'}</p>
+        <p class="strong sm">{question ? tr('The text to send') : tr('Arguments')}</p>
         <pre class="mono sm args" data-testid="external-arguments"><SafeText value={external.arguments} max={13000} /><span class="end" aria-hidden="true" use:end></span></pre>
         {#if !external.complete}<p class="sm strong" data-testid="external-incomplete">{tr('Not all of it is shown.')}</p>{/if}
         {#if external.read_only || external.destructive}
           <p class="sm muted">
-            {external.read_only ? 'The server says this tool only reads.' : ''}
-            {external.destructive ? 'The server says this tool may destroy something.' : ''} A server can be wrong about this.
+            {external.read_only ? tr('The server says this tool only reads.') : ''}
+            {external.destructive ? tr('The server says this tool may destroy something.') : ''} {tr('A server can be wrong about this.')}
           </p>
         {/if}
         <div class="end" aria-hidden="true" use:end></div>
@@ -245,9 +245,9 @@
       </div>
     {:else}
     <div class="change">
-      <p class="strong sm">What will change{call.effects.length > 1 ? ` (${plural(call.effects.length, 'item', 'items')})` : ''}</p>
+      <p class="strong sm">{call.effects.length > 1 ? trn(call.effects.length, 'What will change ({n} item)', 'What will change ({n} items)') : tr('What will change')}</p>
       <ul class="effects" class:long data-testid="effects">
-        {@render changes('Copy the path')}
+        {@render changes(tr('Copy the path'))}
         {#if long}<li class="end" aria-hidden="true" use:end></li>{/if}
       </ul>
       {#if contents}
@@ -264,7 +264,7 @@
               <li><PathText value={entry} /></li>
             {/each}
             {#if contents.more > 0}
-              <li class="muted sm" data-testid="contents-more">and {contents.more.toLocaleString('en')} more</li>
+              <li class="muted sm" data-testid="contents-more">{trn(contents.more, 'and {n} more', 'and {n} more')}</li>
             {/if}
             {#if contents.sample.length > 8}<li class="end" aria-hidden="true" use:end></li>{/if}
           </ul>
@@ -282,15 +282,15 @@
       </div>
       <div>
         <dt class="muted">{tr('Undo')}</dt>
-        <dd>{call.reversible ? 'Can be undone from History' : 'Cannot be undone'}</dd>
+        <dd>{call.reversible ? tr('Can be undone from History') : tr('Cannot be undone')}</dd>
       </div>
       <div>
         <dt class="muted">{tr('Why it asks')}</dt>
-        <dd><SafeText value={nativePathsIn(call.reason, paths)} max={400} /></dd>
+        <dd><SafeText value={nativePathsIn(say(call.reason), paths)} max={400} /></dd>
       </div>
     </dl>
 
-    {#if error}<Alert kind="failed" text={nativePathsIn(error, paths)} ondismiss={() => (error = null)} testid="approval-error" />{/if}
+    {#if error}<Alert kind="failed" text={nativePathsIn(say(error), paths)} ondismiss={() => (error = null)} testid="approval-error" />{/if}
 
     {#if rememberable}
       <label class="remember sm">
@@ -342,7 +342,7 @@
         <span class="muted sm" data-testid="window-hint">{tr('Choose a window above to be able to allow this.')}</span>
       {:else if !armed}
         <span class="muted sm" data-testid="locked-hint"
-          >{long ? 'Scroll through the whole list to unlock the buttons.' : 'Read what will change first.'}</span
+          >{long ? tr('Scroll through the whole list to unlock the buttons.') : tr('Read what will change first.')}</span
         >
       {/if}
     </div>

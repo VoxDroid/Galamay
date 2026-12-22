@@ -4,7 +4,8 @@
   // direction-changing characters are shown as marked escapes, long words
   // wrap, and very long text is cut with "Show all".
   import Pieces from './Pieces.svelte';
-  import { charCount, cutEnd, plural, proseParts } from '../text.ts';
+  import { charCount, cutEnd, proseParts } from '../text.ts';
+  import { tr, trn } from '../../generated/i18n/tr.ts';
 
   let {
     value,
@@ -24,7 +25,7 @@
   >{#if whole || !long}<Pieces pieces={parts} />{:else}<Pieces pieces={cut.shown} />{'\u{2026}'}{/if}</span
 >{#if long}
   <button type="button" class="text-btn sm more" onclick={() => (whole = !whole)}>
-    {whole ? 'Show less' : `Show all ${plural(charCount(value), 'character', 'characters')}`}
+    {whole ? tr('Show less') : trn(charCount(value), 'Show all {n} character', 'Show all {n} characters')}
   </button>
 {/if}
 

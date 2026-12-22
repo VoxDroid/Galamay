@@ -18,11 +18,12 @@
   import SelfCheck from '../lib/components/SelfCheck.svelte';
   import ChatAccessBlock from './ChatAccessBlock.svelte';
   import { groupByChat, instructionUseFor, todoListFor } from '../lib/chat.ts';
-  import { SITE_MODE_WORDS, TASK_LOOK, browserText, originText, plural, when } from '../lib/text.ts';
+  import { SITE_MODE_WORDS, TASK_LOOK, browserText, originText, when } from '../lib/text.ts';
   import { hasArm } from '../lib/look.ts';
   import CopyButton from '../lib/components/CopyButton.svelte';
   import { onMount } from 'svelte';
-  import { tr } from '../generated/i18n/tr.ts';
+  import Tr from '../generated/i18n/Tr.svelte';
+  import { say, tr, trn } from '../generated/i18n/tr.ts';
 
   let { app, go }: { app: AppState; go: (s: Screen) => void } = $props();
 
@@ -51,38 +52,46 @@
   const pairedBrowser = $derived(browserText(s?.paired?.client));
   /** The paired browser's name alone, for a sentence. */
   const browserName = $derived(browserText(s?.paired?.client ? { browser: s.paired.client.browser } : null));
-  const otherBrowser = $derived(s?.other_browser == null ? null : s.other_browser === 'firefox' ? 'Firefox' : 'A Chrome, Edge or Brave browser');
+  const otherBrowser = $derived(s?.other_browser ?? null);
 
   const waiting = $derived(app.waitingCount + app.pendingPlans.length);
   const lately = $derived(app.history.filter((h) => !h.live).slice(0, 3));
 
   const headline = $derived.by(() => {
-    if (waiting > 0) return waiting === 1 ? 'One question for you' : `${String(waiting)} questions for you`;
-    if (app.engine.state !== 'running' || !s) return 'Galamay is starting.';
-    if (!paired) return 'Pair your browser to begin.';
-    if (!connected) return `Paired, but ${browserName ?? 'your browser'} is not connected.`;
-    if (folders === 0) return 'Connected. Now grant a folder.';
-    return 'All clear';
+    if (waiting > 0) return trn(waiting, 'One question for you', '{n} questions for you');
+    if (app.engine.state !== 'running' || !s) return tr('Galamay is starting.');
+    if (!paired) return tr('Pair your browser to begin.');
+    if (!connected) return browserName ? tr('Paired, but {browser} is not connected.', { browser: browserName }) : tr('Paired, but your browser is not connected.');
+    if (folders === 0) return tr('Connected. Now grant a folder.');
+    return tr('All clear');
   });
 
   const lead = $derived.by(() => {
-    if (waiting > 0) return 'Nothing changes until you answer.';
-    if (app.engine.state !== 'running' || !s) return 'This takes a moment.';
+    if (waiting > 0) return tr('Nothing changes until you answer.');
+    if (app.engine.state !== 'running' || !s) return tr('This takes a moment.');
     if (!paired)
-      return 'Galamay turns web AI chats like ChatGPT and Gemini into agents on this computer. They can edit your files, run commands and use other programs, and Galamay asks you first. Start by connecting its browser extension to this app.';
+      return tr('Galamay turns web AI chats like ChatGPT and Gemini into agents on this computer. They can edit your files, run commands and use other programs, and Galamay asks you first. Start by connecting its browser extension to this app.');
+    if (!connected && otherBrowser === 'firefox')
+      return browserName
+        ? tr('Firefox tried to connect, but Galamay works with one browser at a time and is paired with {browser}. To use the other browser, unpair under Settings, Pairing, then pair it there.', { browser: browserName })
+        : tr('Firefox tried to connect, but Galamay works with one browser at a time and is paired with another one. To use the other browser, unpair under Settings, Pairing, then pair it there.');
     if (!connected && otherBrowser)
-      return `${otherBrowser} tried to connect, but Galamay works with one browser at a time and is paired with ${browserName ?? 'another one'}. To use the other browser, unpair under Settings, Pairing, then pair it there.`;
+      return browserName
+        ? tr('A Chrome, Edge or Brave browser tried to connect, but Galamay works with one browser at a time and is paired with {browser}. To use the other browser, unpair under Settings, Pairing, then pair it there.', { browser: browserName })
+        : tr('A Chrome, Edge or Brave browser tried to connect, but Galamay works with one browser at a time and is paired with another one. To use the other browser, unpair under Settings, Pairing, then pair it there.');
     if (!connected)
-      return `Open ${browserName ?? 'the browser'} with the Galamay extension. It connects on its own within a few seconds. If it does not, open the Galamay side panel in the browser.`;
+      return browserName
+        ? tr('Open {browser} with the Galamay extension. It connects on its own within a few seconds. If it does not, open the Galamay side panel in the browser.', { browser: browserName })
+        : tr('Open the browser with the Galamay extension. It connects on its own within a few seconds. If it does not, open the Galamay side panel in the browser.');
     if (folders === 0)
-      return 'Galamay can only work inside folders you grant. Until you grant one, a chat can ask but nothing on this computer can be read or changed.';
-    return 'Galamay is connected and nothing is waiting for you.';
+      return tr('Galamay can only work inside folders you grant. Until you grant one, a chat can ask but nothing on this computer can be read or changed.');
+    return tr('Galamay is connected and nothing is waiting for you.');
   });
 
   /** Set up, and nothing was asked yet: the first run. */
   const firstRun = $derived(paired && connected && folders > 0 && app.history.length === 0);
 
-  const FIRST_ASK = 'List what is in my folder and tell me what each file is.';
+  const FIRST_ASK = tr('List what is in my folder and tell me what each file is.');
   let stopError = $state<string | null>(null);
 </script>
 
@@ -91,13 +100,13 @@
     <h1 id="status-title" class="display d3" data-testid="status-headline" data-clear>{headline}</h1>
     <p class="lg lead" data-clear>{lead}</p>
     {#if waiting > 0}
-      <div><button type="button" class="btn btn-ink big" data-testid="read-it" onclick={() => go('approvals')}>{waiting === 1 ? 'Read it' : 'Read them'}</button></div>
+      <div><button type="button" class="btn btn-ink big" data-testid="read-it" onclick={() => go('approvals')}>{waiting === 1 ? tr('Read it') : tr('Read them')}</button></div>
     {/if}
   </div>
 
   {#if app.update.state === 'available'}
     <div class="update" data-testid="update-note">
-      <p><span class="strong">Galamay <SafeText value={app.update.version} max={40} oneLine /> is out.</span> <span class="muted">{tr('You have {appVersion}.', { appVersion: app.appVersion })}</span></p>
+      <p><span class="strong"><Tr text={'Galamay {release} is out.'}>{#snippet release()}<SafeText value={app.update.state === 'available' ? app.update.version : ''} max={40} oneLine />{/snippet}</Tr></span> <span class="muted">{tr('You have {appVersion}.', { appVersion: app.appVersion })}</span></p>
       <button type="button" class="btn btn-outline" onclick={() => go('about')}>{tr('See what is new')}</button>
     </div>
   {/if}
@@ -106,7 +115,7 @@
     <ul class="notices" data-testid="notices" aria-label={tr('Notices')}>
       {#each app.notices as n (n.id)}
         <li>
-          <p class="sm"><SafeText value={n.text} max={400} /></p>
+          <p class="sm"><SafeText value={say(n.text)} max={400} /></p>
           <button type="button" class="text-btn sm" onclick={() => app.dismissNotice(n.id)}>{tr('Dismiss')}</button>
         </li>
       {/each}
@@ -131,7 +140,7 @@
         <span class="n strong">2</span>
         <div>
           <p class="strong">{tr('Keep the browser open')}</p>
-          <p class="muted sm">{connected ? 'Done. The extension is connected.' : 'The extension connects by itself while the browser is open.'}</p>
+          <p class="muted sm">{connected ? tr('Done. The extension is connected.') : tr('The extension connects by itself while the browser is open.')}</p>
         </div>
       </li>
       <li data-done={folders > 0}>
@@ -139,7 +148,7 @@
         <div>
           <p class="strong">{tr('Grant a folder')}</p>
           {#if folders > 0}
-            <p class="muted sm">Done. {plural(folders, 'folder', 'folders')} granted.</p>
+            <p class="muted sm">{trn(folders, 'Done. {n} folder granted.', 'Done. {n} folders granted.')}</p>
           {:else}
             <p class="muted sm">{tr('Choose the folders an AI may work in, read only or read and write.')}</p>
             <button type="button" class="btn btn-ink step-btn" onclick={() => go('folders')}>{tr('Go to folders')}</button>
@@ -159,7 +168,7 @@
         <dd>
           {#if connected}
             <span class="on strong"><Glyph name="connected" size={16} /> {tr('Connected')}</span>
-            {#if s.ext_version}<span class="muted sm">version <SafeText value={s.ext_version} max={40} oneLine /></span>{/if}
+            {#if s.ext_version}{@const extension = s.ext_version}<span class="muted sm"><Tr text={'version {number}'}>{#snippet number()}<SafeText value={extension} max={40} oneLine />{/snippet}</Tr></span>{/if}
           {:else}
             <span class="off strong"><Glyph name="disconnected" size={16} /> {tr('Not connected')}</span>
           {/if}
@@ -170,7 +179,7 @@
         <dd>
           {#if s.paired_origin}
             {#if pairedName}
-              <span data-testid="status-paired-with">Paired with <span class="strong"><SafeText value={pairedName} max={60} oneLine /></span></span>
+              <span data-testid="status-paired-with"><Tr text={'Paired with {name}'}>{#snippet name()}<span class="strong"><SafeText value={pairedName ?? ''} max={60} oneLine /></span>{/snippet}</Tr></span>
               {#if pairedBrowser}<span class="muted sm">{pairedBrowser}</span>{/if}
             {:else if pairedBrowser}
               <span data-testid="status-paired-with">{tr('Paired with the extension in {pairedBrowser}', { pairedBrowser })}</span>
@@ -192,7 +201,7 @@
       </div>
       <div>
         <dt class="muted">{tr('Folders')}</dt>
-        <dd>{folders === 0 ? 'None granted yet' : `${plural(folders, 'folder', 'folders')} granted`}</dd>
+        <dd>{folders === 0 ? tr('None granted yet') : trn(folders, '{n} folder granted', '{n} folders granted')}</dd>
       </div>
       <div>
         <dt class="muted">{tr('Data folder')}</dt>
@@ -206,9 +215,9 @@
 
   {#if live.length > 0}
     <h2 class="display d1 sub">{tr('Running now')}</h2>
-    {#if stopError}<Alert kind="failed" text={stopError} ondismiss={() => (stopError = null)} />{/if}
+    {#if stopError}<Alert kind="failed" text={say(stopError)} ondismiss={() => (stopError = null)} />{/if}
     {#if liveChats.length > 1}
-      <p class="muted sm" data-testid="live-chats-count">{tr('{length} chats are working at the same time. Each is listed with its own tasks.', { length: liveChats.length })}</p>
+      <p class="muted sm" data-testid="live-chats-count">{tr('{length} chats are working at the same time. Each is listed with its own tasks.', { length: String(liveChats.length) })}</p>
     {/if}
     <ul class="chats">
       {#each liveChats as g (g.key)}
@@ -218,7 +227,7 @@
           <h3 class="chat-head">
             <ChatName chat={g.chat} tab={g.tab} />
             {#if modeWord(g.tab)}<span class="mode xs muted" data-testid="chat-mode">{modeWord(g.tab)}</span>{/if}
-            {#if modelOf(g.tab, g.chat)}<span class="mode xs muted" data-testid="chat-model">Model: {modelOf(g.tab, g.chat)}</span>{/if}
+            {#if modelOf(g.tab, g.chat)}<span class="mode xs muted" data-testid="chat-model">{tr('Model: {model}', { model: modelOf(g.tab, g.chat) ?? '' })}</span>{/if}
           </h3>
           <SiteCheck {app} tab={g.tab} place="status" />
           <ul class="live">

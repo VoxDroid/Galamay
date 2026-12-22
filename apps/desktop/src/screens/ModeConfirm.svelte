@@ -8,7 +8,7 @@
   import type { ApprovalMode } from '../lib/types.ts';
   import { EVERY_MODE, modeInfo } from '../lib/modes.ts';
   import Alert from '../lib/components/Alert.svelte';
-  import { tr } from '../generated/i18n/tr.ts';
+  import { say, tr, trn } from '../generated/i18n/tr.ts';
 
   let { app, to, onclose }: { app: AppState; to: ApprovalMode; onclose: (raised: boolean) => void } = $props();
 
@@ -71,18 +71,20 @@
     {/if}
     {#if waiting > 0}
       <p class="strong" data-testid="mode-confirm-waiting">
-        {waiting === 1 ? '1 change waits for your answer now.' : `${String(waiting)} changes wait for your answer now.`}
+        {trn(waiting, '{n} change waits for your answer now.', '{n} changes wait for your answer now.')}
         {#if willRun === null}
           {tr('Those {label} lets go ahead will run at once, without asking.', { label: info.label })}
         {:else if willRun === 0}
           {tr('None of them will run without asking; they still wait for you.')}
+        {:else if willRun === waiting}
+          {waiting === 1 ? tr('It will run at once, without asking.') : tr('All of them will run at once, without asking.')}
         {:else}
-          {willRun === waiting ? (waiting === 1 ? 'It' : 'All of them') : `${String(willRun)} of them`} will run at once, without asking.
+          {trn(willRun, '{n} of them will run at once, without asking.', '{n} of them will run at once, without asking.')}
         {/if}
       </p>
     {/if}
   </div>
-  {#if error}<Alert kind="failed" text={error} testid="mode-confirm-error" />{/if}
+  {#if error}<Alert kind="failed" text={say(error)} testid="mode-confirm-error" />{/if}
   <div class="actions">
     <button type="button" class="btn btn-outline" data-testid="mode-confirm-yes" disabled={busy} onclick={() => void raise()}
       >{tr('Switch to {label}', { label: info.label })}</button

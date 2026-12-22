@@ -12,11 +12,11 @@
   import TaskDetail from './TaskDetail.svelte';
   import Confirm from '../lib/components/Confirm.svelte';
   import { refocus } from '../lib/focus.ts';
-  import { STEP_LOOK, TASK_LOOK, plural, when } from '../lib/text.ts';
+  import { STEP_LOOK, TASK_LOOK, when } from '../lib/text.ts';
   import ChatName from '../lib/components/ChatName.svelte';
   import { sitesIn } from '../lib/chat.ts';
   import { ANY_SITE, filterHistory, statesIn, type SiteFilter, type StateFilter } from '../lib/history.ts';
-  import { tr } from '../generated/i18n/tr.ts';
+  import { say, tr, trn } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -72,7 +72,7 @@
       <p class="sm">
         {tr('When it started again it checked each change that was under way and finished the record. Here is what it found. You can undo these tasks if the result is not what you wanted.')}
       </p>
-      {#if recoveryError}<Alert kind="failed" text={recoveryError} ondismiss={() => (recoveryError = null)} />{/if}
+      {#if recoveryError}<Alert kind="failed" text={say(recoveryError)} ondismiss={() => (recoveryError = null)} />{/if}
       {#each recoveredTasks as task (task)}
         {@const goal = app.task(task)?.goal}
         {@const from = app.task(task)}
@@ -85,8 +85,8 @@
             {#each app.recovery.steps.filter((s) => s.task === task) as s (s.step)}
               <li class="sm">
                 <Chip look={STEP_LOOK[s.status]} />
-                <span class="untrusted"><SafeText value={s.summary} max={200} oneLine /></span>
-                <span class="muted untrusted"><SafeText value={s.note} max={300} /></span>
+                <span class="untrusted"><SafeText value={say(s.summary)} max={200} oneLine /></span>
+                <span class="muted untrusted"><SafeText value={say(s.note)} max={300} /></span>
               </li>
             {/each}
           </ul>
@@ -158,9 +158,9 @@
     </div>
     <p class="muted sm" data-testid="history-count" role="status">
       {#if filtering}
-        {matching.length === 0 ? 'No task matches.' : `${String(matching.length)} of ${plural(app.history.length, 'task', 'tasks')}, newest first.`}
+        {matching.length === 0 ? tr('No task matches.') : trn(app.history.length, '{shown} of {n} task, newest first.', '{shown} of {n} tasks, newest first.', { shown: String(matching.length) })}
       {:else}
-        {plural(app.history.length, 'task', 'tasks')}, newest first.
+        {trn(app.history.length, '{n} task, newest first.', '{n} tasks, newest first.')}
       {/if}
     </p>
     <ol class="list" data-testid="history-list">
@@ -175,11 +175,11 @@
                 <span class="from xs"><ChatName chat={row.chat} tab={row.tab ?? null} testid="history-chat" /></span>
               {/if}
               <span class="counts faint xs">
-                {#if row.steps === 0}{tr('no file changes')}{:else}{plural(row.steps, 'step', 'steps')}{#if row.undone > 0}{tr(', {undone} undone', { undone: row.undone })}{/if}{/if}
+                {#if row.steps === 0}{tr('no file changes')}{:else}{trn(row.steps, '{n} step', '{n} steps')}{#if row.undone > 0}{tr(', {undone} undone', { undone: String(row.undone) })}{/if}{/if}
                 {#if row.recovered}{tr(', interrupted by a crash')}{/if}
               </span>
               {#if row.reason && row.state !== 'done'}
-                <span class="reason muted sm" data-testid="history-reason"><SafeText value={row.reason} max={200} oneLine /></span>
+                <span class="reason muted sm" data-testid="history-reason"><SafeText value={say(row.reason)} max={200} oneLine /></span>
               {/if}
             </span>
             <Chip {look} />
@@ -194,7 +194,7 @@
     {#if matching.length > shown}
       <div>
         <button type="button" class="btn btn-outline" data-testid="show-more" onclick={() => (shown += PAGE)}
-          >Show {Math.min(PAGE, matching.length - shown)} more</button
+          >{trn(Math.min(PAGE, matching.length - shown), 'Show {n} more', 'Show {n} more')}</button
         >
       </div>
     {/if}

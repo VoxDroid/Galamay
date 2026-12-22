@@ -6,9 +6,9 @@
   import type { WatchInfo } from '../types.ts';
   import ChatName from './ChatName.svelte';
   import PathText from './PathText.svelte';
-  import { duration, plural } from '../text.ts';
+  import { duration } from '../text.ts';
   import { onMount } from 'svelte';
-  import { tr } from '../../generated/i18n/tr.ts';
+  import { tr, trn } from '../../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -39,10 +39,10 @@
           <div class="info">
             <PathText value={w.path} />
             <span class="sm meta">
-              <span>{w.recursive ? 'with everything below it' : 'this level only'}</span>
-              <span>{plural(w.entries, 'entry', 'entries')}</span>
+              <span>{w.recursive ? tr('with everything below it') : tr('this level only')}</span>
+              <span>{trn(w.entries, '{n} entry', '{n} entries')}</span>
               <span>{tr('{waiting} waiting to be read', { waiting: w.waiting })}</span>
-              <span class="faint">ends by itself in {duration(w.ends_in_secs * 1000)} without a read</span>
+              <span class="faint">{tr('ends by itself in {time} without a read', { time: duration(w.ends_in_secs * 1000) })}</span>
               <ChatName chat={w.chat} tab={null} id={w.chat.chat} testid="watch-chat" />
             </span>
           </div>

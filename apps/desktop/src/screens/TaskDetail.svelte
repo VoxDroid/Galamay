@@ -19,8 +19,9 @@
   import { refocus } from '../lib/focus.ts';
   import StepCard from './StepCard.svelte';
   import UndoReportView from './UndoReportView.svelte';
-  import { FROM_PROGRAM, TASK_STATE_SENTENCE, plural, reversibleStep, visibleProse, when } from '../lib/text.ts';
-  import { tr } from '../generated/i18n/tr.ts';
+  import { FROM_PROGRAM, TASK_STATE_SENTENCE, reversibleStep, visibleProse, when } from '../lib/text.ts';
+  import Tr from '../generated/i18n/Tr.svelte';
+  import { say, tr, trn } from '../generated/i18n/tr.ts';
 
   let { app, row }: { app: AppState; row: HistoryRow } = $props();
 
@@ -66,12 +67,12 @@
   {#if row.live}<LiveLine {app} {row} />{/if}
   {#if row.reason && !reasonInLiveLine}
     <p class="sm muted">
-      <SafeText value={row.reason} max={600} />
-      <CopyButton text={visibleProse(row.reason)} what={tr('Copy the reason')} testid="reason-copy" />
+      <SafeText value={say(row.reason)} max={600} />
+      <CopyButton text={visibleProse(say(row.reason))} what={tr('Copy the reason')} testid="reason-copy" />
     </p>
   {/if}
   {#if row.tainted}
-    <p class="sm tainted"><Glyph name="tainted" size={16} /> <span><span class="strong">Tainted.</span> File content was shown to the AI in this task, or it answered a message Galamay sent by itself, so every change after that asked for your answer.</span></p>
+    <p class="sm tainted"><Glyph name="tainted" size={16} /> <span><Tr text="<b>Tainted.</b> File content was shown to the AI in this task, or it answered a message Galamay sent by itself, so every change after that asked for your answer.">{#snippet b(words)}<span class="strong">{words}</span>{/snippet}</Tr></span></p>
   {/if}
   {#if chat || row.tab != null}
     {#if chat?.site === 'program'}
@@ -82,17 +83,17 @@
     {/if}
   {/if}
   <SiteCheck {app} tab={row.tab ?? null} place="detail" />
-  <p class="faint xs">Started {when(row.started_at)} <span class="mono task-id">{row.task}</span></p>
+  <p class="faint xs">{tr('Started {time}', { time: when(row.started_at) })} <span class="mono task-id">{row.task}</span></p>
   {#if todo}<TodoListView list={todo} />{/if}
   {#if uses}<InstructionUseView use={uses} />{/if}
 
-  {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="undo-error" />{/if}
+  {#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} testid="undo-error" />{/if}
   {#if report}<UndoReportView {report} />{/if}
 
   <div class="actions">
     {#if undoable > 0 && !asking}
       <button type="button" class="btn btn-accent" data-testid="undo-task" bind:this={undoButton} disabled={undoBusy} onclick={() => (asking = true)}
-        ><Glyph name="undo" size={16} /> Undo {undoable === 1 ? 'the change' : `all ${String(undoable)} changes`}</button
+        ><Glyph name="undo" size={16} /> {undoable === 1 ? tr('Undo the change') : trn(undoable, 'Undo all {n} changes', 'Undo all {n} changes')}</button
       >
     {/if}
     {#if row.live}
@@ -104,8 +105,8 @@
   </div>
   {#if asking}
     <Confirm
-      question={undoable === 1 ? 'Undo the change this task made?' : `Undo all ${String(undoable)} changes this task made?`}
-      confirmLabel={undoable === 1 ? 'Undo the change' : `Undo ${String(undoable)} changes`}
+      question={undoable === 1 ? tr('Undo the change this task made?') : trn(undoable, 'Undo all {n} changes this task made?', 'Undo all {n} changes this task made?')}
+      confirmLabel={undoable === 1 ? tr('Undo the change') : trn(undoable, 'Undo {n} changes', 'Undo {n} changes')}
       changesFiles
       busy={undoBusy}
       testid="undo-task-confirm"
@@ -115,14 +116,14 @@
         refocus(() => undoButton);
       }}
     >
-      Galamay puts the files back as they were before this task, newest change first. A file that was changed again
-      since is left alone and listed in the report. {row.live ? 'The task is stopped first.' : ''}
+      {tr('Galamay puts the files back as they were before this task, newest change first. A file that was changed again since is left alone and listed in the report.')}
+      {row.live ? tr('The task is stopped first.') : ''}
     </Confirm>
   {/if}
 
   <h3 class="strong steps-title">{tr('Steps')}</h3>
   {#if loadError}
-    <Alert kind="failed" text={loadError} />
+    <Alert kind="failed" text={say(loadError)} />
   {:else if !journal}
     <p class="muted sm">{tr('Loading the steps.')}</p>
   {:else if journal.length === 0}
@@ -133,7 +134,7 @@
         <StepCard {entry} cardPaths={app.stepPaths(row.task, entry.step, entry.call_id)} busy={undoBusy} onundo={(s: number) => void undo(s)} />
       {/each}
     </ol>
-    <p class="faint xs">{plural(journal.length, 'step', 'steps')}, {plural(journal.filter((j) => j.status === 'undone').length, 'undone', 'undone')}.</p>
+    <p class="faint xs">{tr('{steps}, {undone}.', { steps: trn(journal.length, '{n} step', '{n} steps'), undone: trn(journal.filter((j) => j.status === 'undone').length, '{n} undone', '{n} undone') })}</p>
   {/if}
 </div>
 

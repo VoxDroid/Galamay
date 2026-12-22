@@ -5,6 +5,7 @@
 // so the screen never goes back to an older state.
 
 import { SvelteSet } from 'svelte/reactivity';
+import { say, tr, trn } from '../generated/i18n/tr.ts';
 import { AppFailure, type Backend } from './backend.ts';
 import { fingerprint } from './approval.ts';
 import { nativePathsIn, replyTooLargeText, setPathStyle } from './text.ts';
@@ -98,6 +99,13 @@ export const MAX_NOTICES = 20;
 export const MAX_CARD_PATHS_KEPT = 2000;
 
 export type Result = { ok: true } | { ok: false; error: AppFailure };
+
+/** A failure as it is shown: most messages are sentences the engine wrote, said in the user's language. */
+function spoken(e: unknown): AppFailure {
+  const f = AppFailure.from(e);
+  const message = say(f.message);
+  return message === f.message ? f : new AppFailure(f.code, message);
+}
 
 export class AppState {
   readonly backend: Backend;
@@ -335,7 +343,7 @@ export class AppState {
       await this.reload();
       void this.loadUpdate();
     } catch (e) {
-      this.loadError = AppFailure.from(e).message;
+      this.loadError = spoken(e).message;
     }
   }
 
@@ -376,7 +384,7 @@ export class AppState {
     applyLook(s.look);
     this.bypassEnded = s.bypass_ended;
     this.recovery = s.recovery;
-    for (const w of s.warnings) this.notice(w);
+    for (const w of s.warnings) this.notice(say(w));
     if (g.status === this.gen.status) this.setStatus(s.status);
     if (g.scopes === this.gen.scopes) this.scopes = s.scopes;
     if (g.approvals === this.gen.approvals) this.setApprovals(s.approvals);
@@ -427,10 +435,11 @@ export class AppState {
     const now = keys(next);
     const gone = [...keys(this.approvals)].filter((k) => !now.has(k) && !this.decidedHere.has(k));
     if (gone.length > 0 && this.screen === 'approvals') {
-      this.withdrawn =
-        gone.length === 1
-          ? 'A request you had not answered here is no longer waiting. It was answered in the browser, or withdrawn because the chat moved on. Nothing was decided here.'
-          : `${String(gone.length)} requests you had not answered here are no longer waiting. They were answered in the browser, or withdrawn because the chat moved on. Nothing was decided here.`;
+      this.withdrawn = trn(
+        gone.length,
+        'A request you had not answered here is no longer waiting. It was answered in the browser, or withdrawn because the chat moved on. Nothing was decided here.',
+        '{n} requests you had not answered here are no longer waiting. They were answered in the browser, or withdrawn because the chat moved on. Nothing was decided here.',
+      );
     }
     for (const k of this.decidedHere) if (!now.has(k)) this.decidedHere.delete(k);
     // eslint-disable-next-line svelte/prefer-svelte-reactivity
@@ -470,7 +479,7 @@ export class AppState {
       this.withdrawn =
         replaced.length > 0
           ? message
-          : 'This request is no longer waiting for your answer. It was answered in the browser, or withdrawn because the chat moved on. Nothing was decided.';
+          : tr('This request is no longer waiting for your answer. It was answered in the browser, or withdrawn because the chat moved on. Nothing was decided.');
     }
   }
 
@@ -491,7 +500,7 @@ export class AppState {
         this.engine = e.engine;
         if (e.engine.state === 'running') {
           void this.reload().catch((err: unknown) => {
-            this.loadError = AppFailure.from(err).message;
+            this.loadError = spoken(err).message;
           });
         }
         return;
@@ -500,7 +509,7 @@ export class AppState {
         // until the snapshot lists them again.
         this.runningCalls = {};
         void this.reload().catch((err: unknown) => {
-          this.loadError = AppFailure.from(err).message;
+          this.loadError = spoken(err).message;
         });
         return;
       case 'close_requested':
@@ -597,25 +606,25 @@ export class AppState {
         this.recoveryDismissed = false;
         return;
       case 'reply_ignored':
-        this.notice(`A reply in a chat was not acted on: ${e.reason}`);
+        this.notice(tr('A reply in a chat was not acted on: {reason}', { reason: say(e.reason) }));
         return;
       case 'reply_too_large':
         this.notice(replyTooLargeText(e.chars, e.limit));
         return;
       case 'mode_changed':
         if (this.status) this.status = { ...this.status, mode: e.mode };
-        this.modeNote = e.by === 'extension' ? `The browser extension changed the approval mode to ${modeInfo(e.mode).label}.` : null;
+        this.modeNote = e.by === 'extension' ? tr('The browser extension changed the approval mode to {label}.', { label: modeInfo(e.mode).label }) : null;
         // Calls the new mode allows were decided at once.
         this.invalidate('approvals');
         return;
       case 'warning':
-        this.notice(e.message);
+        this.notice(say(e.message));
         return;
       case 'unattended_changed':
         if (this.unattended !== null) void this.loadUnattended();
         return;
       case 'unattended_notice':
-        this.notice(e.what);
+        this.notice(say(e.what));
         return;
       case 'process_started':
       case 'process_changed': {
@@ -629,7 +638,7 @@ export class AppState {
         this.outputLines = { ...this.outputLines, [e.id]: e.lines };
         return;
       case 'process_notice':
-        this.notice(`A process started by the AI: ${e.what}`);
+        this.notice(tr('A process started by the AI: {what}', { what: say(e.what) }));
         return;
       case 'servers_changed':
         if (this.servers !== null) void this.loadServers();
@@ -678,7 +687,7 @@ export class AppState {
           },
           (err: unknown) => {
             const f = AppFailure.from(err);
-            if (f.code !== 'engine_down') this.notice(f.message);
+            if (f.code !== 'engine_down') this.notice(say(f.message));
           },
         ),
       );
@@ -746,7 +755,7 @@ export class AppState {
         }
       }
     } catch (e) {
-      this.journalErrors = { ...this.journalErrors, [task]: AppFailure.from(e).message };
+      this.journalErrors = { ...this.journalErrors, [task]: spoken(e).message };
     }
   }
 
@@ -756,14 +765,14 @@ export class AppState {
 
   private async guarded(key: string, f: () => Promise<void>): Promise<Result> {
     if (this.busy.has(key)) {
-      return { ok: false, error: new AppFailure('busy', 'This is already in progress.') };
+      return { ok: false, error: new AppFailure('busy', tr('This is already in progress.')) };
     }
     this.busy.add(key);
     try {
       await f();
       return { ok: true };
     } catch (e) {
-      return { ok: false, error: AppFailure.from(e) };
+      return { ok: false, error: spoken(e) };
     } finally {
       this.busy.delete(key);
     }
@@ -826,7 +835,7 @@ export class AppState {
     if (this.status?.pairing) {
       this.gen.status += 1;
       this.status = { ...this.status, pairing: null };
-      this.pairingClosed ??= { cause: 'expired', reason: 'The pairing code expired.' };
+      this.pairingClosed ??= { cause: 'expired', reason: tr('The pairing code expired.') };
     }
   }
 
@@ -858,7 +867,7 @@ export class AppState {
   pickFolder(): Promise<{ path: string | null; error: AppFailure | null }> {
     return this.backend.pickFolder().then(
       (path) => ({ path, error: null }),
-      (e: unknown) => ({ path: null, error: AppFailure.from(e) }),
+      (e: unknown) => ({ path: null, error: spoken(e) }),
     );
   }
 
@@ -884,9 +893,9 @@ export class AppState {
   /** What removing a folder would change, in plain words, or why that is not known. */
   async folderRemoval(path: string): Promise<{ ok: true; message: string } | { ok: false; error: AppFailure }> {
     try {
-      return { ok: true, message: (await this.backend.folderRemoval(path)).message };
+      return { ok: true, message: say((await this.backend.folderRemoval(path)).message) };
     } catch (e) {
-      return { ok: false, error: AppFailure.from(e) };
+      return { ok: false, error: spoken(e) };
     }
   }
 
@@ -894,7 +903,7 @@ export class AppState {
   removeFolder(path: string, report: (message: string) => void = () => undefined): Promise<Result> {
     return this.guarded('folders', async () => {
       try {
-        report((await this.backend.removeFolder(path)).message);
+        report(say((await this.backend.removeFolder(path)).message));
       } finally {
         this.invalidate('scopes');
         await this.flush();
@@ -916,7 +925,7 @@ export class AppState {
         await this.backend.decide({ task, calls, allow, remember });
         for (const c of calls) this.dismissChanged(task, c.call_id);
         const c = calls[0];
-        if (c) this.answered = { calls: calls.map((x) => x.call_id), allow, text: nativePathsIn(c.summary, c.effects.flatMap((e) => [e.path, e.from, e.to])) };
+        if (c) this.answered = { calls: calls.map((x) => x.call_id), allow, text: nativePathsIn(say(c.summary), c.effects.flatMap((e) => [e.path, e.from, e.to])) };
       } catch (e) {
         failure = AppFailure.from(e);
       }
@@ -929,7 +938,7 @@ export class AppState {
         if (failure) for (const k of keys) this.decidedHere.delete(k);
       }
       if (failure) {
-        if (failure.code === 'changed') this.markChanged(task, calls, failure.message);
+        if (failure.code === 'changed') this.markChanged(task, calls, say(failure.message));
         throw failure;
       }
     });
@@ -1078,7 +1087,7 @@ export class AppState {
     try {
       return await this.backend.windowControl(action);
     } catch (e) {
-      this.notice(AppFailure.from(e).message);
+      this.notice(spoken(e).message);
       return false;
     }
   }
@@ -1200,7 +1209,7 @@ export class AppState {
   /** Changes some of the process settings; keeps those the engine then has. */
   setProcessSettings(change: Partial<ProcessSettings>): Promise<Result> {
     return this.guarded('process-settings', async () => {
-      if (!this.processSettings) throw new AppFailure('engine_down', 'The settings for commands can be changed while Galamay runs.');
+      if (!this.processSettings) throw new AppFailure('engine_down', tr('The settings for commands can be changed while Galamay runs.'));
       this.processSettings = await this.backend.setProcessSettings({ ...this.processSettings, ...change });
     });
   }
@@ -1229,7 +1238,7 @@ export class AppState {
       this.servers = servers;
       this.serversError = null;
     } catch (e) {
-      this.serversError = AppFailure.from(e).message;
+      this.serversError = spoken(e).message;
       this.servers ??= [];
     }
   }
@@ -1284,7 +1293,7 @@ export class AppState {
     await this.loadServers();
     const plan = got[0];
     if (r.ok && plan) return { ok: true, plan };
-    return r.ok ? { ok: false, error: new AppFailure('failed', 'The sign-in could not be prepared.') } : r;
+    return r.ok ? { ok: false, error: new AppFailure('failed', tr('The sign-in could not be prepared.')) } : r;
   }
 
   async startSignIn(name: string, clientId: string, clientSecret: string, acceptApart: boolean): Promise<Result> {
@@ -1305,7 +1314,8 @@ export class AppState {
   async signOutServer(name: string): Promise<{ ok: true; note: string | null } | { ok: false; error: AppFailure }> {
     let note: string | null = null;
     const r = await this.guarded(`sign-in:${name}`, async () => {
-      note = await this.backend.signOutServer(name);
+      const told = await this.backend.signOutServer(name);
+      note = told === null ? null : say(told);
     });
     await this.loadServers();
     return r.ok ? { ok: true, note } : r;
@@ -1313,7 +1323,7 @@ export class AppState {
 
   setAttachmentSettings(change: Partial<AttachmentSettings>): Promise<Result> {
     return this.guarded('attachments', async () => {
-      if (!this.attachmentSettings) throw new AppFailure('engine_down', 'These can be changed while Galamay runs.');
+      if (!this.attachmentSettings) throw new AppFailure('engine_down', tr('These can be changed while Galamay runs.'));
       this.attachmentSettings = await this.backend.setAttachmentSettings({ ...this.attachmentSettings, ...change });
     });
   }
@@ -1321,7 +1331,7 @@ export class AppState {
   /** Changes the settings for instruction files and skills; the engine returns those in force. */
   setWorkstyleSettings(change: Partial<WorkStyleSettings>): Promise<Result> {
     return this.guarded('workstyle', async () => {
-      if (!this.workstyleSettings) throw new AppFailure('engine_down', 'This can be changed while Galamay runs.');
+      if (!this.workstyleSettings) throw new AppFailure('engine_down', tr('This can be changed while Galamay runs.'));
       this.workstyleSettings = await this.backend.setWorkstyleSettings({ ...this.workstyleSettings, ...change });
       if (this.skills !== null) await this.loadSkills();
     });
@@ -1333,7 +1343,7 @@ export class AppState {
       this.skills = await this.backend.skills();
       this.skillsError = null;
     } catch (e) {
-      this.skillsError = AppFailure.from(e).message;
+      this.skillsError = spoken(e).message;
       this.skills ??= [];
     }
   }
@@ -1351,7 +1361,7 @@ export class AppState {
       this.myCommands = await this.backend.myCommands();
       this.myCommandsError = null;
     } catch (e) {
-      this.myCommandsError = AppFailure.from(e).message;
+      this.myCommandsError = spoken(e).message;
     }
   }
 
@@ -1370,7 +1380,7 @@ export class AppState {
       this.hooksLost = list.lost;
       this.hooksError = null;
     } catch (e) {
-      this.hooksError = AppFailure.from(e).message;
+      this.hooksError = spoken(e).message;
     }
   }
 
@@ -1388,7 +1398,7 @@ export class AppState {
       this.roles = await this.backend.roles();
       this.rolesError = null;
     } catch (e) {
-      this.rolesError = AppFailure.from(e).message;
+      this.rolesError = spoken(e).message;
     }
   }
 
@@ -1405,7 +1415,7 @@ export class AppState {
       this.prompts = await this.backend.prompts();
       this.promptsError = null;
     } catch (e) {
-      this.promptsError = AppFailure.from(e).message;
+      this.promptsError = spoken(e).message;
     }
   }
 
@@ -1422,7 +1432,7 @@ export class AppState {
       this.unattended = await this.backend.unattended();
       this.unattendedError = null;
     } catch (e) {
-      this.unattendedError = AppFailure.from(e).message;
+      this.unattendedError = spoken(e).message;
     }
   }
 
@@ -1477,7 +1487,7 @@ export class AppState {
     try {
       return { ok: true, text: await this.backend.userInstructions() };
     } catch (e) {
-      return { ok: false, error: AppFailure.from(e) };
+      return { ok: false, error: spoken(e) };
     }
   }
 
@@ -1501,14 +1511,14 @@ export class AppState {
   /** Changes the web settings. Only this window can; the engine refuses an entry that is not a host name. */
   setWebSettings(change: Partial<WebSettings>): Promise<Result> {
     return this.guarded('web', async () => {
-      if (!this.webSettings) throw new AppFailure('engine_down', 'This can be changed while Galamay runs.');
+      if (!this.webSettings) throw new AppFailure('engine_down', tr('This can be changed while Galamay runs.'));
       this.webSettings = await this.backend.setWebSettings({ ...this.webSettings, ...change });
     });
   }
 
   /** Tells the user a note the app returned when a choice could not be kept, then reads the changed parts again. */
   private async afterAccessChange(note: string | null): Promise<void> {
-    if (note) this.notice(note);
+    if (note) this.notice(say(note));
     this.invalidate('status', 'access');
     await this.flush();
   }
@@ -1570,7 +1580,7 @@ export class AppState {
   /** Sets whether values that look like secrets are masked in what is typed into a chat. */
   setSafetySettings(change: Partial<SafetySettings>): Promise<Result> {
     return this.guarded('safety', async () => {
-      if (!this.safetySettings) throw new AppFailure('engine_down', 'This can be changed while Galamay runs.');
+      if (!this.safetySettings) throw new AppFailure('engine_down', tr('This can be changed while Galamay runs.'));
       this.safetySettings = await this.backend.setSafetySettings({ ...this.safetySettings, ...change });
     });
   }
@@ -1610,7 +1620,7 @@ export class AppState {
   /** Turns optional tool groups on or off. Every group starts off. */
   setExtraTools(change: Partial<ExtraTools>): Promise<Result> {
     return this.guarded('extra-tools', async () => {
-      if (!this.extraTools) throw new AppFailure('engine_down', 'This can be changed while Galamay runs.');
+      if (!this.extraTools) throw new AppFailure('engine_down', tr('This can be changed while Galamay runs.'));
       this.extraTools = await this.backend.setExtraTools({ ...this.extraTools, ...change });
     });
   }
@@ -1633,7 +1643,7 @@ export class AppState {
    */
   setControlSettings(change: Partial<ControlSettings>): Promise<Result> {
     return this.guarded('control', async () => {
-      if (!this.control) throw new AppFailure('engine_down', 'This can be changed while Galamay runs.');
+      if (!this.control) throw new AppFailure('engine_down', tr('This can be changed while Galamay runs.'));
       const { enabled, allow_send, allow_mode_switch } = this.control;
       this.control = await this.backend.setControlSettings({ enabled, allow_send, allow_mode_switch, ...change });
     });
@@ -1661,7 +1671,7 @@ export class AppState {
     try {
       return { ok: true, token: await this.backend.toolServerToken() };
     } catch (e) {
-      return { ok: false, error: AppFailure.from(e) };
+      return { ok: false, error: spoken(e) };
     }
   }
 

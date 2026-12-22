@@ -7,7 +7,7 @@
   import Alert from '../lib/components/Alert.svelte';
   import SafeText from '../lib/components/SafeText.svelte';
   import { RULE_WORDS, ruleText } from '../lib/text.ts';
-  import { tr } from '../generated/i18n/tr.ts';
+  import { say, tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -58,7 +58,7 @@
             class="btn btn-outline"
             data-testid="rule-remove"
             disabled={busy}
-            aria-label={`Remove the rule ${ruleText(r)}`}
+            aria-label={tr('Remove the rule {rule}', { rule: ruleText(r) })}
             onclick={() => void remove(r.id)}>{tr('Remove')}</button
           >
         </li>
@@ -86,7 +86,7 @@
       <button type="submit" class="btn btn-ink" data-testid="rule-add" disabled={busy || !ready || program.trim() === ''}>{tr('Add rule')}</button>
     </div>
   </form>
-  {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="rules-error" />{/if}
+  {#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} testid="rules-error" />{/if}
 </section>
 
 <style>

@@ -8,6 +8,13 @@ All notable changes to Galamay. The format follows
 
 ### Added
 
+- Fourteen languages besides English, under Settings, Look: Bahasa Indonesia,
+  Deutsch, Español, Filipino, Français, Italiano, Polski, Português (Brasil),
+  Tiếng Việt, Türkçe, Русский, 日本語, 한국어 and 简体中文. The window, the tray,
+  the notifications, the browser side panel and the chip on chat pages follow
+  it; what the AI reads stays English. The translations were made by a computer
+  and not checked by native speakers. A new installation starts in the
+  system's language, an existing one stays in English.
 - Hooks, under Settings, Skills in the app: a program of yours that runs before
   or after a tool. Before a tool it can stop the call, after it it can add a
   note to the result; it can never allow anything. It gets the call as JSON on
