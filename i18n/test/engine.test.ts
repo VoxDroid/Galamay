@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { items } from '../scripts/catalogs.ts';
 import { engineSentences } from '../scripts/collect.ts';
 import { literalsOf, missing, rustLiterals } from '../scripts/engine-check.ts';
 import { say, setLanguage, type Catalog } from '../src/tr.ts';
@@ -59,5 +60,36 @@ describe('each sentence with places', () => {
       .map((e) => ({ key: e.key, got: say(filled(e.key)), want: `DE ${filled(e.key)}` }))
       .filter((r) => r.got !== r.want);
     expect(taken).toEqual([]);
+  }, 60_000);
+});
+
+describe('a name an AI or a page chose', () => {
+  // A file can be named like a part of a sentence. It may keep the whole sentence in English, never turn it into another one.
+  const NAMES = ['C:/a/x to C:/b/y.txt', 'C:/a/x. It can be undone', 'C:/a/Nothing was run: safe', 'C:/a is outside the folders you granted Galamay', 'C:/a/x: 1 change', 'C:/a/x and 3 more', 'x (read only)', 'it is read only'];
+  const NUMBERS = new Set(['n', 'count', 'limit', 'number', 'code', 'seconds', 'size', 'line', 'status']);
+
+  it('never makes a sentence say something else', () => {
+    const all = items().items;
+    const marked = (text: string): string => `<<${text}>>`;
+    setLanguage(
+      'de',
+      Object.fromEntries(all.map((i) => [i.key, i.one === undefined ? marked(i.text) : [marked(i.one), marked(i.text)]])),
+      all.filter((i) => i.marked).flatMap((i) => [...(i.one === undefined ? [] : [[i.one, i.key]]), ...(/\{\w+\}/.test(i.key) ? [i.key] : [])]),
+    );
+    const other: string[] = [];
+    let known = 0;
+    for (const i of all) {
+      if (!i.marked || !i.where.includes('engine')) continue;
+      const places = [...new Set([...i.text.matchAll(/\{(\w+)\}/g)].map((m) => m[1] ?? ''))].filter((p) => !p.startsWith('inner'));
+      if (places.length === 0) continue;
+      for (const name of NAMES) {
+        const text = i.text.replace(/\{(\w+)\}/g, (_, p: string) => (p.startsWith('inner') ? 'zz' : NUMBERS.has(p) ? '7' : p === places[0] ? name : `qq${String(places.indexOf(p))}`));
+        const said = say(text);
+        if (said === marked(text)) known += 1;
+        else if (said !== text) other.push(`${text} -> ${said}`);
+      }
+    }
+    expect(other).toEqual([]);
+    expect(known).toBeGreaterThan(5000);
   }, 60_000);
 });
