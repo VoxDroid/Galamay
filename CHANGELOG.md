@@ -57,13 +57,14 @@ forgets the settings it does not know.
   and filters do not run, so a repository with Git LFS files is refused.
 - The chosen model is shown with the chat, in History and in the side panel,
   and a change while a task runs is said; Settings, Safety can pause the task
-  then. Read only, on the ten sites that show it; not tried in a real chat.
+  then. Read only, on the ten sites that show it; the name was seen in real chats
+  on Grok and Qwen, the pause was not.
 - "Attach a page" in the side panel puts the visible text of tabs you choose,
   as far as Galamay can tell, into the chat as a text file, without sending
   it. The browser is asked for the permissions at the click, and they are
   given back after. Until you send your message or say the file is gone,
   Galamay sends nothing of its own on that page, and the chip says "file
-  waiting". Text only, not masked; not tried on real sites.
+  waiting". Text only, not masked; tried on one real site.
 - Four more chat sites: Z.ai, Perplexity, Qwen and Duck.ai. A first task (list,
   write, read back) went through on each real site; the long test has not been
   run on them.
@@ -86,8 +87,8 @@ forgets the settings it does not know.
 - The AI in one chat can ask the AI in another open chat for part of the work
   (`chat.ask`) and read its answer (`chat.answer`). Off until you turn it on
   for both chats on Home. It asks in every mode but Bypass, and until you write
-  in the second chat it may do no more than the first. Not yet tried with a
-  real chat site.
+  in the second chat it may do no more than the first. Tried on one real chat
+  site.
 
 ### Changed
 
