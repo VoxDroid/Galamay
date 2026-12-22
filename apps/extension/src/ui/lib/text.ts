@@ -187,7 +187,7 @@ export const PROBE_PROBLEM_TEXT = tr("This site's page does not look the way Gal
 export function pageNoteText(note: PageNote, site: string): string {
   const words: Record<PageNote, string> = {
     web_search: tr("{site}'s web search is on, so the AI may mix web content into its replies, Galamay's requests and results included. Galamay does not switch it off; you can, on the page. It may come back on when the page reloads.", { site }),
-    background: tr("This chat's tab is in the background. Open it so the site goes on."),
+    background: tr("This chat's page is not on screen: its tab is in the background, or another window covers the browser. Show it so the site goes on."),
     site_asks: tr('{site} is asking to allow something. Answer it in the chat.', { site }),
   };
   return words[note];

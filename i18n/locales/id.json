@@ -2338,7 +2338,7 @@
  "This chat has no id to keep a level for.": "Chat ini tidak memiliki id untuk menyimpan tingkat.",
  "This chat has no id, so plan mode cannot be turned on.": "Chat ini tidak memiliki id, jadi mode rencana tidak bisa diaktifkan.",
  "This chat has {limit} terminals already ({list}). Use one of them; fresh true starts it over.": "Chat ini sudah memiliki {limit} terminal ({list}). Pakai salah satunya; fresh true memulainya dari awal.",
- "This chat's tab is in the background. Open it so the site goes on.": "Tab chat ini ada di latar belakang. Buka tabnya agar situsnya berlanjut.",
+ "This chat's page is not on screen: its tab is in the background, or another window covers the browser. Show it so the site goes on.": "Halaman chat ini tidak tampak di layar: tabnya ada di latar belakang, atau browser tertutup jendela lain. Tampilkan halamannya agar situsnya berlanjut.",
  "This chat:": "Chat ini:",
  "This code has been used already. Start pairing in the Galamay app again for a new code.": "Kode ini sudah dipakai. Mulai lagi pemasangan di aplikasi Galamay untuk mendapatkan kode baru.",
  "This code has been used already. Start pairing in the Galamay app to get a new code.": "Kode ini sudah dipakai. Mulai pemasangan di aplikasi Galamay untuk mendapatkan kode baru.",

@@ -2338,7 +2338,7 @@
  "This chat has no id to keep a level for.": "Cuộc trò chuyện này không có id để giữ mức cho nó.",
  "This chat has no id, so plan mode cannot be turned on.": "Cuộc trò chuyện này không có id, nên không bật được chế độ lập kế hoạch.",
  "This chat has {limit} terminals already ({list}). Use one of them; fresh true starts it over.": "Cuộc trò chuyện này đã có {limit} terminal ({list}). Hãy dùng một trong số đó; fresh true khởi động lại nó.",
- "This chat's tab is in the background. Open it so the site goes on.": "Thẻ của cuộc trò chuyện này đang ở nền. Mở thẻ để trang web tiếp tục.",
+ "This chat's page is not on screen: its tab is in the background, or another window covers the browser. Show it so the site goes on.": "Trang của cuộc trò chuyện này không hiện trên màn hình: thẻ của nó đang ở nền, hoặc một cửa sổ khác che trình duyệt. Hãy hiện trang để trang web tiếp tục.",
  "This chat:": "Cuộc trò chuyện này:",
  "This code has been used already. Start pairing in the Galamay app again for a new code.": "Mã này đã được dùng. Hãy bắt đầu ghép nối lại trong ứng dụng Galamay để lấy mã mới.",
  "This code has been used already. Start pairing in the Galamay app to get a new code.": "Mã này đã được dùng. Hãy bắt đầu ghép nối trong ứng dụng Galamay để lấy mã mới.",

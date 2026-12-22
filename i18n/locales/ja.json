@@ -2338,7 +2338,7 @@
  "This chat has no id to keep a level for.": "このチャットには、レベルを保持するためのIDがありません。",
  "This chat has no id, so plan mode cannot be turned on.": "このチャットにはIDがないため、プランモードをオンにできません。",
  "This chat has {limit} terminals already ({list}). Use one of them; fresh true starts it over.": "このチャットにはすでに{limit}個のターミナルがあります（{list}）。そのうちの1つを使ってください。freshにtrueを指定すると最初から始まります。",
- "This chat's tab is in the background. Open it so the site goes on.": "このチャットのタブはバックグラウンドにあります。サイトの処理が進むように、タブを開いてください。",
+ "This chat's page is not on screen: its tab is in the background, or another window covers the browser. Show it so the site goes on.": "このチャットのページは画面に表示されていません。タブがバックグラウンドにあるか、別のウィンドウがブラウザーを覆っています。サイトの処理が進むように、ページを表示してください。",
  "This chat:": "このチャット：",
  "This code has been used already. Start pairing in the Galamay app again for a new code.": "このコードはすでに使われています。Galamayアプリでもう一度ペアリングを開始して、新しいコードを取得してください。",
  "This code has been used already. Start pairing in the Galamay app to get a new code.": "このコードはすでに使われています。Galamayアプリでペアリングを開始して、新しいコードを取得してください。",

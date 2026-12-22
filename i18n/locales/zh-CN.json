@@ -2338,7 +2338,7 @@
  "This chat has no id to keep a level for.": "本对话没有可用于保存级别的 id。",
  "This chat has no id, so plan mode cannot be turned on.": "本对话没有 id，因此无法开启计划模式。",
  "This chat has {limit} terminals already ({list}). Use one of them; fresh true starts it over.": "本对话已有 {limit} 个终端（{list}）。请使用其中一个；将 fresh 设为 true 可重新开始它。",
- "This chat's tab is in the background. Open it so the site goes on.": "此对话的标签页位于后台。请打开它，让网站继续运行。",
+ "This chat's page is not on screen: its tab is in the background, or another window covers the browser. Show it so the site goes on.": "此对话的页面未显示在屏幕上：标签页位于后台，或者浏览器被其他窗口遮挡。请显示该页面，让网站继续运行。",
  "This chat:": "本对话：",
  "This code has been used already. Start pairing in the Galamay app again for a new code.": "此配对码已使用过。请在 Galamay 应用中重新开始配对以获取新配对码。",
  "This code has been used already. Start pairing in the Galamay app to get a new code.": "此配对码已使用过。请在 Galamay 应用中开始配对以获取新配对码。",

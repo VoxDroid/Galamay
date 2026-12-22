@@ -475,7 +475,7 @@ describe("Galamay's own message pressed in a background tab", () => {
 
 describe('the words for the user', () => {
   it('the note reaches the side panel through the page notes, in plain words, and passes the checks of a page message', () => {
-    expect(pageNoteText('background', 'DeepSeek')).toBe("This chat's tab is in the background. Open it so the site goes on.");
+    expect(pageNoteText('background', 'DeepSeek')).toBe("This chat's page is not on screen: its tab is in the background, or another window covers the browser. Show it so the site goes on.");
     const m = parseContentMessage({ k: 'state', chatId: null, session: 'abcdefghijklmnopqrstuv', state: 'busy', notes: ['background'] });
     expect(m).toMatchObject({ k: 'state', notes: ['background'] });
   });

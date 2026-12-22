@@ -2338,7 +2338,7 @@
  "This chat has no id to keep a level for.": "이 채팅에는 수준을 보관할 id가 없습니다.",
  "This chat has no id, so plan mode cannot be turned on.": "이 채팅에는 id가 없어 계획 모드를 켤 수 없습니다.",
  "This chat has {limit} terminals already ({list}). Use one of them; fresh true starts it over.": "이 채팅에는 이미 터미널이 {limit}개 있습니다({list}). 그중 하나를 사용하세요. fresh를 true로 지정하면 새로 시작합니다.",
- "This chat's tab is in the background. Open it so the site goes on.": "이 채팅의 탭이 백그라운드에 있습니다. 사이트가 계속 진행되도록 탭을 여세요.",
+ "This chat's page is not on screen: its tab is in the background, or another window covers the browser. Show it so the site goes on.": "이 채팅의 페이지가 화면에 보이지 않습니다. 탭이 백그라운드에 있거나 다른 창이 브라우저를 가리고 있습니다. 사이트가 계속 진행되도록 페이지를 표시하세요.",
  "This chat:": "이 채팅:",
  "This code has been used already. Start pairing in the Galamay app again for a new code.": "이미 사용한 코드입니다. 새 코드를 받으려면 Galamay 앱에서 페어링을 다시 시작하세요.",
  "This code has been used already. Start pairing in the Galamay app to get a new code.": "이미 사용한 코드입니다. 새 코드를 받으려면 Galamay 앱에서 페어링을 시작하세요.",

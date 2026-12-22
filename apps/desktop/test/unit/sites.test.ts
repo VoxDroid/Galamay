@@ -144,7 +144,7 @@ describe('A chat whose tab is in the background', () => {
   it('says so under the activity, in one sentence', async () => {
     const { app } = await started(snapshot({ history: [waiting()] }));
     const { target } = render(LiveLine, { app, row: app.history[0] as HistoryRow });
-    expect(byTestId(target, 'live-tab-hidden').textContent).toBe("This chat's tab is in the background. Open it so the site goes on.");
+    expect(byTestId(target, 'live-tab-hidden').textContent).toBe("This chat's page is not on screen: its tab is in the background, or another window covers the browser. Show it so the site goes on.");
     expect(byTestId(target, 'live-activity').textContent).toBe("Waiting for the AI's reply.");
   });
 

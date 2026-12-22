@@ -1235,7 +1235,7 @@ export const SITE_MODE_WORDS: Record<SiteMode, string> = { chat: tr('Chat'), tas
  * Status, the task's page and the Sites screen, worded as the extension's
  * own page note is.
  */
-export const TAB_HIDDEN_WORDS = tr("This chat's tab is in the background. Open it so the site goes on.");
+export const TAB_HIDDEN_WORDS = tr("This chat's page is not on screen: its tab is in the background, or another window covers the browser. Show it so the site goes on.");
 
 /**
  * A chat page's state in the words the page's chip uses: ready, working,

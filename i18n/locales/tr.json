@@ -2371,7 +2371,7 @@
  "This chat has no id to keep a level for.": "Bu sohbetin, bir düzeyin saklanacağı bir kimliği yok.",
  "This chat has no id, so plan mode cannot be turned on.": "Bu sohbetin kimliği yok; bu yüzden plan modu açılamaz.",
  "This chat has {limit} terminals already ({list}). Use one of them; fresh true starts it over.": "Bu sohbette zaten {limit} terminal var ({list}). Birini kullanın; fresh true onu baştan başlatır.",
- "This chat's tab is in the background. Open it so the site goes on.": "Bu sohbetin sekmesi arka planda. Sitenin devam etmesi için sekmeyi açın.",
+ "This chat's page is not on screen: its tab is in the background, or another window covers the browser. Show it so the site goes on.": "Bu sohbetin sayfası ekranda görünmüyor: sekmesi arka planda ya da başka bir pencere tarayıcıyı kapatıyor. Sitenin devam etmesi için sayfayı gösterin.",
  "This chat:": "Bu sohbet:",
  "This code has been used already. Start pairing in the Galamay app again for a new code.": "Bu kod daha önce kullanıldı. Yeni bir kod için Galamay uygulamasında eşleştirmeyi yeniden başlatın.",
  "This code has been used already. Start pairing in the Galamay app to get a new code.": "Bu kod daha önce kullanıldı. Yeni bir kod almak için Galamay uygulamasında eşleştirmeyi başlatın.",

@@ -653,7 +653,7 @@ selectors, a spec can say:
   that for a broken page: the stall rule (a reply that stops moving), a send
   not seen sent and a message box or list not found are set aside, the trace
   says `tab hidden` and `aside ... why=tab_hidden`, and the side panel says
-  "This chat's tab is in the background. Open it so the site goes on." while
+  "This chat's page is not on screen: its tab is in the background, or another window covers the browser. Show it so the site goes on." while
   something waits (a page note, `background`; no wire message carries it). In
   the page reading of the site check the field `hidden` is set and what a
   hidden page may not have drawn is not looked for. When the tab is shown the

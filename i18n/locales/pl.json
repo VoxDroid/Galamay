@@ -2437,7 +2437,7 @@
  "This chat has no id to keep a level for.": "Ten czat nie ma identyfikatora, pod którym można zachować poziom.",
  "This chat has no id, so plan mode cannot be turned on.": "Ten czat nie ma identyfikatora, więc nie można włączyć trybu planowania.",
  "This chat has {limit} terminals already ({list}). Use one of them; fresh true starts it over.": "Ten czat ma już tyle terminali, ile może ({limit}): {list}. Użyj któregoś z nich; fresh true zaczyna go od nowa.",
- "This chat's tab is in the background. Open it so the site goes on.": "Karta tego czatu jest w tle. Otwórz ją, aby witryna działała dalej.",
+ "This chat's page is not on screen: its tab is in the background, or another window covers the browser. Show it so the site goes on.": "Strony tego czatu nie widać na ekranie: jej karta jest w tle albo inne okno zasłania przeglądarkę. Pokaż ją, aby witryna działała dalej.",
  "This chat:": "Ten czat:",
  "This code has been used already. Start pairing in the Galamay app again for a new code.": "Ten kod został już użyty. Rozpocznij parowanie w aplikacji Galamay ponownie, aby dostać nowy kod.",
  "This code has been used already. Start pairing in the Galamay app to get a new code.": "Ten kod został już użyty. Rozpocznij parowanie w aplikacji Galamay, aby dostać nowy kod.",

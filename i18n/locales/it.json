@@ -2404,7 +2404,7 @@
  "This chat has no id to keep a level for.": "Questa chat non ha un id per cui conservare un livello.",
  "This chat has no id, so plan mode cannot be turned on.": "Questa chat non ha un id, quindi non si può attivare la modalità piano.",
  "This chat has {limit} terminals already ({list}). Use one of them; fresh true starts it over.": "Questa chat ha già {limit} terminali ({list}). Usane uno; fresh true lo ricomincia.",
- "This chat's tab is in the background. Open it so the site goes on.": "La scheda di questa chat è in secondo piano. Aprila perché il sito continui.",
+ "This chat's page is not on screen: its tab is in the background, or another window covers the browser. Show it so the site goes on.": "La pagina di questa chat non è visibile: la sua scheda è in secondo piano, oppure un’altra finestra copre il browser. Mostrala perché il sito continui.",
  "This chat:": "Questa chat:",
  "This code has been used already. Start pairing in the Galamay app again for a new code.": "Questo codice è già stato usato. Avvia di nuovo l'abbinamento nell'app Galamay per un nuovo codice.",
  "This code has been used already. Start pairing in the Galamay app to get a new code.": "Questo codice è già stato usato. Avvia l'abbinamento nell'app Galamay per ottenere un nuovo codice.",

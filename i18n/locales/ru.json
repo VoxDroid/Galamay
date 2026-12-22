@@ -2437,7 +2437,7 @@
  "This chat has no id to keep a level for.": "У этого чата нет id, за которым можно сохранить уровень.",
  "This chat has no id, so plan mode cannot be turned on.": "У этого чата нет id, поэтому режим плана включить нельзя.",
  "This chat has {limit} terminals already ({list}). Use one of them; fresh true starts it over.": "В этом чате уже терминалов: {limit} ({list}). Используйте один из них; fresh true начинает его заново.",
- "This chat's tab is in the background. Open it so the site goes on.": "Вкладка этого чата в фоне. Откройте её, чтобы сайт продолжил.",
+ "This chat's page is not on screen: its tab is in the background, or another window covers the browser. Show it so the site goes on.": "Страницы этого чата не видно на экране: её вкладка в фоне или браузер закрыт другим окном. Покажите её, чтобы сайт продолжил.",
  "This chat:": "Этот чат:",
  "This code has been used already. Start pairing in the Galamay app again for a new code.": "Этот код уже использован. Снова начните сопряжение в приложении Galamay, чтобы получить новый код.",
  "This code has been used already. Start pairing in the Galamay app to get a new code.": "Этот код уже использован. Начните сопряжение в приложении Galamay, чтобы получить новый код.",

@@ -2371,7 +2371,7 @@
  "This chat has no id to keep a level for.": "Walang id ang chat na ito na mapagtataguan ng antas.",
  "This chat has no id, so plan mode cannot be turned on.": "Walang id ang chat na ito, kaya hindi ma-on ang plan mode.",
  "This chat has {limit} terminals already ({list}). Use one of them; fresh true starts it over.": "May {limit} terminal na ang chat na ito ({list}). Gamitin ang isa sa mga ito; sinisimulan ito ulit ng fresh true.",
- "This chat's tab is in the background. Open it so the site goes on.": "Nasa background ang tab ng chat na ito. Buksan ito para magpatuloy ang site.",
+ "This chat's page is not on screen: its tab is in the background, or another window covers the browser. Show it so the site goes on.": "Hindi nakikita sa screen ang page ng chat na ito: nasa background ang tab nito, o natatakpan ng ibang window ang browser. Ipakita ito para magpatuloy ang site.",
  "This chat:": "Chat na ito:",
  "This code has been used already. Start pairing in the Galamay app again for a new code.": "Nagamit na ang code na ito. Simulan ulit ang pag-pair sa Galamay app para sa bagong code.",
  "This code has been used already. Start pairing in the Galamay app to get a new code.": "Nagamit na ang code na ito. Simulan ang pag-pair sa Galamay app para makakuha ng bagong code.",
