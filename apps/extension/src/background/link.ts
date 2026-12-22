@@ -288,6 +288,22 @@ const FAILED_CHECK: PairNote = { kind: 'failed_check' };
 const APP_PROBLEM: PairNote = { kind: 'app_problem' };
 const NOTHING: PairNote = { kind: 'nothing' };
 
+/**
+ * How long one port may take to open. Chromium holds back a process's
+ * WebSockets by up to 5 seconds each once many have failed, and a search over
+ * closed ports is nothing but failures. A shorter wait gives up on an app that
+ * is there. A closed port still answers at once.
+ */
+const OPEN_TIMEOUT_MS = 8_000;
+
+/**
+ * While the app stays away, a search over the whole port range runs at most
+ * this often. The ones in between try only the port the app was last on
+ * (at first the default port), so that they do not add to the failures the
+ * browser counts (see `OPEN_TIMEOUT_MS`).
+ */
+const FULL_SEARCH_EVERY_MS = 2 * 60_000;
+
 /** How long the ports a code was spent on are remembered: longer than any code lives (120 seconds). */
 const SPENT_KEEP_MS = 5 * 60_000;
 
@@ -333,6 +349,11 @@ class Reader {
       this.waiter = null;
       w(i);
     } else this.queue.push(i);
+  }
+
+  /** Ends the wait of a search that was called off. */
+  cancel(): void {
+    this.end();
   }
 
   next(timeoutMs: number): Promise<Item> {
@@ -410,6 +431,15 @@ export class LinkClient {
   private lastInbound = 0;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The search that may go on; a search with another number was called off. */
+  private search = 0;
+  /** What the running search waits for, so that it can be called off at once. */
+  private waitingFor: (() => void) | null = null;
+  /** The running search looks for the paired app (not a pairing). */
+  private lookingForApp = false;
+  /** When the whole port range was last searched for the paired app, and what that found. */
+  private fullSearchAt: number | null = null;
+  private fullSearchFound: Found = 'nothing';
   private attempt = 0;
   private running: Promise<void> | null = null;
   private stopped = false;
@@ -435,7 +465,7 @@ export class LinkClient {
       nonce: randomNonce,
       ports: LINK_PORTS,
       host: '127.0.0.1',
-      openTimeoutMs: 3000,
+      openTimeoutMs: OPEN_TIMEOUT_MS,
       answerTimeoutMs: ANSWER_TIMEOUT_MS,
       pingIntervalMs: PING_INTERVAL_MS,
       silenceLimitMs: 45_000,
@@ -511,10 +541,11 @@ export class LinkClient {
     return this.running;
   }
 
-  /** Reconnects now, skipping any scheduled backoff delay. */
+  /** Reconnects now, on every port, skipping any scheduled backoff delay. */
   async reconnectNow(): Promise<void> {
     this.clearRetry();
     this.attempt = 0;
+    this.fullSearchAt = null;
     await this.ensureConnected();
   }
 
@@ -524,6 +555,8 @@ export class LinkClient {
       return { ok: false, reason: 'bad_code', message: 'The code has six digits.' };
     }
     this.clearRetry();
+    // The user waits: a search for the app this browser was paired with ends now.
+    this.callOffSearch('pairing');
     if (this.running) await this.running.catch(() => {});
     this.dropSocket(1000, 'pairing');
     this.setStatus({ kind: 'pairing' });
@@ -543,6 +576,7 @@ export class LinkClient {
   /** The user's own unpair: forgets the link key and closes the link. */
   async unpair(): Promise<void> {
     this.clearRetry();
+    this.callOffSearch('unpaired');
     this.dropSocket(1000, 'unpaired');
     this.keptAfterCut = false;
     this.onlyUnconfirmed = false;
@@ -600,6 +634,22 @@ export class LinkClient {
   /** Whether the client was stopped; read fresh after an await. */
   private halted(): boolean {
     return this.stopped;
+  }
+
+  /** Whether the next search for the paired app covers every port. */
+  private fullSearchDue(now: number): boolean {
+    if (this.fullSearchAt === null) return true;
+    // Another program answered somewhere: the app may have had to take a higher port.
+    if (this.fullSearchFound !== 'nothing') return true;
+    return now - this.fullSearchAt >= FULL_SEARCH_EVERY_MS || now < this.fullSearchAt;
+  }
+
+  /** Ends a running search for the paired app without waiting for its ports; a pairing goes on. */
+  private callOffSearch(reason: string): void {
+    if (this.running === null || !this.lookingForApp) return;
+    this.search++;
+    this.dropSocket(1000, reason);
+    this.waitingFor?.();
   }
 
   private setStatus(s: LinkStatus): void {
@@ -721,6 +771,7 @@ export class LinkClient {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        this.waitingFor = null;
         socket.onopen = null;
         socket.onerror = null;
         socket.onclose = null;
@@ -731,6 +782,7 @@ export class LinkClient {
         }
       };
       const timer = setTimeout(() => done(false), this.o.openTimeoutMs);
+      this.waitingFor = () => done(false);
       socket.onopen = () => done(true);
       socket.onerror = () => done(false);
       socket.onclose = () => done(false);
@@ -984,14 +1036,23 @@ export class LinkClient {
 
   private async scan(mode: { kind: 'session'; keys: SessionKeys } | { kind: 'pair'; code: string }, onPair?: (r: PairResult) => void): Promise<void> {
     if (this.stopped) return;
+    const search = ++this.search;
+    this.lookingForApp = mode.kind === 'session';
+    /** Whether this search was called off or the client stopped; read fresh after an await. */
+    const ended = (): boolean => this.halted() || this.search !== search;
+    const now = this.o.now();
+    const known = this.port === 0 ? this.o.ports[0] : this.port;
+    const full = mode.kind === 'pair' || known === undefined || this.fullSearchDue(now);
+    if (full && mode.kind === 'session') this.fullSearchAt = now;
     if (mode.kind === 'session') this.setStatus(this.onlyUnconfirmed ? { kind: 'connecting', unconfirmed: true } : { kind: 'connecting' });
     const seen = new Set<Saw>();
     /** In this round, an engine answered that holds none of the keys. */
     let answeredNoKey = false;
     const notes: PairNote[] = [];
     const spent = mode.kind === 'pair' ? this.spentPorts(mode.code) : new Map<number, PairNote>();
-    for (const port of this.o.ports) {
-      if (this.halted()) return;
+    const ports = known === undefined || mode.kind === 'pair' ? this.o.ports : full ? [known, ...this.o.ports.filter((p) => p !== known)] : [known];
+    for (const port of ports) {
+      if (ended()) return;
       const before = spent.get(port);
       if (before) {
         // This code was already spent on this port: it never goes there again.
@@ -1001,7 +1062,7 @@ export class LinkClient {
       }
       const socket = await this.open(port);
       if (!socket) continue;
-      if (this.halted()) {
+      if (ended()) {
         closeQuietly(socket, 1000, 'stopped');
         return;
       }
@@ -1010,6 +1071,7 @@ export class LinkClient {
       this.nextId = 1;
       this.lastInbound = this.o.now();
       const reader = new Reader(socket, (why) => this.events.invalid?.(why));
+      this.waitingFor = () => reader.cancel();
       if (mode.kind === 'pair') {
         const out = await this.pairOn(socket, reader, port, mode.code);
         if (out.kind === 'superseded' || this.socket !== socket) return superseded(socket);
@@ -1056,11 +1118,12 @@ export class LinkClient {
       await this.pairingFailed(pairFailure(notes), onPair);
       return;
     }
+    if (ended()) return;
     // Section 2, "Pending pairing": a whole round in which an engine answered and none proved with
     // any key means the engine that made the unconfirmed keys is up and did not keep them. (A key
     // that was proved with was settled on the spot.) A round with no answer at all settles nothing.
-    if (answeredNoKey && mode.keys.unconfirmed.length > 0 && (await this.dropAllUnconfirmed('a whole round found no engine holding them'))) {
-      if (this.halted()) return;
+    if (full && answeredNoKey && mode.keys.unconfirmed.length > 0 && (await this.dropAllUnconfirmed('a whole round found no engine holding them'))) {
+      if (ended()) return;
       const left = sessionKeys(await this.o.pairing.load());
       this.onlyUnconfirmed = left !== null && left.key === null;
       if (left === null) {
@@ -1069,7 +1132,10 @@ export class LinkClient {
         return;
       }
     }
-    this.scheduleRetry(foundFrom(seen));
+    const found = foundFrom(seen);
+    if (full) this.fullSearchFound = found;
+    // A search of one port says nothing about what the others hold.
+    this.scheduleRetry(found === 'nothing' ? this.fullSearchFound : found);
   }
 
   private startPing(socket: SocketLike): void {

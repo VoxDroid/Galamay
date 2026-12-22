@@ -640,7 +640,9 @@ describe('session exchange', () => {
     expect(t.net.sockets).toHaveLength(10);
     await vi.advanceTimersByTimeAsync(1);
     await settle();
-    expect(t.net.sockets).toHaveLength(20);
+    // The next one tries only the default port: a browser holds back a process whose WebSockets keep failing.
+    expect(t.net.sockets).toHaveLength(11);
+    expect(t.net.sockets.at(-1)?.port).toBe(47615);
     expect(t.statuses.at(-1)).toEqual({ kind: 'app_not_found', retryInMs: 500, found: 'nothing' });
     t.net.engine(47615, { key: t.key });
     await vi.advanceTimersByTimeAsync(500);
@@ -657,9 +659,79 @@ describe('session exchange', () => {
     void t.link.ensureConnected();
     await settle();
     expect(t.link.isReady).toBe(false);
-    await vi.advanceTimersByTimeAsync(3000);
+    // Longer than the 5 seconds a browser may hold a connection back.
+    await vi.advanceTimersByTimeAsync(5500);
+    await settle();
+    expect(t.net.sockets).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(2500);
     await settle();
     expect(t.link.connectedPort).toBe(47616);
+    t.link.dispose();
+  });
+
+  it('searches every port again after two minutes, or at once when asked to', async () => {
+    const t = setup({ random: () => 0 });
+    void t.link.ensureConnected();
+    await settle();
+    t.net.engine(47620, { key: t.key });
+    await advance(60_000, 500);
+    expect(t.link.isReady).toBe(false);
+    expect(t.net.sockets.slice(10).every((s) => s.port === 47615)).toBe(true);
+    await advance(66_000, 500);
+    expect(t.link.connectedPort).toBe(47620);
+    t.link.dispose();
+
+    const u = setup({ random: () => 0 });
+    void u.link.ensureConnected();
+    await settle();
+    u.net.engine(47620, { key: u.key });
+    void u.link.reconnectNow();
+    await settle();
+    expect(u.link.connectedPort).toBe(47620);
+    u.link.dispose();
+  });
+
+  it('starts with the port the app was last on', async () => {
+    const t = setup({ random: () => 0 });
+    t.net.engine(47618, { key: t.key });
+    void t.link.ensureConnected();
+    await settle();
+    const before = t.net.sockets.length;
+    t.net.current()?.drop();
+    await vi.advanceTimersByTimeAsync(250);
+    await settle();
+    expect(t.link.connectedPort).toBe(47618);
+    expect(t.net.sockets).toHaveLength(before + 1);
+    t.link.dispose();
+  });
+
+  it('pairing does not wait for a search that is running', async () => {
+    const t = setup();
+    // The search for the old pairing hangs on the first port.
+    const e = t.net.engine(47615, { kind: 'hang' });
+    void t.link.ensureConnected();
+    await settle();
+    expect(t.net.sockets).toHaveLength(1);
+    e.kind = 'engine';
+    e.code = '123456';
+    const paired = t.link.pair('123456');
+    await settle();
+    await expect(paired).resolves.toEqual({ ok: true });
+    expect(t.link.connectedPort).toBe(47615);
+    expect(t.net.sockets).toHaveLength(2);
+    t.link.dispose();
+  });
+
+  it('unpairing ends a search that is running', async () => {
+    const t = setup();
+    t.net.engine(47615, { kind: 'hang' });
+    t.net.engine(47616, { key: t.key });
+    void t.link.ensureConnected();
+    await settle();
+    await t.link.unpair();
+    await advance(20_000, 500);
+    expect(t.net.sockets).toHaveLength(1);
+    expect(t.link.status).toEqual({ kind: 'not_paired' });
     t.link.dispose();
   });
 
