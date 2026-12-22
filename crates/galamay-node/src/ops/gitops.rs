@@ -395,6 +395,16 @@ impl Inner {
                     ),
                 )
             }
+            GitAction::WorktreeAdd {
+                top,
+                common,
+                name,
+                commit,
+                from,
+            } => self.op_worktree_add(task, r, summary, &top, &common, &name, &commit, &from),
+            GitAction::WorktreeRemove { top, name, branch } => {
+                self.op_worktree_remove(task, r, summary, &top, &name, branch.as_deref())
+            }
         }
     }
 }

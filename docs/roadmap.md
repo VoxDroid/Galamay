@@ -119,7 +119,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | --- | --- |
 | Web fetch and HTTP requests, local addresses guarded | done |
 | Screenshot of the screen, or of a window on Windows | done |
-| Web search: no API key, through DuckDuckGo's results page or your own SearXNG instance, asked about like a page read. Tried only against stand-in pages on this computer: not yet against DuckDuckGo or a real SearXNG instance | done |
+| Web search: no API key, through DuckDuckGo's results page or your own SearXNG instance, asked about like a page read. Its reader was tried on one real DuckDuckGo page (2026-12-22); not yet used in the app itself or with a real SearXNG instance | done |
 | System information | done |
 | SQLite read-only queries | done |
 | Clipboard read and write, asks every time | done |
@@ -154,7 +154,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Hand a long chat off to a new one, and go on there: the prompts `handoff` and `resume`, over a folder's notes | done |
 | Roles: an access level, the tools that are off and a few words for the AI under one name, given to a chat in one step | done |
 | Hooks: the user's own script before or after a tool | later |
-| Git worktree per task | later |
+| Git worktree per task: `git.worktree_add` makes a branch `galamay/<name>` with its own copy under `.galamay/worktrees`, and `git.worktree_remove` takes a clean one away, keeping the branch. A repository with Git LFS or another checkout filter, a submodule and a partial clone are refused | done (tested with real git in temporary folders on Windows; not tried in a real chat, on Linux or macOS, or with a large repository) |
 | A second chat given part of the work | later |
 | Model switch awareness | later |
 
