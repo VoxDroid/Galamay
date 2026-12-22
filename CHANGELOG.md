@@ -25,7 +25,7 @@ All notable changes to Galamay. The format follows
   and web you can name your own SearXNG instance instead.
 - The chosen model is shown with the chat, in History and in the side panel,
   and a change while a task runs is said; Settings, Safety can pause the task
-  then. Read only, on Mistral Le Chat only so far; not tried on the real site.
+  then. Read only, on the seven sites that show it; not tried in a real chat.
 - "Attach a page" in the side panel puts the visible text of tabs you choose
   into the chat as a text file, without sending it. The browser is asked for
   the permissions at the click, and they are given back after. Text only, not

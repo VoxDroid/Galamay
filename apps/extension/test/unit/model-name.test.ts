@@ -10,7 +10,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Announcer, type AnnouncedTab } from '../../src/background/announce.ts';
 import { emptyState, noteModel, type TabRecord } from '../../src/background/state.ts';
 import { MODEL_HOLD_MS, MODEL_SETTLE_MS, ModelWatch } from '../../src/content/model.ts';
+import { aiStudioProvider } from '../../src/providers/aistudio.ts';
+import { claudeAiProvider } from '../../src/providers/claudeai.ts';
+import { geminiProvider } from '../../src/providers/gemini.ts';
+import { grokProvider } from '../../src/providers/grok.ts';
+import { kimiProvider } from '../../src/providers/kimi.ts';
 import { mistralProvider } from '../../src/providers/mistral.ts';
+import type { ProviderSpec } from '../../src/providers/spec.ts';
+import { t3ChatProvider } from '../../src/providers/t3chat.ts';
 import type { TaskView } from '../../src/shared/internal.ts';
 import { cleanModelName } from '../../src/shared/model-name.ts';
 import { CHAT_MODEL_CHARS, type Outgoing } from '../../src/shared/protocol.ts';
@@ -46,6 +53,23 @@ describe('the adapter reads the name where the spec says', () => {
     expect(a.modelName()).toBe('');
     picker.remove();
     expect(a.modelName()).toBe('');
+  });
+
+  // The pickers as the start pages drew them on 2026-12-22.
+  const pickers: [ProviderSpec, string, string][] = [
+    [geminiProvider, '<button data-test-id="bard-mode-menu-button"><span class="mdc-button__label"><div class="logo-pill-label-container"><span class="gds-body-m picker-primary-text">Auto</span><gem-icon class="dropdown-icon"></gem-icon></div></span></button>', 'Auto'],
+    [aiStudioProvider, '<ms-model-selector><button class="model-selector-card"><span class="model-card-body"><span class="title">Gemini Hydrogen</span><span class="subtitle">gemini-4-hydrogen</span></span><span class="model-card-chevron">chevron_right</span></button></ms-model-selector>', 'Gemini Hydrogen'],
+    [grokProvider, '<button id="model-select-trigger" aria-label="Model: Fast"><span>Fast</span><span><svg></svg></span></button>', 'Fast'],
+    [claudeAiProvider, '<button data-testid="model-selector-dropdown"><span class="flex flex-wrap"><span class="truncate">Haiku 5.5</span><span class="shrink-0 whitespace-pre"> Medium</span></span></button>', 'Haiku 5.5'],
+    [kimiProvider, '<div class="current-model"><div class="model-name">Instant High</div></div>', 'Instant High'],
+    [t3ChatProvider, '<button aria-label="Select model. Current model: Gemini 3.5 Flash-Lite"><div><div>Gemini 3.5 Flash-Lite</div><span><span>$</span><span>.</span></span></div></button>', 'Gemini 3.5 Flash-Lite'],
+  ];
+  it.each(pickers)('the picker of site %#: the label alone', (spec, html, name) => {
+    load('mistral', 'finished-plain', '/work');
+    const page = new DOMParser().parseFromString(html, 'text/html');
+    document.body.append(...page.body.childNodes);
+    const own = { ...mistralProvider, model: spec.model ?? '' };
+    expect(start(own).a.modelName()).toBe(name);
   });
 
   it('is empty for a site whose spec names no place', () => {

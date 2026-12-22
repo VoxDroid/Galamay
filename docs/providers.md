@@ -565,12 +565,21 @@ recorded, Galamay does nothing on Qwen.
 
 Where a site's spec says where the page shows the name of the chosen model
 (`model`), Galamay shows it with the chat and says when it changes while a
-task runs. It only reads it. Only Mistral Le Chat has this: the label of the
-model picker in the composer (`button[aria-label="Choose model"]`, "Fast" on
-the recorded pages). No saved page of AI Studio, Gemini, ChatGPT, Grok,
-claude.ai, DeepSeek, Kimi, OpenRouter or T3 Chat shows the name of the chosen
-model (T3 Chat shows the model of each reply, which is not the same), so they
-say none. Not checked on the live site.
+task runs. It only reads it. It is the label of the model picker:
+
+| Site | Read from | Seen |
+|---|---|---|
+| Mistral Le Chat | `button[aria-label="Choose model"]` | Recorded pages |
+| Gemini | `[data-test-id="bard-mode-menu-button"] .picker-primary-text` | Live start page, 2026-12-22 |
+| AI Studio | `ms-model-selector .model-selector-card .title` | Live start page, 2026-12-22 |
+| Grok | `#model-select-trigger` | Live start page, 2026-12-22 |
+| claude.ai | `[data-testid="model-selector-dropdown"] .truncate` | Live start page, 2026-12-22 |
+| Kimi | `.current-model .model-name` | Live start page, 2026-12-22 |
+| T3 Chat | `button[aria-label^="Select model"]` | Live start page, 2026-12-22 (English page) |
+
+ChatGPT (a free account), DeepSeek and OpenRouter showed no name of a chosen
+model on their start pages that day, so they say none. That the name follows
+a change of the model was tested on small samples only, not on the sites.
 
 ## Page titles and a tab in the background
 

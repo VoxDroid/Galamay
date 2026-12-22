@@ -176,7 +176,7 @@
   <section aria-labelledby="help-model">
     <h2 id="help-model" class="display d1">The chosen model</h2>
     <p>
-      Where Galamay can read it from the page (now Mistral Le Chat), Status, History and the extension show which model a chat uses,
+      Where the site shows it (not ChatGPT, DeepSeek or OpenRouter), Status, History and the extension show which model a chat uses,
       and say when it changes while a task runs. Settings, Safety can pause the task then. Galamay never changes the model.
     </p>
   </section>

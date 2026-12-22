@@ -156,7 +156,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Hooks: the user's own script before or after a tool | later |
 | Git worktree per task | later |
 | A second chat given part of the work | later |
-| Model switch awareness: the chosen model shown with the chat, in History and in the side panel, a note when it changes while a task runs, and an optional pause. Read only. Mistral Le Chat only: no saved page of the other sites shows the name. Not tried on the real site | done |
+| Model switch awareness: the chosen model shown with the chat, in History and in the side panel, a note when it changes while a task runs, and an optional pause. Read only. On seven sites; ChatGPT, DeepSeek and OpenRouter showed no name. Not tried in a real chat | done |
 
 ## I. Sites and reach
 

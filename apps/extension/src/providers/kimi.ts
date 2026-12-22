@@ -56,6 +56,8 @@ export const kimiProvider: ProviderSpec = {
   },
   // Generic: no recording shows an upload control.
   attach: 'generic',
+  // 2026-12-22, read live on the start page: the picker's label.
+  model: '.current-model .model-name',
   sendButton: `${CONTROL}:not(.disabled):not(.loading):not(.stop)`,
   stopButton: `${CONTROL}.stop`,
   messageList: '.chat-detail-main',
