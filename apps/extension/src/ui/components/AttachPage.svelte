@@ -120,7 +120,7 @@
       {#if list.choices.length === 0}
         <p class="sm muted" data-testid="attach-none">No other web page is open in this window. Pages of private windows are never offered.</p>
       {:else}
-        <p class="sm muted">Choose up to {PAGES_MAX}. Their visible text goes into the message box as a file, as it is. Nothing is sent.</p>
+        <p class="sm muted">Choose up to {PAGES_MAX}. Their text, as far as Galamay can tell it is visible, goes into the message box as a file. It is not masked, and nothing is sent.</p>
         <ul>
           {#each list.choices as c (c.id)}
             <li>
