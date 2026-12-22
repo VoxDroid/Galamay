@@ -116,7 +116,7 @@ keep a portable copy where only you can open it.
 | --- | --- | --- |
 | The paired extension's origin and the link key | `pairing.json` in the data folder | So the extension and the engine recognise each other |
 | About the paired browser: its name, major version and system as the extension reports them, the extension's version, when it paired, when it last connected, and the name you give the pairing | `pairing.json` in the data folder, with the pairing; removed when you unpair | So the app can show which browser is paired |
-| Which chat a task, change, process or task list came from: the site's id and name and the chat's title as the page shows it | With the task (`engine-tasks.jsonl`), in the journal (`journal.db`) and in `todos.json`, as long as those keep the task | So the app can say "ChatGPT, <title>" rather than a tab number |
+| Which chat a task, change, process or task list came from: the site's id and name, the chat's title as the page shows it and, where Galamay reads it, the chosen model's name | With the task (`engine-tasks.jsonl`), in the journal (`journal.db`) and in `todos.json`, as long as those keep the task | So the app can say "ChatGPT, <title>" rather than a tab number |
 | Each task's id, tab, goal (the start of your message, at most 500 characters), state, reason and times, for the 1,000 most recently changed tasks | `engine-tasks.jsonl` in the data folder | The task history, also after a restart |
 | A journal of every change: paths, file hashes, what was done, and who let it run (you, or the approval mode) | `journal.db` in the data folder | Undo, recovery after a crash, and History |
 | The old content of files that were overwritten | `blobs` in the data folder | Undo of an overwrite |
