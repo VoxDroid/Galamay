@@ -108,6 +108,19 @@ the short version.
   into a chat only when the user allowed that too, never into a chat where a
   task waits for an approval (protocol
   [section 10](docs/protocol.md#10-control-server)).
+- **Other programs as careful as a chat.** You can let another program on
+  this computer use Galamay's tools through a second local server, the tool
+  server. It is off by default and only the desktop app turns it on. Each
+  program that connects starts read only, asks for approval as a chat does
+  (Bypass counts as Auto for it), and can approve, grant and set nothing. Its
+  address and token stay the same over restarts, so that the program can keep
+  them: whoever has the token can use the server until you make a new one, and
+  the token is as safe as the data folder and the settings of the programs you
+  gave it to. If another program takes the port while Galamay does not run, a
+  program that connects there would send it the token; Galamay says when the
+  port is taken and does not move by itself. It listens on `127.0.0.1` only,
+  refuses requests from web pages and locks for 15 minutes after five wrong
+  tokens (protocol [section 11](docs/protocol.md#11-tool-server)).
 - **Tight app permissions.** The desktop app's webview has a strict Content
   Security Policy, and the extension asks only for the `storage`, `sidePanel`
   and `alarms` permissions, plus access to the chat sites it supports (in the

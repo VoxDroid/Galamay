@@ -39,6 +39,10 @@ All notable changes to Galamay. The format follows
   can work on its own branch `galamay/<name>` in its own copy of a repository,
   under `.galamay/worktrees`. Both ask every time and cannot be undone. Hooks
   and filters do not run, so a repository with Git LFS files is refused.
+- A tool server for other programs, under Settings in the app, off by default:
+  an editor, a desktop chat app or an agent in a terminal that speaks MCP can
+  use Galamay's file, git, command and web tools, with your folders, approvals,
+  History and undo. A program starts read only.
 
 ### Fixed
 
