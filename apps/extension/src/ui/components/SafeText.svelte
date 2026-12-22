@@ -5,7 +5,7 @@
   // text is cut with "Show all" (the rest stays in the document, out of view).
   import Pieces from './Pieces.svelte';
   import { charCount, cutEnd, proseParts } from '../lib/visible.ts';
-  import { plural } from '../lib/text.ts';
+  import { tr, trn } from '../../generated/i18n/tr.ts';
 
   let {
     value,
@@ -27,7 +27,7 @@
     >{/if}</span
 >{#if cut.cut}
   <button type="button" class="text-btn sm more" onclick={() => (whole = !whole)}>
-    {whole ? 'Show less' : `Show all ${plural(charCount(value), 'character', 'characters')}`}
+    {whole ? tr('Show less') : trn(charCount(value), 'Show all {n} character', 'Show all {n} characters')}
   </button>
 {/if}
 

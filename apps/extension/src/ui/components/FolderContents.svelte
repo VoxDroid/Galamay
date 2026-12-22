@@ -6,20 +6,30 @@
   // early so the numbers are only a lower bound. Nothing is left out without
   // saying so.
   import type { FolderContents } from '../../shared/protocol.ts';
-  import { bytesText, plural } from '../lib/text.ts';
+  import { bytesText } from '../lib/text.ts';
   import Glyph from './Glyph.svelte';
   import PathText from './PathText.svelte';
-  import { tr } from '../../generated/i18n/tr.ts';
+  import { tr, trn } from '../../generated/i18n/tr.ts';
 
   let { contents }: { contents: FolderContents } = $props();
 
-  const counts = $derived(
-    `${plural(contents.files, 'file', 'files')} and ${plural(contents.folders, 'folder', 'folders')}, ${bytesText(contents.bytes)} in all.`,
-  );
+  /** Whole sentences; "at least" where the count stopped early. */
+  const counts = $derived.by(() => {
+    const { files, folders, complete } = contents;
+    const size = bytesText(contents.bytes);
+    if (folders === 1) {
+      return complete
+        ? trn(files, '{n} file and 1 folder, {size} in all.', '{n} files and 1 folder, {size} in all.', { size })
+        : trn(files, 'at least {n} file and 1 folder, {size} in all.', 'at least {n} files and 1 folder, {size} in all.', { size });
+    }
+    return complete
+      ? trn(files, '{n} file and {folders} folders, {size} in all.', '{n} files and {folders} folders, {size} in all.', { folders, size })
+      : trn(files, 'at least {n} file and {folders} folders, {size} in all.', 'at least {n} files and {folders} folders, {size} in all.', { folders, size });
+  });
 </script>
 
 <div class="contents" data-testid="approval-contents" data-complete={contents.complete ? 'true' : 'false'}>
-  <p class="sm"><span class="strong">{tr('Inside this folder:')}</span> <span data-testid="contents-counts">{contents.complete ? '' : 'at least '}{counts}</span></p>
+  <p class="sm"><span class="strong">{tr('Inside this folder:')}</span> <span data-testid="contents-counts">{counts}</span></p>
   {#if !contents.complete}
     <p class="sm partial" data-testid="contents-incomplete">
       <Glyph name="blocked" size={16} /><span
@@ -36,7 +46,9 @@
   {/if}
   {#if contents.more > 0}
     <p class="sm muted" data-testid="contents-more">
-      and {plural(contents.more, 'more entry', 'more entries')}{contents.sample.length > 0 ? ' not listed here' : ''}.
+      {contents.sample.length > 0
+        ? trn(contents.more, 'and {n} more entry not listed here.', 'and {n} more entries not listed here.')
+        : trn(contents.more, 'and {n} more entry.', 'and {n} more entries.')}
     </p>
   {/if}
 </div>

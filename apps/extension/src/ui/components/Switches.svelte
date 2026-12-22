@@ -14,6 +14,7 @@
   import type { Mode, Settings, TaskView } from '../../shared/internal.ts';
   import Alert from './Alert.svelte';
   import { tr } from '../../generated/i18n/tr.ts';
+  import Tr from '../../generated/i18n/Tr.svelte';
 
   let {
     settings,
@@ -59,9 +60,9 @@
   }
 
   const MODE_WORDS: ReadonlyArray<{ mode: Mode; words: string }> = [
-    { mode: 'every', words: 'Every chat' },
-    { mode: 'ask', words: 'Only when I ask' },
-    { mode: 'off', words: 'Off' },
+    { mode: 'every', words: tr('Every chat') },
+    { mode: 'ask', words: tr('Only when I ask') },
+    { mode: 'off', words: tr('Off') },
   ];
 
   const siteOn = $derived(site === null || !settings.offSites.includes(site.id));
@@ -158,18 +159,19 @@
         {/if}
         {#if site !== null && siteOn && onpacing}
           <div class="pacing">
-            <label class="sm"
-              >Shortest time between Galamay's messages on {site.name}
-              <input
-                type="number"
-                min="0"
-                max="60"
-                step="0.5"
-                value={pacingSecs}
-                data-testid="pacing"
-                onchange={(e) => setPacing(e.currentTarget.value, site.id)}
-              /> s</label
-            >
+            <label class="sm">
+              <Tr text={"Shortest time between Galamay's messages on {site} {input} s"} vars={{ site: site.name }}>
+                {#snippet input()}<input
+                    type="number"
+                    min="0"
+                    max="60"
+                    step="0.5"
+                    value={pacingSecs}
+                    data-testid="pacing"
+                    onchange={(e) => setPacing(e.currentTarget.value, site.id)}
+                  />{/snippet}
+              </Tr>
+            </label>
             <p class="sm muted" data-testid="pacing-note">{tr('Chat sites can slow down or stop answers that arrive too quickly; your own messages are never held. Without a change from you the time on {name} is {pacingDefaultSecs} s, and each message may wait up to a quarter longer, at random.', { name: site.name, pacingDefaultSecs })}</p>
           </div>
         {/if}

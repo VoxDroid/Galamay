@@ -8,28 +8,32 @@
   // character is shown as a marked escape, as in every raw text. When the
   // app left lines out or cut one, a plain line says not all of it is shown.
   import type { ContentLine, FileContent } from '../../shared/protocol.ts';
-  import { plural } from '../lib/text.ts';
   import { rawParts } from '../lib/visible.ts';
   import Glyph from './Glyph.svelte';
   import Pieces from './Pieces.svelte';
-  import { tr } from '../../generated/i18n/tr.ts';
+  import { say, tr, trn } from '../../generated/i18n/tr.ts';
 
   let { content }: { content: FileContent } = $props();
 
   const SIGN: Record<ContentLine['op'], string> = { add: '+', del: '-', same: '', gap: '' };
-  const WORD: Record<ContentLine['op'], string> = { add: 'Added: ', del: 'Removed: ', same: 'Unchanged: ', gap: '' };
+  const WORD: Record<ContentLine['op'], string> = { add: `${tr('Added:')} `, del: `${tr('Removed:')} `, same: `${tr('Unchanged:')} `, gap: '' };
 
+  /** Whole sentences: the two counts of a changed file each have their own singular. */
+  function changed(added: number, removed: number): string {
+    if (added === 1 && removed === 1) return tr('1 line added, 1 line removed.');
+    if (added === 1) return trn(removed, '1 line added, {n} line removed.', '1 line added, {n} lines removed.');
+    if (removed === 1) return trn(added, '{n} line added, 1 line removed.', '{n} lines added, 1 line removed.');
+    return tr('{added} lines added, {removed} lines removed.', { added, removed });
+  }
   const counts = $derived(
-    content.kind === 'new'
-      ? `${plural(content.added, 'line', 'lines')} in the new file.`
-      : `${plural(content.added, 'line', 'lines')} added, ${plural(content.removed, 'line', 'lines')} removed.`,
+    content.kind === 'new' ? trn(content.added, '{n} line in the new file.', '{n} lines in the new file.') : changed(content.added, content.removed),
   );
   const number = (l: ContentLine): number | undefined => (l.op === 'del' ? l.old : l.new);
 </script>
 
 <div class="content" data-testid="approval-content" data-kind={content.kind} data-complete={content.complete ? 'true' : 'false'}>
   <p class="sm">
-    <span class="strong">{content.kind === 'new' ? 'What it writes:' : 'What it changes in the file:'}</span>
+    <span class="strong">{content.kind === 'new' ? tr('What it writes:') : tr('What it changes in the file:')}</span>
     <span data-testid="content-counts">{counts}</span>
   </p>
   {#if content.kind === 'summary'}
@@ -40,9 +44,9 @@
         <li class="line" data-op={line.op} data-testid="content-line">
           {#if line.op === 'gap' && line.text.startsWith('File ')}
             <!-- A change across several files: each file's lines follow its own heading. -->
-            <span class="file-head strong" role="heading" aria-level="4" data-testid="content-file"><Pieces pieces={rawParts(line.text)} /></span>
+            <span class="file-head strong" role="heading" aria-level="4" data-testid="content-file"><Pieces pieces={rawParts(say(line.text))} /></span>
           {:else if line.op === 'gap'}
-            <span class="gap muted"><Pieces pieces={rawParts(line.text)} /></span>
+            <span class="gap muted"><Pieces pieces={rawParts(say(line.text))} /></span>
           {:else}
             <span class="num muted" aria-hidden="true">{number(line) ?? ''}</span>
             <span class="sign" aria-hidden="true">{SIGN[line.op]}</span>

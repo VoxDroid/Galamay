@@ -8,7 +8,7 @@
   import { userHeld, type Access } from '../../shared/page-access.ts';
   import { attachChosen, browserPages, closeTabList, openTabList, type Claim, type PageApi, type TabList } from '../lib/attach-page.ts';
   import SafeText from './SafeText.svelte';
-  import { tr } from '../../generated/i18n/tr.ts';
+  import { say, tr } from '../../generated/i18n/tr.ts';
 
   let {
     site,
@@ -62,7 +62,7 @@
   function start(): void {
     said = null;
     if (noWay) {
-      said = `${site} has no way to attach a file, so a page cannot be attached here.`;
+      said = tr('{site} has no way to attach a file, so a page cannot be attached here.', { site });
       return;
     }
     if (held === null) return;
@@ -95,8 +95,11 @@
       if ('error' in r) said = r.error;
       else if (!gone) {
         const why = await send(r.name, r.text);
-        const cut = r.cut === 0 ? '' : ' A long page was cut.';
-        said = why ?? `Attached ${r.name}. It goes to ${site} when you send your message.${cut}`;
+        const done =
+          r.cut === 0
+            ? tr('Attached {name}. It goes to {site} when you send your message.', { name: r.name, site })
+            : tr('Attached {name}. It goes to {site} when you send your message. A long page was cut.', { name: r.name, site });
+        said = why === null ? done : say(why);
       }
       busy = false;
     });

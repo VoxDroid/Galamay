@@ -8,16 +8,17 @@
   import RawText from './RawText.svelte';
   import SafeText from './SafeText.svelte';
   import { tr } from '../../generated/i18n/tr.ts';
+  import Tr from '../../generated/i18n/Tr.svelte';
 
   /** `question`: Galamay's own `chat.ask`, a text for another chat, not a tool of a server. */
   let { external, question = false }: { external: ExternalPreview; question?: boolean } = $props();
 
   const hint = $derived(
     external.read_only
-      ? 'this tool only reads.'
+      ? tr('this tool only reads.')
       : external.destructive
-        ? 'this tool can delete or overwrite things.'
-        : 'this tool can change things, but does not delete or overwrite them.',
+        ? tr('this tool can delete or overwrite things.')
+        : tr('this tool can change things, but does not delete or overwrite them.'),
   );
 </script>
 
@@ -33,7 +34,11 @@
       </div>
     </dl>
   {:else}
-  <p class="strong" data-testid="external-head">Use a tool from <SafeText value={external.server} max={24} oneLine />.</p>
+  <p class="strong" data-testid="external-head">
+    <Tr text={'Use a tool from {server}.'}>
+      {#snippet server()}<SafeText value={external.server} max={24} oneLine />{/snippet}
+    </Tr>
+  </p>
   <p class="sm warn" data-testid="external-warning">
     {tr('This tool comes from a program Galamay does not control. Galamay cannot limit it to your folders or undo it.')}
   </p>

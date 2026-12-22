@@ -33,7 +33,7 @@
 <span class="copy">
   <button type="button" class="text-btn sm" aria-label={what} data-testid={testid} onclick={() => void copy()}>{tr('Copy')}</button>
   <span class="sm said" role="status" data-testid={testid ? `${testid}-said` : undefined}
-    >{result === 'copied' ? 'Copied' : result === 'failed' ? 'Not copied' : ''}</span
+    >{result === 'copied' ? tr('Copied') : result === 'failed' ? tr('Not copied') : ''}</span
   >
 </span>
 

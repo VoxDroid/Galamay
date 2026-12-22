@@ -13,6 +13,7 @@
  * on; collapsing) are kept there too. The chats the user chose are kept for
  * the browser session only, with the rest of the session part.
  */
+import { en, trMark } from '../generated/i18n/tr.ts';
 import { pacingMs } from './pacing.ts';
 import type {
   AdapterState,
@@ -413,7 +414,7 @@ export function noteModel(s: PersistedState, t: TabRecord, raw: string, now: num
   t.model = name;
   if (was === undefined) return;
   const running = Object.values(s.tasks).some((x) => x.tab === t.tab && x.gone !== true && (x.state === 'running' || x.state === 'waiting_approval'));
-  if (running) addNotice(s, t.tab, 'model', `The model changed from ${was} to ${name}.`, now);
+  if (running) addNotice(s, t.tab, 'model', en(trMark('The model changed from {was} to {name}.'), { was, name }), now);
 }
 
 /**

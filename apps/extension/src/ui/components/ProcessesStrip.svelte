@@ -8,7 +8,7 @@
   import { durationText } from '../lib/text.ts';
   import Glyph from './Glyph.svelte';
   import SafeText from './SafeText.svelte';
-  import { tr } from '../../generated/i18n/tr.ts';
+  import { say, tr } from '../../generated/i18n/tr.ts';
 
   let { processes }: { processes: { list: ProcessEntry[]; at: number } } = $props();
 
@@ -31,7 +31,7 @@
           <span class="state" data-palette={p.running ? 'running' : 'waiting'}><Glyph name={p.running ? 'running' : 'done'} size={16} /></span>
           <span class="id strong mono">{p.id}</span>
           <span class="cmd mono"><SafeText value={p.command} max={256} /></span>
-          <span class="muted" data-testid="process-state"><SafeText value={p.state} max={200} /></span>
+          <span class="muted" data-testid="process-state"><SafeText value={say(p.state)} max={200} /></span>
           <span class="muted time" data-testid="process-time">{durationText(elapsed(p))}</span>
         </li>
       {/each}

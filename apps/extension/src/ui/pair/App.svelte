@@ -11,7 +11,7 @@
   import Mark from '../components/Mark.svelte';
   import Pieces from '../components/Pieces.svelte';
   import InfoView from '../components/InfoView.svelte';
-  import { tr } from '../../generated/i18n/tr.ts';
+  import { tr, trc, trKey } from '../../generated/i18n/tr.ts';
 
   /** About or Help, shown in place of the pairing form until Back. */
   let info = $state<'about' | 'help' | null>(null);
@@ -101,7 +101,7 @@
           disabled={busy}
         />
         <button class="btn btn-ink" type="submit" data-testid="pair-submit" disabled={!valid || busy}
-          ><Glyph name="pair" size={16} /> {busy ? 'Pairing' : 'Pair'}</button
+          ><Glyph name="pair" size={16} /> {busy ? trc('while pairing runs', 'Pairing') : tr('Pair')}</button
         >
       </div>
       <p class="sm muted">{tr('The code works once, for two minutes.')}</p>
@@ -110,7 +110,7 @@
     {#if keptAfterCut}
       <!-- Section 2, "Pending pairing": the app kept the pairing whose last step was cut off. -->
       <p class="result ok" role="status" data-testid="pair-result" data-ok="true" data-kept="true">
-        <Glyph name="done" size={16} /><span>{KEPT_AFTER_CUT}</span>
+        <Glyph name="done" size={16} /><span>{trKey(KEPT_AFTER_CUT)}</span>
       </p>
     {:else if result}
       {#if result.ok}

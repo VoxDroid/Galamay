@@ -26,7 +26,6 @@
     denyCascadeText,
     isBrief,
     needsHold,
-    plural,
     sentText,
     toolInfo,
   } from '../lib/text.ts';
@@ -43,7 +42,7 @@
   import Pieces from './Pieces.svelte';
   import SafeText from './SafeText.svelte';
   import { ArmedCalls, seen } from '../lib/seen.ts';
-  import { tr } from '../../generated/i18n/tr.ts';
+  import { say, tr, trKey, trn } from '../../generated/i18n/tr.ts';
 
   let {
     approval,
@@ -80,8 +79,17 @@
   const anyAppOnly = $derived(openCalls.some((c) => appOnly(c)));
   const missing = $derived(partsMissing(approval));
   // While parts are missing, the batch buttons answer only what is shown, and say so.
-  const allLabel = $derived(missing > 0 ? `Allow the ${plural(openCalls.length, 'change', 'changes')} shown so far` : allowAllLabel(openCalls.length));
-  const denyLabel = $derived(missing > 0 ? `Deny the ${openCalls.length} shown so far` : `Deny all ${openCalls.length}`);
+  const allLabel = $derived(missing > 0 ? trn(openCalls.length, 'Allow the {n} change shown so far', 'Allow the {n} changes shown so far') : allowAllLabel(openCalls.length));
+  const holdAllLabel = $derived(
+    missing > 0
+      ? trn(openCalls.length, 'Hold to allow the {n} change shown so far', 'Hold to allow the {n} changes shown so far')
+      : trn(openCalls.length, 'Hold to allow all {n} change', 'Hold to allow all {n} changes'),
+  );
+  const denyLabel = $derived(
+    missing > 0
+      ? trn(openCalls.length, 'Deny the {n} shown so far', 'Deny the {n} shown so far', { n: String(openCalls.length) })
+      : trn(openCalls.length, 'Deny all {n}', 'Deny all {n}', { n: String(openCalls.length) }),
+  );
 
   // Which calls may be answered yet; `tick` makes the buttons follow the arming.
   let tick = $state(0);
@@ -105,7 +113,7 @@
 
 <section class="approval" class:checking data-testid="approval" data-checking={checking} aria-label={tr('Waiting for your answer')} aria-busy={checking}>
   <p class="sm muted">
-    {plural(approval.calls.length, 'change asks', 'changes ask')} for your answer. Read what each one will change first.
+    {trn(approval.calls.length, '{n} change asks for your answer. Read what each one will change first.', '{n} changes ask for your answer. Read what each one will change first.')}
   </p>
 
   {#if missing > 0 && approval.parts}
@@ -132,17 +140,18 @@
   {#if rememberable}
     <label class="remember sm"
       ><input type="checkbox" bind:checked={alsoForTask} data-testid="remember-task" />
-      <span>{TASK_REMEMBER_WORDS}</span></label
+      <span>{trKey(TASK_REMEMBER_WORDS)}</span></label
     >
   {/if}
 
   {#if rows.length > 0}
     <div class="shared sm" data-testid="rows-note">
       <p>
-        {rows.length === approval.calls.length ? 'Each of them' : 'Each change shown in one row'} makes a folder, or copies or moves one file
-        without replacing anything. All of that can be undone.
+        {rows.length === approval.calls.length
+          ? tr('Each of them makes a folder, or copies or moves one file without replacing anything. All of that can be undone.')
+          : tr('Each change shown in one row makes a folder, or copies or moves one file without replacing anything. All of that can be undone.')}
       </p>
-      {#if sharedReason}<p class="muted"><SafeText value={nativePathsIn(sharedReason, [])} max={400} /></p>{/if}
+      {#if sharedReason}<p class="muted"><SafeText value={nativePathsIn(say(sharedReason), [])} max={400} /></p>{/if}
     </div>
   {/if}
 
@@ -159,13 +168,13 @@
           <span class="tool-glyph"><Glyph name={tool.glyph} size={16} /></span>
           <span class="strong sm tool untrusted"><Pieces pieces={proseParts(tool.words, true)} /></span>
           <span class="spacer"></span>
-          <Chip look={sent ? SENT_LOOK : { palette: 'approval', glyph: 'needs-approval', word: 'needs approval' }} />
+          <Chip look={sent ? SENT_LOOK : { palette: 'approval', glyph: 'needs-approval', word: tr('needs approval') }} />
         </header>
         {/if}
 
         <div class="prompt" class:raised={!row}>
           {#if !row}
-          <p class="lg question"><SafeText value={nativePathsIn(call.summary, effectPaths(call.effects))} max={400} testid="approval-summary" /></p>
+          <p class="lg question"><SafeText value={nativePathsIn(say(call.summary), effectPaths(call.effects))} max={400} testid="approval-summary" /></p>
           {/if}
 
           {#if call.command}
@@ -177,7 +186,7 @@
           <div class="change">
             {#if !row}
             <p class="strong sm">
-              What will change{call.effects.length > 1 ? ` (${plural(call.effects.length, 'item', 'items')})` : ''}
+              {call.effects.length > 1 ? trn(call.effects.length, 'What will change ({n} item)', 'What will change ({n} items)') : tr('What will change')}
             </p>
             {/if}
             <ul class="plain effects" class:well={!row} data-testid="approval-effects">
@@ -216,17 +225,17 @@
             </div>
             <div>
               <dt class="muted">{tr('Undo')}</dt>
-              <dd>{call.reversible ? 'Can be undone: here while this panel lists the task, and from History in the Galamay app' : 'Cannot be undone'}</dd>
+              <dd>{call.reversible ? tr('Can be undone: here while this panel lists the task, and from History in the Galamay app') : tr('Cannot be undone')}</dd>
             </div>
             {#if call.reason}
               <div>
                 <dt class="muted">{tr('Why it asks')}</dt>
-                <dd><SafeText value={nativePathsIn(call.reason, effectPaths(call.effects))} max={400} /></dd>
+                <dd><SafeText value={nativePathsIn(say(call.reason), effectPaths(call.effects))} max={400} /></dd>
               </div>
             {/if}
           </dl>
           {:else if call.reason && call.reason !== sharedReason}
-            <p class="sm muted" data-testid="row-reason"><SafeText value={nativePathsIn(call.reason, effectPaths(call.effects))} max={400} /></p>
+            <p class="sm muted" data-testid="row-reason"><SafeText value={nativePathsIn(say(call.reason), effectPaths(call.effects))} max={400} /></p>
           {/if}
           <div class="end" aria-hidden="true" use:seen={() => arm.seen(armKey(call))}></div>
 
@@ -279,7 +288,7 @@
       {#if anyAppOnly}
         <p class="sm strong" data-testid="app-only-batch">{APP_ONLY_WORDS}</p>
       {:else if holdAll}
-        <HoldButton label={allLabel} glyph="approve" disabled={!canAnswer || !allArmed} testid="allow-all" onconfirm={() => decide(openCalls, true, chosen)} />
+        <HoldButton label={allLabel} holdLabel={holdAllLabel} glyph="approve" disabled={!canAnswer || !allArmed} testid="allow-all" onconfirm={() => decide(openCalls, true, chosen)} />
       {:else}
         <button type="button" class="btn btn-accent" disabled={!canAnswer || !allArmed} data-testid="allow-all" onclick={() => decide(openCalls, true, chosen)}
           ><Glyph name="approve" size={16} /> {allLabel}</button

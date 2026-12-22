@@ -39,6 +39,7 @@ import {
   PROMPTS_MAX,
   type SavedPrompt,
 } from './protocol.ts';
+import { trMark } from '../generated/i18n/tr.ts';
 import type { Catalog } from '../generated/i18n/tr.ts';
 import { isB64Value } from './auth.ts';
 import { PAGES_FILE_CHARS_MAX } from './attach-page.ts';
@@ -486,7 +487,7 @@ export interface TaskView {
 export type Withdrawn = 'ended' | 'closed' | 'unknown';
 
 /** Section 3, "After welcome": what the user is told of a task the app did not name. */
-export const GONE_WORDS = 'Galamay no longer has this task (it was closed or restarted).';
+export const GONE_WORDS = trMark('Galamay no longer has this task (it was closed or restarted).');
 
 /** A task the panel shows as going on, or with a request: after a new session it waits for the app to confirm it. */
 export function needsConfirming(t: TaskView): boolean {

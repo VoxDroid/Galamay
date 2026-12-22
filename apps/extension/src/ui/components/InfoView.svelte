@@ -6,7 +6,8 @@
   // here makes a network request; links open only when the user follows one.
   import { APPROVAL_MODES } from '../../shared/protocol.ts';
   import { MODE_WORDS } from '../../shared/approval-modes.ts';
-  import { tr } from '../../generated/i18n/tr.ts';
+  import { tr, trKey } from '../../generated/i18n/tr.ts';
+  import Tr from '../../generated/i18n/Tr.svelte';
 
   let { view, onback }: { view: 'about' | 'help'; onback: () => void } = $props();
 
@@ -15,21 +16,21 @@
     try {
       return chrome.runtime.getManifest().version;
     } catch {
-      return 'unknown';
+      return tr('unknown');
     }
   })();
 
   const CHIPS: ReadonlyArray<[string, string]> = [
-    ['idle', 'Galamay is on in this chat and nothing is going on.'],
-    ['working', 'The AI is answering, or Galamay is typing results.'],
-    ['needs approval', 'A change waits for your answer in the side panel or the Galamay app.'],
-    ['needs you', 'The chat site waits for you: a bot check, a question, a message limit or a sign-in. The chip says which.'],
-    ['file waiting', 'A file you attached may be in the message box: Galamay sends nothing until you send your message.'],
-    ['paused', 'The task is paused; the side panel says why.'],
-    ['not sent', 'Galamay could not put a message in the chat; the side panel says why.'],
-    ['off', 'Galamay is switched off for this site or everywhere.'],
-    ['not connected', 'The Galamay app is not running or not paired, so the AI cannot use it: start the app before you send.'],
-    ['not in use', 'Galamay works only in chats you choose, and this one is not chosen.'],
+    [tr('idle'), tr('Galamay is on in this chat and nothing is going on.')],
+    [tr('working'), tr('The AI is answering, or Galamay is typing results.')],
+    [tr('needs approval'), tr('A change waits for your answer in the side panel or the Galamay app.')],
+    [tr('needs you'), tr('The chat site waits for you: a bot check, a question, a message limit or a sign-in. The chip says which.')],
+    [tr('file waiting'), tr('A file you attached may be in the message box: Galamay sends nothing until you send your message.')],
+    [tr('paused'), tr('The task is paused; the side panel says why.')],
+    [tr('not sent'), tr('Galamay could not put a message in the chat; the side panel says why.')],
+    [tr('off'), tr('Galamay is switched off for this site or everywhere.')],
+    [tr('not connected'), tr('The Galamay app is not running or not paired, so the AI cannot use it: start the app before you send.')],
+    [tr('not in use'), tr('Galamay works only in chats you choose, and this one is not chosen.')],
   ];
 </script>
 
@@ -46,6 +47,7 @@
       </div>
       <div>
         <dt class="muted">{tr('Developed by')}</dt>
+        <!-- i18n: same -->
         <dd>VoxDroid, <a href={REPO} target="_blank" rel="noopener noreferrer" data-testid="about-repo">github.com/VoxDroid/Galamay</a></dd>
       </div>
       <div>
@@ -58,9 +60,9 @@
       </div>
     </dl>
     <p class="sm muted" data-testid="about-updates">
-      The extension checks for nothing online and does not update by itself. New versions are under
-      <a href={`${REPO}/releases/latest`} target="_blank" rel="noopener noreferrer" data-testid="about-releases">Releases</a>: unpack the new one
-      over the old folder and press Reload on the browser's extensions page.
+      <Tr text="The extension checks for nothing online and does not update by itself. New versions are under <a>Releases</a>: unpack the new one over the old folder and press Reload on the browser's extensions page.">
+        {#snippet a(words)}<a href={`${REPO}/releases/latest`} target="_blank" rel="noopener noreferrer" data-testid="about-releases">{words}</a>{/snippet}
+      </Tr>
     </p>
   {:else}
     <h2 id="info-title" class="display d3">{tr('Help')}</h2>
@@ -82,9 +84,22 @@
 
     <h3 class="strong">{tr('Where Galamay works')}</h3>
     <ul class="sm">
-      <li><span class="strong">Every chat:</span> Galamay works in every chat of the supported sites.</li>
-      <li><span class="strong">Only when I ask:</span> Galamay works only in a chat you choose with "Use Galamay in this chat". This is how it starts.</li>
-      <li><span class="strong">Off:</span> Galamay leaves every chat page alone. The link to the app stays.</li>
+      <li>
+        <Tr text="<b>Every chat:</b> Galamay works in every chat of the supported sites.">
+          {#snippet b(words)}<span class="strong">{words}</span>{/snippet}
+        </Tr>
+      </li>
+      <li>
+        <!-- eslint-disable-next-line svelte/no-useless-mustaches -- the sentence has quotes in it -->
+        <Tr text={'<b>Only when I ask:</b> Galamay works only in a chat you choose with "Use Galamay in this chat". This is how it starts.'}>
+          {#snippet b(words)}<span class="strong">{words}</span>{/snippet}
+        </Tr>
+      </li>
+      <li>
+        <Tr text="<b>Off:</b> Galamay leaves every chat page alone. The link to the app stays.">
+          {#snippet b(words)}<span class="strong">{words}</span>{/snippet}
+        </Tr>
+      </li>
     </ul>
     <p class="sm">{tr('Each site can also be switched off on its own.')}</p>
 
@@ -95,7 +110,7 @@
 
     <h3 class="strong">{tr('The chip on the chat page')}</h3>
     <ul class="sm">
-      {#each CHIPS as [word, means] (word)}
+      {#each CHIPS as [word, means], i (i)}
         <li><span class="strong">{word}:</span> {means}</li>
       {/each}
     </ul>
@@ -103,16 +118,16 @@
     <h3 class="strong">{tr('Approval modes')}</h3>
     <ul class="sm">
       {#each APPROVAL_MODES as mode (mode)}
-        <li><span class="strong">{MODE_WORDS[mode].name}:</span> {MODE_WORDS[mode].line}</li>
+        <li><span class="strong">{trKey(MODE_WORDS[mode].name)}:</span> {trKey(MODE_WORDS[mode].line)}</li>
       {/each}
     </ul>
     <p class="sm">{tr('The mode is chosen in the Galamay app. The side panel can only lower it.')}</p>
 
     <h3 class="strong">{tr('When a chat site changed')}</h3>
     <p class="sm">
-      Chat sites change their pages. When Galamay says it cannot read a chat page, or that a version of the page is not supported yet, it
-      does nothing there until it is updated. Your chat goes on as usual. Please report it, with the site's name, at
-      <a href={`${REPO}/issues`} target="_blank" rel="noopener noreferrer" data-testid="help-issues">github.com/VoxDroid/Galamay/issues</a>.
+      <Tr text="Chat sites change their pages. When Galamay says it cannot read a chat page, or that a version of the page is not supported yet, it does nothing there until it is updated. Your chat goes on as usual. Please report it, with the site's name, at <a>github.com/VoxDroid/Galamay/issues</a>.">
+        {#snippet a(words)}<a href={`${REPO}/issues`} target="_blank" rel="noopener noreferrer" data-testid="help-issues">{words}</a>{/snippet}
+      </Tr>
     </p>
 
     <h3 class="strong">{tr('History and Undo')}</h3>

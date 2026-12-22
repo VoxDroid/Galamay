@@ -1,4 +1,8 @@
-/** Plain-language labels for the UI. Pure functions, easy to test and translate later. */
+/**
+ * Plain-language labels for the UI, in the user's language. Pure functions,
+ * easy to test. This loads after the language is set, so constants may hold
+ * translated words.
+ */
 import type { Found, LinkStatus } from '../../background/link.ts';
 import type { AdapterState, CallPreview, Card, CardStatus, ChatLimits, EffectOp, Risk, TaskState, ToolGroup } from '../../shared/protocol.ts';
 import type { GlyphName } from '../../generated/glyphs.ts';
@@ -7,6 +11,7 @@ import { pairFailureWords, type PairFailure } from '../../shared/pairing-words.t
 import { toolWords } from '../../shared/tool-words.ts';
 import type { AppSettings, ApprovalView, NoticeKind, PageNote, PageProblem, SentAnswer, Withdrawn } from '../../shared/internal.ts';
 import { proseParts } from './visible.ts';
+import { language, num, say, tr, trKey, trn } from '../../generated/i18n/tr.ts';
 
 /**
  * The kinds of notice the panel shows, and the one place that says how each
@@ -38,11 +43,11 @@ export interface AlertLook {
 }
 
 export const ALERT_LOOK: Readonly<Record<AlertKind, AlertLook>> = {
-  not_done: { glyph: { name: 'failed', palette: 'failed' }, lead: 'Not done.', urgent: true },
-  app_error: { glyph: { name: 'failed', palette: 'failed' }, lead: 'The app reported an error:', urgent: true },
-  not_passed: { glyph: { name: 'failed', palette: 'failed' }, lead: 'Not passed on.', urgent: true },
-  not_read: { glyph: { name: 'blocked', palette: 'blocked' }, lead: 'Not read.', urgent: true },
-  shortened: { glyph: null, lead: 'Shortened.', urgent: false },
+  not_done: { glyph: { name: 'failed', palette: 'failed' }, lead: tr('Not done.'), urgent: true },
+  app_error: { glyph: { name: 'failed', palette: 'failed' }, lead: tr('The app reported an error:'), urgent: true },
+  not_passed: { glyph: { name: 'failed', palette: 'failed' }, lead: tr('Not passed on.'), urgent: true },
+  not_read: { glyph: { name: 'blocked', palette: 'blocked' }, lead: tr('Not read.'), urgent: true },
+  shortened: { glyph: null, lead: tr('Shortened.'), urgent: false },
   note: { glyph: null, lead: '', urgent: false },
 };
 
@@ -70,31 +75,35 @@ export function noticeAlertKind(kind: NoticeKind): AlertKind {
   }
 }
 
-const retry = (ms: number): string => `Trying again in ${Math.ceil(ms / 1000)} s.`;
+const retry = (ms: number): string => tr('Trying again in {seconds} s.', { seconds: Math.ceil(ms / 1000) });
 
 /** What else the last search found, when the paired app was not among it. */
 /**
  * An app that is paired with another browser refuses the connection before
  * any message, which looks the same from here as no app at all.
  */
-const OTHER_BROWSER = ' If it is, it may be paired with another browser since: its Home screen says so. Then unpair there and pair this browser again.';
+const OTHER_BROWSER = tr('If it is, it may be paired with another browser since: its Home screen says so. Then unpair there and pair this browser again.');
 
+/** Whole sentences, to stand after another one; empty when nothing more was found. */
 function foundText(found: Found): string {
   switch (found) {
     case 'nothing':
       return '';
     case 'other_app':
-      return ' A Galamay app answered, but not the one this browser is paired with. If you removed the pairing in the app, pair again.';
+      return tr('A Galamay app answered, but not the one this browser is paired with. If you removed the pairing in the app, pair again.');
     case 'needs_update':
-      return ' Galamay needs an update: an app of another version answered.';
+      return tr('Galamay needs an update: an app of another version answered.');
   }
 }
+
+/** Whole sentences one after another. */
+const sentences = (...parts: string[]): string => parts.filter((p) => p !== '').join(' ');
 
 /**
  * Section 2, "Pending pairing": a first pairing cut off before it finished,
  * until an engine shows whether it kept it. Never "paired" meanwhile.
  */
-export const NOT_CONFIRMED = 'Pairing not confirmed yet.';
+export const NOT_CONFIRMED = tr('Pairing not confirmed yet.');
 
 /** The link can only work once this browser is paired (again): the status line offers "Pair with the app". */
 export function linkNeedsPairing(s: LinkStatus): boolean {
@@ -109,23 +118,23 @@ export function linkNeedsPairing(s: LinkStatus): boolean {
 export function linkStatusText(s: LinkStatus): string {
   switch (s.kind) {
     case 'not_paired':
-      return 'Not paired with the Galamay app.';
+      return tr('Not paired with the Galamay app.');
     case 'old_pairing':
-      return 'Galamay was updated, and the old pairing no longer works. Pair this browser with the app again.';
+      return tr('Galamay was updated, and the old pairing no longer works. Pair this browser with the app again.');
     case 'connecting':
-      return s.unconfirmed ? `${NOT_CONFIRMED} Connecting to the Galamay app…` : 'Connecting to the Galamay app…';
+      return sentences(s.unconfirmed ? NOT_CONFIRMED : '', tr('Connecting to the Galamay app…'));
     case 'pairing':
-      return 'Pairing…';
+      return tr('Pairing…');
     case 'connected':
-      return s.appVersion ? `Connected to the Galamay app (version ${s.appVersion}).` : 'Connected to the Galamay app.';
+      return s.appVersion ? tr('Connected to the Galamay app (version {version}).', { version: s.appVersion }) : tr('Connected to the Galamay app.');
     case 'app_not_found':
       return s.unconfirmed
-        ? `${NOT_CONFIRMED} The Galamay app was not found. Is it running?${foundText(s.found)} ${retry(s.retryInMs)}`
-        : `The paired Galamay app was not found. Is it running?${s.found === 'nothing' ? OTHER_BROWSER : foundText(s.found)} ${retry(s.retryInMs)}`;
+        ? sentences(NOT_CONFIRMED, tr('The Galamay app was not found. Is it running?'), foundText(s.found), retry(s.retryInMs))
+        : sentences(tr('The paired Galamay app was not found. Is it running?'), s.found === 'nothing' ? OTHER_BROWSER : foundText(s.found), retry(s.retryInMs));
     case 'disconnected':
-      return `${s.unconfirmed ? `${NOT_CONFIRMED} ` : ''}Lost the connection to the Galamay app.${foundText(s.found)} ${retry(s.retryInMs)}`;
+      return sentences(s.unconfirmed ? NOT_CONFIRMED : '', tr('Lost the connection to the Galamay app.'), foundText(s.found), retry(s.retryInMs));
     case 'pairing_failed':
-      return `Pairing failed: ${pairFailureText(s.reason, s.message, s.cause)}`;
+      return tr('Pairing failed: {why}', { why: pairFailureText(s.reason, s.message, s.cause) });
   }
 }
 
@@ -134,25 +143,25 @@ export function linkStatusText(s: LinkStatus): string {
  * "Pairing failed:". `cause` is the engine's, for `pairing_closed`.
  */
 export function pairFailureText(reason: PairFailure, message: string, cause?: string): string {
-  const words = pairFailureWords(reason, cause, message);
-  // After the colon the sentence goes on in lower case, except for the name.
-  return words.startsWith('Galamay') ? words : words.charAt(0).toLowerCase() + words.slice(1);
+  const words = say(pairFailureWords(reason, cause, message));
+  // After the colon an English sentence goes on in lower case, except for the name. Other languages keep their capitals.
+  return language() !== 'en' || words.startsWith('Galamay') ? words : words.charAt(0).toLowerCase() + words.slice(1);
 }
 
 export function adapterStateText(s: AdapterState): string {
   switch (s) {
     case 'ready':
-      return 'Ready';
+      return tr('Ready');
     case 'busy':
-      return 'The AI is answering';
+      return tr('The AI is answering');
     // The same words as the chip on the page.
     case 'signed_out':
     case 'message_cap':
     case 'captcha':
     case 'needs_user':
-      return NEEDS_YOU_WORDS[s];
+      return trKey(NEEDS_YOU_WORDS[s]);
     case 'error':
-      return 'Galamay cannot read this chat page';
+      return tr('Galamay cannot read this chat page');
   }
 }
 
@@ -161,24 +170,25 @@ export function adapterStateText(s: AdapterState): string {
  * words. Null when nothing does.
  */
 export function pageProblemText(problems: readonly PageProblem[]): string | null {
-  if (problems.includes('off_route')) return 'Not a chat page of this site. Open a chat to use Galamay here.';
-  if (problems.includes('design')) return 'This version of the chat page is not supported yet, so Galamay does nothing on it.';
-  const parts: string[] = [];
-  if (problems.includes('composer')) parts.push('the message box');
-  if (problems.includes('messages')) parts.push('the list of messages');
-  if (parts.length === 0) return null;
-  return `Galamay cannot find ${parts.join(' or ')} on this page. The site may have changed; Galamay does nothing here until it is updated.`;
+  if (problems.includes('off_route')) return tr('Not a chat page of this site. Open a chat to use Galamay here.');
+  if (problems.includes('design')) return tr('This version of the chat page is not supported yet, so Galamay does nothing on it.');
+  const composer = problems.includes('composer');
+  const messages = problems.includes('messages');
+  if (composer && messages) return tr('Galamay cannot find the message box or the list of messages on this page. The site may have changed; Galamay does nothing here until it is updated.');
+  if (composer) return tr('Galamay cannot find the message box on this page. The site may have changed; Galamay does nothing here until it is updated.');
+  if (messages) return tr('Galamay cannot find the list of messages on this page. The site may have changed; Galamay does nothing here until it is updated.');
+  return null;
 }
 
 /** The quiet line shown when the last probe of the page said it does not look the way the site's adapter expects. */
-export const PROBE_PROBLEM_TEXT = "This site's page does not look the way Galamay expects. Sending or reading may fail until Galamay is updated.";
+export const PROBE_PROBLEM_TEXT = tr("This site's page does not look the way Galamay expects. Sending or reading may fail until Galamay is updated.");
 
 /** What the user should know about the chat page, in plain words, by the site's name. */
 export function pageNoteText(note: PageNote, site: string): string {
   const words: Record<PageNote, string> = {
-    web_search: `${site}'s web search is on, so the AI may mix web content into its replies, Galamay's requests and results included. Galamay does not switch it off; you can, on the page. It may come back on when the page reloads.`,
-    background: "This chat's tab is in the background. Open it so the site goes on.",
-    site_asks: `${site} is asking to allow something. Answer it in the chat.`,
+    web_search: tr("{site}'s web search is on, so the AI may mix web content into its replies, Galamay's requests and results included. Galamay does not switch it off; you can, on the page. It may come back on when the page reloads.", { site }),
+    background: tr("This chat's tab is in the background. Open it so the site goes on."),
+    site_asks: tr('{site} is asking to allow something. Answer it in the chat.', { site }),
   };
   return words[note];
 }
@@ -186,57 +196,53 @@ export function pageNoteText(note: PageNote, site: string): string {
 export function taskStateText(s: TaskState | null): string {
   switch (s) {
     case null:
-      return 'Starting';
+      return tr('Starting');
     case 'running':
-      return 'Running';
+      return tr('Running');
     case 'waiting_approval':
-      return 'Waiting for your approval';
+      return tr('Waiting for your approval');
     case 'paused':
-      return 'Paused';
+      return tr('Paused');
     case 'done':
-      return 'Done';
+      return tr('Done');
     case 'stopped':
-      return 'Stopped';
+      return tr('Stopped');
     case 'failed':
-      return 'Failed';
+      return tr('Failed');
   }
 }
 
 export function cardStatusText(s: CardStatus): string {
   switch (s) {
     case 'waiting':
-      return 'waiting';
+      return tr('waiting');
     case 'needs_approval':
-      return 'needs approval';
+      return tr('needs approval');
     case 'running':
-      return 'running';
+      return tr('running');
     case 'done':
-      return 'done';
+      return tr('done');
     case 'failed':
-      return 'failed';
+      return tr('failed');
     case 'blocked':
-      return 'blocked';
+      return tr('blocked');
     case 'denied':
-      return 'denied';
+      return tr('denied');
     case 'skipped':
-      return 'skipped';
+      return tr('skipped');
     case 'undone':
-      return 'undone';
+      return tr('undone');
   }
-}
-
-export function plural(n: number, one: string, many: string): string {
-  return `${n.toLocaleString('en')} ${n === 1 ? one : many}`;
 }
 
 /** A size: exact bytes, with a rounded figure in KB, MB or GB from 1 KB up (1 KB = 1,024 bytes). */
 /** A time span in milliseconds, in whole seconds, minutes and hours: "8 s", "3 min 12 s", "2 h 5 min". */
 export function durationText(ms: number): string {
   const s = Math.floor(Math.max(0, ms) / 1000);
-  if (s < 60) return `${s} s`;
+  if (s < 60) return tr('{s} s', { s: String(s) });
   const m = Math.floor(s / 60);
-  if (m < 60) return `${m} min ${s % 60} s`;
-  return `${Math.floor(m / 60)} h ${m % 60} min`;
+  if (m < 60) return tr('{m} min {s} s', { m: String(m), s: String(s % 60) });
+  return tr('{h} h {m} min', { h: String(Math.floor(m / 60)), m: String(m % 60) });
 }
 
 /**
@@ -245,23 +251,28 @@ export function durationText(ms: number): string {
  */
 export function filesNoteText(app: AppSettings | null, site: { name: string; attach?: 'unconfirmed' | 'verified' | 'none' } | null): string | null {
   if (app === null || site === null || site.attach === 'none' || !app.aiAttachments) return null;
-  const long = app.longResultsAsFile ? ' Long results go as an attached text file too.' : '';
-  const unconfirmed = site.attach === 'verified' ? '' : ` Attaching files on ${site.name} has not been confirmed yet.`;
-  return `Files a connected server returns are attached to Galamay's messages on ${site.name}. They may count against the site's upload limits.${long}${unconfirmed}`;
+  const long = app.longResultsAsFile ? tr('Long results go as an attached text file too.') : '';
+  const unconfirmed = site.attach === 'verified' ? '' : tr('Attaching files on {site} has not been confirmed yet.', { site: site.name });
+  return sentences(tr("Files a connected server returns are attached to Galamay's messages on {site}. They may count against the site's upload limits.", { site: site.name }), long, unconfirmed);
 }
 
 export function bytesText(n: number): string {
-  const exact = plural(n, 'byte', 'bytes');
-  const units = ['KB', 'MB', 'GB', 'TB'];
+  const exact = trn(n, '{n} byte', '{n} bytes');
+  const units = [
+    (size: string) => tr('{size} KB ({exact})', { size, exact }),
+    (size: string) => tr('{size} MB ({exact})', { size, exact }),
+    (size: string) => tr('{size} GB ({exact})', { size, exact }),
+    (size: string) => tr('{size} TB ({exact})', { size, exact }),
+  ];
   let v = n;
   let u = -1;
   while (v >= 1024 && u < units.length - 1) {
     v /= 1024;
     u++;
   }
-  if (u < 0) return exact;
-  const rounded = v >= 100 ? Math.round(v).toLocaleString('en') : v.toLocaleString('en', { maximumFractionDigits: 1 });
-  return `${rounded} ${units[u] ?? ''} (${exact})`;
+  const sized = units[u];
+  if (sized === undefined) return exact;
+  return sized(v >= 100 ? num(Math.round(v)) : num(v, { maximumFractionDigits: 1 }));
 }
 
 /** Chip styles, one per status palette in the design. */
@@ -275,15 +286,15 @@ export interface StatusLook {
 }
 
 export const CARD_LOOK: Record<CardStatus, StatusLook> = {
-  waiting: { palette: 'waiting', glyph: 'waiting', word: 'waiting' },
-  needs_approval: { palette: 'approval', glyph: 'needs-approval', word: 'needs approval' },
-  running: { palette: 'running', glyph: 'running', word: 'running' },
-  done: { palette: 'done', glyph: 'done', word: 'done' },
-  failed: { palette: 'failed', glyph: 'failed', word: 'failed' },
-  blocked: { palette: 'blocked', glyph: 'blocked', word: 'blocked' },
-  denied: { palette: 'waiting', glyph: 'denied', word: 'denied' },
-  skipped: { palette: 'paused', glyph: 'stop', word: 'skipped' },
-  undone: { palette: 'waiting', glyph: 'undone', word: 'undone' },
+  waiting: { palette: 'waiting', glyph: 'waiting', word: tr('waiting') },
+  needs_approval: { palette: 'approval', glyph: 'needs-approval', word: tr('needs approval') },
+  running: { palette: 'running', glyph: 'running', word: tr('running') },
+  done: { palette: 'done', glyph: 'done', word: tr('done') },
+  failed: { palette: 'failed', glyph: 'failed', word: tr('failed') },
+  blocked: { palette: 'blocked', glyph: 'blocked', word: tr('blocked') },
+  denied: { palette: 'waiting', glyph: 'denied', word: tr('denied') },
+  skipped: { palette: 'paused', glyph: 'stop', word: tr('skipped') },
+  undone: { palette: 'waiting', glyph: 'undone', word: tr('undone') },
 };
 
 /** The look of a task's state; `null` is a task the engine has not named a state for yet. */
@@ -291,34 +302,34 @@ export function taskLook(s: TaskState | null): StatusLook {
   switch (s) {
     case null:
     case 'running':
-      return { palette: 'running', glyph: 'running', word: 'running' };
+      return { palette: 'running', glyph: 'running', word: tr('running') };
     case 'waiting_approval':
-      return { palette: 'approval', glyph: 'needs-approval', word: 'needs approval' };
+      return { palette: 'approval', glyph: 'needs-approval', word: tr('needs approval') };
     case 'paused':
-      return { palette: 'paused', glyph: 'paused', word: 'paused' };
+      return { palette: 'paused', glyph: 'paused', word: tr('paused') };
     case 'done':
-      return { palette: 'done', glyph: 'done', word: 'done' };
+      return { palette: 'done', glyph: 'done', word: tr('done') };
     case 'stopped':
-      return { palette: 'paused', glyph: 'stop', word: 'stopped' };
+      return { palette: 'paused', glyph: 'stop', word: tr('stopped') };
     case 'failed':
-      return { palette: 'failed', glyph: 'failed', word: 'failed' };
+      return { palette: 'failed', glyph: 'failed', word: tr('failed') };
   }
 }
 
 /** A task the app did not name after it reconnected: it is shown as ended (section 3, "After welcome"). */
-export const GONE_TEXT = 'Ended';
-export const GONE_LOOK: StatusLook = { palette: 'paused', glyph: 'stop', word: 'ended' };
+export const GONE_TEXT = tr('Ended');
+export const GONE_LOOK: StatusLook = { palette: 'paused', glyph: 'stop', word: tr('ended') };
 
 /** Why a request the panel showed was withdrawn. */
 export function withdrawnText(why: Withdrawn): string {
   switch (why) {
     case 'ended':
-      return 'The Galamay app reconnected and reports that this task no longer waits for an answer. Nothing was approved or denied.';
+      return tr('The Galamay app reconnected and reports that this task no longer waits for an answer. Nothing was approved or denied.');
     case 'closed':
-      return 'The Galamay app reconnected and did not send this request again, so it is closed. Nothing was approved or denied.';
+      return tr('The Galamay app reconnected and did not send this request again, so it is closed. Nothing was approved or denied.');
     case 'unknown':
       // Shown under the task's own GONE_WORDS line.
-      return 'The Galamay app no longer has the task this request belonged to. Nothing was approved or denied.';
+      return tr('The Galamay app no longer has the task this request belonged to. Nothing was approved or denied.');
   }
 }
 
@@ -328,7 +339,7 @@ export function toolInfo(tool: string): { words: string; glyph: GlyphName; known
   const words = toolWords(tool);
   if (words !== null) return { words, glyph: glyph ?? 'running', known: true };
   // Shown with proseParts(words, true): on one line, hidden characters escaped before white space is flattened.
-  return { words: proseParts(tool, true).length > 0 ? tool : 'Unknown tool', glyph: 'file', known: false };
+  return { words: proseParts(tool, true).length > 0 ? tool : tr('Unknown tool'), glyph: 'file', known: false };
 }
 
 const TOOL_GLYPHS: Record<string, GlyphName | undefined> = {
@@ -397,26 +408,26 @@ const TOOL_GLYPHS: Record<string, GlyphName | undefined> = {
 
 /** What an effect does, as a short phrase that comes before its path. */
 export const OP_WORDS: Record<EffectOp, string> = {
-  list: 'List',
-  stat: 'Look at',
-  read: 'Read',
-  mkdir: 'Create the folder',
-  write: 'Create the file',
-  overwrite: 'Replace the content of',
-  copy: 'Copy',
-  move: 'Move',
-  delete: "Move to Galamay's trash",
-  run: 'Run a command in',
-  call: 'Use a tool of a connected server:',
+  list: tr('List'),
+  stat: tr('Look at'),
+  read: tr('Read'),
+  mkdir: tr('Create the folder'),
+  write: tr('Create the file'),
+  overwrite: tr('Replace the content of'),
+  copy: tr('Copy'),
+  move: tr('Move'),
+  delete: tr("Move to Galamay's trash"),
+  run: tr('Run a command in'),
+  call: tr('Use a tool of a connected server:'),
 };
 
 /** What a call risks, in words. */
 export const RISK_WORDS: Record<Risk, string> = {
-  write: 'Creates or moves files',
-  overwrite: "Replaces a file's content",
-  delete: "Deletes (moves to Galamay's trash)",
-  run: 'Runs a command (Galamay cannot undo it)',
-  external: 'Uses a tool of a connected server (Galamay cannot undo it)',
+  write: tr('Creates or moves files'),
+  overwrite: tr("Replaces a file's content"),
+  delete: tr("Deletes (moves to Galamay's trash)"),
+  run: tr('Runs a command (Galamay cannot undo it)'),
+  external: tr('Uses a tool of a connected server (Galamay cannot undo it)'),
 };
 
 /**
@@ -431,7 +442,7 @@ export function appOnly(call: Pick<CallPreview, 'tool'>): boolean {
 }
 
 /** Said in place of Allow for a call that only the Galamay app can allow. */
-export const APP_ONLY_WORDS = 'This can be allowed only in the Galamay app, which shows you the text or picture first. You can deny it here.';
+export const APP_ONLY_WORDS = tr('This can be allowed only in the Galamay app, which shows you the text or picture first. You can deny it here.');
 
 /** Deletes and overwrites need a deliberate press and hold. */
 export function needsHold(calls: readonly CallPreview[]): boolean {
@@ -486,24 +497,40 @@ export function commonReason(calls: readonly CallPreview[]): string {
 
 /** The approve button's label: the action, never "OK" or "Approve". */
 export function allowLabel(p: CallPreview): string {
-  if (p.risk === 'delete') return 'Delete';
-  if (p.risk === 'overwrite' && (p.tool === 'fs.edit' || p.tool === 'fs.replace' || p.tool === 'fs.patch' || p.tool === 'notebook.edit')) return p.effects.length > 1 ? 'Change files' : 'Change file';
-  if (p.risk === 'overwrite') return 'Replace file';
-  if (p.risk === 'run') return 'Run command';
-  if (p.tool === 'chat.ask') return 'Send';
-  if (p.risk === 'external') return 'Use tool';
+  if (p.risk === 'delete') return tr('Delete');
+  if (p.risk === 'overwrite' && (p.tool === 'fs.edit' || p.tool === 'fs.replace' || p.tool === 'fs.patch' || p.tool === 'notebook.edit')) return p.effects.length > 1 ? tr('Change files') : tr('Change file');
+  if (p.risk === 'overwrite') return tr('Replace file');
+  if (p.risk === 'run') return tr('Run command');
+  if (p.tool === 'chat.ask') return tr('Send');
+  if (p.risk === 'external') return tr('Use tool');
   switch (p.tool) {
     case 'fs.mkdir':
-      return 'Create folder';
+      return tr('Create folder');
     case 'fs.write':
-      return 'Create file';
+      return tr('Create file');
     case 'fs.copy':
-      return 'Copy file';
+      return tr('Copy file');
     case 'fs.move':
-      return 'Move';
+      return tr('Move');
     default:
-      return 'Allow this change';
+      return tr('Allow this change');
   }
+}
+
+/** The words on a button that is pressed and held, for the labels `allowLabel` gives a call that needs it. */
+export function holdText(label: string): string {
+  const whole: ReadonlyArray<readonly [string, string]> = [
+    [tr('Delete'), tr('Hold to delete')],
+    [tr('Change files'), tr('Hold to change files')],
+    [tr('Change file'), tr('Hold to change file')],
+    [tr('Replace file'), tr('Hold to replace file')],
+    [tr('Run command'), tr('Hold to run command')],
+    [tr('Send'), tr('Hold to send')],
+    [tr('Use tool'), tr('Hold to use tool')],
+    [tr('Move'), tr('Hold to move')],
+    [tr('Allow this change'), tr('Hold to allow this change')],
+  ];
+  return whole.find(([l]) => l === label)?.[1] ?? `Hold to ${label.toLowerCase()}`;
 }
 
 /**
@@ -521,10 +548,16 @@ export function skipCause(card: Card, cards: readonly Card[]): { words: string; 
   if (card.status !== 'skipped' || after === undefined || after === '') return null;
   const step = card.id.endsWith(card.call_id) ? card.id.slice(0, card.id.length - card.call_id.length) : null;
   const cause = step === null ? undefined : cards.find((c) => c.id === step + after);
-  if (!cause) return { words: 'Not run, because an earlier call in this step did not succeed. Its call id:', summary: null, callId: after };
-  const how =
-    cause.status === 'denied' ? 'was denied' : cause.status === 'blocked' ? 'was blocked' : cause.status === 'failed' ? 'failed' : 'did not succeed';
-  return { words: `Not run, because an earlier call in this step ${how}:`, summary: cause.summary, callId: after };
+  if (!cause) return { words: tr('Not run, because an earlier call in this step did not succeed. Its call id:'), summary: null, callId: after };
+  const words =
+    cause.status === 'denied'
+      ? tr('Not run, because an earlier call in this step was denied:')
+      : cause.status === 'blocked'
+        ? tr('Not run, because an earlier call in this step was blocked:')
+        : cause.status === 'failed'
+          ? tr('Not run, because an earlier call in this step failed:')
+          : tr('Not run, because an earlier call in this step did not succeed:');
+  return { words, summary: cause.summary, callId: after };
 }
 
 /**
@@ -540,18 +573,23 @@ export function changesAfter(approval: ApprovalView, callId: string): number {
 
 /** The warning under Deny for a call with listed changes after it. */
 export function denyCascadeText(n: number): string {
-  return `Denying this also stops ${n === 1 ? 'the change listed after it' : `the ${String(n)} changes listed after it`} in this step, and any other change after it that would go ahead without asking. They show as skipped, naming this one.`;
+  return trn(
+    n,
+    'Denying this also stops the change listed after it in this step, and any other change after it that would go ahead without asking. They show as skipped, naming this one.',
+    'Denying this also stops the {n} changes listed after it in this step, and any other change after it that would go ahead without asking. They show as skipped, naming this one.',
+    { n: String(n) },
+  );
 }
 
 export function sentText(answer: SentAnswer): string {
-  return answer === 'allow' ? 'You allowed this. Waiting for the Galamay app to confirm.' : 'You denied this. Waiting for the Galamay app to confirm.';
+  return answer === 'allow' ? tr('You allowed this. Waiting for the Galamay app to confirm.') : tr('You denied this. Waiting for the Galamay app to confirm.');
 }
 
 /** The chip of a call answered from this panel and not settled yet. */
-export const SENT_LOOK: StatusLook = { palette: 'waiting', glyph: 'waiting', word: 'waiting' };
+export const SENT_LOOK: StatusLook = { palette: 'waiting', glyph: 'waiting', word: tr('waiting') };
 
 export function allowAllLabel(n: number): string {
-  return `Allow all ${plural(n, 'change', 'changes')}`;
+  return trn(n, 'Allow all {n} change', 'Allow all {n} changes');
 }
 
 /** Splits a diff into lines tagged for display. Text only. */
@@ -563,24 +601,24 @@ export function diffLines(text: string): Array<{ kind: 'add' | 'del' | 'ctx'; li
 }
 
 const GROUP_NAMES: Record<ToolGroup, string> = {
-  commands: 'Commands',
-  git: 'Git',
-  web: 'Web',
-  servers: 'Tool servers',
-  computer: 'This computer',
-  databases: 'Databases',
+  commands: tr('Commands'),
+  git: tr('Git'),
+  web: tr('Web'),
+  servers: tr('Tool servers'),
+  computer: tr('This computer'),
+  databases: tr('Databases'),
 };
 
 /** What the user lets a chat do, in the words the Galamay app uses. */
 export function limitsWords(l: ChatLimits): { name: string; line: string; off: string | null } {
-  const off = l.off.length === 0 ? null : `Tools off in this chat: ${l.off.map((g) => GROUP_NAMES[g]).join(', ')}.`;
-  if (l.plan) return { name: 'Plan mode', line: 'Only tools that read run until you approve a plan in the Galamay app.', off };
+  const off = l.off.length === 0 ? null : tr('Tools off in this chat: {groups}.', { groups: l.off.map((g) => GROUP_NAMES[g]).join(', ') });
+  if (l.plan) return { name: tr('Plan mode'), line: tr('Only tools that read run until you approve a plan in the Galamay app.'), off };
   switch (l.access) {
     case 'read_only':
-      return { name: 'Read only', line: 'Only tools that change nothing run. You change this in the Galamay app.', off };
+      return { name: tr('Read only'), line: tr('Only tools that change nothing run. You change this in the Galamay app.'), off };
     case 'read_write':
-      return { name: 'Read and write', line: 'Files can be changed. No commands and no tool servers. You change this in the Galamay app.', off };
+      return { name: tr('Read and write'), line: tr('Files can be changed. No commands and no tool servers. You change this in the Galamay app.'), off };
     case 'full':
-      return { name: 'Full access', line: 'Everything your folders, commands and approval mode allow. You change this in the Galamay app.', off };
+      return { name: tr('Full access'), line: tr('Everything your folders, commands and approval mode allow. You change this in the Galamay app.'), off };
   }
 }

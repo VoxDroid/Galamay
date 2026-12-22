@@ -45,7 +45,7 @@ export async function contentTexts(code: string): Promise<Catalog> {
   if (code === 'en') return {};
   try {
     const all = await read(code);
-    return Object.fromEntries((content as string[]).flatMap((k) => (Object.hasOwn(all, k) ? [[k, all[k] ?? k]] : [])));
+    return Object.fromEntries((content).flatMap((k) => (Object.hasOwn(all, k) ? [[k, all[k] ?? k]] : [])));
   } catch {
     return {};
   }

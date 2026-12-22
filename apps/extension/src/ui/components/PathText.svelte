@@ -10,7 +10,7 @@
   import CopyButton from './CopyButton.svelte';
   import Pieces from './Pieces.svelte';
   import { PATH_SHOWN_WHOLE, charCount, displayPath, displayPathText } from '../lib/visible.ts';
-  import { plural } from '../lib/text.ts';
+  import { tr, trn } from '../../generated/i18n/tr.ts';
 
   let { value, testid, copy }: { value: string; testid?: string | undefined; copy?: string | undefined } = $props();
 
@@ -28,7 +28,7 @@
   >
   {#if shown.cut}
     <button type="button" class="text-btn sm toggle" onclick={() => (whole = !whole)}>
-      {whole ? 'Show less' : `Show all ${plural(charCount(value), 'character', 'characters')}`}
+      {whole ? tr('Show less') : trn(charCount(value), 'Show all {n} character', 'Show all {n} characters')}
     </button>
   {/if}
   {#if copy}<CopyButton text={displayPathText(value)} what={copy} testid={testid ? `${testid}-copy` : undefined} />{/if}

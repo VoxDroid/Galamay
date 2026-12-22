@@ -5,7 +5,7 @@
   import { undoableChanges, type TaskView } from '../../shared/internal.ts';
   import Confirm from './Confirm.svelte';
   import Glyph from './Glyph.svelte';
-  import { tr } from '../../generated/i18n/tr.ts';
+  import { tr, trn } from '../../generated/i18n/tr.ts';
 
   let { task, connected, undo, testid = 'undo' }: { task: TaskView; connected: boolean; undo: () => void; testid?: string } = $props();
 
@@ -16,8 +16,8 @@
 
 {#if asking}
   <Confirm
-    question={n === 1 ? 'Undo the change this task made?' : `Undo all ${String(n)} changes this task made?`}
-    confirmLabel={n === 1 ? 'Undo the change' : `Undo ${String(n)} changes`}
+    question={n === 1 ? tr('Undo the change this task made?') : trn(n, 'Undo all {n} changes this task made?', 'Undo all {n} changes this task made?', { n: String(n) })}
+    confirmLabel={n === 1 ? tr('Undo the change') : trn(n, 'Undo {n} changes', 'Undo {n} changes', { n: String(n) })}
     changesFiles
     busy={task.undo?.pending === true}
     testid="{testid}-confirm"

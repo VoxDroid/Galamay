@@ -31,6 +31,7 @@ import { CHIP_WORDS, type ChipWord } from '../shared/internal.ts';
 import { markImage, type MarkUrls } from './mark.ts';
 import { activityText, FILE_WAITING_WORDS, needsYouWords, RELOAD_WORDS, STILL_WORKING, ticks, type Activity } from '../shared/activity.ts';
 import type { AdapterState } from '../shared/protocol.ts';
+import { language, trKey, trMark, type Key } from '../generated/i18n/tr.ts';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -59,6 +60,20 @@ export const CHIP_LOOK: Readonly<Record<ChipWord, { palette: string; glyph: keyo
   'needs you': { palette: 'paused', glyph: 'paused' },
   // Galamay waits for the user's message to take their file.
   'file waiting': { palette: 'paused', glyph: 'paused' },
+};
+
+/** Each chip word as it is drawn: the word itself stays English wherever it is stored, sent and compared. */
+export const CHIP_TEXT: Readonly<Record<ChipWord, Key>> = {
+  idle: trMark('idle'),
+  working: trMark('working'),
+  'needs approval': trMark('needs approval'),
+  paused: trMark('paused'),
+  'not sent': trMark('not sent'),
+  off: trMark('off'),
+  'not in use': trMark('not in use'),
+  'not connected': trMark('not connected'),
+  'needs you': trMark('needs you'),
+  'file waiting': trMark('file waiting'),
 };
 
 /** The words `needs you` and `file waiting` take the place of: while the site needs the user, they show nothing the user must know more. The rest (approval, not sent, off, not in use) stay. */
@@ -183,12 +198,19 @@ export class StatusChip {
     this.show('not connected');
   }
 
+  /** Draws the word and the line again: the language changed. */
+  redraw(): void {
+    if (this.chip !== null) this.chip.lang = language();
+    this.paint();
+    this.renderActivity();
+  }
+
   private paint(): void {
     const bg = this.background;
     if (bg === null) return;
     const word = chipWordFor(bg, this.site, this.fileHeld);
     const look = CHIP_LOOK[word];
-    if (this.label) this.label.textContent = word;
+    if (this.label) this.label.textContent = trKey(CHIP_TEXT[word]);
     this.chip?.setAttribute('data-palette', look.palette);
     this.path?.setAttribute('d', CHIP_GLYPHS[look.glyph]);
     if (word !== this.shown) {
@@ -254,13 +276,13 @@ export class StatusChip {
     const a = this.act;
     if (this.live) {
       this.live.hidden = need === null && a === null;
-      this.live.textContent = need ?? (a === null ? '' : activityText(a, Date.now()));
+      this.live.textContent = need !== null ? trKey(need) : a === null ? '' : activityText(a, Date.now());
     }
     if (this.note) {
       // Only while a call runs (and the site does not wait for the user); otherwise it holds no text at all.
       const shown = need === null && a?.kind === 'running';
       this.note.hidden = !shown;
-      this.note.textContent = shown ? STILL_WORKING : '';
+      this.note.textContent = shown ? trKey(STILL_WORKING) : '';
     }
   }
 
@@ -314,6 +336,7 @@ export class StatusChip {
       }
       const chip = doc.createElement('span');
       chip.className = 'chip';
+      chip.lang = language();
       chip.setAttribute('role', 'status');
       // Through the style object, which a page's style policy does not block; chip.css reads it for `top`.
       if (this.top !== null) chip.style.setProperty('--gm-chip-top', `${String(this.top)}px`);

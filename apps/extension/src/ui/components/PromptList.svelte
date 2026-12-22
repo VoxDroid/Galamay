@@ -4,6 +4,7 @@
   import type { PromptView } from '../../shared/internal.ts';
   import SafeText from './SafeText.svelte';
   import { tr } from '../../generated/i18n/tr.ts';
+  import Tr from '../../generated/i18n/Tr.svelte';
 
   let { prompts, oninsert }: { prompts: PromptView[]; oninsert: (name: string) => void } = $props();
 </script>
@@ -11,7 +12,11 @@
 <details class="prompts" data-testid="prompts">
   <summary class="sm">{tr('Your prompts ({length})', { length: prompts.length })}</summary>
   <div class="body">
-    <p class="sm muted">Put one into the message box, or start your message with its name, like <span class="mono">/{prompts[0]?.name}</span>. You change them in the Galamay app, under Settings, Skills.</p>
+    <p class="sm muted">
+      <Tr text={'Put one into the message box, or start your message with its name, like {name}. You change them in the Galamay app, under Settings, Skills.'}>
+        {#snippet name()}<span class="mono">/{prompts[0]?.name}</span>{/snippet}
+      </Tr>
+    </p>
     <ul>
       {#each prompts as p (p.name)}
         <li data-testid="prompt" data-name={p.name}>
@@ -19,7 +24,7 @@
             <span class="mono name">/{p.name}</span>
             <span class="muted"><SafeText value={p.line} max={120} oneLine /></span>
           </span>
-          <button type="button" class="btn btn-outline" data-testid="prompt-insert" aria-label="Put {p.name} into the message box" onclick={() => oninsert(p.name)}>{tr('Insert')}</button>
+          <button type="button" class="btn btn-outline" data-testid="prompt-insert" aria-label={tr('Put {name} into the message box', { name: p.name })} onclick={() => oninsert(p.name)}>{tr('Insert')}</button>
         </li>
       {/each}
     </ul>

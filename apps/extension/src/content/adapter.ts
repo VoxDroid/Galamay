@@ -908,6 +908,11 @@ export class ChatAdapter {
     this.syncFold();
   }
 
+  /** The language changed: what Galamay drew among the messages is written again. */
+  redraw(): void {
+    this.fold?.redraw();
+  }
+
   /**
    * The user's setting for pressing Skip on a site's "which reply is better"
    * card (the spec's `skipCard`). Applied at once.

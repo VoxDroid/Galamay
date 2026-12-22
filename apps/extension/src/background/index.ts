@@ -51,11 +51,11 @@ import { REPLY_MAX_CHARS, type SiteMode, type ApprovalMode, type Attachment, typ
 import { storagePairing } from './pairing-store.ts';
 import {
   NOT_WAITING_WORDS,
-  PART_REFUSED_WORDS,
   PREVIEW_CHANGED_WORDS,
   TURN_USED_WORDS,
   appErrorWords,
   modeErrorWords,
+  partRefusedWords,
   sendBlockedWords,
   taskErrorWords,
   type TaskRequest,
@@ -97,7 +97,7 @@ import {
   type PersistedState,
   type TabRecord,
 } from './state.ts';
-import type { Catalog } from '../generated/i18n/tr.ts';
+import { en, trMark, type Catalog, type Key } from '../generated/i18n/tr.ts';
 import { contentTexts, LANGUAGE_KEY, wantedLanguage } from '../shared/language.ts';
 
 const STATE_KEY = 'galamay.state';
@@ -114,7 +114,7 @@ const OPEN_STATES: readonly string[] = ['running', 'waiting_approval', 'paused']
 const WAKE_ALARM = 'galamay.wake';
 const CLOSE_GRACE_MS = 4000;
 /** Said in the side panel after "Not passed on." (see `CodeBlockRule.redrawn`). */
-const UNREAD_CODE_NOTICE = "A code block in the AI's reply could not be read whole, so nothing in the reply was run. Ask the AI to send it again.";
+const UNREAD_CODE_NOTICE = trMark("A code block in the AI's reply could not be read whole, so nothing in the reply was run. Ask the AI to send it again.");
 
 const log = (msg: string): void => console.info(`[galamay] ${msg}`);
 
@@ -314,19 +314,34 @@ function notify(tab: number | null, kind: Parameters<typeof addNotice>[2], text:
   changed();
 }
 
-/** What a dropped outgoing message was, in words. */
-function messageWords(type: string): string {
+/** What the user is told of an outgoing message that was dropped: after too long a wait, or for its size. */
+function lostWords(type: string): { full: Key; large: Key } {
   switch (type) {
     case 'user_message':
-      return 'A message you wrote in the chat';
+      return {
+        full: trMark('A message you wrote in the chat was not passed to the app: too many messages waited while the app was away.'),
+        large: trMark('A message you wrote in the chat was too large to pass to the app and was not sent.'),
+      };
     case 'assistant_done':
-      return 'A reply from the AI';
+      return {
+        full: trMark('A reply from the AI was not passed to the app: too many messages waited while the app was away.'),
+        large: trMark('A reply from the AI was too large to pass to the app and was not sent.'),
+      };
     case 'decision':
-      return 'Your answer to a request';
+      return {
+        full: trMark('Your answer to a request was not passed to the app: too many messages waited while the app was away.'),
+        large: trMark('Your answer to a request was too large to pass to the app and was not sent.'),
+      };
     case 'stop':
-      return 'Your stop';
+      return {
+        full: trMark('Your stop was not passed to the app: too many messages waited while the app was away.'),
+        large: trMark('Your stop was too large to pass to the app and was not sent.'),
+      };
     default:
-      return 'A message';
+      return {
+        full: trMark('A message was not passed to the app: too many messages waited while the app was away.'),
+        large: trMark('A message was too large to pass to the app and was not sent.'),
+      };
   }
 }
 
@@ -648,13 +663,8 @@ const link = new LinkClient(
       changed();
     },
     lost: ({ type, why }) => {
-      notify(
-        null,
-        'lost',
-        why === 'outbox_full'
-          ? `${messageWords(type)} was not passed to the app: too many messages waited while the app was away.`
-          : `${messageWords(type)} was too large to pass to the app and was not sent.`,
-      );
+      const words = lostWords(type);
+      notify(null, 'lost', en(why === 'outbox_full' ? words.full : words.large));
     },
   },
 );
@@ -974,7 +984,7 @@ function onEngine(m: EngineMessage): void {
         t.errorCode = m.code;
       }
       // Only this part of a two-part answer was refused: say so, so nobody takes the other part for refused too.
-      if (req.decision?.part === true && t.error !== null) t.error = `${t.error} ${PART_REFUSED_WORDS}`;
+      if (req.decision?.part === true && t.error !== null) t.error = partRefusedWords(t.error);
       if (req.what === 'undo' && t.undo?.pending) t.undo = null;
       break;
     }
@@ -1137,7 +1147,7 @@ function notRecorded(key: string, tab: number): void {
   notify(
     tab,
     'lost',
-    'Galamay could not save its record of a message for the AI, so it did not type it. The app was told. If this keeps happening, restart the browser.',
+    en(trMark('Galamay could not save its record of a message for the AI, so it did not type it. The app was told. If this keeps happening, restart the browser.')),
   );
 }
 
@@ -1205,7 +1215,7 @@ function onContentConnect(port: chrome.runtime.Port, provider: ProviderSpec, tab
   port.onMessage.addListener((raw: unknown) => {
     const m = parseContentMessage(raw);
     if (m === null) {
-      notify(tab, 'unreadable', 'A message from the chat page could not be read and was not passed on. If a reply seems to be missing, check the chat.');
+      notify(tab, 'unreadable', en(trMark('A message from the chat page could not be read and was not passed on. If a reply seems to be missing, check the chat.')));
       return;
     }
     onContent(tab, provider, port, m);
@@ -1304,7 +1314,9 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
         state,
         tab,
         'lost',
-        `${count(m.lost)} ${m.lost === 1 ? 'message' : 'messages'} from the chat page could not be kept while Galamay was restarting and were not passed on. If a reply seems to be missing, check the chat.`,
+        m.lost === 1
+          ? en(trMark('1 message from the chat page could not be kept while Galamay was restarting and was not passed on. If a reply seems to be missing, check the chat.'))
+          : en(trMark('{count} messages from the chat page could not be kept while Galamay was restarting and were not passed on. If a reply seems to be missing, check the chat.'), { count: count(m.lost) }),
         Date.now(),
       );
     }
@@ -1331,7 +1343,7 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
   if (!t) {
     // Must say hello first; a page that did not is not followed.
     if (m.k === 'assistant_done') bgTrace.add(tab, `bg assistant_done turn=${m.turn} sent=false why=unknown_tab`);
-    notify(tab, 'unreadable', 'A message from the chat page came before the page was known and was not passed on. Reload the chat page.');
+    notify(tab, 'unreadable', en(trMark('A message from the chat page came before the page was known and was not passed on. Reload the chat page.')));
     return;
   }
   switch (m.k) {
@@ -1360,7 +1372,7 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
           state,
           tab,
           'cut',
-          `Your message has ${count(m.text.length)} characters. Only the first ${count(REPLY_MAX_CHARS)} were passed to the app.`,
+          en(trMark('Your message has {chars} characters. Only the first {max} were passed to the app.'), { chars: count(m.text.length), max: count(REPLY_MAX_CHARS) }),
           Date.now(),
         );
       } else sentForTab(link.send({ type: 'user_message', tab, text: m.text, ...(own ? { own } : {}) }, true), tab);
@@ -1393,7 +1405,10 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
           state,
           tab,
           'oversize',
-          `The AI's reply was too large for Galamay: it has ${count(chars)} characters and the limit is ${count(REPLY_MAX_CHARS)}. Galamay did not read it, so nothing in it was run. The app asks the AI for a shorter reply.`,
+          en(trMark("The AI's reply was too large for Galamay: it has {chars} characters and the limit is {max}. Galamay did not read it, so nothing in it was run. The app asks the AI for a shorter reply."), {
+            chars: count(chars),
+            max: count(REPLY_MAX_CHARS),
+          }),
           Date.now(),
         );
       } else {
@@ -1499,7 +1514,7 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       delete t.delivered[m.chatId];
       break;
     case 'insert_failed':
-      notify(tab, 'not_sent', 'The prompt could not be put into the message box. Check that the chat is ready for a message, then try again.');
+      notify(tab, 'not_sent', en(trMark('The prompt could not be put into the message box. Check that the chat is ready for a message, then try again.')));
       break;
     case 'in_use':
       t.inUse = m.on;
@@ -1542,7 +1557,7 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
       safePost(port, { k: 'snapshot', snapshot: snapshot() });
       return;
     case 'decision': {
-      if (!link.isReady) return refuse('decision', 'The Galamay app is not connected. Nothing was approved or denied.');
+      if (!link.isReady) return refuse('decision', en(trMark('The Galamay app is not connected. Nothing was approved or denied.')));
       const t = state.tasks[m.task];
       const a = t?.approval;
       // Most often answered in the app a moment ago: not a failure.
@@ -1550,13 +1565,13 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
       // Never an answer before the app has named all its tasks, nor to a request from before it
       // reconnected: the app must send it again first.
       if (!canDecide(t, confirmed())) {
-        return refuse('decision', 'This request is from before the Galamay app reconnected and is being checked with it. Nothing was approved or denied.');
+        return refuse('decision', en(trMark('This request is from before the Galamay app reconnected and is being checked with it. Nothing was approved or denied.')));
       }
       for (const c of m.calls) {
         const shown = a.calls.find((x) => x.call_id === c.call_id);
         // A call the newest request leaves out is no longer offered.
         if (!shown) return refuse('decision', NOT_WAITING_WORDS, true);
-        if (a.sent[c.call_id] !== undefined) return refuse('decision', 'Your answer to this was already sent. The Galamay app has not settled it yet.', true);
+        if (a.sent[c.call_id] !== undefined) return refuse('decision', en(trMark('Your answer to this was already sent. The Galamay app has not settled it yet.')), true);
         // The answer goes with the preview the user saw, never with a newer one.
         if (shown.preview !== c.preview) return refuse('decision', PREVIEW_CHANGED_WORDS);
       }
@@ -1573,10 +1588,10 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
         markSent(state, m.task, part.calls.map((c) => c.call_id), m.allow, confirmed());
         sent++;
       }
-      if (sent === 0) return refuse('decision', 'The Galamay app is not connected. Nothing was approved or denied.');
+      if (sent === 0) return refuse('decision', en(trMark('The Galamay app is not connected. Nothing was approved or denied.')));
       clearTaskError(t);
       if (sent < parts.length) {
-        t.error = 'Only part of your answer was sent: the Galamay app disconnected. The changes that still show their buttons were not answered.';
+        t.error = en(trMark('Only part of your answer was sent: the Galamay app disconnected. The changes that still show their buttons were not answered.'));
       }
       changed();
       return;
@@ -1593,19 +1608,19 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
         // Stop closes the waiting request, all its parts: nothing of it can be answered any more.
         t.approval = null;
         toTab(t.tab, { k: 'stop_reply' });
-        t.reason = link.isSynced ? t.reason : 'Stop will be sent when the app is back.';
+        t.reason = link.isSynced ? t.reason : en(trMark('Stop will be sent when the app is back.'));
         changed();
       }
       return;
     }
     case 'undo': {
-      if (!link.isReady) return refuse('undo', 'The Galamay app is not connected.');
-      if (!link.isSynced) return refuse('undo', 'The Galamay app has just reconnected and is still reporting its tasks. Try again in a moment.');
+      if (!link.isReady) return refuse('undo', en(trMark('The Galamay app is not connected.')));
+      if (!link.isSynced) return refuse('undo', en(trMark('The Galamay app has just reconnected and is still reporting its tasks. Try again in a moment.')));
       const t = state.tasks[m.task];
-      if (!t) return refuse('undo', 'Unknown task.');
-      if (t.gone === true) return refuse('undo', `${GONE_WORDS} Undo it from the History in the Galamay app.`);
+      if (!t) return refuse('undo', en(trMark('Unknown task.')));
+      if (t.gone === true) return refuse('undo', en(trMark('Galamay no longer has this task (it was closed or restarted). Undo it from the History in the Galamay app.')));
       const id = link.send({ type: 'undo', task: m.task });
-      if (id === null) return refuse('undo', 'The Galamay app is not connected.');
+      if (id === null) return refuse('undo', en(trMark('The Galamay app is not connected.')));
       track(id, { task: m.task, what: 'undo' });
       t.undo = { pending: true };
       clearTaskError(t);
@@ -1676,14 +1691,14 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
     case 'stop_call': {
       const t = state.tasks[m.task];
       if (t === undefined || t.gone === true || !t.cards.some((c) => c.call_id === m.callId && c.status === 'running')) return;
-      if (link.send({ type: 'stop_call', task: m.task, call_id: m.callId }) === null) return refuse('stop_call', 'The Galamay app is not connected. The call was not stopped.');
+      if (link.send({ type: 'stop_call', task: m.task, call_id: m.callId }) === null) return refuse('stop_call', en(trMark('The Galamay app is not connected. The call was not stopped.')));
       return;
     }
     case 'continue': {
       const t = state.tasks[m.task];
       // Offered only for a paused task of an app that sends its activity, which takes `resume`.
       if (t?.state !== 'paused' || t.gone === true) return;
-      if (link.send({ type: 'resume', task: m.task }) === null) return refuse('continue', 'The Galamay app is not connected. The task was not continued.');
+      if (link.send({ type: 'resume', task: m.task }) === null) return refuse('continue', en(trMark('The Galamay app is not connected. The task was not continued.')));
       return;
     }
     case 'pacing':

@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { CallPreview, Remember } from '../../shared/protocol.ts';
-  import { GONE_WORDS, canUndo, taskActive, unconfirmed, type TaskView } from '../../shared/internal.ts';
-  import { GONE_LOOK, GONE_TEXT, plural, taskErrorAlertKind, taskLook, taskStateText, withdrawnText } from '../lib/text.ts';
+  import { canUndo, taskActive, unconfirmed, type TaskView } from '../../shared/internal.ts';
+  import { GONE_LOOK, GONE_TEXT, taskErrorAlertKind, taskLook, taskStateText, withdrawnText } from '../lib/text.ts';
   import Alert from './Alert.svelte';
   import ApprovalView from './ApprovalView.svelte';
   import CardItem from './CardItem.svelte';
@@ -10,7 +10,7 @@
   import SafeText from './SafeText.svelte';
   import UndoTask from './UndoTask.svelte';
   import { effectPaths, nativePathsIn } from '../lib/visible.ts';
-  import { tr } from '../../generated/i18n/tr.ts';
+  import { say, tr, trn } from '../../generated/i18n/tr.ts';
 
   let {
     task,
@@ -63,12 +63,12 @@
   {#if checking && !task.approval}
     <p class="sm muted status-line" data-testid="task-checking" role="status">
       <Glyph name="waiting" size={16} />{connected
-        ? 'Checking with the Galamay app whether this task is still open.'
-        : 'The Galamay app is not connected. Whether this task is still open is checked once it is back.'}
+        ? tr('Checking with the Galamay app whether this task is still open.')
+        : tr('The Galamay app is not connected. Whether this task is still open is checked once it is back.')}
     </p>
   {/if}
   {#if gone}
-    <p class="sm" data-testid="task-gone">{tr('{GONE_WORDS} Nothing of it runs now. Ask the AI again if it should go on.', { GONE_WORDS })}</p>
+    <p class="sm" data-testid="task-gone">{tr('Galamay no longer has this task (it was closed or restarted). Nothing of it runs now. Ask the AI again if it should go on.')}</p>
   {/if}
   {#if task.withdrawn}
     <div class="withdrawn well" data-testid="approval-withdrawn" data-why={task.withdrawn} role="status">
@@ -76,30 +76,30 @@
       <p class="sm">{withdrawnText(task.withdrawn)}</p>
     </div>
   {/if}
-  {#if task.reason}<p class="sm muted"><SafeText value={nativePathsIn(task.reason, paths)} max={400} testid="task-reason" /></p>{/if}
-  {#if task.error}<Alert kind={taskErrorAlertKind(task.errorCode)} text={nativePathsIn(task.error, paths)} testid="task-error" code={task.errorCode ?? undefined} />{/if}
+  {#if task.reason}<p class="sm muted"><SafeText value={nativePathsIn(say(task.reason), paths)} max={400} testid="task-reason" /></p>{/if}
+  {#if task.error}<Alert kind={taskErrorAlertKind(task.errorCode)} text={nativePathsIn(say(task.error), paths)} testid="task-error" code={task.errorCode ?? undefined} />{/if}
 
   {#if task.undo}
     <div class="undo-report well" data-testid="undo-report" role="status">
       {#if task.undo.pending}
         <p class="sm"><Glyph name="running" size={16} /> {tr('Undoing the changes of this task.')}</p>
       {:else}
-        <p class="sm strong" data-testid="undo-restored">Restored {task.undo.restored ?? 0} {task.undo.restored === 1 ? 'change' : 'changes'}.</p>
+        <p class="sm strong" data-testid="undo-restored">{trn(task.undo.restored ?? 0, 'Restored {n} change.', 'Restored {n} changes.', { n: String(task.undo.restored ?? 0) })}</p>
         {#if task.undo.failed && task.undo.failed.length > 0}
-          <p class="sm">Could not undo {plural(task.undo.failed.length + (task.undo.moreFailed ?? 0), 'change', 'changes')}:</p>
+          <p class="sm">{trn(task.undo.failed.length + (task.undo.moreFailed ?? 0), 'Could not undo {n} change:', 'Could not undo {n} changes:')}</p>
           <ul class="plain failed" data-testid="undo-failed">
             {#each task.undo.failed as f, i (i)}
               <li class="sm">
                 <span class="muted">{tr('Step {step}', { step: f.step })}</span>
                 <PathText value={f.path} copy={tr('Copy the path')} />
-                <SafeText value={nativePathsIn(f.reason, [f.path, ...paths])} max={400} />
+                <SafeText value={nativePathsIn(say(f.reason), [f.path, ...paths])} max={400} />
               </li>
             {/each}
           </ul>
         {/if}
         {#if task.undo.moreFailed}
           <p class="sm muted" data-testid="undo-more-failed">
-            and {plural(task.undo.moreFailed, 'more change', 'more changes')} could not be undone. The Galamay app lists them all.
+            {trn(task.undo.moreFailed, 'and {n} more change could not be undone. The Galamay app lists them all.', 'and {n} more changes could not be undone. The Galamay app lists them all.')}
           </p>
         {/if}
       {/if}
@@ -117,7 +117,7 @@
     <h3 class="sm">{tr('Steps')}</h3>
     {#if (task.earlier ?? 0) > 0}
       <p class="sm muted" data-testid="earlier-steps">
-        {plural(task.earlier ?? 0, 'earlier step is', 'earlier steps are')} in the app's History, not here.
+        {trn(task.earlier ?? 0, "{n} earlier step is in the app's History, not here.", "{n} earlier steps are in the app's History, not here.")}
       </p>
     {/if}
     {#if task.cards.length > 0}

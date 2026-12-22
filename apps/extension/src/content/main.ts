@@ -284,8 +284,10 @@ function run(spec: ProviderSpec): void {
         adapter.holdInstructions(m.text);
         break;
       case 'language':
-        // What the chip shows from now on; a sentence on screen changes with the next look.
+        // The chips drawn already are written again in it. What the AI reads stays English.
         setLanguage(m.code, m.texts);
+        chip.redraw();
+        adapter.redraw();
         break;
       case 'prompts':
         adapter.setPrompts(m.list);

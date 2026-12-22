@@ -11,6 +11,7 @@ import { PAGES_MAX, PAGE_CHARS_MAX, TAB_PERMISSIONS, onChatSite, pagesFile, tabC
 import { accessKey, browserAccess, covers, endAccess, type Access, type AccessApi, type AccessEntry } from '../../shared/page-access.ts';
 import type { PanelToBg } from '../../shared/internal.ts';
 import { readPage, type PageRead } from '../../shared/read-page.ts';
+import { tr } from '../../generated/i18n/tr.ts';
 
 interface Asked {
   permissions?: string[];
@@ -39,14 +40,14 @@ export const READ_MS = 15_000;
 export const READ_BUDGET_MS = 5_000;
 
 /** The background restarted while it was handing the file to the chat. */
-export const ATTACH_LOST = 'Galamay restarted before the chat page answered. Look at the message box before trying again.';
+export const ATTACH_LOST = tr('Galamay restarted before the chat page answered. Look at the message box before trying again.');
 
 export const PAGE_WORDS = {
-  refusedTabs: 'Not allowed, so nothing was done. Galamay needs to see your open tabs only while you choose pages.',
-  refusedSites: 'Galamay was not allowed to read those pages, so nothing was attached.',
-  noTabs: 'The list of tabs could not be read. Nothing was attached.',
-  notRead: (title: string): string => `"${title}" could not be read. Nothing was attached.`,
-  moved: (title: string): string => `"${title}" is no longer at the address it had when you chose it, so it was not read. Nothing was attached.`,
+  refusedTabs: tr('Not allowed, so nothing was done. Galamay needs to see your open tabs only while you choose pages.'),
+  refusedSites: tr('Galamay was not allowed to read those pages, so nothing was attached.'),
+  noTabs: tr('The list of tabs could not be read. Nothing was attached.'),
+  notRead: (title: string): string => tr('"{title}" could not be read. Nothing was attached.', { title }),
+  moved: (title: string): string => tr('"{title}" is no longer at the address it had when you chose it, so it was not read. Nothing was attached.', { title }),
 } as const;
 
 export const browserPages: PageApi = {

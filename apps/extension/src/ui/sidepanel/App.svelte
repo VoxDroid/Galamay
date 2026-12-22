@@ -3,7 +3,7 @@
   import type { ApprovalMode, CallPreview, PathStyle, Remember } from '../../shared/protocol.ts';
   import { EARLIER_TASKS_SHOWN, newerFirst, type BgToPanel, type Mode, type Snapshot } from '../../shared/internal.ts';
   import { connectBackground, type BackgroundLink } from '../lib/background.ts';
-  import { adapterStateText, filesNoteText, linkNeedsPairing, noticeAlertKind, pageNoteText, pageProblemText, plural, PROBE_PROBLEM_TEXT } from '../lib/text.ts';
+  import { adapterStateText, filesNoteText, linkNeedsPairing, noticeAlertKind, pageNoteText, pageProblemText, PROBE_PROBLEM_TEXT } from '../lib/text.ts';
   import { setPathStyle } from '../lib/visible.ts';
   import { keepUnchanged } from '../lib/snapshot.ts';
   import Alert from '../components/Alert.svelte';
@@ -24,7 +24,7 @@
   import AttachPage from '../components/AttachPage.svelte';
   import { ATTACH_LOST } from '../lib/attach-page.ts';
   import SiteAccess from '../components/SiteAccess.svelte';
-  import { tr } from '../../generated/i18n/tr.ts';
+  import { tr, trn } from '../../generated/i18n/tr.ts';
 
   /** A panel opened for one tab carries `?tab=<id>`; the global panel follows the active tab. */
 
@@ -222,7 +222,7 @@
     {#if tabInfo}
       <p class="chat sm" data-testid="chat-state" data-state={tabInfo.state}>
         <span class="strong">{tabInfo.providerName}</span>
-        <span class="muted">{tabInfo.live ? adapterStateText(tabInfo.state) : 'Page closed or reloading'}</span>
+        <span class="muted">{tabInfo.live ? adapterStateText(tabInfo.state) : tr('Page closed or reloading')}</span>
         {#if tabInfo.model !== undefined}<span class="muted" data-testid="chat-model">{tr('Model: {model}', { model: tabInfo.model })}</span>{/if}
       </p>
       {#if tabInfo.live && pageProblemText(tabInfo.problems) !== null}
@@ -294,11 +294,11 @@
       <Alert kind="app_error" text={snapshot.lastError} testid="last-error" />
     {/if}
     {#if snapshot.dropped > 0}
-      <p class="sm muted" data-testid="dropped">Ignored {snapshot.dropped} invalid {snapshot.dropped === 1 ? 'message' : 'messages'} from the app.</p>
+      <p class="sm muted" data-testid="dropped">{trn(snapshot.dropped, 'Ignored {n} invalid message from the app.', 'Ignored {n} invalid messages from the app.', { n: String(snapshot.dropped) })}</p>
     {/if}
     {#if !connected && snapshot.waiting > 0}
       <p class="sm muted" data-testid="waiting">
-        {plural(snapshot.waiting, 'message waits', 'messages wait')} for the app and {snapshot.waiting === 1 ? 'goes' : 'go'} out once it is connected.
+        {trn(snapshot.waiting, '{n} message waits for the app and goes out once it is connected.', '{n} messages wait for the app and go out once it is connected.')}
       </p>
     {/if}
     {#each notices as n (n.id)}
@@ -316,7 +316,7 @@
     {:else if !tabInfo}
       <div class="note" data-testid="not-a-chat">
         <p>{tr('Open a supported chat page to use Galamay here.')}</p>
-        <p class="sm muted">Supported: {snapshot.providers.map((p) => p.name).join(', ')}.</p>
+        <p class="sm muted">{tr('Supported: {sites}.', { sites: snapshot.providers.map((p) => p.name).join(', ') })}</p>
       </div>
     {:else}
       {#if tabInfo.activity}

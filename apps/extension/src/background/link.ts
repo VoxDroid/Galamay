@@ -70,6 +70,7 @@ import {
 } from '../shared/auth.ts';
 import { CPaceParty } from '../shared/cpace.ts';
 import { pairFailureWords, type PairFailure } from '../shared/pairing-words.ts';
+import { en, trMark } from '../generated/i18n/tr.ts';
 
 /** The subset of the browser WebSocket the client uses. */
 export interface SocketLike {
@@ -552,7 +553,7 @@ export class LinkClient {
   /** Pairs with the six-digit code shown by the desktop app. */
   async pair(code: string): Promise<PairResult> {
     if (!/^\d{6}$/.test(code)) {
-      return { ok: false, reason: 'bad_code', message: 'The code has six digits.' };
+      return { ok: false, reason: 'bad_code', message: en(trMark('The code has six digits.')) };
     }
     this.clearRetry();
     // The user waits: a search for the app this browser was paired with ends now.
@@ -563,7 +564,7 @@ export class LinkClient {
     this.keptAfterCut = false;
     // A new pairing drops keys still waiting to be confirmed (never the pairing in force).
     await this.dropAllUnconfirmed('a new pairing started');
-    let result: PairResult = { ok: false, reason: 'error', message: 'Pairing did not finish.' };
+    let result: PairResult = { ok: false, reason: 'error', message: en(trMark('Pairing did not finish.')) };
     this.running = this.scan({ kind: 'pair', code }, (r) => {
       result = r;
     }).finally(() => {
@@ -948,7 +949,7 @@ export class LinkClient {
     try {
       await this.o.pairing.addUnconfirmed(key);
     } catch (e) {
-      return { kind: 'failed', why: 'could not store the new key', error: `The pairing could not be stored: ${String(e)}` };
+      return { kind: 'failed', why: 'could not store the new key', error: en(trMark('The pairing could not be stored: {error}'), { error: String(e) }) };
     }
     if (this.socket !== socket) return { kind: 'superseded' };
     const proveId = this.write(socket, { type: 'prove', proof: encodeB64(mine) });
