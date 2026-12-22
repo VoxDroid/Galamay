@@ -85,8 +85,7 @@
       {#if command.input}
         The program already runs. It gets this text as if you typed it.
       {:else if command.background}
-        In the background.{#if command.limit_secs !== undefined}
-          Stopped after {secs(command.limit_secs)} at the latest.{:else} No time limit.{/if}
+        In the background. {command.limit_secs !== undefined ? `Stopped after ${secs(command.limit_secs)} at the latest.` : 'No time limit.'}
       {:else}
         Galamay waits up to {secs(command.wait_secs)} for it;
         {command.at_limit === 'background' ? 'if it still runs then, it goes on in the background.' : 'if it still runs then, it is stopped.'}
@@ -104,8 +103,9 @@
 
   .command > div {
     display: grid;
-    grid-template-columns: 9rem 1fr;
-    gap: var(--gm-space-3);
+    /* The same columns as the facts below it (ApprovalCall). */
+    grid-template-columns: 150px minmax(0, 1fr);
+    gap: var(--gm-space-4);
   }
 
   dd {
@@ -116,7 +116,8 @@
 
   .args {
     margin: 0;
-    padding-left: var(--gm-space-5);
+    /* Room for the numbers, so that they start where the other values do. */
+    padding-left: 4ch;
   }
 
   .risk {
