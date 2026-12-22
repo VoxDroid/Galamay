@@ -16,8 +16,10 @@
 
 mod catalogue;
 
+use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -31,7 +33,7 @@ use tokio::task::JoinHandle;
 
 pub(crate) use catalogue::Switches;
 
-use crate::core::{Answer, Api, CoreMsg, ProgramRequest, Started};
+use crate::core::{Answer, Api, CoreMsg, Opened, ProgramRequest, Started};
 use crate::error::EngineError;
 use crate::httpgate::{
     self, Gate, Reply, Rpc, reply, reply_json, rpc_error, rpc_result, write_atomic,
@@ -51,9 +53,11 @@ pub const TOOL_SERVER_IDLE: Duration = Duration::from_secs(30 * 60);
 /// How long one request waits for a call before it answers that the call is
 /// not finished. Programs give up after about a minute.
 pub const TOOL_SERVER_WAIT: Duration = Duration::from_secs(45);
-/// Most requests handled at the same time: every call of every program may
-/// wait at once, and there is room beside them.
-const MAX_IN_FLIGHT: usize = 32;
+/// Most requests of one connection that wait for an answer at once.
+pub const TOOL_SERVER_REQUESTS: usize = 8;
+/// Most requests handled at the same time: every connection may have all of
+/// its own, and there is room beside them.
+const MAX_IN_FLIGHT: usize = TOOL_SERVER_SESSIONS * TOOL_SERVER_REQUESTS + 8;
 const SESSION_HEADER: &str = "mcp-session-id";
 /// Most characters of the name a program gives itself.
 const NAME_CHARS: usize = 40;
@@ -169,6 +173,26 @@ struct ServerState {
     shared: Arc<Shared>,
     core_tx: mpsc::Sender<CoreMsg>,
     gate: Arc<Gate>,
+    /// Requests being answered, by the connection they name.
+    held: Mutex<BTreeMap<String, usize>>,
+}
+
+/// One of a connection's requests, while it is answered.
+struct Held<'a> {
+    held: &'a Mutex<BTreeMap<String, usize>>,
+    session: String,
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        let mut held = lock(self.held);
+        if let Some(n) = held.get_mut(&self.session) {
+            *n -= 1;
+            if *n == 0 {
+                held.remove(&self.session);
+            }
+        }
+    }
 }
 
 struct Running {
@@ -198,6 +222,9 @@ pub(crate) struct ToolServer {
     dir: PathBuf,
     running: tokio::sync::Mutex<Option<Running>>,
     view: Mutex<View>,
+    /// Counts up each time every connection is closed: a request that passed
+    /// with an older token is refused.
+    generation: AtomicU64,
 }
 
 impl ToolServer {
@@ -212,6 +239,7 @@ impl ToolServer {
                 kept,
                 ..View::default()
             }),
+            generation: AtomicU64::new(0),
         }
     }
 
@@ -248,13 +276,16 @@ impl ToolServer {
             // Off first: that it cannot be kept must not leave it running.
             self.stop_locked(&mut running, "The tool server was switched off.")
                 .await;
-            {
-                let mut v = lock(&self.view);
-                v.kept = kept;
-                v.problem = None;
-                v.port_taken = false;
-            }
-            kept.save(&self.dir).map_err(EngineError::Io)?;
+            // The app has to say that it will be on again.
+            let unsaved = kept.save(&self.dir).err().map(|why| {
+                format!(
+                    "The tool server is off now, but {why}, so it will be on again when Galamay next starts. To keep it off, switch it on and off once more when Galamay can write its data folder."
+                )
+            });
+            let mut v = lock(&self.view);
+            v.kept = kept;
+            v.problem = unsaved;
+            v.port_taken = false;
         }
         Ok(self.status())
     }
@@ -284,8 +315,9 @@ impl ToolServer {
         let running = self.running.lock().await;
         let token = make_token(&self.dir)?;
         if let Some(r) = running.as_ref() {
-            r.gate.set_token(token);
-            self.close_programs("The tool server got a new token.")
+            let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+            r.gate.set_token(token, generation);
+            self.close_programs("The tool server got a new token.", generation)
                 .await;
         }
         Ok(())
@@ -298,9 +330,15 @@ impl ToolServer {
         self.halt(&mut running).await;
     }
 
-    async fn close_programs(&self, why: &'static str) {
+    /// Closes every connection and refuses whatever still comes with a
+    /// generation before `generation`.
+    async fn close_programs(&self, why: &'static str, generation: u64) {
         let (reply, done) = oneshot::channel();
-        let request = Api::Program(ProgramRequest::CloseAll { why, reply });
+        let request = Api::Program(ProgramRequest::CloseAll {
+            why,
+            generation,
+            reply,
+        });
         if self.core_tx.send(CoreMsg::Api(request)).await.is_ok() {
             let _ = done.await;
         }
@@ -313,7 +351,8 @@ impl ToolServer {
         // Stop listening first, so that nothing connects after the programs
         // are closed.
         self.halt(running).await;
-        self.close_programs(why).await;
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        self.close_programs(why, generation).await;
     }
 
     async fn halt(&self, running: &mut Option<Running>) {
@@ -375,15 +414,17 @@ impl ToolServer {
         let gate = Arc::new(Gate::new(
             self.shared.clone(),
             port,
-            token,
+            token.clone(),
             ("tool server", "tools"),
             &[Method::POST, Method::DELETE],
             MAX_IN_FLIGHT,
         ));
+        gate.set_token(token, self.generation.load(Ordering::SeqCst));
         let state = Arc::new(ServerState {
             shared: self.shared.clone(),
             core_tx: self.core_tx.clone(),
             gate: gate.clone(),
+            held: Mutex::default(),
         });
         let (stop, stop_rx) = watch::channel(false);
         let task = tokio::spawn(httpgate::serve(
@@ -414,6 +455,20 @@ impl ServerState {
             .await
             .ok()?;
         rx.await.ok()
+    }
+
+    /// A place for one more request of `session`; `None` when it has all.
+    fn hold(&self, session: &str) -> Option<Held<'_>> {
+        let mut held = lock(&self.held);
+        let n = held.entry(session.to_owned()).or_insert(0);
+        if *n >= TOOL_SERVER_REQUESTS {
+            return None;
+        }
+        *n += 1;
+        Some(Held {
+            held: &self.held,
+            session: session.to_owned(),
+        })
     }
 }
 
@@ -463,10 +518,11 @@ fn no_session() -> Reply {
 /// One request: the checks of [`Gate::enter`], then the connection it names,
 /// then JSON-RPC.
 async fn handle(state: Arc<ServerState>, req: Request<Incoming>) -> Reply {
-    let _in_flight = match state.gate.enter(&req) {
+    let in_flight = match state.gate.enter(&req) {
         Ok(f) => f,
         Err(refused) => return *refused,
     };
+    let generation = in_flight.generation;
     let session = req
         .headers()
         .get(SESSION_HEADER)
@@ -489,15 +545,33 @@ async fn handle(state: Arc<ServerState>, req: Request<Incoming>) -> Reply {
         Err(refused) => return *refused,
     };
     match httpgate::message(&body) {
-        Ok(Rpc::Notice) => match session {
+        Ok(Rpc::Notice { method, params }) => match session {
             Some(session) if !seen(&state, &session).await => unknown_session(),
-            _ => httpgate::accepted(),
+            Some(session) => {
+                if method == "notifications/cancelled" {
+                    cancel(&state, session, &params).await;
+                }
+                httpgate::accepted()
+            }
+            None => httpgate::accepted(),
         },
         Ok(Rpc::Call { id, method, params }) if method == "initialize" => {
-            initialize(&state, id, &params).await
+            initialize(&state, generation, id, &params).await
         }
         Ok(Rpc::Call { id, method, params }) => match session {
-            Some(session) => rpc(&state, session, id, &method, &params).await,
+            Some(session) => match state.hold(&session) {
+                Some(_held) => rpc(&state, generation, session, id, &method, &params).await,
+                None => reply_json(
+                    StatusCode::OK,
+                    &rpc_error(
+                        id,
+                        -32000,
+                        &format!(
+                            "This connection has {TOOL_SERVER_REQUESTS} requests waiting for an answer, which is the most. Send this one again when one of them is answered."
+                        ),
+                    ),
+                ),
+            },
             None => no_session(),
         },
         Err(refused) => *refused,
@@ -512,25 +586,63 @@ async fn seen(state: &ServerState, session: &str) -> bool {
         .unwrap_or(false)
 }
 
-async fn initialize(state: &ServerState, id: Value, params: &Value) -> Reply {
+/// The program takes back a request of its own connection.
+async fn cancel(state: &ServerState, session: String, params: &Value) {
+    let Some(request) = params
+        .get("requestId")
+        .filter(|r| r.is_string() || r.is_number())
+    else {
+        return;
+    };
+    let request = request.clone();
+    state
+        .ask(|reply| ProgramRequest::Cancel {
+            session,
+            request,
+            reply,
+        })
+        .await;
+}
+
+async fn initialize(state: &ServerState, generation: u64, id: Value, params: &Value) -> Reply {
     let name = clean_name(
         params
             .get("clientInfo")
             .and_then(|c| c.get("name"))
             .and_then(Value::as_str),
     );
-    let Some(Some(session)) = state
-        .ask(|reply| ProgramRequest::Open { name, reply })
-        .await
-    else {
-        return reply_json(
-            StatusCode::OK,
-            &rpc_error(
-                id,
-                -32000,
-                "Galamay takes 5 connected programs at once and has no room for another. The user can disconnect one in Galamay's settings.",
-            ),
-        );
+    let opened = state
+        .ask(|reply| ProgramRequest::Open {
+            name,
+            generation,
+            reply,
+        })
+        .await;
+    let session = match opened {
+        Some(Opened::Session(s)) => s,
+        Some(Opened::TooSoon { wait_secs }) => {
+            let mut r = reply(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Galamay takes 10 new connections in 10 minutes, and that many were made. Keep one connection open, or try again later.\n",
+            );
+            if let Ok(v) = wait_secs.to_string().parse() {
+                r.headers_mut().insert("retry-after", v);
+            }
+            return r;
+        }
+        Some(Opened::OldToken) => {
+            return reply(StatusCode::UNAUTHORIZED, "A valid token is needed.\n");
+        }
+        Some(Opened::Full) | None => {
+            return reply_json(
+                StatusCode::OK,
+                &rpc_error(
+                    id,
+                    -32000,
+                    "Galamay takes 5 connected programs at once and has no room for another. The user can disconnect one in Galamay's settings.",
+                ),
+            );
+        }
     };
     let mut r = reply_json(
         StatusCode::OK,
@@ -552,6 +664,7 @@ async fn initialize(state: &ServerState, id: Value, params: &Value) -> Reply {
 
 async fn rpc(
     state: &ServerState,
+    generation: u64,
     session: String,
     id: Value,
     method: &str,
@@ -590,6 +703,7 @@ async fn rpc(
                 let call = call.chars().take(32).collect();
                 state
                     .ask(|reply| ProgramRequest::Wait {
+                        generation,
                         session: session.clone(),
                         id: call,
                         reply,
@@ -601,6 +715,8 @@ async fn rpc(
                 };
                 state
                     .ask(|reply| ProgramRequest::Call {
+                        generation,
+                        request: id.clone(),
                         session: session.clone(),
                         tool,
                         args,

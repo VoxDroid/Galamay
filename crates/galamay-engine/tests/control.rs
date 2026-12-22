@@ -560,7 +560,10 @@ async fn a_web_page_cannot_lock_the_server() {
     let r = exchange(ctl.port, &preflight).await;
     assert_eq!(r.status, 403);
     assert!(!r.headers.contains("access-control-"), "{r:?}");
-    assert_eq!(ctl.post(&serde_json::from_str(&ping).unwrap()).await.status, 200);
+    assert_eq!(
+        ctl.post(&serde_json::from_str(&ping).unwrap()).await.status,
+        200
+    );
     // Node's own fetch sends `Sec-Fetch-Mode: cors` and nothing else of
     // these: a program written with it is not a web page.
     let mut h = ctl.headers();

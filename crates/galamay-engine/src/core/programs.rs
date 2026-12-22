@@ -24,9 +24,46 @@ const ANSWERS_KEPT: usize = 32;
 
 const STOPPED: &str = "Not run: the user stopped this work in Galamay.";
 const ENDED: &str = "The user stopped this connection's work in Galamay, so nothing more runs on it. To go on, the program has to connect again.";
-const STEPS: &str =
-    "The task reached 40 steps. Press Continue to let it go on; the count starts again.";
-const STEPS_ANSWER: &str = "Not run: this connection reached Galamay's limit of 40 calls, and its work is paused. Ask the user to press Continue for it in Galamay, then send the call again.";
+const STEPS: &str = "The task reached 40 steps; after Continue the count starts again.";
+const STEPS_CARRIED: &str =
+    "40 steps were reached, counting those of programs connected in the last 30 minutes.";
+const STEPS_AT_ONCE: &str = "Paused at once: programs on the tool server made 40 calls in the last 30 minutes without your Continue, and connecting again does not start a new count.";
+const STEPS_ANSWER: &str = "Not run: Galamay's limit of 40 calls is reached and this work is paused; connecting again does not lift it. Ask the user to press Continue for it in Galamay, then send the call again.";
+const CANCELLED: &str = "Not run: the program cancelled this call.";
+const CANCELLED_CARD: &str = "Cancelled by the program before it ran.";
+
+/// How long the steps of an ended connection count for new ones.
+const STEPS_WINDOW: Duration = Duration::from_secs(30 * 60);
+/// Most connections opened within [`OPEN_WINDOW`].
+const OPENS: usize = 10;
+const OPEN_WINDOW: Duration = Duration::from_secs(10 * 60);
+
+/// What holds for all connections together, so that connecting again escapes
+/// none of it.
+#[derive(Default)]
+pub(super) struct Limits {
+    /// The oldest token generation still taken.
+    generation: u64,
+    /// When each step was made that ended connections made since the user's
+    /// last Continue.
+    steps: VecDeque<Duration>,
+    /// When the latest connections were opened.
+    opened: VecDeque<Duration>,
+}
+
+/// What became of a new connection.
+#[derive(Debug)]
+pub(crate) enum Opened {
+    Session(String),
+    /// Five are connected.
+    Full,
+    /// Ten were opened within ten minutes.
+    TooSoon {
+        wait_secs: u64,
+    },
+    /// The token it passed with is no longer the token.
+    OldToken,
+}
 
 /// What a call came to.
 #[derive(Debug, Clone)]
@@ -54,10 +91,12 @@ pub(crate) enum Started {
 /// What the tool server and the app ask about connected programs. None of
 /// them decides an approval or changes a setting.
 pub(crate) enum ProgramRequest {
-    /// A new connection; `None` when there is no room.
+    /// A new connection.
     Open {
         name: String,
-        reply: oneshot::Sender<Option<String>>,
+        /// Of the token the request passed with.
+        generation: u64,
+        reply: oneshot::Sender<Opened>,
     },
     /// The connection sent a request: whether it is still there.
     Seen {
@@ -70,12 +109,16 @@ pub(crate) enum ProgramRequest {
         reply: oneshot::Sender<Option<Switches>>,
     },
     Call {
+        generation: u64,
         session: String,
+        /// The id of the request, by which the program may take it back.
+        request: Value,
         tool: String,
         args: Map<String, Value>,
         reply: oneshot::Sender<Started>,
     },
     Wait {
+        generation: u64,
         session: String,
         id: String,
         reply: oneshot::Sender<Started>,
@@ -86,6 +129,12 @@ pub(crate) enum ProgramRequest {
         id: String,
         reply: oneshot::Sender<String>,
     },
+    /// The program takes a request back.
+    Cancel {
+        session: String,
+        request: Value,
+        reply: oneshot::Sender<()>,
+    },
     /// The program ends its connection.
     Close {
         session: String,
@@ -94,6 +143,8 @@ pub(crate) enum ProgramRequest {
     /// The server stops, or its token changed.
     CloseAll {
         why: &'static str,
+        /// Requests of an older token generation are refused from here on.
+        generation: u64,
         reply: oneshot::Sender<()>,
     },
     /// The connected programs, for the app.
@@ -119,18 +170,31 @@ pub(super) struct Program {
     /// The call in the running batch.
     current: Option<String>,
     /// Every call still unanswered, and the latest answered ones.
-    calls: VecDeque<(String, watch::Sender<Option<Answer>>)>,
+    calls: VecDeque<Asked>,
     next_call: u64,
+    /// When each of its steps was made, since the user's last Continue.
+    steps: VecDeque<Duration>,
+    /// Its task started with steps of other connections.
+    carried: bool,
+}
+
+/// A call of a connection.
+struct Asked {
+    id: String,
+    answer: watch::Sender<Option<Answer>>,
+    /// The id of its request, kept while the call is not finished.
+    request: Option<Value>,
 }
 
 impl Program {
     fn finish(&mut self, id: &str, answer: Answer) {
-        if let Some((_, tx)) = self.calls.iter().find(|(c, _)| c == id) {
-            if tx.borrow().is_none() {
-                tx.send_replace(Some(answer));
+        if let Some(c) = self.calls.iter_mut().find(|c| c.id == id) {
+            c.request = None;
+            if c.answer.borrow().is_none() {
+                c.answer.send_replace(Some(answer));
             }
         }
-        let answered = |(_, tx): &(String, watch::Sender<Option<Answer>>)| tx.borrow().is_some();
+        let answered = |c: &Asked| c.answer.borrow().is_some();
         while self.calls.iter().filter(|c| answered(c)).count() > ANSWERS_KEPT {
             if let Some(at) = self.calls.iter().position(answered) {
                 self.calls.remove(at);
@@ -145,10 +209,10 @@ impl Program {
     fn started(&self, id: &str) -> Option<Started> {
         self.calls
             .iter()
-            .find(|(c, _)| c == id)
-            .map(|(id, tx)| Started::Call {
-                id: id.clone(),
-                answer: tx.subscribe(),
+            .find(|c| c.id == id)
+            .map(|c| Started::Call {
+                id: c.id.clone(),
+                answer: c.answer.subscribe(),
             })
     }
 }
@@ -173,8 +237,17 @@ impl Core {
 
     pub(super) fn on_program(&mut self, request: ProgramRequest) {
         match request {
-            ProgramRequest::Open { name, reply } => {
-                let _ = reply.send(self.program_open(&name));
+            ProgramRequest::Open {
+                name,
+                generation,
+                reply,
+            } => {
+                let opened = if generation < self.program_limits.generation {
+                    Opened::OldToken
+                } else {
+                    self.program_open(&name)
+                };
+                let _ = reply.send(opened);
             }
             ProgramRequest::Seen { session, reply } => {
                 let _ = reply.send(self.program_seen(&session));
@@ -188,15 +261,28 @@ impl Core {
                 let _ = reply.send(switches);
             }
             ProgramRequest::Call {
+                generation,
                 session,
+                request,
                 tool,
                 args,
                 reply,
             } => {
-                let _ = reply.send(self.program_call(&session, tool, args));
+                let started = if generation < self.program_limits.generation {
+                    Started::NoSession
+                } else {
+                    self.program_call(&session, request, tool, args)
+                };
+                let _ = reply.send(started);
             }
-            ProgramRequest::Wait { session, id, reply } => {
-                let started = match self.programs.get(&session) {
+            ProgramRequest::Wait {
+                generation,
+                session,
+                id,
+                reply,
+            } => {
+                let current = generation >= self.program_limits.generation;
+                let started = match self.programs.get(&session).filter(|_| current) {
                     None => Started::NoSession,
                     Some(p) => p.started(&id).unwrap_or_else(|| {
                         Started::Refused(
@@ -209,12 +295,26 @@ impl Core {
             ProgramRequest::Pending { session, id, reply } => {
                 let _ = reply.send(self.program_pending(&session, &id));
             }
+            ProgramRequest::Cancel {
+                session,
+                request,
+                reply,
+            } => {
+                self.program_cancel(&session, &request);
+                let _ = reply.send(());
+            }
             ProgramRequest::Close { session, reply } => {
                 let there = self.programs.contains_key(&session);
                 self.program_close(&session, "The program disconnected.");
                 let _ = reply.send(there);
             }
-            ProgramRequest::CloseAll { why, reply } => {
+            ProgramRequest::CloseAll {
+                why,
+                generation,
+                reply,
+            } => {
+                let limits = &mut self.program_limits;
+                limits.generation = limits.generation.max(generation);
                 let all: Vec<String> = self.programs.keys().cloned().collect();
                 for session in all {
                     self.program_close(&session, why);
@@ -250,17 +350,26 @@ impl Core {
         }
     }
 
-    fn program_open(&mut self, name: &str) -> Option<String> {
+    fn program_open(&mut self, name: &str) -> Opened {
         if self.programs.len() >= TOOL_SERVER_SESSIONS {
-            return None;
+            return Opened::Full;
+        }
+        let now = self.now();
+        let opened = &mut self.program_limits.opened;
+        opened.retain(|t| now.saturating_sub(*t) < OPEN_WINDOW);
+        if let Some(first) = opened.front().filter(|_| opened.len() >= OPENS) {
+            let wait_secs = (*first + OPEN_WINDOW).saturating_sub(now).as_secs() + 1;
+            return Opened::TooSoon { wait_secs };
         }
         let mut raw = [0u8; 24];
-        crate::secure::fill_random(&mut raw).ok()?;
+        if crate::secure::fill_random(&mut raw).is_err() {
+            return Opened::Full;
+        }
+        self.program_limits.opened.push_back(now);
         let session = crate::secure::hex(&raw[..16]);
         let chat = format!("{PROGRAM_CHAT}{}", crate::secure::hex(&raw[16..]));
         self.last_program_tab -= 1;
         let tab = self.last_program_tab;
-        let now = self.now();
         let mut t = Tab::new(AdapterState::Ready, chat.clone(), now);
         t.site = Some("program".to_owned());
         t.site_name = Some("Another program".to_owned());
@@ -284,6 +393,8 @@ impl Core {
                 current: None,
                 calls: VecDeque::new(),
                 next_call: 1,
+                steps: VecDeque::new(),
+                carried: false,
             },
         );
         self.shared.note(
@@ -293,7 +404,101 @@ impl Core {
             &format!("a program that calls itself \"{name}\" connected"),
         );
         self.shared.emit(EngineEvent::ProgramsChanged {});
-        Some(session)
+        Opened::Session(session)
+    }
+
+    /// The steps a new task of a connection starts with: those made in the
+    /// last half hour, since the user's last Continue, by connections that
+    /// ended or that are paused and left open.
+    fn program_steps_before(&mut self) -> u32 {
+        let now = self.now();
+        let recent = |t: &&Duration| now.saturating_sub(**t) < STEPS_WINDOW;
+        self.program_limits.steps.retain(|t| recent(&t));
+        let tasks = &self.tasks;
+        let paused = self
+            .programs
+            .values()
+            .filter(|p| {
+                p.task
+                    .as_ref()
+                    .and_then(|t| tasks.get(t))
+                    .is_some_and(|t| t.state == TaskState::Paused)
+            })
+            .flat_map(|p| p.steps.iter())
+            .filter(recent)
+            .count();
+        let count = self.program_limits.steps.len() + paused;
+        u32::try_from(count).map_or(MAX_STEPS, |c| c.min(MAX_STEPS))
+    }
+
+    /// The user pressed Continue for a program's task: the count of all of
+    /// them starts again.
+    pub(super) fn program_continued(&mut self) {
+        self.program_limits.steps.clear();
+        for p in self.programs.values_mut() {
+            p.steps.clear();
+            p.carried = false;
+        }
+    }
+
+    /// The program takes back the call of the request `request`: one that has
+    /// not started is withdrawn, one that runs is stopped.
+    fn program_cancel(&mut self, session: &str, request: &Value) {
+        let Some(p) = self.programs.get_mut(session) else {
+            return;
+        };
+        let Some(id) = p
+            .calls
+            .iter()
+            .find(|c| c.request.as_ref() == Some(request))
+            .map(|c| c.id.clone())
+        else {
+            return;
+        };
+        let (tab, task) = (p.tab, p.task.clone());
+        if let Some(at) = p.queue.iter().position(|c| c.id.as_str() == id) {
+            p.queue.remove(at);
+            p.finish(&id, refused(CANCELLED));
+        } else if p.current.as_deref() == Some(id.as_str()) {
+            let Some(task) = task else {
+                return;
+            };
+            match self.tasks.get(&task).map(|t| t.phase) {
+                Some(Phase::Planning | Phase::Approving) => {
+                    self.mark_not_run(&task, CardStatus::Skipped, CANCELLED_CARD);
+                    if let Some(t) = self.tasks.get_mut(&task) {
+                        t.batch = None;
+                        t.phase = Phase::Idle;
+                    }
+                    if let Some(p) = self.programs.get_mut(session) {
+                        p.current = None;
+                        p.finish(&id, refused(CANCELLED));
+                    }
+                    self.set_state(&task, TaskState::Running, None);
+                    self.program_next(session);
+                }
+                // It is answered when its batch ends. The batch holds this
+                // one call, so the whole of it is told to stop: a command it
+                // waits for ends too.
+                Some(Phase::Running) => {
+                    if let Some(b) = self.tasks.get(&task).and_then(|t| t.batch.as_ref()) {
+                        b.stop.store(true, Ordering::SeqCst);
+                        for c in &b.calls {
+                            c.call_stop.store(true, Ordering::SeqCst);
+                        }
+                    }
+                }
+                _ => return,
+            }
+        } else {
+            return;
+        }
+        self.shared.note(
+            "tools",
+            None,
+            Some(tab),
+            "a connected program cancelled one of its calls",
+        );
     }
 
     fn program_seen(&mut self, session: &str) -> bool {
@@ -306,7 +511,13 @@ impl Core {
         true
     }
 
-    fn program_call(&mut self, session: &str, tool: String, args: Map<String, Value>) -> Started {
+    fn program_call(
+        &mut self,
+        session: &str,
+        request: Value,
+        tool: String,
+        args: Map<String, Value>,
+    ) -> Started {
         if !self.program_seen(session) {
             return Started::NoSession;
         }
@@ -335,7 +546,11 @@ impl Core {
             return Started::Refused("The call could not be numbered.".to_owned());
         };
         p.next_call += 1;
-        p.calls.push_back((id.clone(), watch::channel(None).0));
+        p.calls.push_back(Asked {
+            id: id.clone(),
+            answer: watch::channel(None).0,
+            request: Some(request),
+        });
         p.queue.push_back(Call {
             id: call_id,
             tool,
@@ -369,8 +584,16 @@ impl Core {
                         }
                         continue;
                     };
+                    let before = self.program_steps_before();
                     if let Some(p) = self.programs.get_mut(session) {
                         p.task = Some(t.clone());
+                        p.carried = before > 0;
+                    }
+                    if let Some(task) = self.tasks.get_mut(&t) {
+                        task.steps = before;
+                    }
+                    if before >= MAX_STEPS {
+                        self.pause(&t, STEPS_AT_ONCE.to_owned());
                     }
                     t
                 }
@@ -397,6 +620,10 @@ impl Core {
                     p.finish(&id, refused(STEPS_ANSWER));
                 }
                 continue;
+            }
+            let now = self.now();
+            if let Some(p) = self.programs.get_mut(session) {
+                p.steps.push_back(now);
             }
             return;
         }
@@ -474,7 +701,9 @@ impl Core {
             }
         }
         if pause {
-            self.pause(task_id, STEPS.to_owned());
+            let carried = self.programs.get(&session).is_some_and(|p| p.carried);
+            let why = if carried { STEPS_CARRIED } else { STEPS };
+            self.pause(task_id, why.to_owned());
         }
         self.program_next(&session);
     }
@@ -552,6 +781,7 @@ impl Core {
             if let Some(id) = p.current.take() {
                 p.finish(&id, refused("This connection ended before the call did."));
             }
+            self.program_limits.steps.append(&mut p.steps);
         }
         self.tabs.remove(&tab);
         self.release_chat(&chat);

@@ -121,7 +121,8 @@ the short version.
   this computer use Galamay's tools through a second local server, the tool
   server. It is off by default and only the desktop app turns it on. Each
   program that connects starts read only, asks for approval as a chat does
-  (Bypass counts as Auto for it), and can approve, grant and set nothing. Its
+  (Bypass counts as Auto for it), and can approve, grant and set nothing. The
+  pause after 40 calls holds however often it connects again. Its
   address and token stay the same over restarts, so that the program can keep
   them: whoever has the token can use the server until you make a new one, and
   the token is as safe as the data folder and the settings of the programs you

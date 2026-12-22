@@ -50,7 +50,7 @@ use crate::secure::{new_task_id, sha256};
 use crate::shared::{KILL_REPLACED, KILL_SLOW, Kill, Outbound, Shared};
 use crate::sites::SiteSettings;
 use galamay_protocol::access::AccessLevel;
-pub(crate) use programs::{Answer, ProgramRequest, Started};
+pub(crate) use programs::{Answer, Opened, ProgramRequest, Started};
 
 /// The delivery error after which the engine never sends again (section 9).
 pub const PAGE_LEFT_DURING_SEND: &str = "page_left_during_send";
@@ -715,6 +715,8 @@ pub(crate) struct Core {
     programs: BTreeMap<String, programs::Program>,
     /// The tab number of the last program; they count down from zero.
     last_program_tab: TabId,
+    /// What holds for all connected programs together.
+    program_limits: programs::Limits,
     ended: VecDeque<String>,
     send_ids: HashMap<String, String>,
     instructions: String,
@@ -826,6 +828,7 @@ impl Core {
             tasks: HashMap::new(),
             programs: BTreeMap::new(),
             last_program_tab: 0,
+            program_limits: programs::Limits::default(),
             ended: VecDeque::new(),
             send_ids: HashMap::new(),
             instructions,
@@ -3746,6 +3749,9 @@ impl Core {
         task.format_errors = 0;
         task.phase = Phase::Idle;
         let held = task.held.take();
+        if task.tab < 0 {
+            self.program_continued();
+        }
         self.set_state(task_id, TaskState::Running, None);
         if let Some((text, files)) = held {
             self.queue_send_with(task_id, text, files);

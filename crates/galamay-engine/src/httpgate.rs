@@ -50,7 +50,8 @@ pub(crate) type Reply = Response<Full<Bytes>>;
 pub(crate) struct Gate {
     shared: Arc<Shared>,
     port: u16,
-    token: Mutex<String>,
+    /// The token and its generation: a new token has a higher one.
+    token: Mutex<(String, u64)>,
     /// The server's name in the event log, such as `control server`.
     name: &'static str,
     /// The kind of its lines there.
@@ -70,11 +71,15 @@ struct Guard {
 }
 
 /// Counts a request while it is handled.
-pub(crate) struct InFlight<'a>(&'a AtomicUsize);
+pub(crate) struct InFlight<'a> {
+    count: &'a AtomicUsize,
+    /// The generation of the token the request passed with.
+    pub(crate) generation: u64,
+}
 
 impl Drop for InFlight<'_> {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        self.count.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -94,7 +99,7 @@ impl Gate {
         Self {
             shared,
             port,
-            token: Mutex::new(token),
+            token: Mutex::new((token, 0)),
             name,
             log_kind,
             methods,
@@ -138,7 +143,10 @@ impl Gate {
                 "Too many requests at once.\n",
             )));
         }
-        let in_flight = InFlight(&self.in_flight);
+        let mut in_flight = InFlight {
+            count: &self.in_flight,
+            generation: 0,
+        };
         let headers = req.headers();
         // Node's `fetch`, which programs are written with, sends
         // `Sec-Fetch-Mode: cors` and none of the others, so that value
@@ -173,9 +181,14 @@ impl Gate {
                 let (scheme, rest) = h.split_once(' ')?;
                 scheme.eq_ignore_ascii_case("bearer").then(|| rest.trim())
             });
-        let token_ok =
-            given.is_some_and(|g| crate::secure::ct_eq(g.as_bytes(), lock(&self.token).as_bytes()));
-        if !token_ok {
+        // The token and its generation are read together.
+        let passed = given.and_then(|g| {
+            let token = lock(&self.token);
+            crate::secure::ct_eq(g.as_bytes(), token.0.as_bytes()).then_some(token.1)
+        });
+        if let Some(generation) = passed {
+            in_flight.generation = generation;
+        } else {
             // A request without a token guesses nothing, and a web page can
             // make one without a header of its own: it is not counted.
             if given.is_some() {
@@ -210,8 +223,8 @@ impl Gate {
 
     /// The user's new token: the old one is refused from here on, and the
     /// count of wrong tokens starts again.
-    pub(crate) fn set_token(&self, token: String) {
-        *lock(&self.token) = token;
+    pub(crate) fn set_token(&self, token: String, generation: u64) {
+        *lock(&self.token) = (token, generation);
         *lock(&self.guard) = Guard::default();
     }
 
@@ -388,7 +401,7 @@ fn with_type(status: StatusCode, body: String, kind: &'static str) -> Reply {
 pub(crate) enum Rpc {
     /// A notification, or an answer to a request (a server here sends none):
     /// it is taken and nothing is said.
-    Notice,
+    Notice { method: String, params: Value },
     /// A request to answer.
     Call {
         id: Value,
@@ -437,7 +450,10 @@ pub(crate) fn message(body: &[u8]) -> Result<Rpc, Box<Reply>> {
     }
     let Some(method) = method else {
         if obj.contains_key("result") || obj.contains_key("error") {
-            return Ok(Rpc::Notice);
+            return Ok(Rpc::Notice {
+                method: String::new(),
+                params: Value::Null,
+            });
         }
         return Err(bad(
             id.unwrap_or(Value::Null),
@@ -446,7 +462,10 @@ pub(crate) fn message(body: &[u8]) -> Result<Rpc, Box<Reply>> {
         ));
     };
     let Some(id) = id else {
-        return Ok(Rpc::Notice);
+        return Ok(Rpc::Notice {
+            method: method.to_owned(),
+            params: obj.get("params").cloned().unwrap_or(Value::Null),
+        });
     };
     if !(id.is_string() || id.is_number()) {
         return Err(bad(

@@ -359,7 +359,7 @@ async fn handle(state: Arc<ServerState>, req: Request<Incoming>) -> Reply {
         Err(refused) => return *refused,
     };
     match httpgate::message(&body) {
-        Ok(Rpc::Notice) => httpgate::accepted(),
+        Ok(Rpc::Notice { .. }) => httpgate::accepted(),
         Ok(Rpc::Call { id, method, params }) => {
             reply_json(StatusCode::OK, &rpc(&state.ctx, id, &method, &params).await)
         }

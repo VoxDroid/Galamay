@@ -437,7 +437,15 @@ async fn a_web_page_cannot_lock_the_tool_server() {
         }
     }
     let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"});
-    assert_eq!(server.connect("p").await.raw("ping", json!({})).await.status, 200);
+    assert_eq!(
+        server
+            .connect("p")
+            .await
+            .raw("ping", json!({}))
+            .await
+            .status,
+        200
+    );
     // A program with the token is still counted when the token is wrong.
     let mut wrong = server.clone();
     wrong.token = "0".repeat(64);
@@ -973,6 +981,319 @@ async fn the_step_limit_pauses_a_programs_task_until_the_user_continues() {
         .unwrap();
     env.engine().resume_task(&task).await.unwrap();
     assert!(!p.call("fs_stat", read).await.1);
+    env.stop().await;
+}
+
+// ---- limits for all connections together -----------------------------------------
+
+#[tokio::test]
+async fn connecting_again_does_not_start_the_step_count_again() {
+    let env = env_with_files().await;
+    let server = start(&env).await;
+    let read = json!({"path": env.at("a.txt")});
+    let p = server.connect("x").await;
+    for i in 0..30 {
+        let (text, failed) = p.call("fs_stat", read.clone()).await;
+        assert!(!failed, "{i}: {text}");
+    }
+    p.delete().await;
+    let q = server.connect("x").await;
+    for i in 0..10 {
+        let (text, failed) = q.call("fs_stat", read.clone()).await;
+        assert!(!failed, "{i}: {text}");
+    }
+    let (text, failed) = q.call("fs_stat", read.clone()).await;
+    assert!(failed && text.contains("Continue"), "{text}");
+
+    // Leaving the paused one open and connecting again does not help either.
+    let r = server.connect("x").await;
+    let (text, failed) = r.call("fs_stat", read.clone()).await;
+    assert!(failed && text.contains("Continue"), "{text}");
+    let programs = env.engine().connected_programs().await.unwrap();
+    let task = programs
+        .iter()
+        .filter_map(|p| p.task.clone())
+        .next_back()
+        .unwrap();
+    q.delete().await;
+    r.delete().await;
+    let s = server.connect("x").await;
+    let (text, failed) = s.call("fs_stat", read.clone()).await;
+    assert!(failed && text.contains("Continue"), "{text}");
+    let task_of_s = env.engine().connected_programs().await.unwrap()[0]
+        .task
+        .clone()
+        .unwrap();
+    assert_ne!(task, task_of_s);
+    let row = history(&env, &task_of_s).await;
+    assert_eq!(row.state, Some(TaskState::Paused));
+    let why = row.reason.unwrap();
+    assert!(why.contains("connecting again"), "{why}");
+
+    // The user's Continue starts the count again, for later ones too.
+    env.engine().resume_task(&task_of_s).await.unwrap();
+    assert!(!s.call("fs_stat", read.clone()).await.1);
+    s.delete().await;
+    let t = server.connect("x").await;
+    for i in 0..39 {
+        let (text, failed) = t.call("fs_stat", read.clone()).await;
+        assert!(!failed, "{i}: {text}");
+    }
+    t.delete().await;
+
+    // After half an hour the calls of ended connections are forgotten.
+    env.advance(TOOL_SERVER_IDLE + Duration::from_secs(60))
+        .await;
+    let u = server.connect("x").await;
+    for i in 0..2 {
+        let (text, failed) = u.call("fs_stat", read.clone()).await;
+        assert!(!failed, "{i}: {text}");
+    }
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn at_most_ten_new_connections_in_ten_minutes() {
+    let env = env_with_files().await;
+    let server = start(&env).await;
+    for _ in 0..10 {
+        server.connect("x").await.delete().await;
+    }
+    let r = server.initialize("x").await;
+    assert_eq!(r.status, 429, "{r:?}");
+    assert!(r.body.contains("10 minutes"), "{r:?}");
+    assert!(r.header("retry-after").is_some(), "{r:?}");
+    env.advance(Duration::from_secs(601)).await;
+    server.connect("x").await;
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_new_token_also_refuses_a_request_already_let_in() {
+    let env = env_with_files().await;
+    let server = start(&env).await;
+    let body = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+        "clientInfo": {"name": "late"}
+    }})
+    .to_string();
+    let mut h = server.headers();
+    h.push(("Content-Length", body.len().to_string()));
+    // The head passes the token check; the body arrives after the new token.
+    let head = request("POST", "/mcp", &h, b"");
+    let mut s = TcpStream::connect(("127.0.0.1", server.port))
+        .await
+        .unwrap();
+    s.write_all(&head).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    env.engine().new_tool_server_token().await.unwrap();
+    s.write_all(body.as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(20), s.read_to_end(&mut answer)).await;
+    let answer = String::from_utf8_lossy(&answer).to_ascii_lowercase();
+    assert!(answer.starts_with("http/1.1 401"), "{answer}");
+    assert!(!answer.contains("mcp-session-id"), "{answer}");
+    assert!(env.engine().connected_programs().await.unwrap().is_empty());
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn one_connection_holds_at_most_eight_requests() {
+    let env = env_with_files().await;
+    let server = start(&env).await;
+    let mut all = Vec::new();
+    for i in 0..5 {
+        all.push(server.connect(&format!("p{i}")).await);
+    }
+    // Four of them hold eight requests each: a write and seven waits for it.
+    let mut held = Vec::new();
+    for (i, p) in all.iter().take(4).enumerate() {
+        p.call("fs_stat", json!({"path": env.at("a.txt")})).await;
+        let programs = env.engine().connected_programs().await.unwrap();
+        let mine = programs
+            .iter()
+            .find(|x| x.chat.title.as_deref() == Some(&format!("calls itself \"p{i}\"")))
+            .unwrap();
+        env.engine()
+            .set_chat_access(&mine.id, AccessLevel::ReadWrite)
+            .await
+            .unwrap();
+        held.push(p.later(
+            "fs_write",
+            json!({"path": env.at(&format!("{i}.txt")), "content": "x"}),
+        ));
+        waiting(&env, i + 1).await;
+        for _ in 0..7 {
+            held.push(p.later("galamay_wait", json!({"id": "c2"})));
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let r = all[0]
+        .raw(
+            "tools/call",
+            json!({"name": "galamay_wait", "arguments": {"id": "c2"}}),
+        )
+        .await;
+    assert_eq!(r.status, 200, "{r:?}");
+    let why = r.json()["error"]["message"].as_str().unwrap().to_owned();
+    assert!(why.contains("8 requests"), "{why}");
+    // The others are not turned away.
+    assert_eq!(all[4].raw("ping", json!({})).await.status, 200);
+    for a in waiting(&env, 4).await {
+        answer(&env, &a, false).await;
+    }
+    for h in held {
+        h.await.unwrap();
+    }
+    assert!(
+        !all[0]
+            .call("fs_stat", json!({"path": env.at("a.txt")}))
+            .await
+            .1
+    );
+    env.stop().await;
+}
+
+// ---- a program takes a call back -------------------------------------------------
+
+/// A call with a request id of its own, waited for elsewhere.
+fn numbered(p: &Program, id: u64, name: &str, args: Value) -> JoinHandle<(String, bool)> {
+    let p = p.clone();
+    let body = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+        "params": {"name": name, "arguments": args}})
+    .to_string();
+    tokio::spawn(async move {
+        let v = p
+            .server
+            .send("POST", Some(&p.session), body.as_bytes())
+            .await
+            .json();
+        (
+            v["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{v}"))
+                .to_owned(),
+            v["result"]["isError"] == true,
+        )
+    })
+}
+
+async fn cancel(p: &Program, id: u64) {
+    let body = json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
+        "params": {"requestId": id}})
+    .to_string();
+    let r = p
+        .server
+        .send("POST", Some(&p.session), body.as_bytes())
+        .await;
+    assert_eq!(r.status, 202, "{r:?}");
+}
+
+#[tokio::test]
+async fn a_program_takes_back_a_call_that_has_not_run() {
+    let env = env_with_files().await;
+    let server = start(&env).await;
+    let p = server.connect("x").await;
+    p.call("fs_stat", json!({"path": env.at("a.txt")})).await;
+    raise(&env, AccessLevel::ReadWrite).await;
+    let other = server.connect("y").await;
+    let write = numbered(
+        &p,
+        11,
+        "fs_write",
+        json!({"path": env.at("b.txt"), "content": "x"}),
+    );
+    let a = waiting(&env, 1).await;
+    let queued = numbered(&p, 12, "fs_read", json!({"path": env.at("a.txt")}));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // Another connection cannot name it.
+    cancel(&other, 11).await;
+    assert_eq!(waiting(&env, 1).await[0].task, a[0].task);
+
+    cancel(&p, 12).await;
+    let (text, failed) = queued.await.unwrap();
+    assert!(failed && text.contains("cancelled"), "{text}");
+    assert_eq!(waiting(&env, 1).await[0].task, a[0].task);
+
+    cancel(&p, 11).await;
+    let (text, failed) = write.await.unwrap();
+    assert!(failed && text.contains("cancelled"), "{text}");
+    assert!(env.engine().pending_approvals().await.unwrap().is_empty());
+    let cards = env.engine().task_cards(&a[0].task).await.unwrap();
+    let card = format!("{:?}", cards.last().unwrap());
+    assert!(card.contains("Cancelled by the program"), "{card}");
+    assert!(!env.path("b.txt").exists());
+    // The connection goes on, and a finished request names nothing.
+    cancel(&p, 11).await;
+    assert!(!p.call("fs_read", json!({"path": env.at("a.txt")})).await.1);
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_program_stops_its_running_command() {
+    let env = env_with_files().await;
+    env.engine().set_commands(&env.dir(), true).await.unwrap();
+    let server = start(&env).await;
+    let p = server.connect("x").await;
+    p.call("fs_stat", json!({"path": env.at("a.txt")})).await;
+    raise(&env, AccessLevel::Full).await;
+    let given: Vec<String> = if cfg!(windows) {
+        vec!["-n".into(), "60".into(), "127.0.0.1".into()]
+    } else {
+        vec!["-c".into(), "60".into(), "127.0.0.1".into()]
+    };
+    let (program, args) = native("ping", &given);
+    let call = numbered(
+        &p,
+        21,
+        "proc_run",
+        json!({"program": program, "args": args, "cwd": env.dir(), "wait_secs": 40}),
+    );
+    let a = waiting(&env, 1).await;
+    answer(&env, &a[0], true).await;
+    let running = || async {
+        env.engine()
+            .processes()
+            .await
+            .unwrap()
+            .iter()
+            .any(|p| p.running)
+    };
+    for _ in 0..200 {
+        if running().await {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(running().await);
+    cancel(&p, 21).await;
+    tokio::time::timeout(Duration::from_secs(20), call)
+        .await
+        .expect("the call was not stopped")
+        .unwrap();
+    assert!(!running().await);
+    // Its task goes on.
+    assert!(!p.call("fs_stat", json!({"path": env.at("a.txt")})).await.1);
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn off_that_cannot_be_saved_stops_the_server_and_says_so() {
+    let env = Env::new().await;
+    let server = start(&env).await;
+    let settings = env.data.path().join(TOOL_SERVER_SETTINGS_FILE);
+    std::fs::remove_file(&settings).unwrap();
+    std::fs::create_dir_all(settings.join("in the way")).unwrap();
+    let status = env.engine().set_tool_server(false).await.unwrap();
+    assert!(!status.enabled && status.url.is_none(), "{status:?}");
+    let why = status.problem.unwrap();
+    assert!(why.contains("on again"), "{why}");
+    assert!(env.engine().tool_server().problem.is_some());
+    assert!(
+        TcpStream::connect(("127.0.0.1", server.port))
+            .await
+            .is_err()
+    );
     env.stop().await;
 }
 
