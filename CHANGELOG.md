@@ -72,6 +72,11 @@ All notable changes to Galamay. The format follows
   before a delete, a folder move or a change to what runs by itself.
 - Duck.ai as a chat site. Built from a recording of its page and tested with
   stand-ins; not yet run on the real site.
+- The AI in one chat can ask the AI in another open chat for part of the work
+  (`chat.ask`) and read its answer (`chat.answer`). Off until you turn it on
+  for both chats on Home. It asks in every mode but Bypass, and until you write
+  in the second chat it may do no more than the first. Not yet tried with a
+  real chat site.
 
 ### Changed
 
