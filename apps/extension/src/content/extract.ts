@@ -2,7 +2,7 @@
  * Reads a rendered reply back as markdown. Only the structure that matters to
  * the engine is rebuilt faithfully: fenced code blocks with their language
  * tag (tool calls live in a ```galamay block), paragraphs, line breaks, lists,
- * headings and inline code. Everything is read through `textContent` and
+ * tables, headings and inline code. Everything is read through `textContent` and
  * element names; nothing from the page is ever parsed as HTML.
  */
 
@@ -286,6 +286,24 @@ function listItems(list: Element, ignore: string | undefined): Element[] {
   return items;
 }
 
+/**
+ * The rows of a table that is read as one, each a list of its cells; null for
+ * one read as plain blocks: a table with a code block (its fence needs lines
+ * of its own), with a table inside, or with a single column.
+ */
+function tableRows(table: Element, codeBlock: string | undefined, ignore: string | undefined): Element[][] | null {
+  if (table.querySelector('pre, table') !== null) return null;
+  try {
+    if (codeBlock !== undefined && codeBlock !== '' && table.querySelector(codeBlock) !== null) return null;
+  } catch {
+    return null;
+  }
+  const rows = Array.from(table.querySelectorAll('tr'))
+    .map((tr) => Array.from(tr.children).filter((c) => /^t[dh]$/i.test(c.tagName) && !matchesSafe(c, ignore)))
+    .filter((cells) => cells.length > 0);
+  return rows.some((cells) => cells.length > 1) ? rows : null;
+}
+
 function inlineCodeText(t: string): string {
   const f = t.includes('`') ? '``' : '`';
   return `${f}${t}${f}`;
@@ -396,6 +414,18 @@ export function toMarkdown(root: Element, ignore?: string, codeRule?: CodeBlockR
         out.push(`\n\n${quoted.split('\n').map((l) => `> ${l}`).join('\n')}\n\n`);
         return;
       }
+      case 'TABLE': {
+        const rows = tableRows(el, codeRule?.block, ignore);
+        if (rows === null) break;
+        const lines = rows.map((cells) => cells.map((c) => inner(c, listDepth).replace(/\s+/g, ' ').trim().replace(/\|/g, '\\|')));
+        const width = Math.max(...lines.map((l) => l.length));
+        const drawn = lines.map((l) => `| ${[...l, ...Array<string>(width - l.length).fill('')].join(' | ')} |`);
+        drawn.splice(1, 0, `| ${Array<string>(width).fill('---').join(' | ')} |`);
+        const caption = Array.from(el.children).find((c) => c.tagName.toUpperCase() === 'CAPTION');
+        if (caption !== undefined) out.push(`\n\n${inner(caption, listDepth).trim()}`);
+        out.push(`\n\n${drawn.join('\n')}\n\n`);
+        return;
+      }
       case 'HR':
         out.push('\n\n---\n\n');
         return;
@@ -411,13 +441,11 @@ export function toMarkdown(root: Element, ignore?: string, codeRule?: CodeBlockR
         el.childNodes.forEach((c) => walk(c, listDepth));
         out.push('*');
         return;
-      default: {
-        const block = BLOCKS.has(tag);
-        if (block) out.push('\n\n');
-        el.childNodes.forEach((c) => walk(c, listDepth));
-        if (block) out.push('\n\n');
-      }
     }
+    const block = BLOCKS.has(tag);
+    if (block) out.push('\n\n');
+    el.childNodes.forEach((c) => walk(c, listDepth));
+    if (block) out.push('\n\n');
   };
 
   root.childNodes.forEach((c) => walk(c, 0));
