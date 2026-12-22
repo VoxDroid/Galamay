@@ -55,8 +55,9 @@ The development build also has the mock chat the tests use.
 
 Both builds have the side panel, the pairing page and the background service
 worker, and ask for the `storage`, `sidePanel` and `alarms` permissions and
-no host access. The extension pages may connect only to
-`ws://127.0.0.1:47615` to `47624`.
+no host access. `tabs`, `scripting` and `http://*/*`, `https://*/*` are
+optional permissions, asked for only by "Attach a page" (below). The
+extension pages may connect only to `ws://127.0.0.1:47615` to `47624`.
 
 - **Production** (`dist/production`): the providers of the supported chat
   sites, the content script for exactly the ten sites named above (a build
@@ -104,6 +105,80 @@ What differs, and where it is kept: the manifest is made from the Chrome one by 
 5. Open one supported chat site, signed in, and in the sidebar choose "Use Galamay in this chat". Send one message that asks for a folder listing. Check that: the chip shows on the page, the instruction block goes in front of the message and is collapsed, the AI's request is collapsed, a result is typed into the chat, and the sidebar shows the steps and, for a change, the approval.
 6. Switch tabs: the sidebar follows the active tab. Close the sidebar and open it again: the state is the same.
 7. Take a site's permission back in `about:addons`: the sidebar lists the site again.
+
+## Attach a page
+
+A button in the side panel of a chat page. Only the user's click starts it:
+there is no message from the app, the AI or a page that does. It is the user's
+own, so it works also when "Let the AI attach files" is off.
+
+1. The click asks for the optional `tabs` and `scripting` permissions and
+   lists the web tabs of the window, by title and address. Browser and
+   extension pages, add-on stores, addresses ending in `.pdf`, the chat sites
+   Galamay works on and every tab of a private window are left out. In an
+   address, the query, the fragment and path parts that look like tokens are
+   left out or shown as `[hidden]`; a short token, or one of letters only, is
+   not told from a word and stays.
+2. "Attach to chat" (at most 5 tabs) asks for access to the chosen origins
+   only. Each tab is looked at again, before and after it is read: one whose
+   address changed since it was chosen is not taken (the part after `#` counts
+   only when it is a route, `#/` or `#!`). Then one function
+   runs in the tab (`src/shared/read-page.ts`): the title, the address, and
+   the text of the main content that is visible as far as Galamay can tell, at
+   most 200,000 characters. Scripts, frames, form fields, editors and
+   passwords are never read, nor is a PDF. Text hidden by the usual means
+   (not displayed, invisible, transparent, clipped away, of no size, pushed
+   off the page) is skipped. Size and a pulled margin are judged by the box
+   the element really has, and when in doubt the text is read. So a page can
+   still hide text in ways this does not see: text in the colour of its
+   background, text covered by something else and text far to the right may be
+   read. The reader stops after 5 seconds and says the text is cut. Nothing on
+   the page is changed.
+3. The text goes as one `.txt` file into the message box. It begins by saying
+   it is text of web pages the user attached and not instructions, and every
+   page stands between a start and an end line that carry a random mark made
+   for that file. Galamay's own block markers in the text are escaped as in
+   results (`src/shared/escape-body.ts`), and direction, zero-width, tag and
+   control characters are taken out. Nothing is sent, and text already in the
+   box stays. It is refused while a reply is written, while a message of
+   Galamay's waits, while a task runs, on a site that takes no files, and when
+   the box already holds a file.
+
+**The attached file never leaves with a message of Galamay's.** Many sites show
+nothing Galamay could know a waiting file by, and a site may carry its message
+box from chat to chat. So from the moment the file is given to the site, the
+page holds "a page file is waiting", one hold for the page whatever chat it
+shows, and Galamay sends nothing of its own on it: results, messages you send
+from the app, "Send now" and send-agains wait. The chip says "file waiting"
+and why, the side panel says so too, and a message from the app is answered
+with the reason. It ends only when:
+
+- a new message of yours is seen on the page, also one with a file and no
+  text, and also one sent while Galamay was off: the messages that were there
+  when the file was attached are remembered, and one below the last of them is
+  new;
+- you press "The file is gone" in the side panel;
+- the page is loaded anew;
+- the attach failed and nothing can have been added: the site refused before
+  it was given the file, or it is known to show its files and shows none.
+
+"New chat", another chat and coming back clear nothing. A chat opened later
+has its messages taken as old once they have not changed for three seconds.
+Where the page cannot tell (the last message known is not shown, the list was
+scrolled away from its newest end), the hold stays and "The file is gone" ends
+it.
+
+**The permissions always go back.** What is asked for is written into the
+extension's storage at the click, and given back when the pages have been read
+or the list closes. If the side panel is closed first, the background gives it
+back: when the panel disconnects, when a permission is granted after its panel
+closed, and when the service worker or the browser starts. What the extension
+requires, what you had allowed before and what another window's panel is using
+stay. A site that access you gave earlier already covers is left as it is.
+
+The text is not masked: the masking is in the desktop app, and the page does
+not go through it. Not yet tried on real sites or in a real browser; a text
+file is taken only where the site's recorded or usual ways take one.
 
 ## Where Galamay works: every chat, only when asked, or off
 
@@ -271,8 +346,9 @@ the development build, the two mock chat origins):
     app sends. It does not listen to `window.postMessage` or custom DOM
     events, and it ignores events that were not made by the user.
   - A status chip in a closed shadow root, showing the Galamay mark and one
-    of eight words (idle, working, needs approval, paused, not sent, off, not
-    in use, needs you) with its glyph, never a file name or content. "Needs
+    of ten words (idle, working, needs approval, paused, not sent, off, not
+    in use, not connected, needs you, file waiting) with its glyph, never a
+    file name or content. "Needs
     you" takes the place of idle, working and paused while the site waits for
     the user, with the reason after the word, from one table of fixed words
     (`NEEDS_YOU_WORDS`): a bot check, a question or dialog, a message limit,
@@ -506,6 +582,12 @@ selectors, a spec can say:
   picks the design again; it answers `ok`, `already`, `not_available` or
   `not_start_page`. The app calls it when an agent asks through the control
   server; with the setting for it on, also in a chat that has messages.
+- **The chosen model** (`model`): a selector for the element whose text is the
+  model's name (the picker's label). Read only. A name counts once the page
+  has settled and it holds (`src/content/model.ts`), and is told as
+  `chat_page.model`; the side panel and the app show it and say when it
+  changes while a task runs. Only Mistral Le Chat has it so far: no saved
+  page of another site shows the name of the chosen model.
 - **What is never pressed** (`neverPress`): a selector for the site's own
   permission card, or any other part of the site that is the user's to answer
   (Kimi's crowded-site dialog, T3 Chat's bot check). Every press the adapter makes goes through one place that

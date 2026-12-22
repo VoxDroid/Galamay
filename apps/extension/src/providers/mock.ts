@@ -18,6 +18,7 @@ export const mockProvider: ProviderSpec = {
   composer: { selector: '#composer', kind: 'textarea' },
   // The generic chain: the mock chat takes files by one of three ways (window.mockChat.attachMode).
   attach: 'generic',
+  model: '#model-name',
   sendButton: '#send',
   stopButton: '#stop',
   messageList: '#messages',

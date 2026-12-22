@@ -604,6 +604,10 @@
       refuseFiles = on;
     },
     /** The one way the page takes files: 'input', 'paste', 'drop' or 'paste-name'. */
+    /** The name the model picker shows; '' shows none. */
+    model(name) {
+      $('#model-name').textContent = name;
+    },
     attachMode(mode) {
       attachMode = mode;
     },

@@ -65,6 +65,8 @@ export function noticeAlertKind(kind: NoticeKind): AlertKind {
       return 'note';
     case 'not_sent':
       return 'not_done';
+    case 'model':
+      return 'note';
   }
 }
 
@@ -235,8 +237,8 @@ export function durationText(ms: number): string {
  * What the app's attachment settings mean on the site shown, or null when
  * they do not matter there (the app does not let the AI attach files).
  */
-export function filesNoteText(app: AppSettings | null, site: { name: string; attach?: 'unconfirmed' | 'verified' } | null): string | null {
-  if (app === null || site === null || !app.aiAttachments) return null;
+export function filesNoteText(app: AppSettings | null, site: { name: string; attach?: 'unconfirmed' | 'verified' | 'none' } | null): string | null {
+  if (app === null || site === null || site.attach === 'none' || !app.aiAttachments) return null;
   const long = app.longResultsAsFile ? ' Long results go as an attached text file too.' : '';
   const unconfirmed = site.attach === 'verified' ? '' : ` Attaching files on ${site.name} has not been confirmed yet.`;
   return `Files a connected server returns are attached to Galamay's messages on ${site.name}. They may count against the site's upload limits.${long}${unconfirmed}`;

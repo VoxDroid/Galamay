@@ -69,6 +69,8 @@ export const claudeAiProvider: ProviderSpec = {
     remove: '[data-testid="file-thumbnail"] button[aria-label^="Remove"]',
     verified: false,
   },
+  // 2026-12-22, read live on the start page: the picker's label, without the effort beside it.
+  model: '[data-testid="model-selector-dropdown"] .truncate',
   sendButton: 'button[data-testid="chat-input-send"]',
   stopButton: 'button[data-testid="chat-input-stop"]',
   messageList: '[data-testid="transcript-list"], article[data-transcript-row]',

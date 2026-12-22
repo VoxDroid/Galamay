@@ -73,7 +73,7 @@
     <p class="sm tainted"><Glyph name="tainted" size={16} /> <span><span class="strong">Tainted.</span> File content was shown to the AI in this task, so every change after that asked for your answer.</span></p>
   {/if}
   {#if chat || row.tab != null}
-    <p class="sm" data-testid="task-chat"><span class="muted">From the chat</span> <ChatName {chat} tab={row.tab ?? null} max={120} /></p>
+    <p class="sm" data-testid="task-chat"><span class="muted">From the chat</span> <ChatName {chat} tab={row.tab ?? null} max={120} />{#if chat?.model}<span class="muted" data-testid="task-model">, model {chat.model}</span>{/if}</p>
   {/if}
   <SiteCheck {app} tab={row.tab ?? null} place="detail" />
   <p class="faint xs">Started {when(row.started_at)} <span class="mono task-id">{row.task}</span></p>

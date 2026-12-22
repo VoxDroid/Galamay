@@ -56,6 +56,8 @@ export const grokProvider: ProviderSpec = {
   },
   // Generic: the recording shows the attach button (data-testid="attach-button") but no file input and no taken file.
   attach: 'generic',
+  // 2026-12-22, read live on the start page: the picker's label.
+  model: '#model-select-trigger > span:first-child',
   sendButton: 'form[data-composer] button[data-testid="chat-submit"]',
   stopButton: 'button[data-testid="composer-stop"]',
   messageList: '[data-testid="chat-transcript-scroller"]',

@@ -37,6 +37,9 @@ import {
   type Snapshot,
   type TaskView,
 } from '../shared/internal.ts';
+import { browserAccess } from '../shared/page-access.ts';
+import { AccessKeeper } from './access-keeper.ts';
+import { PageAttaches } from './page-attach.ts';
 import { pageActivity, type Activity } from '../shared/activity.ts';
 import { UNKNOWN_PROVIDER, mergeTrace } from '../shared/probe.ts';
 import { ProbeRouter, TabTraces } from './probes.ts';
@@ -62,6 +65,7 @@ import { PATHS } from '../manifest.ts';
 import { browserApi } from '../shared/browser.ts';
 import {
   addNotice,
+  noteModel,
   applyApproval,
   applyCards,
   applyTaskState,
@@ -512,7 +516,7 @@ function snapshot(): Snapshot {
     link: linkStatus,
     settings: state.settings,
     build: BUILD_KIND,
-    providers: PROVIDERS.map((p) => ({ id: p.id, name: p.name, attach: typeof p.attach !== 'string' && p.attach.verified ? 'verified' : 'unconfirmed' })),
+    providers: PROVIDERS.map((p) => ({ id: p.id, name: p.name, attach: p.attach === 'none' ? 'none' : typeof p.attach !== 'string' && p.attach.verified ? 'verified' : 'unconfirmed' })),
     tabs: Object.values(state.tabs).map((t) => ({
       tab: t.tab,
       activity: t.live ? activityOf(t.tab) : null,
@@ -520,6 +524,8 @@ function snapshot(): Snapshot {
       providerName: providerName(t.provider),
       state: t.state,
       live: t.live,
+      ...(t.live && t.model !== undefined ? { model: t.model } : {}),
+      ...(t.live && pageFiles.has(t.tab) ? { pageFile: true } : {}),
       problems: t.live ? (t.problems ?? []) : [],
       notes: t.live ? (t.notes ?? []) : [],
       ...(t.live && t.probeFailed === true ? { probeFailed: true } : {}),
@@ -705,6 +711,24 @@ function toTab(tab: number, msg: BgToContent): boolean {
 
 /** Probes asked of chat pages and not answered yet (see probes.ts). */
 const probes = new ProbeRouter((tab, rid, trace) => toTab(tab, trace ? { k: 'probe', rid, trace: true } : { k: 'probe', rid }));
+
+/** "Attach a page" (src/background/page-attach.ts): the file from the side panel to the chat page. */
+const pageAttaches = new PageAttaches({
+  tab: (tab) => {
+    const t = state.tabs[String(tab)];
+    return t === undefined ? undefined : { live: t.live, provider: PROVIDERS.find((p) => p.id === t.provider) };
+  },
+  taskRuns: (tab) => Object.values(state.tasks).some((x) => x.tab === tab && x.gone !== true && (x.state === 'running' || x.state === 'waiting_approval')),
+  messageWaits: (tab) => (heldIn.get(tab)?.size ?? 0) > 0 || (typingIn.get(tab)?.size ?? 0) > 0 || resendIn.has(tab),
+  send: toTab,
+  newId: () => crypto.randomUUID(),
+});
+
+/** Chat tabs whose message box may still hold a page file the user attached (the page keeps it; told here for the panel). */
+const pageFiles = new Set<number>();
+
+/** Gives back what "Attach a page" asked for when no side panel is left to (src/background/access-keeper.ts). */
+const accessKeeper = new AccessKeeper(browserAccess);
 
 /** `say` messages handed to a page and not answered yet, by request id. */
 const says = new Map<string, { engineId: string; gen: number; tab: number }>();
@@ -1118,6 +1142,8 @@ function onContentConnect(port: chrome.runtime.Port, provider: ProviderSpec, tab
     notSentUntil.delete(tab);
     // The page went away while typing: we cannot know whether the text was sent.
     pageLeft(tab);
+    pageAttaches.left(tab);
+    pageFiles.delete(tab);
     for (const [rid, w] of says) {
       if (w.tab !== tab) continue;
       says.delete(rid);
@@ -1165,6 +1191,7 @@ function follow(t: TabRecord, c: Conv): string {
   if (changedChat) {
     // The title read was the old conversation's; the page tells the new one's once it holds.
     delete t.title;
+    delete t.model;
     // The page opened another conversation: it learns the turns already used there.
     const used = state.turns[chat];
     if (used !== undefined) toTab(t.tab, { k: 'turns', turns: { [chatKey(c)]: used } });
@@ -1326,6 +1353,14 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       markSend(heldIn, tab, m.key, false);
       settleSend(m.key, m.ok, m.error);
       break;
+    case 'attach_result':
+      pageAttaches.result(tab, m.rid, m.error);
+      break;
+    case 'page_file':
+      if (m.waiting) pageFiles.add(tab);
+      else pageFiles.delete(tab);
+      changed();
+      break;
     case 'say_result': {
       const w = says.get(m.rid);
       if (w === undefined || w.tab !== tab) break;
@@ -1359,6 +1394,7 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       t.hidden = m.hidden;
       if (m.mode === null) delete t.mode;
       else t.mode = m.mode;
+      if (m.model !== null) noteModel(state, t, m.model, Date.now());
       if (t.live) announce(t);
       break;
     case 'mode_result': {
@@ -1540,6 +1576,12 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
       if (prompt !== undefined) toTab(m.tab, { k: 'insert', prompt });
       return;
     }
+    case 'attach_page':
+      pageAttaches.attach(m.tab, m.name, m.text, (error) => void safePost(port, { k: 'attach_result', req: m.req, error }));
+      return;
+    case 'file_gone':
+      toTab(m.tab, { k: 'file_gone' });
+      return;
     case 'probe':
       // Local: the page looks at itself and the panel's line follows; nothing goes to the app.
       probes.ask(m.tab, () => undefined);
@@ -1625,16 +1667,26 @@ chrome.runtime.onConnect.addListener((port) => {
   }
   if (port.name === PANEL_PORT && isOwnPage(port)) {
     panelPorts.add(port);
-    port.onDisconnect.addListener(() => panelPorts.delete(port));
+    port.onDisconnect.addListener(() => {
+      panelPorts.delete(port);
+      void accessKeeper.left(port);
+    });
     port.onMessage.addListener((raw: unknown) => {
       const m = parsePanelMessage(raw);
       if (m === null) return;
-      void ready.then(() => onPanel(port, m));
+      // Kept at once: a claim must be known before the grant it covers is looked at.
+      if (m.k === 'page_access') accessKeeper.claim(port, m.id, m.open);
+      else void ready.then(() => onPanel(port, m));
     });
     return;
   }
   port.disconnect();
 });
+
+// "Attach a page": nothing it asked for stays behind (src/background/access-keeper.ts).
+chrome.runtime.onStartup.addListener(() => void accessKeeper.sweep(true));
+chrome.permissions.onAdded.addListener(() => accessKeeper.granted());
+accessKeeper.started();
 
 chrome.tabs.onRemoved.addListener((tab) => {
   void ready.then(() => {

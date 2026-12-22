@@ -39,9 +39,11 @@ const UPLOAD_WAIT_MS = 60_000;
 import { ATTACHMENTS_MAX } from '../shared/protocol.ts';
 import type { AdapterState, SavedPrompt } from '../shared/protocol.ts';
 import { expandPrompt, fillPrompt } from '../shared/prompts.ts';
+import { cleanModelName } from '../shared/model-name.ts';
 import { specForVariant, specRegExp, type Insertion, type ProviderSpec, type SiteMode, type SpecVariant } from '../providers/spec.ts';
 import { readCodeBox, readEditable, readReply, toPlainText } from './extract.ts';
 import { Fold } from './fold.ts';
+import { PageHold } from './page-hold.ts';
 import { Trace, shortId, type TraceEntry } from './trace.ts';
 import type { MarkUrls } from './mark.ts';
 import { orderedChecks, PROBE_MESSAGES_MIN_CHARS, type PageReading } from '../shared/probe.ts';
@@ -53,7 +55,7 @@ import {
   stripInstructions,
   type DeliveryRecord,
 } from './instructions.ts';
-import { INSTRUCTIONS_START, SWITCHED_OFF, chatKey, newSession, type Conv, type PageNote, type PageProblem } from '../shared/internal.ts';
+import { INSTRUCTIONS_START, PAGE_FILE_HELD, SWITCHED_OFF, chatKey, newSession, type Conv, type PageNote, type PageProblem } from '../shared/internal.ts';
 
 export interface Reply {
   turn: number;
@@ -93,6 +95,8 @@ export interface AdapterHooks {
    * out.
    */
   onUserSendFailed?(reason: UserSendFailure): void;
+  /** Whether a page file the user attached may be in the message box of the chat shown now (see `pageFileWaiting`). */
+  onPageFile?(waiting: boolean): void;
 }
 
 export type UserSendFailure = 'not_inserted' | 'pasted_as_attachment';
@@ -170,6 +174,10 @@ const SEND_TAKEN_KEEP_MS = 60_000;
  * may fill a code box a moment after it shows the reply as finished).
  */
 export const REPLY_SETTLE_MS = 1200;
+/** While a page file is held for, the page is looked at this often, also with Galamay off. */
+const HOLD_LOOK_MS = 1000;
+/** A list of messages scrolled no further than this from its newest end is at it. */
+const AT_END_PX = 80;
 /**
  * How long a finished reply whose text is the same as the last reply reported in this chat is held before it is reported. Seen on
  * ChatGPT (2026-12-15): for a moment the new reply shows the words of an earlier one, end marker and all, so the same call ran again and again.
@@ -428,6 +436,16 @@ export class ChatAdapter {
   private readonly seenKeys = new Set<string>();
   private readonly seenTexts = new Set<string>();
   private intents: Intent[] = [];
+  /** A page file the user attached may be in the message box (see `pageFileWaiting`); one for the page. */
+  private hold: PageHold<Intent> | null = null;
+  private holdTimer: ReturnType<typeof setInterval> | null = null;
+  private fileSaid = false;
+  /** Rows that say nothing about the file: Galamay's own messages, and sends from before it was attached. */
+  private readonly notNewRows = new WeakSet<Element>();
+  /** When the user last pressed send, also with nothing typed (a file alone). */
+  private sendPressedAt = 0;
+  /** Whether the last attach handed its files to the page at all. */
+  private handedOver = false;
   private sendWatch: SendWatch | null = null;
   /** Since when the chat shows as empty while a restored reply is awaited (see `dropEmptyRestore`). */
   private emptySince: number | null = null;
@@ -776,6 +794,8 @@ export class ChatAdapter {
   }
 
   dispose(): void {
+    if (this.holdTimer !== null) clearInterval(this.holdTimer);
+    this.holdTimer = null;
     this.doc.removeEventListener('visibilitychange', this.onVisibility);
     this.clearShown();
     this.detach();
@@ -1076,6 +1096,125 @@ export class ChatAdapter {
       this.typing--;
       this.maybeHalt();
     }
+  }
+
+  /**
+   * Puts files the user chose ("Attach a page") into the message box and
+   * nothing more: nothing is typed or sent. Null when they are in, else why
+   * not. Text the user has in the box is left as it is.
+   */
+  async attachForUser(files: readonly File[]): Promise<string | null> {
+    if (!this.started || !this.onRoute()) return ATTACH_WORDS.page;
+    const composer = this.one(this.spec.composer.selector);
+    if (!composer) return ATTACH_WORDS.page;
+    if (this.typing > 0) return ATTACH_WORDS.typing;
+    if (this.generating() || this.expect !== null) return ATTACH_WORDS.replying;
+    // Galamay's own text, typed and not sent yet, would take the file with it.
+    if (this.ownText(this.readComposer(composer)) !== null) return ATTACH_WORDS.waiting;
+    // A way that fails takes what it added out again: never with the user's own files there.
+    if (this.filesShown() > 0 || this.attachmentCount() > 0) return ATTACH_WORDS.held;
+    this.typing++;
+    // Held from before the site gets the file, whatever comes of it: many sites cannot show that it is there.
+    const earlier = this.hold;
+    const hold = this.startHold();
+    try {
+      const failed = await this.attachFiles(composer, files);
+      if (failed !== null && this.hold === hold && this.nothingAdded()) {
+        this.hold = earlier;
+        if (earlier === null) this.endHold();
+      }
+      return failed;
+    } finally {
+      this.attachedRemove = null;
+      this.typing--;
+      this.maybeHalt();
+    }
+  }
+
+  /**
+   * A page file the user attached may still be in the message box: Galamay
+   * sends nothing of its own, in whatever chat the page shows. It ends when a
+   * new message of the user is seen on the page, when the user says the file
+   * is gone, with a new page, or when the attach surely added nothing
+   * (src/content/page-hold.ts).
+   */
+  pageFileWaiting(): boolean {
+    this.lookAtHold();
+    return this.hold !== null;
+  }
+
+  /** "The file is gone", from the user in the side panel. */
+  pageFileGone(): void {
+    this.endHold();
+  }
+
+  private startHold(): PageHold<Intent> {
+    const hold = new PageHold<Intent>(
+      {
+        chat: () => this.chatId(),
+        readable: () => this.onRoute(),
+        rows: () => this.all(this.spec.userMessage).map((el) => ({ el, id: this.msgId(el), key: this.rowKey(el), text: this.textKey(this.userTextOf(el)) })),
+        notNew: (el) => this.saysNothing(el),
+        emptyChat: () => this.emptyChatShown(),
+        busy: () => this.generating(),
+        atEnd: (last) => this.newestShown(last),
+      },
+      new Set(this.intents),
+    );
+    this.hold = hold;
+    this.holdTimer ??= setInterval(() => this.lookAtHold(), HOLD_LOOK_MS);
+    this.sayPageFile();
+    return hold;
+  }
+
+  private lookAtHold(): void {
+    if (this.hold?.check() === true) this.endHold();
+  }
+
+  private endHold(): void {
+    this.hold = null;
+    if (this.holdTimer !== null) clearInterval(this.holdTimer);
+    this.holdTimer = null;
+    this.sayPageFile();
+  }
+
+  private sayPageFile(): void {
+    const waiting = this.hold !== null;
+    if (waiting === this.fileSaid) return;
+    this.fileSaid = waiting;
+    this.hooks.onPageFile?.(waiting);
+  }
+
+  /** The attach that just failed added nothing for certain: nothing was handed over, or the site shows its files and shows none. */
+  private nothingAdded(): boolean {
+    const a = this.spec.attach;
+    return !this.handedOver || (typeof a !== 'string' && a.verified && this.filesShown() === 0 && this.attachmentCount() === 0);
+  }
+
+  private saysNothing(el: Element): boolean {
+    if (this.notNewRows.has(el)) return true;
+    const text = this.userTextOf(el);
+    // Sent before the file was attached, and only drawn now.
+    const earlier = [...(this.hold?.before ?? [])];
+    if (earlier.some((i) => (text === '' ? this.intents.includes(i) : this.sentBy(i, text, this.isCut(el)) !== null))) return true;
+    // Galamay's own messages start with its marker; one with the instruction block in front is the user's.
+    if (/^\s*\[galamay(?! instructions\])/i.test(text)) return true;
+    // Not filled in yet while a text of Galamay's is on its way: it may be that one.
+    if (text === '') return this.ownTexts.some((o) => !o.sent && o.until >= Date.now());
+    return this.ownDrawn(text, this.isCut(el)) !== null;
+  }
+
+  /** The list of messages is at its newest end: what it shows then is all that is new. */
+  private newestShown(last: Element): boolean {
+    for (let e = last.parentElement; e !== null; e = e.parentElement) {
+      if (e.scrollHeight - e.clientHeight <= AT_END_PX) continue;
+      const style = this.win.getComputedStyle(e);
+      if (style.overflowY !== 'auto' && style.overflowY !== 'scroll' && e !== this.doc.scrollingElement) continue;
+      // A list that runs from the bottom up counts its scroll below zero.
+      if (style.flexDirection === 'column-reverse') return e.scrollTop >= -AT_END_PX;
+      return e.scrollHeight - e.scrollTop - e.clientHeight <= AT_END_PX;
+    }
+    return true;
   }
 
   holdInstructions(text: string): boolean {
@@ -1454,6 +1593,14 @@ export class ChatAdapter {
     return result;
   }
 
+  /** The chosen model's name as the page shows it (`spec.model`), '' when it shows none. Read only. */
+  modelName(): string {
+    const sel = this.spec.model;
+    if (sel === undefined || !this.started || !this.onRoute()) return '';
+    const el = this.anywhere(sel).find((e) => this.visible(e));
+    return el ? cleanModelName(el.textContent) : '';
+  }
+
   /** The mode the page is in now (see `readMode`), for the app; null for a site without modes. */
   pageMode(): SiteMode | null {
     return this.readMode();
@@ -1666,7 +1813,7 @@ export class ChatAdapter {
   private async removeAttachments(): Promise<void> {
     const sel = this.spec.composer.attachmentRemove;
     if (sel === undefined) return;
-    for (const btn of this.all(sel).slice(0, 5)) {
+    for (const btn of this.all(sel).slice(this.attachBase, this.attachBase + 5)) {
       if (btn instanceof this.win.HTMLElement) this.press(btn);
     }
     await this.waitFor(() => !this.attachmentShown(), 1000);
@@ -1790,7 +1937,15 @@ export class ChatAdapter {
    */
   private async writeComposer(el: Element, text: string): Promise<WriteResult> {
     const before = this.readComposer(el);
-    const result = await this.tryWays(el, text);
+    // Attachments already there (a file of the user's) are not made of this text, and stay.
+    const base = this.attachBase;
+    this.attachBase = Math.max(base, this.attachmentCount());
+    let result: WriteResult;
+    try {
+      result = await this.tryWays(el, text);
+    } finally {
+      this.attachBase = base;
+    }
     if (result === 'ok') return result;
     if (before.trim() !== '' && !this.composerHolds(before)) {
       // What the user had typed goes back, if any way takes it.
@@ -1886,6 +2041,7 @@ export class ChatAdapter {
   private async attachFiles(composer: Element, files: readonly File[]): Promise<string | null> {
     const a = this.spec.attach;
     this.attachedRemove = null;
+    this.handedOver = false;
     const tried: string[] = [];
     if (a === 'none') return ATTACH_WORDS.notTaken(this.spec.name, []);
     if (typeof a !== 'string' && typeof this.win.DataTransfer === 'function') {
@@ -1910,6 +2066,7 @@ export class ChatAdapter {
             composer.dispatchEvent(new this.win.DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }));
           }
         }
+        this.handedOver = true;
         tried.push(`the recorded ${WAY_WORDS[way]}`);
         const taken = await this.waitFor(() => refused() || this.filesShown() >= before + files.length, a.waitMs ?? 15_000);
         if (taken && !refused()) {
@@ -1922,6 +2079,8 @@ export class ChatAdapter {
       }
     }
     // The generic chain: the site's file input, a paste, a drop, each once.
+    // Text already in the box is the user's: it is never emptied (only with "Attach a page" can it hold any).
+    const draft = this.readComposer(composer).trim() !== '';
     const out = await attachGeneric(
       {
         win: this.win,
@@ -1930,7 +2089,7 @@ export class ChatAdapter {
           const el = this.one(this.spec.composer.selector);
           return el === null ? '' : this.readComposer(el);
         },
-        clearComposer: () => this.clearComposer(),
+        clearComposer: () => (draft ? Promise.resolve() : this.clearComposer()),
         visible: (el) => this.visible(el),
         press: (el) => this.press(el),
         root: () => this.scope(),
@@ -1938,6 +2097,7 @@ export class ChatAdapter {
       files,
       this.attachTimes,
     );
+    if (out.ok || out.tried.length > 0) this.handedOver = true;
     if (out.ok) {
       this.attachedRemove = out.remove;
       return null;
@@ -1962,6 +2122,8 @@ export class ChatAdapter {
   }
 
   private async typeAndSend(text: string, key: string | null, files: readonly File[], resend: boolean): Promise<SendResult> {
+    // The user's page file may be in the box, where the site need not show it: held like a box the user is typing in.
+    if (this.pageFileWaiting()) return { ok: false, error: 'composer_not_empty' };
     const state = this.state();
     // `resend`: a send again after a speed limit (see `capRetry`). The page may still show the notice, or wait for a reply that never came.
     if (resend ? this.capSituation() === 'other' : state !== 'ready') return { ok: false, error: `provider_${state}` };
@@ -2109,7 +2271,7 @@ export class ChatAdapter {
 
   /** The chat is free for a message of Galamay's: no reply being written, nothing in the message box, nothing being typed. */
   isFree(): boolean {
-    return this.on && this.typing === 0 && this.state() === 'ready' && this.composerEmpty() && !this.attachmentShown() && this.filesShown() === 0;
+    return this.on && !this.pageFileWaiting() && this.typing === 0 && this.state() === 'ready' && this.composerEmpty() && !this.attachmentShown() && this.filesShown() === 0;
   }
 
   /**
@@ -2118,7 +2280,7 @@ export class ChatAdapter {
    * False when the composer holds anything else, or nothing of Galamay's.
    */
   sendTyped(): boolean {
-    if (!this.on || this.typing > 0 || this.generating()) return false;
+    if (!this.on || this.typing > 0 || this.generating() || this.pageFileWaiting()) return false;
     const now = Date.now();
     const own = this.ownTexts.filter((o) => !o.sent && o.until >= now).at(-1);
     const btn = this.sendEl();
@@ -2378,6 +2540,7 @@ export class ChatAdapter {
 
   /** A trusted send action by the user. Puts the held instruction block in front if needed. */
   private userSendIntent(e: Event, composer: Element): void {
+    this.sendPressedAt = Date.now();
     const userText = this.readComposer(composer);
     if (userText.trim() === '') {
       this.keyed = false;
@@ -2448,6 +2611,7 @@ export class ChatAdapter {
     if (!this.started) return { ok: false, error: 'adapter_stopped' };
     this.evaluate();
     if (to !== undefined && !this.shows(to)) return { ok: false, error: 'chat_changed' };
+    if (this.pageFileWaiting()) return { ok: false, error: PAGE_FILE_HELD };
     if (this.typing > 0) return { ok: false, error: 'chat_busy' };
     const state = this.state();
     if (state === 'busy') return { ok: false, error: 'chat_busy' };
@@ -2613,6 +2777,7 @@ export class ChatAdapter {
     }
     // Switched off while a message carrying the block was on its way: it may have just been seen.
     if (!this.on) this.maybeHalt();
+    this.lookAtHold();
     // Galamay's text the page drew (or drew again) is collapsed soon after.
     this.fold?.schedule();
   }
@@ -2641,6 +2806,11 @@ export class ChatAdapter {
     const record = this.gate.chatChanged(previous, next, carried);
     this.newChatMsg = null;
     if (record) this.hooks.onInstructionsDelivered?.(record);
+    // For the page file the id only says "the same chat" when something was sent in it: a chat opened from the new chat page also gets one.
+    if (same) {
+      if (shown !== 'nothing_sent' || Date.now() - this.sendPressedAt < USER_INTENT_MS) this.hold?.carry();
+      else this.hold?.another();
+    }
     if (defer && next !== null) this.startJudging(next, record, targets);
     if (!same) {
       // A different conversation: whatever we were waiting for belongs to the old one.
@@ -2917,6 +3087,7 @@ export class ChatAdapter {
     this.seenKeys.clear();
     this.seenTexts.clear();
     this.markAllSeen();
+    this.hold?.another();
   }
 
   /** The user (or `newChat`) started a new chat. Without a chat id in the address, only this tells conversations apart. */
@@ -3068,6 +3239,7 @@ export class ChatAdapter {
       // Galamay's own text went out (by the send button, the user's Enter, or later by hand):
       // that send, never a user message.
       own.sent = true;
+      this.notNewRows.add(el);
       this.ownTexts.splice(this.ownTexts.indexOf(own), 1);
       this.fold?.note(el, own.text);
       const turn = this.nextTurn(el);
@@ -3089,6 +3261,10 @@ export class ChatAdapter {
     this.unwatchLate(el);
     this.seenSent(el);
     this.intents = this.intents.filter((i) => i !== intent);
+    if (this.hold !== null) {
+      if (this.hold.sent(intent)) this.endHold();
+      else this.notNewRows.add(el);
+    }
     if (intent.block !== null) {
       this.delivered(intent.block, this.ref(el), text, intent.sent);
       this.fold?.note(el, intent.sent);

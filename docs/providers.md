@@ -561,6 +561,26 @@ cannot tell a cut line from a whole one, so it would pass on a request it
 did not read in full. Until a way to read the whole code is found and
 recorded, Galamay does nothing on Qwen.
 
+## The chosen model
+
+Where a site's spec says where the page shows the name of the chosen model
+(`model`), Galamay shows it with the chat and says when it changes while a
+task runs. It only reads it. It is the label of the model picker:
+
+| Site | Read from | Seen |
+|---|---|---|
+| Mistral Le Chat | `button[aria-label="Choose model"]` | Recorded pages |
+| Gemini | `[data-test-id="bard-mode-menu-button"] .picker-primary-text` | Live start page, 2026-12-22 |
+| AI Studio | `ms-model-selector .model-selector-card .title` | Live start page, 2026-12-22 |
+| Grok | `#model-select-trigger` | Live start page, 2026-12-22 |
+| claude.ai | `[data-testid="model-selector-dropdown"] .truncate` | Live start page, 2026-12-22 |
+| Kimi | `.current-model .model-name` | Live start page, 2026-12-22 |
+| T3 Chat | `button[aria-label^="Select model"]` | Live start page, 2026-12-22 (English page) |
+
+ChatGPT (a free account), DeepSeek and OpenRouter showed no name of a chosen
+model on their start pages that day, so they say none. That the name follows
+a change of the model was tested on small samples only, not on the sites.
+
 ## Page titles and a tab in the background
 
 Two things the adapter does on every site, seen live on 2026-12-15.
@@ -710,6 +730,19 @@ panel:
 | `needs_user` | The site is asking something |
 | `message_cap` | The site's message limit is reached |
 | `signed_out` | Signed out of the site |
+
+**The chip says "file waiting".** A file the user attached with "Attach a
+page" may still be in the message box, so Galamay types nothing on that page
+until a new message of the user is on it (the extension's
+[README](../apps/extension/README.md#attach-a-page)). "New" is read from the
+messages the spec's `userMessage` finds. Which sites draw such an element for
+a message with a file and no text has not been recorded: where one does not,
+the hold stays until "The file is gone" or a new page.
+
+**What "Attach a page" may still take.** Text in the colour of its
+background, text covered by something else and text far to the right of a
+page may be read. A short token in a path, or one of letters only, is not
+masked in the address.
 
 ## Galamay's text collapsed in the chat
 

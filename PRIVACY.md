@@ -105,6 +105,28 @@ Commands are off until you turn them on for a folder, and each one asks for
 your approval (except in Bypass mode, and in Auto mode where a rule you made
 allows it).
 
+**Pages you attach.** "Attach a page" in the side panel puts the text of tabs
+you choose, as far as Galamay can tell it is visible, into the chat's message
+box as a text file, with each page's title and its address. The address is
+written without the query and fragment, and path parts that look like tokens
+are replaced by `[hidden]` (a short one, or one of letters only, is not told
+from a word and stays). The file goes to the provider when you send your
+message. The page's text goes as it is: values that look like passwords or
+keys are not masked, so look at what a page shows before you attach it. Form
+fields are not read, and neither is text hidden by the usual means; a page can
+hide text in ways Galamay does not see, so text in the colour of its
+background, covered text and text far to the right may be read. Tabs of private windows are never
+listed or read. The extension does not keep the pages, and nothing goes to the
+desktop app.
+
+The list of tabs needs the browser's permission to see your tabs (a browser may
+call this reading your browsing history), and reading a page needs access to
+its site. Galamay asks for these when you click, asks only for the sites of the
+tabs you chose, and gives them back right after: the sites when the pages have
+been read, the rest when the list closes. So that they are given back even if the
+panel or the browser is closed in between, the extension notes what it asked
+for, the sites included, until it has.
+
 On the chat page the extension shows a small chip with the state, and short
 lines in place of its own long messages that name the tools used. It never puts
 file names or file content into the page other than as the typed text above.
@@ -124,7 +146,7 @@ keep a portable copy where only you can open it.
 | --- | --- | --- |
 | The paired extension's origin and the link key | `pairing.json` in the data folder | So the extension and the engine recognise each other |
 | About the paired browser: its name, major version and system as the extension reports them, the extension's version, when it paired, when it last connected, and the name you give the pairing | `pairing.json` in the data folder, with the pairing; removed when you unpair | So the app can show which browser is paired |
-| Which chat a task, change, process or task list came from: the site's id and name and the chat's title as the page shows it | With the task (`engine-tasks.jsonl`), in the journal (`journal.db`) and in `todos.json`, as long as those keep the task | So the app can say "ChatGPT, <title>" rather than a tab number |
+| Which chat a task, change, process or task list came from: the site's id and name, the chat's title as the page shows it and, where Galamay reads it, the chosen model's name | With the task (`engine-tasks.jsonl`), in the journal (`journal.db`) and in `todos.json`, as long as those keep the task | So the app can say "ChatGPT, <title>" rather than a tab number |
 | Each task's id, tab, goal (the start of your message, at most 500 characters), state, reason and times, for the 1,000 most recently changed tasks | `engine-tasks.jsonl` in the data folder | The task history, also after a restart |
 | A journal of every change: paths, file hashes, what was done, and who let it run (you, or the approval mode) | `journal.db` in the data folder | Undo, recovery after a crash, and History |
 | The old content of files that were overwritten | `blobs` in the data folder | Undo of an overwrite |
@@ -147,6 +169,7 @@ keep a portable copy where only you can open it.
 | A lock after several wrong pairing codes | `pairing-lock.json` in the data folder | So guessing a code stays slow after a restart |
 | The control server's address and token, while you have it on | `control.json` in the data folder | So a program you run can find it; off by default ([SECURITY.md](SECURITY.md)) |
 | The process settings: what happens to background processes when Galamay quits, whether results carry the local time, how long logs are kept, and the longest wait of a command | `process-settings.json` in the data folder | Your settings, changed in the desktop app |
+| While "Attach a page" holds a permission: what it asked for, with the chosen sites, and what you had allowed before | the extension's `chrome.storage.local` | So it is given back also after a closed panel or a restart; deleted then |
 | The link key, and records of what was typed into which chat as hashes and numbers (never the text) | the extension's `chrome.storage.local` | Pairing, and never typing the same text twice |
 | The side panel's settings: where Galamay works (every chat, only when you ask, or off), the chat sites (by name) it is off on, and whether Galamay's text is collapsed in the chat | the extension's `chrome.storage.local` | Your setting, kept after the browser closes |
 | The chats you chose with "Use Galamay in this chat", as the chat site's id for each chat (at most 500) | the extension's `chrome.storage.session` | Kept in memory; cleared when the browser closes |

@@ -1,13 +1,13 @@
 /**
  * A small status chip on the chat page: a glyph and a word or two (idle,
- * working, needs approval, paused, not sent, needs you) and nothing else.
+ * working, needs approval, paused, not sent, needs you, file waiting) and nothing else.
  *
  * It sits in a closed shadow root, so page scripts get `null` from
  * `shadowRoot` and page styles cannot reach inside; its own styles are
  * scoped to that root and cannot reach the page. The only text it can ever
  * hold is one of `CHIP_WORDS`, and after it a line from the background's
- * activity or, when the site needs the user, one of `NEEDS_YOU_WORDS`;
- * anything else is refused. No local content (cards, previews, file names,
+ * activity or, when the site needs the user, one of `NEEDS_YOU_WORDS`, or,
+ * while a page file waits, `FILE_WAITING_WORDS`; anything else is refused. No local content (cards, previews, file names,
  * results) ever goes into it.
  *
  * The chip fades after a few seconds with no change of its word, so text
@@ -28,7 +28,7 @@ import { CHIP_GLYPHS } from '../generated/chip-glyphs.ts';
 import { CHIP_FONT_FAMILY } from '../shared/assets.ts';
 import { CHIP_WORDS, type ChipWord } from '../shared/internal.ts';
 import { markImage, type MarkUrls } from './mark.ts';
-import { activityText, needsYouWords, STILL_WORKING, ticks, type Activity } from '../shared/activity.ts';
+import { activityText, FILE_WAITING_WORDS, needsYouWords, STILL_WORKING, ticks, type Activity } from '../shared/activity.ts';
 import type { AdapterState } from '../shared/protocol.ts';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -56,14 +56,18 @@ export const CHIP_LOOK: Readonly<Record<ChipWord, { palette: string; glyph: keyo
   'not connected': { palette: 'paused', glyph: 'paused' },
   // The site waits for the user: the look of paused (the site, not the user, holds things up).
   'needs you': { palette: 'paused', glyph: 'paused' },
+  // Galamay waits for the user's message to take their file.
+  'file waiting': { palette: 'paused', glyph: 'paused' },
 };
 
-/** The words `needs you` takes the place of: while the site needs the user, they show nothing the user must know more. The rest (approval, not sent, off, not in use) stay. */
+/** The words `needs you` and `file waiting` take the place of: while the site needs the user, they show nothing the user must know more. The rest (approval, not sent, off, not in use) stay. */
 const GIVES_WAY: ReadonlySet<ChipWord> = new Set<ChipWord>(['idle', 'working', 'paused']);
 
-/** The word the chip shows, from the background's word and the adapter's state on the page. */
-export function chipWordFor(background: ChipWord, state: AdapterState | null): ChipWord {
-  return GIVES_WAY.has(background) && needsYouWords(state) !== null ? 'needs you' : background;
+/** The word the chip shows, from the background's word, the adapter's state on the page and whether a page file waits. */
+export function chipWordFor(background: ChipWord, state: AdapterState | null, fileHeld = false): ChipWord {
+  if (!GIVES_WAY.has(background)) return background;
+  if (needsYouWords(state) !== null) return 'needs you';
+  return fileHeld ? 'file waiting' : background;
 }
 
 /** The largest distance from the top of the window the chip may be given, in CSS pixels. */
@@ -106,6 +110,7 @@ export class StatusChip {
   private shown: ChipWord | null = null;
   /** The adapter's state on this page, as the page reports it. */
   private site: AdapterState | null = null;
+  private fileHeld = false;
   private watching = false;
   private fadeSeq = false;
   private readonly onMove = (e: PointerEvent): void => this.pointerAt(e.clientX, e.clientY);
@@ -148,10 +153,18 @@ export class StatusChip {
     this.renderActivity();
   }
 
+  /** A page file the user attached waits in the message box (or no longer does). Nothing shows before the background has given a word. */
+  fileWaiting(on: boolean): void {
+    this.fileHeld = on;
+    if (this.background === null) return;
+    this.paint();
+    this.renderActivity();
+  }
+
   private paint(): void {
     const bg = this.background;
     if (bg === null) return;
-    const word = chipWordFor(bg, this.site);
+    const word = chipWordFor(bg, this.site, this.fileHeld);
     const look = CHIP_LOOK[word];
     if (this.label) this.label.textContent = word;
     this.chip?.setAttribute('data-palette', look.palette);
@@ -214,8 +227,8 @@ export class StatusChip {
   }
 
   private renderActivity(): void {
-    // The site needs the user: its reason, in place of what the background sent.
-    const need = this.background !== null && this.shown === 'needs you' ? needsYouWords(this.site) : null;
+    // The site needs the user, or a page file waits: that reason, in place of what the background sent.
+    const need = this.background === null ? null : this.shown === 'needs you' ? needsYouWords(this.site) : this.shown === 'file waiting' && this.fileHeld ? FILE_WAITING_WORDS : null;
     const a = this.act;
     if (this.live) {
       this.live.hidden = need === null && a === null;

@@ -122,10 +122,13 @@ describe('chat_page, page_mode_result and set_page_mode on the wire', () => {
 
 describe('the page and the background pass the page report and the mode request on', () => {
   it('page and mode_result come from the page only in their exact shape', () => {
-    expect(parseContentMessage({ k: 'page', hidden: true, mode: null })).toEqual({ k: 'page', hidden: true, mode: null });
-    expect(parseContentMessage({ k: 'page', hidden: false, mode: 'task' })).toEqual({ k: 'page', hidden: false, mode: 'task' });
-    expect(parseContentMessage({ k: 'page', hidden: 'yes', mode: null })).toBeNull();
-    expect(parseContentMessage({ k: 'page', hidden: false, mode: 'agent' })).toBeNull();
+    const page = (over: Record<string, unknown>): unknown => ({ k: 'page', hidden: false, mode: null, model: null, ...over });
+    expect(parseContentMessage(page({ hidden: true }))).toEqual({ k: 'page', hidden: true, mode: null, model: null });
+    expect(parseContentMessage(page({ mode: 'task', model: 'Fast' }))).toEqual({ k: 'page', hidden: false, mode: 'task', model: 'Fast' });
+    expect(parseContentMessage(page({ hidden: 'yes' }))).toBeNull();
+    expect(parseContentMessage(page({ mode: 'agent' }))).toBeNull();
+    expect(parseContentMessage(page({ model: 7 }))).toBeNull();
+    expect(parseContentMessage(page({ model: 'x'.repeat(1000) }))).toBeNull();
     expect(parseContentMessage({ k: 'mode_result', rid: 'r', result: 'ok', mode: 'chat' })).toEqual({ k: 'mode_result', rid: 'r', result: 'ok', mode: 'chat' });
     expect(parseContentMessage({ k: 'mode_result', rid: 'r', result: 'pressed', mode: 'chat' })).toBeNull();
     expect(parseContentMessage({ k: 'mode_result', rid: '', result: 'ok', mode: null })).toBeNull();

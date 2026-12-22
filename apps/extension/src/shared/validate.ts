@@ -20,6 +20,7 @@ import {
   PROGRESS_MESSAGE_CHARS,
   CAUSE_CHARS,
   CHAT_ID_PATTERN,
+  CHAT_MODEL_CHARS,
   CHAT_TITLE_CHARS,
   CLIENT_BROWSER_CHARS,
   CLIENT_PLATFORM_CHARS,
@@ -760,6 +761,7 @@ function buildExtension(o: Obj): ExtensionMessage {
         chat: chat(o, p),
         hidden: bool(o, 'hidden', p),
         ...(has(o, 'mode') ? { mode: oneOf(o, 'mode', p, SITE_MODES) } : {}),
+        ...(has(o, 'model') ? { model: chars(o, 'model', p, 1, CHAT_MODEL_CHARS) } : {}),
       };
     case 'sites': {
       const sites = arr(o, 'sites', p, 0, SITES_MAX).map((e, i) => {

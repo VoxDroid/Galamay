@@ -77,7 +77,9 @@ describe('production build', () => {
     const manifest = JSON.parse(await readFile(path.join(prodDir, 'manifest.json'), 'utf8')) as Record<string, unknown>;
     expect(manifest['manifest_version']).toBe(3);
     expect(manifest['host_permissions']).toBeUndefined();
-    expect(manifest['optional_host_permissions']).toBeUndefined();
+    // Optional, for "Attach a page": asked at the click, one origin at a time, and given back.
+    expect(manifest['optional_host_permissions']).toEqual(['http://*/*', 'https://*/*']);
+    expect(manifest['optional_permissions']).toEqual(['tabs', 'scripting']);
     expect(manifest['content_scripts']).toEqual([{ matches: SITE_MATCHES, js: ['content.js'], run_at: 'document_start', all_frames: false }]);
     expect(manifest['web_accessible_resources']).toEqual([
       { resources: [CHIP_FONT_PATH, CHIP_MARK_PATHS.x1, CHIP_MARK_PATHS.x2], matches: SITE_MATCHES, use_dynamic_url: true },
