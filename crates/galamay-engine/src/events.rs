@@ -243,6 +243,15 @@ pub enum EngineEvent {
         /// Whether the user approved it.
         approved: bool,
     },
+    /// The schedules, or the chats whose ended processes the AI is told of,
+    /// changed (section 11). Read them with `Engine::unattended`.
+    UnattendedChanged {},
+    /// A message Galamay should have sent by itself was not sent, or it
+    /// stopped sending them somewhere.
+    UnattendedNotice {
+        /// What happened, in plain words.
+        what: String,
+    },
     /// Something the user should know that is not an error of a request.
     Warning {
         /// Plain-language text.

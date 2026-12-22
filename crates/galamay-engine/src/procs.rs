@@ -792,6 +792,8 @@ struct Proc {
     /// What the AI last heard of it in process news.
     news_lines: u64,
     news_end: bool,
+    /// Its end was in the result of a call (`proc.run` or `proc.list`).
+    end_shown: bool,
     control: Option<tokio::sync::mpsc::UnboundedSender<Control>>,
     streams_open: u32,
     /// Whether it was started with its input open, for a restart.
@@ -870,6 +872,21 @@ impl Proc {
     fn succeeded(&self) -> bool {
         self.ended.is_some() && self.stop_by.is_none() && self.exit_code == Some(0)
     }
+}
+
+/// A background process that ended by itself and whose end the AI has not
+/// been told (section 11).
+#[derive(Debug, Clone)]
+pub(crate) struct EndedProc {
+    /// This run of it: a restart is another.
+    pub n: u64,
+    pub id: String,
+    pub chat: String,
+    /// The program's file name.
+    pub name: String,
+    /// How it ended, as a sentence goes on.
+    pub how: String,
+    pub at: Instant,
 }
 
 /// Writes what is typed to the standard input of a process, in order, until
@@ -1538,6 +1555,7 @@ impl Procs {
                     cursor,
                     news_lines,
                     news_end: false,
+                    end_shown: false,
                     control: None,
                     streams_open: 0,
                     input: run.input,
@@ -2151,7 +2169,12 @@ impl Procs {
 
     /// The `proc.run` result for a command, after its wait.
     pub(crate) fn run_result(&self, n: u64, home: Option<&Path>) -> (bool, String) {
-        let st = self.lock();
+        let mut st = self.lock();
+        if let Some(p) = st.procs.get_mut(&n)
+            && !p.running()
+        {
+            p.end_shown = true;
+        }
         let Some(p) = st.procs.get(&n) else {
             return (false, "The process is no longer known.".into());
         };
@@ -2658,7 +2681,8 @@ impl Procs {
 
     /// `proc.list`.
     pub(crate) fn ai_list(&self, chat: &str, home: Option<&Path>) -> String {
-        let st = self.lock();
+        let mut st = self.lock();
+        let mut shown = Vec::new();
         let now = Instant::now();
         let mut mine: Vec<&Proc> = st.procs.values().filter(|p| p.chat == chat).collect();
         mine.sort_by_key(|p| (!p.running(), std::cmp::Reverse(p.n)));
@@ -2673,6 +2697,7 @@ impl Procs {
                 if ended > 8 {
                     continue;
                 }
+                shown.push(p.n);
             }
             out.push_str(&self.timer_lines(p, now, home));
             out.push_str(&format!(
@@ -2686,6 +2711,11 @@ impl Procs {
                 "{} commands of earlier runs of Galamay are listed in the Galamay app.\n",
                 st.earlier.len()
             ));
+        }
+        for n in shown {
+            if let Some(p) = st.procs.get_mut(&n) {
+                p.end_shown = true;
+            }
         }
         cut_body(out)
     }
@@ -3097,6 +3127,62 @@ impl Procs {
     }
 
     // ---- the core's and the app's calls -------------------------------------
+
+    /// The background processes that ended by themselves, stopped by neither
+    /// the user nor the AI, and whose end is in no result yet.
+    pub(crate) fn ended_by_themselves(&self) -> Vec<EndedProc> {
+        let st = self.lock();
+        let mut out: Vec<EndedProc> = st
+            .procs
+            .values()
+            .filter(|p| p.background && !p.news_end && !p.end_shown && p.could_not_start.is_none())
+            .filter_map(|p| {
+                let how = match p.stop_by {
+                    None => match p.exit_code {
+                        Some(c) => format!("ended with exit code {c}"),
+                        None => "ended".into(),
+                    },
+                    Some(StopBy::Limit) => "was stopped at its time limit".into(),
+                    Some(StopBy::TooMuch) => "was stopped for writing too much output".into(),
+                    Some(_) => return None,
+                };
+                let name = p
+                    .program
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                Some(EndedProc {
+                    n: p.n,
+                    id: p.id.clone(),
+                    chat: p.chat.clone(),
+                    name: clean(&name.replace(['\n', '\r'], " "))
+                        .chars()
+                        .take(80)
+                        .collect(),
+                    how,
+                    at: p.ended?,
+                })
+            })
+            .collect();
+        out.sort_by_key(|e| e.n);
+        out
+    }
+
+    /// Whether the end of the run `n` is still in no result.
+    pub(crate) fn end_untold(&self, n: u64) -> bool {
+        self.lock()
+            .procs
+            .get(&n)
+            .is_some_and(|p| !p.news_end && !p.end_shown)
+    }
+
+    /// The AI has been told how the run `n` ended: the next results leave it
+    /// out.
+    pub(crate) fn end_told(&self, n: u64) {
+        if let Some(p) = self.lock().procs.get_mut(&n) {
+            p.news_end = true;
+        }
+    }
 
     /// A user message: a command of the task running in the foreground goes
     /// on in the background, so the step ends.

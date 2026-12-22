@@ -21,7 +21,10 @@ use crate::callstore::CallStore;
 use crate::chatctl::{ChatAccess, ChatControls, PendingPlan};
 use crate::config::{EngineConfig, FIRST_PORT, LAST_PORT};
 use crate::control::{Control, ControlCtx, ControlEndpoint, ControlSettings};
-use crate::core::{Api, ChatView, Core, CoreMsg, EngineStatus, LiveTask, PendingApproval};
+use crate::core::{
+    Api, Auto, AutoRequest, ChatView, Core, CoreMsg, EngineStatus, LiveTask, PendingApproval,
+    Unattended,
+};
 use crate::error::EngineError;
 use crate::events::EngineEvent;
 use crate::link;
@@ -34,9 +37,11 @@ use crate::probe::{ProbeAnswer, ProbeReport};
 use crate::procs::{OutputPage, ProcessInfo, ProcessSettings, Procs};
 use crate::rules::CommandRules;
 use crate::safety::SafetySettings;
+use crate::schedule::ScheduleDraft;
 use crate::shared::{KILL_UNPAIRED, Shared};
 use crate::sites::{SiteSettings, SiteSize};
 use crate::taskstore::{TaskStore, TaskSummary, summaries};
+use crate::unattended::Store;
 use galamay_protocol::access::AccessLevel;
 
 /// The longest message a user may write about a process, in characters.
@@ -265,6 +270,7 @@ impl Engine {
         // methods of this handle.
         let (chats, chats_warning) = ChatControls::open(&dir, Some(shared.clone()));
         let (site_settings, sites_warning) = SiteSettings::load(&dir);
+        let (unattended, unattended_warning) = Store::open(&dir);
 
         let core = tokio::spawn(
             Core::new(
@@ -289,6 +295,7 @@ impl Engine {
             .with_my_commands(my_commands.clone())
             .with_hooks(hook_runner)
             .with_extras(crate::extras::ExtraState::new(cfg.extras.clone()))
+            .with_automatic(Auto::new(unattended))
             .run(),
         );
         // A change in the servers' tools: the node learns the new list, and
@@ -376,6 +383,7 @@ impl Engine {
             .chain(procs_warning)
             .chain(chats_warning)
             .chain(sites_warning)
+            .chain(unattended_warning)
             .chain(rules_warning)
             .chain(prompts_warning)
             .chain(commands_warning)
@@ -463,6 +471,52 @@ impl Engine {
     /// The engine's state: port, connection, pairing, open tasks.
     pub async fn status(&self) -> Result<EngineStatus, EngineError> {
         self.ask(|reply| Api::Status { reply }).await
+    }
+
+    // Scheduled messages and process updates (section 11). Only the desktop
+    // app calls these: they send text into a chat with nobody there, so
+    // nothing of the extension or the control server reaches them.
+
+    /// The scheduled messages and the chats with process updates.
+    pub async fn unattended(&self) -> Result<Unattended, EngineError> {
+        self.ask(|reply| Api::Auto(AutoRequest::Get { reply }))
+            .await
+    }
+
+    /// Makes or changes a scheduled message; returns its id.
+    pub async fn save_schedule(&self, draft: ScheduleDraft) -> Result<String, EngineError> {
+        self.ask(|reply| Api::Auto(AutoRequest::Save { draft, reply }))
+            .await?
+    }
+
+    /// Removes a scheduled message.
+    pub async fn remove_schedule(&self, id: &str) -> Result<(), EngineError> {
+        let id = id.to_owned();
+        self.ask(|reply| Api::Auto(AutoRequest::Remove { id, reply }))
+            .await?
+    }
+
+    /// Pauses a scheduled message, or lets it go on from now.
+    pub async fn pause_schedule(&self, id: &str, paused: bool) -> Result<(), EngineError> {
+        let id = id.to_owned();
+        self.ask(|reply| Api::Auto(AutoRequest::Pause { id, paused, reply }))
+            .await?
+    }
+
+    /// Sends a scheduled message now, under the same rules as at its time.
+    /// Returns once the page has said what became of it.
+    pub async fn run_schedule_now(&self, id: &str) -> Result<(), EngineError> {
+        let id = id.to_owned();
+        self.ask(|reply| Api::Auto(AutoRequest::RunNow { id, reply }))
+            .await?
+    }
+
+    /// Switches on or off telling the AI in `chat` of processes that ended
+    /// while the user is away.
+    pub async fn set_away_updates(&self, chat: &str, on: bool) -> Result<(), EngineError> {
+        let chat = chat.to_owned();
+        self.ask(|reply| Api::Auto(AutoRequest::SetAway { chat, on, reply }))
+            .await?
     }
 
     /// Every chat's task list (`todo.write`), with the chat's site and

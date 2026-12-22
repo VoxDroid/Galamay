@@ -352,6 +352,21 @@ impl ChatControls {
         }))
     }
 
+    /// Whether something is set for `chat`, so it stays in the app's list
+    /// without a tab.
+    pub(crate) fn has_record(&self, chat: &str) -> bool {
+        lock(&self.0).saved.chats.contains_key(chat)
+    }
+
+    /// How `chat` read when something was last set for it.
+    pub(crate) fn kept_label(&self, chat: &str) -> Option<ChatLabel> {
+        lock(&self.0)
+            .saved
+            .chats
+            .get(chat)
+            .and_then(|r| r.label.clone())
+    }
+
     /// The part the AI's calls get.
     pub(crate) fn view(&self) -> ChatGuard {
         ChatGuard(self.0.clone())

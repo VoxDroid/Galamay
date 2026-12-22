@@ -120,7 +120,7 @@ impl<T: Clone + Serialize + DeserializeOwned> ListStore<T> {
 
 /// `name` in `dir`, or the first of `name-2`, `name-3`, ... that is free, so
 /// a file put aside earlier stays.
-fn free_name(dir: &Path, name: &str) -> PathBuf {
+pub(crate) fn free_name(dir: &Path, name: &str) -> PathBuf {
     let first = dir.join(name);
     if !first.exists() {
         return first;

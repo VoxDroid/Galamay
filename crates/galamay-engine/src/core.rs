@@ -49,6 +49,10 @@ use crate::shared::{KILL_REPLACED, KILL_SLOW, Kill, Outbound, Shared};
 use crate::sites::SiteSettings;
 use galamay_protocol::access::AccessLevel;
 
+mod automatic;
+pub(crate) use automatic::{Auto, Request as AutoRequest};
+pub use automatic::{AwayChat, Unattended};
+
 /// The delivery error after which the engine never sends again (section 9).
 pub const PAGE_LEFT_DURING_SEND: &str = "page_left_during_send";
 /// Delivery error: the site turned the text into an attachment, which the
@@ -268,6 +272,8 @@ pub(crate) enum Api {
     Chats {
         reply: oneshot::Sender<Vec<ChatInfo>>,
     },
+    /// The desktop app's calls about scheduled messages and process updates.
+    Auto(AutoRequest),
     /// Type a message into a chat as the user's own (the control server,
     /// and "Tell the AI" in the desktop app).
     Say {
@@ -668,6 +674,8 @@ struct Session {
     ext_version: String,
 }
 
+/// Who a `say` of the control server is from, in the log.
+const BY_CONTROL: &str = "a control client";
 const STEP_LIMIT_REASON: &str = "The task reached 40 steps. Send a message in the chat to let it go on; the count starts again.";
 const FORMAT_LIMIT_REASON: &str = "The AI sent two replies in a row that Galamay could not read (malformed tool calls, or replies too large). Send a message in the chat to let it go on.";
 const PAGE_LEFT_REASON: &str = "The page reloaded or closed while Galamay was typing, so its message may or may not be in the chat. Check the chat, then send a message to let the task go on.";
@@ -751,6 +759,8 @@ pub(crate) struct Core {
     says: HashMap<String, PendingSay>,
     /// `set_page_mode` messages sent and not yet answered, by id.
     mode_asks: HashMap<String, PendingMode>,
+    /// The messages Galamay sends by itself (section 11).
+    auto: Auto,
 }
 
 /// A `say` waiting for its `delivery`.
@@ -841,6 +851,7 @@ impl Core {
             probes: HashMap::new(),
             says: HashMap::new(),
             mode_asks: HashMap::new(),
+            auto: Auto::default(),
         }
     }
 
@@ -849,6 +860,12 @@ impl Core {
     pub(crate) fn with_controls(mut self, chats: ChatControls, sites: SiteSettings) -> Self {
         self.chats = chats;
         self.sites = sites;
+        self
+    }
+
+    /// What is kept for the messages Galamay sends by itself.
+    pub(crate) fn with_automatic(mut self, auto: Auto) -> Self {
+        self.auto = auto;
         self
     }
 
@@ -2422,6 +2439,7 @@ impl Core {
             }
         }
         self.after_decisions(task_id, &ids);
+        self.user_answered(tab_no);
         Ok(())
     }
 
@@ -3294,6 +3312,7 @@ impl Core {
 
     fn on_user_message(&mut self, re: &MessageId, tab_id: TabId, text: String) {
         let now = self.now();
+        let by_galamay = self.heard_user_message(tab_id, &text);
         let Some(tab) = self.tabs.get_mut(&tab_id).filter(|t| !t.closed) else {
             self.reply_error(
                 re,
@@ -3313,6 +3332,10 @@ impl Core {
             return;
         };
         if task.state == TaskState::Paused {
+            // A message nobody typed just now lets no paused task go on.
+            if by_galamay {
+                return;
+            }
             task.steps = 0;
             task.format_errors = 0;
             task.phase = Phase::Idle;
@@ -4456,7 +4479,7 @@ impl Core {
         tab: TabId,
         text: String,
         chat: Option<&str>,
-        by_user: bool,
+        who: &'static str,
         reply: oneshot::Sender<Result<SayOutcome, EngineError>>,
     ) {
         if let Some(e) = self.control_blocked(tab, "nothing was sent", "message") {
@@ -4470,11 +4493,9 @@ impl Core {
             )));
             return;
         }
-        let who = if by_user {
-            "the user"
-        } else {
-            "a control client"
-        };
+        if who == BY_CONTROL {
+            self.auto.sent_for_another(&text);
+        }
         let chars = text.chars().count();
         let sent = self.now();
         match self.send(EngineMessage::Say {
@@ -4872,7 +4893,11 @@ impl Core {
                 chat,
                 by_user,
                 reply,
-            } => self.start_say(tab, text, chat.as_deref(), by_user, reply),
+            } => {
+                let who = if by_user { "the user" } else { BY_CONTROL };
+                self.start_say(tab, text, chat.as_deref(), who, reply);
+            }
+            Api::Auto(request) => self.on_auto(request),
             Api::SetPageMode {
                 tab,
                 mode,
@@ -5102,6 +5127,7 @@ impl Core {
         }
         self.expire_says(false);
         self.expire_mode_asks(false);
+        self.automatic_tick();
     }
 }
 
