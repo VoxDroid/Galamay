@@ -16,8 +16,8 @@ use galamay_engine::{
     ControlSettings, DecidedCall, Engine, EngineConfig, EngineError, EngineEvent, JournalEntry,
     LiveTask, McpConfig, NodeError, NodeOptions, OutputPage, PAIRING_CODE_TTL, PROCESS_LOG_FOLDER,
     PathStyle, PendingApproval, ProbeReport, ProcessInfo, ProcessSettings, RecoveryReport,
-    Remember, Risk, RuleDraft, SafetySettings, ScopeRemoval, ServerStatus, TabId, TaskSummary,
-    TodoList, WatchInfo,
+    Remember, Risk, RuleDraft, SafetySettings, ScopeRemoval, ServerStatus, SignInPlan, TabId,
+    TaskSummary, TodoList, WatchInfo,
 };
 use galamay_engine::{AccessLevel, ChatAccess, PendingPlan, SiteSize, ToolGroup};
 use galamay_engine::{ChatInstructions, SkillInfo, USER_FILE_MAX_CHARS, WorkStyleSettings};
@@ -1250,6 +1250,38 @@ impl AppCore {
     /// Connects a tool server again ("Try again").
     pub async fn reconnect_mcp_server(&self, name: &str) -> Result<(), AppError> {
         Ok(self.engine().await?.reconnect_mcp_server(name)?)
+    }
+
+    /// Where a sign-in to a tool server would go, to show before the
+    /// browser opens.
+    pub async fn prepare_sign_in(&self, name: &str) -> Result<SignInPlan, AppError> {
+        Ok(self.engine().await?.prepare_sign_in(name).await?)
+    }
+
+    /// Begins the prepared sign-in; the address is for the browser, never
+    /// for the window.
+    pub async fn start_sign_in(
+        &self,
+        name: &str,
+        client_id: Option<String>,
+        client_secret: Option<String>,
+    ) -> Result<String, AppError> {
+        Ok(self
+            .engine()
+            .await?
+            .start_sign_in(name, client_id, client_secret)
+            .await?)
+    }
+
+    /// Stops waiting for the browser.
+    pub async fn cancel_sign_in(&self, name: &str) -> Result<(), AppError> {
+        self.engine().await?.cancel_sign_in(name);
+        Ok(())
+    }
+
+    /// Deletes a tool server's sign-in.
+    pub async fn sign_out_server(&self, name: &str) -> Result<Option<String>, AppError> {
+        Ok(self.engine().await?.sign_out_server(name).await?)
     }
 
     /// The attachment settings.

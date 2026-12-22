@@ -18,7 +18,7 @@ import ServersScreen from '../../src/screens/ServersScreen.svelte';
 import ContentView from '../../src/lib/components/ContentView.svelte';
 import { ARM_DELAY_MS } from '../../src/lib/approval.ts';
 import { AppFailure } from '../../src/lib/backend.ts';
-import type { CallPreview } from '../../src/lib/types.ts';
+import type { CallPreview, ServerStatus } from '../../src/lib/types.ts';
 import { PATH_SHOWN_WHOLE } from '../../src/lib/text.ts';
 import type { AppState } from '../../src/lib/state.svelte.ts';
 import type { AllowedBy, CommandPreview, PendingApproval } from '../../src/lib/types.ts';
@@ -2210,6 +2210,49 @@ describe('Tool servers', () => {
     click(byTestId(target, 'server-retry'));
     await settle();
     expect(backend.reconnectMcpServer).toHaveBeenCalledWith('notes');
+  });
+
+  describe('signing in to a server', () => {
+    const remote = {
+      name: 'notes',
+      enabled: true,
+      transport: { kind: 'http' as const, url: 'https://tools.example.com/mcp', headers: {} },
+      tools: {},
+      call_secs: 120,
+      rule: 'ask' as const,
+    };
+    const signIn = (over: Partial<ServerStatus['sign_in']>) => serverStatus({ tools: [], sign_in: { state: 'needed', stored: false, host: '', scopes: [], ...over } });
+
+    it('shows where the sign-in goes before the browser opens', async () => {
+      const { target, backend } = await screen({ config: [remote] as never, status: [signIn({})] });
+      click(byTestId(target, 'sign-in'));
+      await settle();
+      expect(byTestId(target, 'sign-in-host').textContent).toContain('login.example.com');
+      expect(byTestId(target, 'sign-in-other-host').textContent).toContain('tools.example.com');
+      expect(byTestId(target, 'sign-in-token-host').textContent).toContain('tokens.example.com');
+      expect(backend.startSignIn).not.toHaveBeenCalled();
+      click(byTestId(target, 'sign-in-confirm-yes'));
+      await settle();
+      expect(backend.startSignIn).toHaveBeenCalledWith('notes', null, null);
+    });
+
+    it('waits for the browser and can be cancelled', async () => {
+      const { target, backend } = await screen({ config: [remote] as never, status: [signIn({ state: 'waiting', host: 'login.example.com' })] });
+      expect(byTestId(target, 'sign-in-state').textContent).toContain('Waiting for the browser');
+      click(byTestId(target, 'sign-in-cancel'));
+      await settle();
+      expect(backend.cancelSignIn).toHaveBeenCalledWith('notes');
+    });
+
+    it('says who is signed in, what is allowed, and signs out', async () => {
+      const status = signIn({ state: 'signed_in', stored: true, host: 'login.example.com', scopes: ['read'] });
+      const { target, backend } = await screen({ config: [remote] as never, status: [status] });
+      expect(byTestId(target, 'sign-in-state').textContent).toContain('login.example.com');
+      expect(byTestId(target, 'sign-in-state').textContent).toContain('read');
+      click(byTestId(target, 'sign-out'));
+      await settle();
+      expect(backend.signOutServer).toHaveBeenCalledWith('notes');
+    });
   });
 
   it("shows a tool's description as the server's words, as plain text", async () => {

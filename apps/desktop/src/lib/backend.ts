@@ -19,6 +19,7 @@ import type {
   ControlSettings,
   ControlStatus,
   McpConfig,
+  SignInPlan,
   ProbeReport,
   SitesView,
   RuleDraft,
@@ -134,6 +135,13 @@ export interface Backend {
   setMcpConfig(config: McpConfig): Promise<void>;
   mcpServers(): Promise<ServerStatus[]>;
   reconnectMcpServer(name: string): Promise<void>;
+  /** Where a tool server's sign-in would go. */
+  prepareSignIn(name: string): Promise<SignInPlan>;
+  /** Opens the prepared sign-in in the browser. */
+  startSignIn(name: string, clientId: string | null, clientSecret: string | null): Promise<void>;
+  cancelSignIn(name: string): Promise<void>;
+  /** Deletes the sign-in; returns what could not be done at the service. */
+  signOutServer(name: string): Promise<string | null>;
   setAttachmentSettings(settings: AttachmentSettings): Promise<AttachmentSettings>;
   webSettings(): Promise<WebSettings>;
   /** Sets the web settings; returns those in force. A host that is not a name is refused. */
@@ -313,6 +321,10 @@ export const tauriBackend: Backend = {
   setMcpConfig: (config) => call('set_mcp_config', { config }),
   mcpServers: () => call('mcp_servers'),
   reconnectMcpServer: (name) => call('reconnect_mcp_server', { name }),
+  prepareSignIn: (name) => call('prepare_sign_in', { name }),
+  startSignIn: (name, clientId, clientSecret) => call('start_sign_in', { name, client_id: clientId, client_secret: clientSecret }),
+  cancelSignIn: (name) => call('cancel_sign_in', { name }),
+  signOutServer: (name) => call('sign_out_server', { name }),
   setAttachmentSettings: (settings) => call('set_attachment_settings', { settings }),
   webSettings: () => call('web_settings'),
   setWebSettings: (settings) => call('set_web_settings', { settings }),

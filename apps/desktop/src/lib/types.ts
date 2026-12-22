@@ -276,10 +276,35 @@ export interface ServerTool {
   destructive: boolean;
 }
 
+/** How the sign-in to a tool server stands. It never holds a token. */
+export interface SignInView {
+  state: 'not_needed' | 'needed' | 'waiting' | 'signed_in' | 'failed';
+  /** A sign-in is kept, so there is something to sign out of. */
+  stored: boolean;
+  host: string;
+  scopes: string[];
+  error?: string;
+}
+
+/** What is shown before the browser opens for a sign-in. */
+export interface SignInPlan {
+  host: string;
+  /** The host that is sent the code and gives the tokens. */
+  token_host: string;
+  server_host: string;
+  other_host: boolean;
+  /** The service registers Galamay by itself; otherwise a client ID is typed. */
+  registers: boolean;
+  client_id: string;
+  redirect_address: string;
+  scopes: string[];
+}
+
 export interface ServerStatus {
   name: string;
   enabled: boolean;
-  state: 'off' | 'connecting' | 'ready' | 'failed' | 'blocked';
+  state: 'off' | 'connecting' | 'ready' | 'failed' | 'blocked' | 'sign_in';
+  sign_in: SignInView;
   rule: ServerRule;
   error?: string;
   server_name: string;

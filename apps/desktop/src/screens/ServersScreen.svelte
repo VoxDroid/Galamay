@@ -5,7 +5,7 @@
   // words (its name for itself, its tools' descriptions) are shown as its
   // words, in plain text.
   import type { AppState } from '../lib/state.svelte.ts';
-  import type { McpConfig, ServerConfig, ServerRule, ServerStatus, ServerTool } from '../lib/types.ts';
+  import type { McpConfig, ServerConfig, ServerRule, ServerStatus, ServerTool, SignInPlan } from '../lib/types.ts';
   import SafeText from '../lib/components/SafeText.svelte';
   import PathText from '../lib/components/PathText.svelte';
   import Confirm from '../lib/components/Confirm.svelte';
@@ -187,6 +187,52 @@
     }
   }
 
+  // ---- signing in to a server ------------------------------------------
+  /** The sign-in shown and waiting for the user's yes. */
+  let planned = $state<{ server: string; plan: SignInPlan } | null>(null);
+  let clientId = $state('');
+  let clientSecret = $state('');
+
+  async function prepare(name: string): Promise<void> {
+    error = null;
+    note = null;
+    const r = await app.prepareSignIn(name);
+    if (!r.ok) {
+      error = r.error.message;
+      return;
+    }
+    clientId = r.plan.client_id;
+    clientSecret = '';
+    planned = { server: name, plan: r.plan };
+  }
+
+  async function openBrowser(name: string, plan: SignInPlan): Promise<void> {
+    if (!plan.registers && clientId.trim() === '') {
+      error = 'Type the client ID the service gave you.';
+      return;
+    }
+    const [id, secret] = [clientId, clientSecret];
+    planned = null;
+    clientSecret = '';
+    const r = await app.startSignIn(name, id, secret);
+    error = r.ok ? null : r.error.message;
+  }
+
+  async function cancelSignIn(name: string): Promise<void> {
+    const r = await app.cancelSignIn(name);
+    error = r.ok ? null : r.error.message;
+  }
+
+  async function signOut(name: string): Promise<void> {
+    const r = await app.signOutServer(name);
+    if (r.ok) {
+      error = null;
+      note = r.note ?? `Signed out of ${name}.`;
+    } else {
+      error = r.error.message;
+    }
+  }
+
   // ---- changes to a listed server ---------------------------------------
   async function change(name: string, f: (s: ServerConfig) => ServerConfig, done: string): Promise<void> {
     const r = await app.saveServers({ servers: config.servers.map((s) => (s.name === name ? f(s) : s)) });
@@ -247,6 +293,8 @@
         return 'Off';
       case 'blocked':
         return 'Blocked';
+      case 'sign_in':
+        return 'Sign-in needed';
     }
   }
 
@@ -330,6 +378,84 @@
             </Confirm>
           {/if}
 
+          {#if s.transport.kind !== 'stdio' && st && (st.sign_in.state !== 'not_needed' || st.sign_in.stored)}
+            {@const signIn = st.sign_in}
+            {@const signing = app.busy.has(`sign-in:${s.name}`)}
+            <div class="signin sm" data-testid="server-sign-in" data-state={signIn.state}>
+              <p data-testid="sign-in-state">
+                {#if signIn.state === 'needed'}
+                  Sign-in needed: the server turned Galamay away. If you gave it a token, check that too.
+                {:else if signIn.state === 'waiting'}
+                  Waiting for the browser. Sign in at <SafeText value={signIn.host} max={200} />, then come back. Galamay waits 5 minutes.
+                {:else if signIn.state === 'signed_in'}
+                  Signed in at <SafeText value={signIn.host} max={200} />.
+                  {#if signIn.scopes.length > 0}Allowed: <SafeText value={signIn.scopes.join(', ')} max={600} />.{/if}
+                {:else if signIn.state === 'failed'}
+                  Sign-in failed: <SafeText value={signIn.error ?? 'no reason was given'} max={400} />
+                {:else}
+                  A sign-in is kept.
+                {/if}
+              </p>
+              {#if planned?.server === s.name}
+                {@const plan = planned.plan}
+                <Confirm
+                  question={`Sign in to ${s.name}?`}
+                  confirmLabel="Open the browser"
+                  busy={signing}
+                  testid="sign-in-confirm"
+                  onconfirm={() => void openBrowser(s.name, plan)}
+                  oncancel={() => (planned = null)}
+                >
+                  <p data-testid="sign-in-host">You will sign in at <SafeText value={plan.host} max={200} />.</p>
+                  {#if plan.other_host}
+                    <p data-testid="sign-in-other-host">
+                      This is not the server's own host (<SafeText value={plan.server_host} max={200} />). Go on only if you expect this server
+                      to use it.
+                    </p>
+                  {/if}
+                  {#if plan.token_host !== plan.host}
+                    <p data-testid="sign-in-token-host">Galamay gets the tokens from <SafeText value={plan.token_host} max={200} />.</p>
+                  {/if}
+                  {#if plan.scopes.length > 0}<p>Galamay asks for: <SafeText value={plan.scopes.join(', ')} max={600} /></p>{/if}
+                  {#if !plan.registers}
+                    <p data-testid="sign-in-register">
+                      This service does not register programs by itself. Register Galamay there with the redirect address
+                      <code class="mono"><SafeText value={plan.redirect_address} max={200} /></code> (any port), then type the client ID it gives.
+                    </p>
+                  {/if}
+                  <label
+                    >{plan.registers ? 'Client ID (only if the service gave you one)' : 'Client ID'}
+                    <input type="text" bind:value={clientId} data-testid="sign-in-client-id" autocomplete="off" /></label
+                  >
+                  <label
+                    >Client secret (only if it has one)
+                    <input type="password" bind:value={clientSecret} data-testid="sign-in-client-secret" autocomplete="off" /></label
+                  >
+                  <p>The tokens of a sign-in are stored unprotected in Galamay's data folder, in mcp-signin.json.</p>
+                </Confirm>
+              {:else}
+                <div class="actions">
+                  {#if signIn.state === 'waiting'}
+                    <button type="button" class="btn btn-outline" data-testid="sign-in-cancel" disabled={signing} onclick={() => void cancelSignIn(s.name)}
+                      >Cancel sign-in</button
+                    >
+                  {:else}
+                    {#if signIn.state !== 'signed_in' && s.enabled && s.rule !== 'block'}
+                      <button type="button" class="btn btn-ink" data-testid="sign-in" disabled={signing} onclick={() => void prepare(s.name)}
+                        >Sign in</button
+                      >
+                    {/if}
+                    {#if signIn.stored}
+                      <button type="button" class="btn btn-outline" data-testid="sign-out" disabled={signing} onclick={() => void signOut(s.name)}
+                        >Sign out</button
+                      >
+                    {/if}
+                  {/if}
+                </div>
+              {/if}
+            </div>
+          {/if}
+
           {#if removing === s.name}
             <Confirm
               question={`Remove ${s.name}?`}
@@ -343,7 +469,7 @@
             </Confirm>
           {:else}
             <div class="actions">
-              {#if st?.state === 'failed'}
+              {#if st?.state === 'failed' || st?.state === 'sign_in'}
                 <button type="button" class="btn btn-ink" data-testid="server-retry" disabled={app.busy.has(`server:${s.name}`)} onclick={() => void app.reconnectServer(s.name)}
                   >Try again</button
                 >
@@ -542,6 +668,14 @@
     flex-wrap: wrap;
     align-items: baseline;
     gap: var(--gm-space-4);
+  }
+
+  .signin,
+  .signin label {
+    display: grid;
+    gap: var(--gm-space-2);
+    max-width: 760px;
+    overflow-wrap: anywhere;
   }
 
   .find {
