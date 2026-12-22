@@ -46,6 +46,7 @@ mod extra;
 mod files;
 mod gitops;
 mod reads;
+mod worktree;
 
 fn s(p: &Path) -> String {
     p.to_string_lossy().into_owned()

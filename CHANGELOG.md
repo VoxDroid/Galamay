@@ -8,6 +8,18 @@ All notable changes to Galamay. The format follows
 
 ### Added
 
+- Hooks, under Settings, Skills in the app: a program of yours that runs before
+  or after a tool. Before a tool it can stop the call, after it it can add a
+  note to the result; it can never allow anything. It gets the call as JSON on
+  its standard input, with the arguments whole, runs without a shell, in every
+  approval mode, and History shows each run. A hook for `proc.run` is also for
+  lines in a terminal, restarts and text typed into a program, and is told the
+  program, its arguments and folder. A hook limited to a folder is for the calls
+  that name a place in it or a folder that holds it; a command can reach files
+  its call does not name. While a hook runs before a call, the calls of other
+  chats wait, and Stop, Undo and the chat's access level are looked at again
+  after the wait. If the list of hooks cannot be read, nothing a hook may be for
+  is run until you save it again in the app.
 - Tool servers can be reached over a WebSocket: type a `wss://` address (or
   `ws://` for a server on this computer) in Settings, Tool servers. The same
   rules apply as for the HTTP ones: the address check, the token, the time
@@ -23,6 +35,10 @@ All notable changes to Galamay. The format follows
   does, and no result page is opened. By default it reads DuckDuckGo's public
   results page, which can change or refuse a search; under Settings, Privacy
   and web you can name your own SearXNG instance instead.
+- A git worktree for a task (`git.worktree_add`, `git.worktree_remove`): the AI
+  can work on its own branch `galamay/<name>` in its own copy of a repository,
+  under `.galamay/worktrees`. Both ask every time and cannot be undone. Hooks
+  and filters do not run, so a repository with Git LFS files is refused.
 - The chosen model is shown with the chat, in History and in the side panel,
   and a change while a task runs is said; Settings, Safety can pause the task
   then. Read only, on the seven sites that show it; not tried in a real chat.
@@ -30,6 +46,15 @@ All notable changes to Galamay. The format follows
   into the chat as a text file, without sending it. The browser is asked for
   the permissions at the click, and they are given back after. Text only, not
   masked; not tried on real sites.
+
+### Fixed
+
+- The git tools also turn off hooks set in git's settings, which newer versions
+  of git have, and run nothing in a repository that names a filter with `=`,
+  which could not be turned off.
+- A changed file kept by Git LFS is no longer committed by `git.commit`:
+  Galamay runs no filters, so the commit would have held the whole file in
+  place of its pointer. The AI is told why.
 
 ## [0.3.0] - 2026-12-17
 

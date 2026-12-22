@@ -246,6 +246,9 @@ pub struct Node {
     chats: ChatMap,
     /// What each chat last saw of each file, shared with `Inner`.
     seen: Arc<crate::seen::Seen>,
+    /// The user's hooks, which the engine gives once; asked before a call
+    /// runs, with the node's lock given up.
+    hooks: Mutex<Option<Arc<dyn crate::hooks::CallHooks>>>,
 }
 
 /// The chat of each task, as the engine last told it.
@@ -332,6 +335,7 @@ impl Node {
             Node {
                 chats: inner.chats.clone(),
                 seen: inner.seen.clone(),
+                hooks: Mutex::new(None),
                 inner: Mutex::new(inner),
             },
             report,
@@ -883,6 +887,11 @@ impl Node {
                 .map(|r| outcome(r, Status::Blocked, reason.clone(), None))
                 .collect());
         }
+        let hooks = self
+            .hooks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let previews = inner.previews.get(task).cloned().unwrap_or_default();
         let mut written: HashSet<PathBuf> = HashSet::new();
         let mut seen: HashSet<&str> = HashSet::new();
@@ -914,7 +923,60 @@ impl Node {
                     None,
                 )
             } else if seen.insert(r.id.as_str()) {
-                inner.execute_one(task, r, approvals, previews.get(&r.id), &mut written)
+                let preview = previews.get(&r.id);
+                let gated = match inner.gate_one(task, r, approvals, preview, &written) {
+                    Err(o) => Err(o),
+                    Ok(go) => match hooks.as_ref().filter(|h| h.wants(task, r)) {
+                        None => Ok(go),
+                        Some(h) => {
+                            // The hooks run with no lock held. The call is
+                            // checked again after them, and what it changes
+                            // must still be as it was: a hook, or the user,
+                            // may have changed a file or a grant meanwhile.
+                            let (before, _) = policy::stamps_and_contents(&go.action);
+                            let place = place_of(r, &go.action);
+                            drop(inner);
+                            let said = h.before(task, r, &place);
+                            inner = self.lock()?;
+                            for note in &said.notes {
+                                let _ = inner.write_note(task, "hook.before", note);
+                            }
+                            if said.tainted {
+                                let _ = inner.db.set_tainted(task);
+                            }
+                            match said.refusal {
+                                Some(why) => Err(outcome(r, Status::Blocked, why, None)),
+                                None => inner
+                                    .gate_one(task, r, approvals, preview, &written)
+                                    .and_then(|go| {
+                                        match policy::check_stamps(&before, &HashSet::new()) {
+                                            Ok(()) => Ok(go),
+                                            Err(why) => Err(outcome(
+                                                r,
+                                                Status::Blocked,
+                                                format!(
+                                                    "Something changed while the user's hooks ran. {why}"
+                                                ),
+                                                None,
+                                            )),
+                                        }
+                                    }),
+                            }
+                        }
+                    },
+                };
+                match gated {
+                    Err(o) => o,
+                    Ok(go) => match hooks.as_ref().and_then(|h| h.halted(task, r)) {
+                        Some(why) => outcome(r, Status::Blocked, why, None),
+                        None => {
+                            if let Some(h) = &hooks {
+                                h.ran(task, r, &place_of(r, &go.action));
+                            }
+                            inner.run_gated(task, r, go, &mut written)
+                        }
+                    },
+                }
             } else {
                 outcome(r, Status::Blocked, duplicate_reason(&r.id), None)
             };
@@ -1116,28 +1178,16 @@ impl Node {
     /// message a control client sent into a chat, so History shows it.
     /// `task` need not exist yet. Returns the row's step.
     pub fn record_note(&self, task: &str, tool: &str, summary: &str) -> Result<u32, NodeError> {
-        let chat = self
-            .chats
+        self.lock()?.write_note(task, tool, summary)
+    }
+
+    /// Gives the node the user's hooks. Only the engine calls it, once, as
+    /// it starts.
+    pub fn set_call_hooks(&self, hooks: Arc<dyn crate::hooks::CallHooks>) {
+        *self
+            .hooks
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(task)
-            .cloned();
-        let mut inner = self.lock()?;
-        let rec = crate::db::OpRecord::Note {
-            text: crate::text::cut_middle(summary, 500),
-        };
-        let (id, step) = inner.db.insert_pending(crate::db::NewRow {
-            task,
-            call_id: "note",
-            tool,
-            summary: &crate::text::cut_middle(summary, 500),
-            record: &rec,
-            progress: None,
-            allowed_by: None,
-            chat: chat.as_ref(),
-        })?;
-        inner.db.update(id, StepStatus::Done, &rec, None, None)?;
-        Ok(step)
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(hooks);
     }
 
     /// Drops what the node remembers of the files `chat` has read (section
@@ -1752,31 +1802,54 @@ impl Inner {
         preview: Option<&Preview>,
         written: &mut HashSet<PathBuf>,
     ) -> Outcome {
+        match self.gate_one(task, r, approvals, preview, written) {
+            Err(o) => o,
+            Ok(go) => self.run_gated(task, r, go, written),
+        }
+    }
+
+    /// Every check a call goes through before it may run: the user's
+    /// answer, the preview, the plan as it is now. `Err` is the outcome of
+    /// a call that may not run; `Ok` is a call that may, and changes
+    /// nothing yet.
+    fn gate_one(
+        &mut self,
+        task: &str,
+        r: &Request,
+        approvals: &[Approval],
+        preview: Option<&Preview>,
+        written: &HashSet<PathBuf>,
+    ) -> Result<Go, Outcome> {
         // Section 7 item 12: the user's answer for a call decides it. A deny
         // is final, whatever the call's verdict is now (a grant stored by an
         // earlier call of the batch may have made it allowed).
         let answer = approvals.iter().find(|a| a.call_id == r.id);
         if answer.is_some_and(|a| !a.allow) {
-            return outcome(
+            return Err(outcome(
                 r,
                 Status::Denied,
                 "The user did not approve this call. Nothing was changed.".into(),
                 None,
-            );
+            ));
         }
         let allowed = answer.filter(|a| a.allow);
         let state: TaskState = match self.db.task_state(task) {
             Ok(s) => s,
             Err(e) => {
-                return outcome(r, Status::Error, format!("Nothing was run: {e}"), None);
+                return Err(outcome(
+                    r,
+                    Status::Error,
+                    format!("Nothing was run: {e}"),
+                    None,
+                ));
             }
         };
         let PlanResult { planned, action } = self.plan_one(r, &state, state.tainted);
         if let Some(why) = builds_on(r, action.as_ref(), written) {
-            return outcome(r, Status::Blocked, why, None);
+            return Err(outcome(r, Status::Blocked, why, None));
         }
         let Some(action) = action else {
-            return outcome(r, Status::Blocked, planned.reason, None);
+            return Err(outcome(r, Status::Blocked, planned.reason, None));
         };
         // Section 7 item 12: an approval counts only for the exact request
         // that was previewed, and only while what it changes is what the
@@ -1785,17 +1858,17 @@ impl Inner {
         if let Some(p) = previewed {
             if planned.verdict != Verdict::Blocked {
                 if let Err(why) = policy::check_stamps(&p.stamps, written) {
-                    return outcome(r, Status::Blocked, why, None);
+                    return Err(outcome(r, Status::Blocked, why, None));
                 }
                 // The name may stand for another program by now.
                 let program = |p: &Planned| p.command.as_ref().map(|c| c.program.clone());
                 if program(&p.planned) != program(&planned) {
-                    return outcome(
+                    return Err(outcome(
                         r,
                         Status::Blocked,
                         "The program is no longer the one the preview showed. Nothing was run; ask again.".into(),
                         None,
-                    );
+                    ));
                 }
             }
         }
@@ -1804,22 +1877,28 @@ impl Inner {
         // allowed without one.
         let offered = preview.is_some_and(|p| p.planned.verdict == Verdict::NeedsApproval);
         if offered && allowed.is_none() && planned.verdict != Verdict::Blocked {
-            return outcome(
+            return Err(outcome(
                 r,
                 Status::Denied,
                 "This call was offered for the user's approval and was not approved. Nothing was changed."
                     .into(),
                 None,
-            );
+            ));
         }
         let mut changes = policy::changed_entries(&action);
         changes.extend(policy::made_entries(&action));
-        let o = match planned.verdict {
-            Verdict::Blocked => outcome(r, Status::Blocked, planned.reason, None),
-            Verdict::Allowed => self.run(task, r, &planned, action, AllowedBy::Remembered),
+        match planned.verdict {
+            Verdict::Blocked => Err(outcome(r, Status::Blocked, planned.reason, None)),
+            Verdict::Allowed => Ok(Go {
+                planned,
+                action,
+                by: AllowedBy::Remembered,
+                remember: false,
+                changes,
+            }),
             Verdict::NeedsApproval => {
                 let Some(a) = allowed else {
-                    return outcome(
+                    return Err(outcome(
                         r,
                         Status::Denied,
                         format!(
@@ -1827,7 +1906,7 @@ impl Inner {
                             planned.reason.trim_end_matches('.')
                         ),
                         None,
-                    );
+                    ));
                 };
                 let fresh_paths = policy::effect_paths(&action);
                 match previewed {
@@ -1839,7 +1918,7 @@ impl Inner {
                             &fresh_paths,
                         ) => {}
                     Some(_) => {
-                        return outcome(
+                        return Err(outcome(
                             r,
                             Status::Blocked,
                             format!(
@@ -1847,29 +1926,16 @@ impl Inner {
                                 planned.summary
                             ),
                             None,
-                        );
+                        ));
                     }
                     None => {
-                        return outcome(
+                        return Err(outcome(
                             r,
                             Status::Denied,
                             "This exact call was not shown to the user, so the approval does not count for it. Nothing was changed."
                                 .into(),
                             None,
-                        );
-                    }
-                }
-                // Only a call that creates something is remembered for the
-                // task (section 7 item 7): deletes, overwrites and moves of
-                // a folder ask every time, and their tool must not stand for
-                // the calls that may be remembered.
-                if a.remember == Remember::Task
-                    && planned.kind == Some(Kind::Write)
-                    && !planned.moves_folder
-                    && !planned.always_asks
-                {
-                    if let Err(e) = self.db.remember(task, &r.tool) {
-                        return outcome(r, Status::Error, format!("Nothing was run: {e}"), None);
+                        ));
                     }
                 }
                 // A rule of the Auto allow-list never lets a command that is
@@ -1885,13 +1951,13 @@ impl Inner {
                             .as_ref()
                             .is_some_and(|c| matches!(c.class, Some(Safe | Caution)));
                     if !fine {
-                        return outcome(
+                        return Err(outcome(
                             r,
                             Status::Error,
                             "Nothing was run: no rule of the allow-list can allow this call."
                                 .into(),
                             None,
-                        );
+                        ));
                     }
                 }
                 let by = match (&a.mode, a.remember) {
@@ -1903,14 +1969,114 @@ impl Inner {
                     (None, Remember::Task) => AllowedBy::UserForTask,
                     (None, Remember::Once) => AllowedBy::User,
                 };
-                self.run(task, r, &planned, action, by)
+                // Only a call that creates something is remembered for the
+                // task (section 7 item 7): deletes, overwrites and moves of
+                // a folder ask every time, and their tool must not stand for
+                // the calls that may be remembered.
+                let remember = a.remember == Remember::Task
+                    && planned.kind == Some(Kind::Write)
+                    && !planned.moves_folder
+                    && !planned.always_asks;
+                Ok(Go {
+                    planned,
+                    action,
+                    by,
+                    remember,
+                    changes,
+                })
             }
-        };
+        }
+    }
+
+    /// Runs a call that passed [`Inner::gate_one`].
+    fn run_gated(
+        &mut self,
+        task: &str,
+        r: &Request,
+        go: Go,
+        written: &mut HashSet<PathBuf>,
+    ) -> Outcome {
+        if go.remember {
+            if let Err(e) = self.db.remember(task, &r.tool) {
+                return outcome(r, Status::Error, format!("Nothing was run: {e}"), None);
+            }
+        }
+        let o = self.run(task, r, &go.planned, go.action, go.by);
         if o.status == Status::Ok {
-            written.extend(changes);
+            written.extend(go.changes);
         }
         o
     }
+
+    /// Writes a row that changed nothing into the journal.
+    pub(crate) fn write_note(
+        &mut self,
+        task: &str,
+        tool: &str,
+        summary: &str,
+    ) -> Result<u32, NodeError> {
+        let chat = self
+            .chats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(task)
+            .cloned();
+        let text = crate::text::cut_middle(summary, 500);
+        let rec = crate::db::OpRecord::Note { text: text.clone() };
+        let (id, step) = self.db.insert_pending(crate::db::NewRow {
+            task,
+            call_id: "note",
+            tool,
+            summary: &text,
+            record: &rec,
+            progress: None,
+            allowed_by: None,
+            chat: chat.as_ref(),
+        })?;
+        self.db.update(id, StepStatus::Done, &rec, None, None)?;
+        Ok(step)
+    }
+}
+
+/// Where `action`, the plan of `r`, is about to act, for the user's hooks.
+fn place_of(r: &Request, action: &policy::Action) -> crate::hooks::CallPlace {
+    let run = match (action, &r.context) {
+        (
+            policy::Action::Run {
+                program, cwd, args, ..
+            },
+            _,
+        ) => Some(crate::hooks::CommandPlace {
+            program: program.clone(),
+            args: args.args.clone(),
+            cwd: cwd.clone(),
+        }),
+        (
+            _,
+            Some(crate::types::CallContext::Input {
+                program, args, cwd, ..
+            }),
+        ) => Some(crate::hooks::CommandPlace {
+            program: program.clone(),
+            args: args.clone(),
+            cwd: cwd.clone(),
+        }),
+        _ => None,
+    };
+    let mut paths = policy::effect_paths(action);
+    paths.extend(run.iter().map(|c| c.cwd.clone()));
+    crate::hooks::CallPlace { paths, run }
+}
+
+/// A call that passed every check and may run.
+struct Go {
+    planned: Planned,
+    action: policy::Action,
+    by: AllowedBy,
+    /// Whether the user's tool is remembered for the task.
+    remember: bool,
+    /// The entries a successful run changes or makes.
+    changes: Vec<PathBuf>,
 }
 
 impl Inner {

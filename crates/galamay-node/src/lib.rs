@@ -38,6 +38,7 @@ mod extras;
 mod find;
 mod git;
 mod hash;
+mod hooks;
 mod media;
 mod node;
 mod notebook;
@@ -60,11 +61,13 @@ mod types;
 mod undo;
 pub mod watch;
 pub mod web;
+mod worktree;
 
 pub use error::NodeError;
 pub use extras::{ScreenTarget, parse_screen_target, shown_text};
 pub use galamay_protocol::extras::ExtraTools;
 pub use git::{GitOutput, GitRun, GitRunner};
+pub use hooks::{BeforeAnswer, CallHooks, CallPlace, CommandPlace};
 pub use node::{CheckpointHook, MAX_CALLS, Node, NodeOptions, skipped_outcome};
 pub use seen::{
     CHANGED_SINCE_READ, CODE_CHANGED_SINCE_READ, CODE_MASKED_TEXT, MASK_TEXT, MASKED_TEXT, code_of,

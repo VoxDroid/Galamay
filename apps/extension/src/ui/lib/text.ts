@@ -366,6 +366,8 @@ const TOOL_GLYPHS: Record<string, GlyphName | undefined> = {
   'git.diff': 'read',
   'git.log': 'list',
   'git.commit': 'write',
+  'git.worktree_add': 'write',
+  'git.worktree_remove': 'delete',
   'clipboard.read': 'read',
   'clipboard.write': 'write',
   'screen.capture': 'read',

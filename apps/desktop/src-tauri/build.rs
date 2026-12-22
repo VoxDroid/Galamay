@@ -87,6 +87,8 @@ fn main() {
         "set_chat_role",
         "my_commands",
         "set_my_commands",
+        "hooks",
+        "set_hooks",
         "prompts",
         "set_prompts",
         "skills",

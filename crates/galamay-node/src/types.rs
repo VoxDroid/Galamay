@@ -37,6 +37,8 @@ pub enum CallContext {
         instance: u64,
         /// Its program, resolved.
         program: std::path::PathBuf,
+        /// The arguments it was started with.
+        args: Vec<String>,
         /// Its working folder.
         cwd: std::path::PathBuf,
         /// What was typed before and not ended with Enter: the program reads

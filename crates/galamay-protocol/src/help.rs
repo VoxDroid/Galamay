@@ -66,11 +66,11 @@ pub const TOOL_HELP: &[(&str, &str)] = &[
     ),
     (
         "fs.find",
-        "Finds files and folders below a folder whose name matches pattern (* and ? as wildcards, letter case ignored; leave it out to find every entry), at most depth levels down (default 8, at most 32). Gives their paths relative to the folder, folders ending with /, a page at a time like fs.list. It does not look inside .git and node_modules unless all is true.",
+        "Finds files and folders below a folder whose name matches pattern (* and ? as wildcards, letter case ignored; leave it out to find every entry), at most depth levels down (default 8, at most 32). Gives their paths relative to the folder, folders ending with /, a page at a time like fs.list. It does not look inside .git, node_modules and .galamay/worktrees unless all is true.",
     ),
     (
         "fs.search",
-        "Finds the lines that contain text in one file, or in the files below a folder whose name matches pattern. text is plain text; with regex: true it is a regular expression (Rust syntax, matched within one line, ^ and $ at line ends). Each match is shown as path:line| text, a page at a time. Files larger than 4 MiB or not UTF-8 text are not searched, and it does not look inside .git and node_modules.",
+        "Finds the lines that contain text in one file, or in the files below a folder whose name matches pattern. text is plain text; with regex: true it is a regular expression (Rust syntax, matched within one line, ^ and $ at line ends). Each match is shown as path:line| text, a page at a time. Files larger than 4 MiB or not UTF-8 text are not searched, and it does not look inside .git, node_modules and .galamay/worktrees.",
     ),
     (
         "fs.outline",
@@ -78,7 +78,7 @@ pub const TOOL_HELP: &[(&str, &str)] = &[
     ),
     (
         "fs.tree",
-        "Shows a folder as an indented tree, depth levels down (default 3, at most 8): folders end with /, files show their size. It does not look inside .git and node_modules unless all is true. A page at a time; the last line gives the offset to ask for next.",
+        "Shows a folder as an indented tree, depth levels down (default 3, at most 8): folders end with /, files show their size. It does not look inside .git, node_modules and .galamay/worktrees unless all is true. A page at a time; the last line gives the offset to ask for next.",
     ),
     (
         "fs.write",
@@ -125,6 +125,14 @@ pub const TOOL_HELP: &[(&str, &str)] = &[
         "Commits exactly these files (new, changed or deleted; at most 100) with message, in the repository they are in. Needs the user's approval every time, and Galamay cannot undo a commit. Hooks do not run and the commit is not signed.",
     ),
     (
+        "git.worktree_add",
+        "Makes the branch galamay/<name> from the current commit and a worktree of it at .galamay/worktrees/<name> in the repository of path: a second copy of the committed files. Use it at the start of a longer change when the user asks to keep it apart from their own files or from another chat: then work and commit in that folder. name: letters, digits, - _ and dots. No hooks or filters run (a repository with Git LFS files is refused). The user approves every time; Galamay cannot undo it.",
+    ),
+    (
+        "git.worktree_remove",
+        "Removes the worktree <name> that git.worktree_add made in the repository of path, when nothing in it is uncommitted, untracked or ignored; there is no force. Its branch is kept, and the result says how to merge it. The user approves every time; Galamay cannot undo it.",
+    ),
+    (
         "todo.write",
         "Replaces your task list for this chat: 1 to 50 items of at most 300 characters, each with status todo, doing or done. Keep it current as you work; the user sees it.",
     ),
@@ -158,7 +166,7 @@ pub const TOOL_HELP: &[(&str, &str)] = &[
     ),
     (
         "fs.watch",
-        "Starts a watch on a file or folder inside a granted folder (recursive: true includes everything below a folder; .git, node_modules and protected names are left out) and returns its id. It looks every few seconds; fs.watch.read(id) gives the changes since you last read and fs.watch.stop(id) ends the watch: path, created, modified or deleted, and the time (UTC). A rename shows as a delete and a create. A chat has at most 4 watches. A watch ends by itself after 10 minutes without a read, or when the task ends or you stop it. Links are never followed.",
+        "Starts a watch on a file or folder inside a granted folder (recursive: true includes everything below a folder; .git, node_modules, .galamay/worktrees and protected names are left out) and returns its id. It looks every few seconds; fs.watch.read(id) gives the changes since you last read and fs.watch.stop(id) ends the watch: path, created, modified or deleted, and the time (UTC). A rename shows as a delete and a create. A chat has at most 4 watches. A watch ends by itself after 10 minutes without a read, or when the task ends or you stop it. Links are never followed.",
     ),
     (
         "fs.watch.read",

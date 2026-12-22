@@ -36,6 +36,7 @@ mod events;
 mod extras;
 mod frames;
 mod gitrun;
+mod hooks;
 mod instrfiles;
 pub mod link;
 mod liststore;
@@ -91,6 +92,10 @@ pub use extras::{
     SystemSource, WindowChoice,
 };
 pub use galamay_protocol::extras::ExtraTools;
+pub use hooks::{
+    DEFAULT_TIMEOUT_SECS as HOOK_DEFAULT_TIMEOUT_SECS, HOOKS_FILE, HookWhen, MAX_HOOKS,
+    MAX_TIMEOUT_SECS as HOOK_MAX_TIMEOUT_SECS, SavedHook,
+};
 pub use instrfiles::{
     InstructionFile, PROJECT_FILES, START_CAP as INSTRUCTIONS_START_CAP, USER_FILE,
     USER_FILE_MAX_CHARS,
