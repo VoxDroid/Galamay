@@ -487,6 +487,15 @@ describe('frame-size bounds (section 3)', () => {
     expect(parseExtensionMessage(frame(env('chat_ready', { ...ready, can_attach: 'no' }))).ok).toBe(false);
   });
 
+  it('takes no_id on a chat_ready as a boolean and nothing else', () => {
+    const ready = { tab: 3, provider: 'mock', chat: 'c1', state: 'ready' };
+    for (const no_id of [true, false]) {
+      const r = parseExtensionMessage(frame(env('chat_ready', { ...ready, no_id })));
+      expect(r.ok && r.value.type === 'chat_ready' ? r.value.no_id : null).toBe(no_id);
+    }
+    expect(parseExtensionMessage(frame(env('chat_ready', { ...ready, no_id: 1 }))).ok).toBe(false);
+  });
+
   it('limits a summary and a reason to 2,048 characters, counted as characters', () => {
     const cards = (summary: string): string => frame(env('cards', { tab: 1, task: 't', cards: [{ ...card, summary }] }));
     expect(parseEngineMessage(cards('s'.repeat(2048))).ok).toBe(true);

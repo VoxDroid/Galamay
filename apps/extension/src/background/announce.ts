@@ -16,7 +16,7 @@ import type { Outgoing, SiteMode } from '../shared/protocol.ts';
 import type { TabRecord } from './state.ts';
 
 /** What of a tab record the announcements read. */
-export type AnnouncedTab = Pick<TabRecord, 'tab' | 'provider' | 'state' | 'chat' | 'title' | 'hidden' | 'mode' | 'model'>;
+export type AnnouncedTab = Pick<TabRecord, 'tab' | 'provider' | 'state' | 'chat' | 'chatId' | 'title' | 'hidden' | 'mode' | 'model'>;
 
 export interface AnnounceDeps {
   /** The link's session generation: a new session knows nothing of what was told before. */
@@ -61,6 +61,7 @@ export class Announcer {
       ...(name !== undefined ? { provider_name: name.slice(0, 64) } : {}),
       ...(title !== undefined ? { title } : {}),
       ...(this.deps.canAttach?.(t.provider) === false ? { can_attach: false } : {}),
+      no_id: t.chatId === null,
     };
     if (this.deps.send({ type: 'chat_ready', tab: t.tab, provider: t.provider, chat: t.chat, state: t.state, ...extra }) !== null) {
       this.announced.set(t.tab, [gen, t.state, t.chat]);

@@ -754,6 +754,7 @@ function buildExtension(o: Obj): ExtensionMessage {
         ...(has(o, 'provider_name') ? { provider_name: chars(o, 'provider_name', p, 1, PROVIDER_NAME_CHARS) } : {}),
         ...(has(o, 'title') ? { title: chars(o, 'title', p, 0, CHAT_TITLE_CHARS) } : {}),
         ...(has(o, 'can_attach') ? { can_attach: bool(o, 'can_attach', p) } : {}),
+        ...(has(o, 'no_id') ? { no_id: bool(o, 'no_id', p) } : {}),
       };
     }
     case 'chat_title':

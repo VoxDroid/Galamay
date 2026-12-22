@@ -431,6 +431,8 @@ export interface ChatReadyMsg extends Base<'chat_ready'> {
   title?: string;
   /** Present and false only when the site has no way for Galamay to attach files. */
   can_attach?: boolean;
+  /** Whether the site has given the conversation shown no id yet, such as on the page of a new chat. */
+  no_id?: boolean;
 }
 /** The conversation's title changed (debounced); empty means it has none. Only for a chat Galamay is used in. */
 export interface ChatTitleMsg extends Base<'chat_title'> {

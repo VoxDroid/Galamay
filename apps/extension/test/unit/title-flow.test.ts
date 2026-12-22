@@ -87,7 +87,7 @@ describe('Announcer: the app has the current title of the chat whenever the tab 
       active: () => use.active,
       providerName: () => 'Google Gemini',
     });
-    const tab: AnnouncedTab = { tab: 7, provider: 'gemini', state: 'ready', chat: 'sess-1' };
+    const tab: AnnouncedTab = { tab: 7, provider: 'gemini', state: 'ready', chat: 'sess-1', chatId: null };
     const titles = (): Array<[string, string, string]> =>
       sent.flatMap((m) => (m.type === 'chat_ready' ? [['chat_ready', m.chat, m.title ?? '(none)'] as [string, string, string]] : m.type === 'chat_title' ? [['chat_title', m.chat, m.title] as [string, string, string]] : []));
     return { a, sent, use, tab, titles };
@@ -106,12 +106,33 @@ describe('Announcer: the app has the current title of the chat whenever the tab 
         providerName: () => 'Some Site',
         ...(can === undefined ? {} : { canAttach: () => can }),
       });
-    const tab: AnnouncedTab = { tab: 7, provider: 'some', state: 'ready', chat: 'c-1' };
+    const tab: AnnouncedTab = { tab: 7, provider: 'some', state: 'ready', chat: 'c-1', chatId: null };
     mk(true).announce(tab);
     mk(undefined).announce({ ...tab, tab: 8 });
     mk(false).announce({ ...tab, tab: 9 });
     const flags = sent.map((m) => (m.type === 'chat_ready' ? ('can_attach' in m ? m.can_attach : 'absent') : 'other'));
     expect(flags).toEqual(['absent', 'absent', false]);
+  });
+
+  it('tells the app whether the site has given the chat an id, also for one that kept its first name', () => {
+    const sent: Outgoing[] = [];
+    const a = new Announcer({
+      generation: () => 1,
+      send: (m) => {
+        sent.push(m);
+        return 'id';
+      },
+      active: () => false,
+      providerName: () => undefined,
+    });
+    a.announce({ tab: 7, provider: 'some', state: 'ready', chat: 'sess-2', chatId: null });
+    a.announce({ tab: 7, provider: 'some', state: 'ready', chat: 'sess-1', chatId: 'abc' });
+    expect(sent.map((m) => (m.type === 'chat_ready' ? [m.chat, m.no_id] : m.type))).toEqual([
+      ['sess-2', true],
+      ['sess-1', false],
+    ]);
+    // The site's id itself stays in the browser.
+    expect(JSON.stringify(sent)).not.toContain('abc');
   });
 
   it('the lost case: the title is read before the chat is in use; when it becomes in use the app is told', () => {

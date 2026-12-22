@@ -3503,7 +3503,14 @@ impl Core {
         }
     }
 
-    fn on_chat_ready(&mut self, tab_id: TabId, chat: String, state: AdapterState, site: &str) {
+    fn on_chat_ready(
+        &mut self,
+        tab_id: TabId,
+        chat: String,
+        state: AdapterState,
+        site: &str,
+        no_id: Option<bool>,
+    ) {
         let now = self.now();
         let tab = self
             .tabs
@@ -3524,7 +3531,7 @@ impl Core {
             tab.last_assistant = None;
             tab.last_assistant_at = None;
             let open = tab.open_task.clone();
-            self.question_chat_changed(tab_id, &left);
+            self.question_chat_changed(tab_id, &left, no_id);
             if let Some(task_id) = open {
                 self.end_task(&task_id, TaskState::Stopped, Some(NEW_CHAT_REASON.into()));
             }
@@ -4277,8 +4284,9 @@ impl Core {
                 provider_name,
                 title,
                 can_attach,
+                no_id,
             } => {
-                self.on_chat_ready(tab, chat, state, &provider);
+                self.on_chat_ready(tab, chat, state, &provider, no_id);
                 if let Some(t) = self.tabs.get_mut(&tab) {
                     t.can_attach = can_attach.unwrap_or(true);
                 }
