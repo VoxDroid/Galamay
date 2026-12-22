@@ -18,9 +18,11 @@ function isBgToPanel(x: unknown): x is BgToPanel {
 
 /**
  * onLost is called when the worker went away: anything it was doing for this
- * page (a pairing, for one) did not finish and gets no answer.
+ * page (a pairing, for one) did not finish and gets no answer. `held` is asked
+ * on every connection: what this page still has open, which a new worker does
+ * not know.
  */
-export function connectBackground(onMessage: (m: BgToPanel) => void, onLost?: () => void): BackgroundLink {
+export function connectBackground(onMessage: (m: BgToPanel) => void, onLost?: () => void, held?: () => PanelToBg[]): BackgroundLink {
   let port: chrome.runtime.Port | null = null;
   let closed = false;
   let retryMs = 100;
@@ -46,6 +48,7 @@ export function connectBackground(onMessage: (m: BgToPanel) => void, onLost?: ()
       }
     });
     p.postMessage({ k: 'subscribe' } satisfies PanelToBg);
+    for (const m of held?.() ?? []) p.postMessage(m);
     while (pending.length > 0) {
       const m = pending.shift();
       if (m) p.postMessage(m);

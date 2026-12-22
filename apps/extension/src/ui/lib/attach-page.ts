@@ -3,9 +3,12 @@
  * listing the tabs, reading the chosen ones and giving the permissions back.
  * `openTabList` and `attachChosen` are called from click handlers, and each
  * asks the browser before its first `await` (Firefox takes the question only
- * from inside the click).
+ * from inside the click). What is asked is written down in the same tick
+ * (src/shared/page-access.ts), so that it is given back even if the panel is
+ * closed before the answer.
  */
-import { PAGES_MAX, PAGE_CHARS_MAX, TAB_PERMISSIONS, onChatSite, pagesFile, tabChoices, type OpenTab, type TabChoice } from '../../shared/attach-page.ts';
+import { PAGES_MAX, PAGE_CHARS_MAX, TAB_PERMISSIONS, onChatSite, pagesFile, tabChoices, type OpenTab, type ReadTab, type TabChoice } from '../../shared/attach-page.ts';
+import { accessKey, browserAccess, covers, endAccess, type Access, type AccessApi, type AccessEntry } from '../../shared/page-access.ts';
 import { readPage, type PageRead } from '../../shared/read-page.ts';
 
 interface Asked {
@@ -15,17 +18,24 @@ interface Asked {
 
 /** The parts of the extension API this uses, looked up when used: `scripting` is there only once allowed. */
 export interface PageApi {
+  access: AccessApi;
   request(p: Asked): Promise<boolean>;
-  contains(p: Asked): Promise<boolean>;
-  remove(p: Asked): Promise<boolean>;
   tabs(): Promise<OpenTab[]>;
-  read(tab: number, maxChars: number): Promise<unknown>;
+  /** One tab as it is now. */
+  tab(id: number): Promise<OpenTab>;
+  read(tab: number, maxChars: number, budgetMs: number): Promise<unknown>;
   /** The chat sites Galamay works on, as match patterns. */
   chatMatches(): string[];
+  /** Calls `changed` when what is allowed or written down changes; returns what stops that. */
+  watch(changed: () => void): () => void;
 }
 
-/** How long one page may take to be read. */
+/** Tells the background that this panel has (`open`) or has ended an entry. */
+export type Claim = (id: string, open: boolean) => void;
+
+/** How long one page may take to be read, and how long the reader itself walks before it stops. */
 export const READ_MS = 15_000;
+export const READ_BUDGET_MS = 5_000;
 
 /** The background restarted while it was handing the file to the chat. */
 export const ATTACH_LOST = 'Galamay restarted before the chat page answered. Look at the message box before trying again.';
@@ -35,44 +45,68 @@ export const PAGE_WORDS = {
   refusedSites: 'Galamay was not allowed to read those pages, so nothing was attached.',
   noTabs: 'The list of tabs could not be read. Nothing was attached.',
   notRead: (title: string): string => `"${title}" could not be read. Nothing was attached.`,
+  moved: (title: string): string => `"${title}" is no longer at the address it had when you chose it, so it was not read. Nothing was attached.`,
 } as const;
 
 export const browserPages: PageApi = {
+  access: browserAccess,
   request: (p) => chrome.permissions.request(p as chrome.permissions.Permissions),
-  contains: (p) => chrome.permissions.contains(p as chrome.permissions.Permissions),
-  remove: (p) => chrome.permissions.remove(p as chrome.permissions.Permissions),
   tabs: () => chrome.tabs.query({ currentWindow: true }),
-  read: async (tab, maxChars) => (await chrome.scripting.executeScript({ target: { tabId: tab }, func: readPage, args: [maxChars] }))[0]?.result,
+  tab: (id) => chrome.tabs.get(id),
+  read: async (tab, maxChars, budgetMs) => (await chrome.scripting.executeScript({ target: { tabId: tab }, func: readPage, args: [maxChars, budgetMs] }))[0]?.result,
   chatMatches: () => chrome.runtime.getManifest().content_scripts?.flatMap((c) => c.matches ?? []) ?? [],
+  watch: (changed) => {
+    const onStored = (_: unknown, area: string): void => {
+      if (area === 'local') changed();
+    };
+    chrome.permissions.onAdded.addListener(changed);
+    chrome.permissions.onRemoved.addListener(changed);
+    chrome.storage.onChanged.addListener(onStored);
+    return () => {
+      chrome.permissions.onAdded.removeListener(changed);
+      chrome.permissions.onRemoved.removeListener(changed);
+      chrome.storage.onChanged.removeListener(onStored);
+    };
+  },
 };
 
 const no = (): boolean => false;
 
-/** Gives the permissions for the tab list and the reader back. */
-export async function giveBack(api: PageApi): Promise<void> {
-  await api.remove({ permissions: [...TAB_PERMISSIONS] }).catch(no);
-}
-
 export interface TabList {
+  /** The name of the entry that holds what was asked. */
+  id: string;
+  /** What of the tab permissions the user had allowed before. */
+  keep: string[];
   choices: TabChoice[];
-  /** Site access the user had given before: it is left as it is. */
-  held: ReadonlySet<string>;
 }
 
-/** From the click on "Attach a page". */
-export function openTabList(api: PageApi): Promise<TabList | { error: string }> {
-  const asked = api.request({ permissions: [...TAB_PERMISSIONS] }).catch(no);
-  return asked.then(async (allowed) => {
-    if (!allowed) return { error: PAGE_WORDS.refusedTabs };
+const entry = (asked: Access, keep: Access): AccessEntry => ({ asked, keep, at: Date.now(), state: 'open' });
+
+/** Gives back what the list asked for. */
+export async function closeTabList(api: PageApi, id: string, claim: Claim): Promise<void> {
+  await endAccess(api.access, [id]).catch(no);
+  claim(id, false);
+}
+
+/** From the click on "Attach a page". `held`: what the user themself has allowed (`userHeld`), looked up before the click. */
+export function openTabList(api: PageApi, held: Access, claim: Claim): Promise<TabList | { error: string }> {
+  const id = crypto.randomUUID();
+  const asked = [...TAB_PERMISSIONS] as string[];
+  const keep = asked.filter((p) => held.permissions.includes(p));
+  // Written down and claimed in the same tick as the question.
+  claim(id, true);
+  const written = api.access.set(accessKey(id), entry({ permissions: asked, origins: [] }, { permissions: keep, origins: [] })).catch(no);
+  const answer = api.request({ permissions: asked }).catch(no);
+  return answer.then(async (allowed) => {
+    await written;
+    if (!allowed) {
+      await closeTabList(api, id, claim);
+      return { error: PAGE_WORDS.refusedTabs };
+    }
     try {
-      const choices = tabChoices(await api.tabs(), api.chatMatches());
-      const held = new Set<string>();
-      for (const pattern of new Set(choices.map((c) => c.pattern))) {
-        if (await api.contains({ origins: [pattern] }).catch(no)) held.add(pattern);
-      }
-      return { choices, held };
+      return { id, keep, choices: tabChoices(await api.tabs(), api.chatMatches()) };
     } catch {
-      await giveBack(api);
+      await closeTabList(api, id, claim);
       return { error: PAGE_WORDS.noTabs };
     }
   });
@@ -85,15 +119,16 @@ function pageRead(x: unknown): PageRead | null {
   return ok ? (x as PageRead) : null;
 }
 
-/** The page must still be on the site it was chosen on, and never a chat site. */
-function sameSite(page: PageRead, chosen: TabChoice, chatMatches: readonly string[]): boolean {
+const address = (url: string): URL | null => {
   try {
-    const url = new URL(page.url);
-    return `${url.protocol}//${url.hostname}/*` === chosen.pattern && !onChatSite(url, chatMatches);
+    return new URL(url);
   } catch {
-    return false;
+    return null;
   }
-}
+};
+
+/** The address without the part after `#`. */
+const unfragmented = (url: string): string => url.split('#', 1)[0] ?? '';
 
 function within<T>(ms: number, p: Promise<T>): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -105,41 +140,49 @@ function within<T>(ms: number, p: Promise<T>): Promise<T> {
 export interface PagesRead {
   name: string;
   text: string;
-  /** How many of the pages were longer than what is taken. */
+  /** How many of the pages were not read to their end. */
   cut: number;
+}
+
+/** Reads one chosen tab, only while it is still where it was chosen. */
+async function readTab(api: PageApi, c: TabChoice): Promise<ReadTab | { error: string }> {
+  const now = await api.tab(c.id).catch(() => null);
+  if (now === null || now.incognito === true || typeof now.url !== 'string') return { error: PAGE_WORDS.notRead(c.title) };
+  if (unfragmented(now.url) !== unfragmented(c.url)) return { error: PAGE_WORDS.moved(c.title) };
+  const page = await within(READ_MS, api.read(c.id, PAGE_CHARS_MAX, READ_BUDGET_MS)).then(pageRead, () => null);
+  if (page === null) return { error: PAGE_WORDS.notRead(c.title) };
+  // The page says where it was read: it may have moved between the two.
+  const chosen = address(c.url);
+  if (chosen === null || page.url !== `${chosen.origin}${chosen.pathname}` || onChatSite(chosen, api.chatMatches())) return { error: PAGE_WORDS.moved(c.title) };
+  return { title: c.title, address: c.address, text: page.text, cut: page.cut };
 }
 
 /**
  * From the click on "Attach": asks for the chosen sites only, reads the
  * pages, and gives every permission back, whatever happened.
  */
-export function attachChosen(
-  api: PageApi,
-  list: TabList,
-  chosen: readonly TabChoice[],
-  holding: (origins: string[]) => void = () => undefined,
-): Promise<PagesRead | { error: string }> {
+export function attachChosen(api: PageApi, list: TabList, chosen: readonly TabChoice[], held: Access, claim: Claim): Promise<PagesRead | { error: string }> {
   const picked = chosen.slice(0, PAGES_MAX);
   const patterns = [...new Set(picked.map((c) => c.pattern))];
-  const asked = api.request({ origins: patterns }).catch(no);
-  return asked.then(async (allowed) => {
-    const given = allowed ? patterns.filter((p) => !list.held.has(p)) : [];
-    if (given.length > 0) holding(given);
+  const permissions = [...TAB_PERMISSIONS] as string[];
+  claim(list.id, true);
+  const written = api.access
+    .set(accessKey(list.id), entry({ permissions, origins: patterns }, { permissions: list.keep, origins: patterns.filter((p) => covers(held.origins, p)) }))
+    .catch(no);
+  const answer = api.request({ origins: patterns }).catch(no);
+  return answer.then(async (allowed) => {
     try {
+      await written;
       if (!allowed) return { error: PAGE_WORDS.refusedSites };
-      const pages: PageRead[] = [];
+      const pages: ReadTab[] = [];
       for (const c of picked) {
-        const page = await within(READ_MS, api.read(c.id, PAGE_CHARS_MAX)).then(pageRead, () => null);
-        if (page === null || !sameSite(page, c, api.chatMatches())) return { error: PAGE_WORDS.notRead(c.title) };
+        const page = await readTab(api, c);
+        if ('error' in page) return page;
         pages.push(page);
       }
       return { ...pagesFile(pages), cut: pages.filter((p) => p.cut).length };
     } finally {
-      if (given.length > 0) {
-        await api.remove({ origins: given }).catch(no);
-        holding([]);
-      }
-      await giveBack(api);
+      await closeTabList(api, list.id, claim);
     }
   });
 }

@@ -94,6 +94,8 @@ export interface AdapterHooks {
    * out.
    */
   onUserSendFailed?(reason: UserSendFailure): void;
+  /** Whether a page file the user attached may be in the message box of the chat shown now (see `pageFileWaiting`). */
+  onPageFile?(waiting: boolean): void;
 }
 
 export type UserSendFailure = 'not_inserted' | 'pasted_as_attachment';
@@ -429,6 +431,9 @@ export class ChatAdapter {
   private readonly seenKeys = new Set<string>();
   private readonly seenTexts = new Set<string>();
   private intents: Intent[] = [];
+  /** By chat key: a page file the user attached there, with the sends that were already under way then (see `pageFileWaiting`). */
+  private readonly fileWaits = new Map<string, ReadonlySet<Intent>>();
+  private fileSaid = false;
   private sendWatch: SendWatch | null = null;
   /** Since when the chat shows as empty while a restored reply is awaited (see `dropEmptyRestore`). */
   private emptySince: number | null = null;
@@ -1089,9 +1094,15 @@ export class ChatAdapter {
     const composer = this.one(this.spec.composer.selector);
     if (!composer) return ATTACH_WORDS.page;
     if (this.typing > 0) return ATTACH_WORDS.typing;
+    if (this.generating() || this.expect !== null) return ATTACH_WORDS.replying;
+    // Galamay's own text, typed and not sent yet, would take the file with it.
+    if (this.ownText(this.readComposer(composer)) !== null) return ATTACH_WORDS.waiting;
     // A way that fails takes what it added out again: never with the user's own files there.
     if (this.filesShown() > 0 || this.attachmentCount() > 0) return ATTACH_WORDS.held;
     this.typing++;
+    // Kept from before the site gets the file, whatever comes of it: many sites cannot show that it is there.
+    this.fileWaits.set(this.chatKeyNow(), new Set(this.intents));
+    this.sayPageFile();
     try {
       return await this.attachFiles(composer, files);
     } finally {
@@ -1099,6 +1110,44 @@ export class ChatAdapter {
       this.typing--;
       this.maybeHalt();
     }
+  }
+
+  /**
+   * A page file the user attached may still be in the message box of the chat
+   * shown: Galamay sends nothing of its own there. It ends when a message the
+   * user sends after it is seen on the page, when the user says the file is
+   * gone, or with a new page; another conversation is not held by it.
+   */
+  pageFileWaiting(): boolean {
+    return this.fileWaits.has(this.chatKeyNow());
+  }
+
+  /** "The file is gone", from the user in the side panel. */
+  pageFileGone(): void {
+    this.fileWaits.delete(this.chatKeyNow());
+    this.sayPageFile();
+  }
+
+  /** The chat the box belongs to: its id, or '' for a new chat that has none. */
+  private chatKeyNow(): string {
+    return this.chatId() ?? '';
+  }
+
+  private sayPageFile(): void {
+    const waiting = this.pageFileWaiting();
+    if (waiting === this.fileSaid) return;
+    this.fileSaid = waiting;
+    this.hooks.onPageFile?.(waiting);
+  }
+
+  /** The user's message was seen: what waited in its box before it was sent has gone with it. */
+  private pageFileSent(intent: Intent): void {
+    for (const key of [this.chatKeyNow(), intent.chatId ?? '']) {
+      const before = this.fileWaits.get(key);
+      // A send that was already under way when the file was attached did not carry it.
+      if (before !== undefined && !before.has(intent)) this.fileWaits.delete(key);
+    }
+    this.sayPageFile();
   }
 
   holdInstructions(text: string): boolean {
@@ -1697,7 +1746,7 @@ export class ChatAdapter {
   private async removeAttachments(): Promise<void> {
     const sel = this.spec.composer.attachmentRemove;
     if (sel === undefined) return;
-    for (const btn of this.all(sel).slice(0, 5)) {
+    for (const btn of this.all(sel).slice(this.attachBase, this.attachBase + 5)) {
       if (btn instanceof this.win.HTMLElement) this.press(btn);
     }
     await this.waitFor(() => !this.attachmentShown(), 1000);
@@ -1821,7 +1870,15 @@ export class ChatAdapter {
    */
   private async writeComposer(el: Element, text: string): Promise<WriteResult> {
     const before = this.readComposer(el);
-    const result = await this.tryWays(el, text);
+    // Attachments already there (a file of the user's) are not made of this text, and stay.
+    const base = this.attachBase;
+    this.attachBase = Math.max(base, this.attachmentCount());
+    let result: WriteResult;
+    try {
+      result = await this.tryWays(el, text);
+    } finally {
+      this.attachBase = base;
+    }
     if (result === 'ok') return result;
     if (before.trim() !== '' && !this.composerHolds(before)) {
       // What the user had typed goes back, if any way takes it.
@@ -1995,6 +2052,8 @@ export class ChatAdapter {
   }
 
   private async typeAndSend(text: string, key: string | null, files: readonly File[], resend: boolean): Promise<SendResult> {
+    // The user's page file may be in the box, where the site need not show it: held like a box the user is typing in.
+    if (this.pageFileWaiting()) return { ok: false, error: 'composer_not_empty' };
     const state = this.state();
     // `resend`: a send again after a speed limit (see `capRetry`). The page may still show the notice, or wait for a reply that never came.
     if (resend ? this.capSituation() === 'other' : state !== 'ready') return { ok: false, error: `provider_${state}` };
@@ -2142,7 +2201,7 @@ export class ChatAdapter {
 
   /** The chat is free for a message of Galamay's: no reply being written, nothing in the message box, nothing being typed. */
   isFree(): boolean {
-    return this.on && this.typing === 0 && this.state() === 'ready' && this.composerEmpty() && !this.attachmentShown() && this.filesShown() === 0;
+    return this.on && !this.pageFileWaiting() && this.typing === 0 && this.state() === 'ready' && this.composerEmpty() && !this.attachmentShown() && this.filesShown() === 0;
   }
 
   /**
@@ -2151,7 +2210,7 @@ export class ChatAdapter {
    * False when the composer holds anything else, or nothing of Galamay's.
    */
   sendTyped(): boolean {
-    if (!this.on || this.typing > 0 || this.generating()) return false;
+    if (!this.on || this.typing > 0 || this.generating() || this.pageFileWaiting()) return false;
     const now = Date.now();
     const own = this.ownTexts.filter((o) => !o.sent && o.until >= now).at(-1);
     const btn = this.sendEl();
@@ -2481,7 +2540,7 @@ export class ChatAdapter {
     if (!this.started) return { ok: false, error: 'adapter_stopped' };
     this.evaluate();
     if (to !== undefined && !this.shows(to)) return { ok: false, error: 'chat_changed' };
-    if (this.typing > 0) return { ok: false, error: 'chat_busy' };
+    if (this.typing > 0 || this.pageFileWaiting()) return { ok: false, error: 'chat_busy' };
     const state = this.state();
     if (state === 'busy') return { ok: false, error: 'chat_busy' };
     if (state !== 'ready') return { ok: false, error: `provider_${state}` };
@@ -2674,6 +2733,12 @@ export class ChatAdapter {
     const record = this.gate.chatChanged(previous, next, carried);
     this.newChatMsg = null;
     if (record) this.hooks.onInstructionsDelivered?.(record);
+    // A new chat got its id: a page file attached in it is in that chat (and, while it is not sure, still in the new one).
+    const wait = this.fileWaits.get('');
+    if (same && arrived && wait !== undefined) {
+      this.fileWaits.set(next, wait);
+      if (!defer) this.fileWaits.delete('');
+    }
     if (defer && next !== null) this.startJudging(next, record, targets);
     if (!same) {
       // A different conversation: whatever we were waiting for belongs to the old one.
@@ -2686,6 +2751,7 @@ export class ChatAdapter {
       this.hooks.onExpect?.(this.expect.turn);
     }
     this.hooks.onChatChanged?.(previous, next, carried);
+    this.sayPageFile();
   }
 
   /**
@@ -2956,7 +3022,10 @@ export class ChatAdapter {
   private newConversation(): void {
     this.resetConversation();
     const id = this.chatId();
+    // The new chat is another conversation than the one without an id before it.
+    this.fileWaits.delete('');
     this.hooks.onChatChanged?.(id, id, false);
+    this.sayPageFile();
   }
 
   private assistantsBefore(el: Element): number {
@@ -3122,6 +3191,7 @@ export class ChatAdapter {
     this.unwatchLate(el);
     this.seenSent(el);
     this.intents = this.intents.filter((i) => i !== intent);
+    this.pageFileSent(intent);
     if (intent.block !== null) {
       this.delivered(intent.block, this.ref(el), text, intent.sent);
       this.fold?.note(el, intent.sent);

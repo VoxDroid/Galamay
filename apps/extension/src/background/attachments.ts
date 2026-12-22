@@ -33,8 +33,9 @@ export const ATTACH_WORDS = {
   fetch: `A file to attach could not be fetched from the Galamay app.${NOTHING}`,
   mismatch: `A file to attach did not match the size or checksum the Galamay app named.${NOTHING}`,
   page: `The files could not be handed to the chat page.${NOTHING}`,
-  off: `Attaching files is turned off in the Galamay app (Settings).${NOTHING}`,
-  running: `A task is running in this chat, and its next message would take the file with it. Attach the page when the task has ended.${NOTHING}`,
+  running: `A task is running in this chat. Attach the page when the task has ended.${NOTHING}`,
+  replying: `The AI is writing a reply. Attach the page when it has finished.${NOTHING}`,
+  waiting: `A message of Galamay's is waiting to be typed into this chat. Attach the page after it has gone.${NOTHING}`,
   typing: `Galamay is typing into the chat. Try again in a moment.${NOTHING}`,
   held: `The message box already holds an attachment. Send it or take it out first.${NOTHING}`,
   /** No way put every file in; `tried` names the ways, in order. */

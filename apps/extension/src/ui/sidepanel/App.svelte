@@ -18,7 +18,7 @@
   import TaskPanel from '../components/TaskPanel.svelte';
   import ActivityLine from '../components/ActivityLine.svelte';
   import PromptList from '../components/PromptList.svelte';
-  import { SvelteMap } from 'svelte/reactivity';
+  import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import AttachPage from '../components/AttachPage.svelte';
   import { ATTACH_LOST } from '../lib/attach-page.ts';
   import SiteAccess from '../components/SiteAccess.svelte';
@@ -85,7 +85,7 @@
   }
 
   onMount(() => {
-    bg = connectBackground(onMessage, attachLost);
+    bg = connectBackground(onMessage, attachLost, () => [...claimed].map((id) => ({ k: 'page_access', id, open: true })));
     void followActiveTab();
     const onActivated = (): void => void followActiveTab();
     const onUpdated = (): void => void followActiveTab();
@@ -156,6 +156,15 @@
     for (const req of [...attaching.keys()]) attachAnswered(req, ATTACH_LOST);
   }
 
+  /** The permission entries "Attach a page" has open in this panel (src/shared/page-access.ts). */
+  const claimed = new SvelteSet<string>();
+
+  function claimAccess(id: string, open: boolean): void {
+    if (open) claimed.add(id);
+    else claimed.delete(id);
+    bg?.post({ k: 'page_access', id, open });
+  }
+
   function insertPrompt(name: string): void {
     if (activeTab !== null) bg?.post({ k: 'insert', tab: activeTab, name });
   }
@@ -222,6 +231,14 @@
           <button type="button" class="text-btn sm" data-testid="probe-again" onclick={checkAgain}>Check again</button>
         </p>
       {/if}
+      {#if tabInfo.pageFile === true}
+        {@const tab = tabInfo.tab}
+        <p class="sm" role="status" data-testid="page-file">
+          A page you attached may still be in the message box, so Galamay sends nothing into this chat: results and messages wait until you send your
+          message. If you removed the file, say so.
+          <button type="button" class="text-btn sm" data-testid="page-file-gone" onclick={() => bg?.post({ k: 'file_gone', tab })}>The file is gone</button>
+        </p>
+      {/if}
       {#if tabInfo.live}
         {#each tabInfo.notes as note (note)}
           <Alert kind="note" text={pageNoteText(note, tabInfo.providerName)} testid="page-note-{note}" />
@@ -262,9 +279,9 @@
       {#key tab}
         <AttachPage
           site={tabInfo.providerName}
-          blocked={provider?.attach === 'none' ? 'no_way' : snapshot.appSettings?.aiAttachments === false ? 'off' : null}
+          noWay={provider?.attach === 'none'}
           send={(name: string, text: string) => sendPages(tab, name, text)}
-          holding={(origins: string[]) => bg?.post({ k: 'page_access', origins })}
+          claim={claimAccess}
         />
       {/key}
     {/if}

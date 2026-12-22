@@ -9,6 +9,8 @@ export default defineConfig({
   plugins: [svelte()],
   resolve: {
     alias: { '#providers': path.join(ROOT, 'src', 'providers', 'registry.dev.ts') },
+    // Tests in jsdom that mount a component need Svelte's browser build; node tests are not touched.
+    conditions: ['browser'],
   },
   test: {
     include: ['test/unit/**/*.test.ts', 'test/build/**/*.test.ts'],

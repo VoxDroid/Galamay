@@ -40,7 +40,7 @@ import {
   type SavedPrompt,
 } from './protocol.ts';
 import { isB64Value } from './auth.ts';
-import { PAGES_FILE_CHARS_MAX, PAGES_MAX } from './attach-page.ts';
+import { PAGES_FILE_CHARS_MAX } from './attach-page.ts';
 import { readActivity, type Activity } from './activity.ts';
 import { cleanTrace } from './probe.ts';
 import { isAttachFailure } from '../background/attachments.ts';
@@ -214,6 +214,8 @@ export type ContentToBg =
   | { k: 'title'; title: string }
   /** What an `attach` came to: null when the file is in the message box, else why not. */
   | { k: 'attach_result'; rid: string; error: string | null }
+  /** Whether a page file the user attached may still be in the message box of the chat shown: Galamay sends nothing of its own meanwhile. */
+  | { k: 'page_file'; waiting: boolean }
   /** Whether the tab is in the background, the site's mode (null: the site has none) and the chosen model's name (null: none read); sent when one changes. */
   | { k: 'page'; hidden: boolean; mode: SiteMode | null; model: string | null }
   /** The outcome of a `set_mode` (see `BgToContent`), with the mode the page shows after it. */
@@ -286,6 +288,8 @@ export type BgToContent =
   | { k: 'file'; key: string; index: number; name: string; mime: string; b64: string }
   /** The user's "Attach a page": put this text file into the message box. Nothing is typed or sent. */
   | { k: 'attach'; rid: string; name: string; text: string }
+  /** The user says the attached page file is no longer in the message box. */
+  | { k: 'file_gone' }
   | { k: 'stop_reply' }
   | { k: 'chip'; word: ChipWord }
   /** The mode changed for this page (see `ContentInit.mode`). */
@@ -353,8 +357,10 @@ export type PanelToBg =
   | { k: 'stop_call'; task: string; callId: string }
   /** "Check again": probes the page of `tab` here, without asking the app. */
   | { k: 'probe'; tab: number }
-  /** The site access "Attach a page" holds now and will give back ([] once it has): if the panel closes first, the background does. */
-  | { k: 'page_access'; origins: string[] }
+  /** This panel has asked for permissions under the entry `id` (src/shared/page-access.ts), or has ended it. Posted before the question. */
+  | { k: 'page_access'; id: string; open: boolean }
+  /** "The file is gone", pressed by the user: Galamay may send into the chat of `tab` again. */
+  | { k: 'file_gone'; tab: number }
   /** "Attach a page", from the user's click only: the pages read, as one text file for the chat of `tab`. */
   | { k: 'attach_page'; req: number; tab: number; name: string; text: string };
 
@@ -528,6 +534,8 @@ export interface TabView {
   live: boolean;
   /** The chosen model's name as the page shows it, where the adapter reads one. */
   model?: string;
+  /** A page file the user attached may still be in this chat's message box: Galamay sends nothing of its own. */
+  pageFile?: boolean;
   /** What keeps Galamay from working on the page, when anything does. */
   problems: PageProblem[];
   /** What the user should know about the page while Galamay works on it. */
@@ -796,6 +804,8 @@ export function parseContentMessage(x: unknown): ContentToBg | null {
       // The trace is checked again here, entry by entry: one that is not fixed words and numbers is dropped, never passed on.
       return { k: 'probe_result', rid, ok: x['ok'], checks, busy: x['busy'], composerChars: chars, ...(x['trace'] !== undefined ? { trace: cleanTrace(x['trace']) } : {}) };
     }
+    case 'page_file':
+      return typeof x['waiting'] === 'boolean' ? { k: 'page_file', waiting: x['waiting'] } : null;
     case 'attach_result': {
       const { rid, error } = x;
       return isStr(rid, 128) && rid !== '' && (error === null || isStr(error, 1024)) ? { k: 'attach_result', rid, error } : null;
@@ -890,11 +900,11 @@ export function parsePanelMessage(x: unknown): PanelToBg | null {
     case 'probe':
       return typeof x['tab'] === 'number' && Number.isSafeInteger(x['tab']) && x['tab'] >= 0 ? { k: 'probe', tab: x['tab'] } : null;
     case 'page_access': {
-      const origins = x['origins'];
-      return Array.isArray(origins) && origins.length <= PAGES_MAX && origins.every((o) => isStr(o, 300) && /^https?:\/\/[^/*]+\/\*$/.test(o))
-        ? { k: 'page_access', origins: origins as string[] }
-        : null;
+      const { id, open } = x;
+      return isStr(id, 64) && /^[A-Za-z0-9-]+$/.test(id) && typeof open === 'boolean' ? { k: 'page_access', id, open } : null;
     }
+    case 'file_gone':
+      return typeof x['tab'] === 'number' && Number.isSafeInteger(x['tab']) && x['tab'] >= 0 ? { k: 'file_gone', tab: x['tab'] } : null;
     case 'attach_page': {
       const { req, tab, name, text } = x;
       return Number.isSafeInteger(req) && typeof tab === 'number' && Number.isSafeInteger(tab) && tab >= 0 && isAttachName(name) && isStr(text, PAGES_FILE_CHARS_MAX)
@@ -985,6 +995,8 @@ export function parseBgToContent(x: unknown): BgToContent | null {
         ? { k: 'file', key, index, name, mime, b64 }
         : null;
     }
+    case 'file_gone':
+      return { k: 'file_gone' };
     case 'attach': {
       const { rid, name, text } = x;
       return isStr(rid, 128) && rid !== '' && isAttachName(name) && isStr(text, PAGES_FILE_CHARS_MAX) ? { k: 'attach', rid, name, text } : null;

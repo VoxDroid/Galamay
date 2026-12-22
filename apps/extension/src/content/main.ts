@@ -161,6 +161,7 @@ function run(spec: ProviderSpec): void {
         ...(reply.again === true ? { again: true } : {}),
       });
     },
+    onPageFile: (waiting) => post({ k: 'page_file', waiting }),
     onInstructionsDelivered: (record) => report({ k: 'instructions_delivered', chatId: record.chatId, hash: record.hash }),
     // The chat judged to be another one: the record that the block went into it is taken back.
     onInstructionsUndone: (chatId) => report({ k: 'instructions_again', chatId }),
@@ -294,8 +295,16 @@ function run(spec: ProviderSpec): void {
         }
         break;
       }
+      case 'file_gone':
+        adapter.pageFileGone();
+        break;
       case 'attach': {
         const { rid } = m;
+        // A message of Galamay's held for this chat, or one to be typed again, would take the file with it.
+        if (typing.size > 0 || cap.holding()) {
+          post({ k: 'attach_result', rid, error: ATTACH_WORDS.waiting });
+          break;
+        }
         const file = new File([m.text], m.name, { type: 'text/plain' });
         void adapter.attachForUser([file]).then(
           (error) => post({ k: 'attach_result', rid, error }),
@@ -438,6 +447,8 @@ function run(spec: ProviderSpec): void {
         lost,
       } satisfies ContentToBg);
       lost = 0;
+      // The background starts every page as new: a waiting page file is told again.
+      if (adapter.pageFileWaiting()) p.postMessage({ k: 'page_file', waiting: true } satisfies ContentToBg);
       while (outbox.length > 0 && port === p) {
         const m = outbox.shift();
         if (m) p.postMessage(m);
