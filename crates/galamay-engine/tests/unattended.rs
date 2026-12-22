@@ -1,4 +1,4 @@
-//! What Galamay sends by itself (section 11): scheduled messages, and word
+//! What Galamay sends by itself (section 12): scheduled messages, and word
 //! of processes that ended while the user was away. The time of day is the
 //! test's; a long wait moves only that, as a computer's sleep may, so the
 //! extension's session stays open.
@@ -110,6 +110,20 @@ async fn nothing_sent(c: &mut Client) {
     c.none_of("say").await;
 }
 
+/// Waits until schedule `id` says why it waits: the engine's next tick may be
+/// late on a busy computer, and the clock must not move on before it.
+async fn waits(env: &Env, id: &str, why: &str) {
+    let mut got = None;
+    for _ in 0..200 {
+        got = one(env, id).await.waiting;
+        if got.as_deref().is_some_and(|w| w.contains(why)) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("not waiting with {why:?}: {got:?}");
+}
+
 /// "Run now", with the page's answer. Without a `say` to answer, the
 /// refusal.
 async fn run_now(env: &Env, c: &mut Client, id: &str) -> Result<(), String> {
@@ -200,18 +214,13 @@ async fn it_waits_until_the_chat_can_take_it() {
         .save_schedule(draft("morning", 1, daily("09:00")))
         .await
         .unwrap();
-    let waits = async |env: &Env, why: &str| {
-        let s = one(env, &id).await;
-        let got = s.waiting.expect("it is not waiting");
-        assert!(got.contains(why), "{got}");
-    };
     let day = |d: u32| utc(&format!("2027-01-{d:02}T09:00:00"));
 
     // The AI is writing.
     state(&mut c, "busy").await;
     set(&env, day(4)).await;
     nothing_sent(&mut c).await;
-    waits(&env, "still writing").await;
+    waits(&env, &id, "still writing").await;
     later(&env, 14 * 60).await;
     state(&mut c, "ready").await;
     take(&mut c).await;
@@ -220,30 +229,23 @@ async fn it_waits_until_the_chat_can_take_it() {
     // The page needs the user.
     state(&mut c, "needs_user").await;
     set(&env, day(5)).await;
-    waits(&env, "not ready").await;
+    waits(&env, &id, "not ready").await;
     state(&mut c, "ready").await;
-    take(&mut c).await;
-
-    // The tab is in the background.
-    hidden(&mut c, true).await;
-    set(&env, day(6)).await;
-    waits(&env, "background").await;
-    hidden(&mut c, false).await;
     take(&mut c).await;
 
     // The tab shows another chat: none is opened for it.
     c.new_chat(1, "another").await;
     c.sync().await;
-    set(&env, day(7)).await;
+    set(&env, day(6)).await;
     nothing_sent(&mut c).await;
-    waits(&env, "not open").await;
+    waits(&env, &id, "not open").await;
     c.new_chat(1, "chat1").await;
     take(&mut c).await;
 
     // No extension.
     c.close().await;
-    set(&env, day(8)).await;
-    waits(&env, "not connected").await;
+    set(&env, day(7)).await;
+    waits(&env, &id, "not connected").await;
     let mut c = env.ready(1).await;
     take(&mut c).await;
 
@@ -257,14 +259,14 @@ async fn it_waits_until_the_chat_can_take_it() {
     .await;
     let a = c.approval(1).await;
     let task = a["task"].as_str().unwrap().to_owned();
-    set(&env, day(9)).await;
+    set(&env, day(8)).await;
     nothing_sent(&mut c).await;
-    waits(&env, "approval").await;
+    waits(&env, &id, "approval").await;
     c.decide(&task, &["w"], false, "once").await;
     let results = c.send_text(1).await;
     later(&env, 1).await;
     nothing_sent(&mut c).await;
-    waits(&env, "working").await;
+    waits(&env, &id, "working").await;
     c.deliver(&results).await;
     take(&mut c).await;
 
@@ -277,11 +279,53 @@ async fn it_waits_until_the_chat_can_take_it() {
     .await;
     let results = c.send_text(1).await;
     c.fail_delivery(&results, "page_left_during_send").await;
-    set(&env, day(10)).await;
+    set(&env, day(9)).await;
     nothing_sent(&mut c).await;
-    waits(&env, "paused").await;
+    waits(&env, &id, "paused").await;
     env.engine().stop_task(&task).await.unwrap();
     take(&mut c).await;
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_background_tab_is_used_and_a_tab_in_front_is_taken_first() {
+    let (env, mut c) = monday().await;
+    let id = env
+        .engine()
+        .save_schedule(draft("morning", 1, daily("09:00")))
+        .await
+        .unwrap();
+
+    hidden(&mut c, true).await;
+    set(&env, utc("2027-01-04T09:00:00")).await;
+    assert_eq!(take(&mut c).await["tab"], 1);
+
+    // The page took it but draws nothing until it is shown: sent.
+    set(&env, utc("2027-01-05T09:00:00")).await;
+    let say = c.expect_type("say").await;
+    c.send(delivery(&say, Some("taken_tab_hidden"))).await;
+    settle().await;
+    let s = one(&env, &id).await;
+    assert_eq!(s.failures, 0);
+    let last = s.last.unwrap();
+    assert_eq!(last.result, RunResult::Sent);
+    assert!(last.why.unwrap().contains("background"));
+
+    // Typed and not seen sent: failed, and not typed again.
+    set(&env, utc("2027-01-06T09:00:00")).await;
+    let say = c.expect_type("say").await;
+    c.send(delivery(&say, Some("not_sent"))).await;
+    later(&env, 120).await;
+    nothing_sent(&mut c).await;
+    let s = one(&env, &id).await;
+    assert_eq!(s.failures, 1);
+    assert_eq!(s.last.unwrap().result, RunResult::Failed);
+
+    // Two tabs show the chat: the one in front.
+    c.new_chat(2, "chat1").await;
+    c.sync().await;
+    set(&env, utc("2027-01-07T09:00:00")).await;
+    assert_eq!(take(&mut c).await["tab"], 2);
     env.stop().await;
 }
 
@@ -296,6 +340,7 @@ async fn missed_after_15_minutes_and_paused_after_three() {
     state(&mut c, "busy").await;
     for d in 4..=6u32 {
         set(&env, utc(&format!("2027-01-{d:02}T09:00:00"))).await;
+        waits(&env, &id, "still writing").await;
         later(&env, 15 * 60 + 1).await;
         let e = env
             .event(|e| matches!(e, EngineEvent::UnattendedNotice { .. }))

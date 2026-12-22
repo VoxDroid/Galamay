@@ -759,7 +759,7 @@ pub(crate) struct Core {
     says: HashMap<String, PendingSay>,
     /// `set_page_mode` messages sent and not yet answered, by id.
     mode_asks: HashMap<String, PendingMode>,
-    /// The messages Galamay sends by itself (section 11).
+    /// The messages Galamay sends by itself (section 12).
     auto: Auto,
 }
 

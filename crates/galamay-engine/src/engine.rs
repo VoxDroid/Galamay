@@ -473,7 +473,7 @@ impl Engine {
         self.ask(|reply| Api::Status { reply }).await
     }
 
-    // Scheduled messages and process updates (section 11). Only the desktop
+    // Scheduled messages and process updates (section 12). Only the desktop
     // app calls these: they send text into a chat with nobody there, so
     // nothing of the extension or the control server reaches them.
 

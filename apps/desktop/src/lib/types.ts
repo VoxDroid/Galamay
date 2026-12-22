@@ -952,7 +952,7 @@ export interface PairingClosed {
   reason: string;
 }
 
-/** When a scheduled message goes, in the computer's local time (protocol section 11). */
+/** When a scheduled message goes, in the computer's local time (protocol section 12). */
 export type When =
   /** `at` is `YYYY-MM-DDTHH:MM`. */
   | { kind: 'once'; at: string }

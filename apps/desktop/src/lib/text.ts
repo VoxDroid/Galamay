@@ -1183,7 +1183,7 @@ export const SCHEDULE_WORDS = {
   explain:
     'Galamay types a message into a chat at a set time and sends it as yours, with a first line that says Galamay sent it and you may be away. It does this only while it runs, and only into a chat that is open: it opens no tab and no new chat.',
   limits:
-    'If the chat is busy, not open or in the background, Galamay waits up to 15 minutes, then the message counts as missed. Three misses or failures in a row pause it. Nothing is sent in Bypass. At most one a minute and 24 a day in one chat, and 60 a day in all. Calls the AI then makes need your approval as always.',
+    'If the chat is busy or not open, Galamay waits up to 15 minutes, then the message counts as missed. Three misses or failures in a row pause it. Nothing is sent in Bypass. At most one a minute and 24 a day in one chat, and 60 a day in all. Calls the AI then makes need your approval as always.',
   sites: "The chat site counts these messages like your own. Some sites do not allow automatic use, so know their rules before you save one.",
   none: 'No scheduled messages yet.',
   noChat: 'Open a chat on one of the sites first: a message goes into a chat that is already there.',

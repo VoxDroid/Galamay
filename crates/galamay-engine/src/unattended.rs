@@ -1,4 +1,4 @@
-//! What Galamay keeps for the messages it sends by itself (section 11):
+//! What Galamay keeps for the messages it sends by itself (section 12):
 //! the schedules, the chats whose ended processes the AI is told of, and the
 //! messages sent in the last day, which the limits count. All of it is one
 //! file of the data folder, written before a message goes out, so a restart

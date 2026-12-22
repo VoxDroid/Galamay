@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Messages Galamay sends into a chat at a set time (protocol section 11).
+  // Messages Galamay sends into a chat at a set time (protocol section 12).
   // Only this window makes or changes them.
   import type { AppState } from '../lib/state.svelte.ts';
   import type { ScheduleInfo, When } from '../lib/types.ts';

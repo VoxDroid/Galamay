@@ -875,7 +875,7 @@ impl Proc {
 }
 
 /// A background process that ended by itself and whose end the AI has not
-/// been told (section 11).
+/// been told (section 12).
 #[derive(Debug, Clone)]
 pub(crate) struct EndedProc {
     /// This run of it: a restart is another.

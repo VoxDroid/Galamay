@@ -1467,7 +1467,7 @@ impl AppCore {
     }
 
     /// The scheduled messages and the chats with process updates (protocol
-    /// section 11). Only this window makes or changes them.
+    /// section 12). Only this window makes or changes them.
     pub async fn unattended(&self) -> Result<galamay_engine::Unattended, AppError> {
         Ok(self.engine().await?.unattended().await?)
     }

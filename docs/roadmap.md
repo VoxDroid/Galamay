@@ -126,7 +126,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Commands of the user's own, called by name with values the AI fills in; made only in the app, approved like any command (a script of several steps is such a command) | done |
 | Code navigation: an outline of a file or folder, and where a name is defined, for the common languages (by patterns, not a parser) | done |
 | Attach open tabs or a page capture to the chat | later |
-| Scheduled runs: messages the user sets in the app, into a chat that is already open. Tested against the engine with a stand-in extension and a moved clock; not yet tried with a real chat site, a real sleep of the computer or a real change to summer time | done |
+| Scheduled runs: messages the user sets in the app, into a chat that is already open. Tested against the engine with a stand-in extension and a moved clock; not yet tried with a real chat site, a chat in a background tab, a real sleep of the computer or a real change to summer time | done |
 | Browser automation and DevTools (own switch, off by default) | later |
 | Desktop control with screen reading (own switch, off by default) | later |
 
@@ -181,7 +181,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Item | Status |
 | --- | --- |
 | "Tell the AI" button on a process, with the user's words or a request to look at it | done |
-| Updates while the user is away: off by default, switched on only in the app, capped, never in Bypass. Tested with real processes and a stand-in extension; not yet tried with a real chat site or an unattended computer | done |
+| Updates while the user is away: off by default, switched on only in the app, capped, never in Bypass. Tested with real processes and a stand-in extension; not yet tried with a real chat site, a chat in a background tab or an unattended computer | done |
 
 ## K. Polish and release
 

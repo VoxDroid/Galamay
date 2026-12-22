@@ -1,4 +1,4 @@
-//! Scheduled messages (section 11): what the user saves, and when one is due.
+//! Scheduled messages (section 12): what the user saves, and when one is due.
 //!
 //! Everything here is plain arithmetic over a time zone and the time of day;
 //! the engine's harness decides what may be sent. Only the user makes or

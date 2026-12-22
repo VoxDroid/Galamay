@@ -1,4 +1,4 @@
-//! The messages Galamay sends by itself (section 11): the user's scheduled
+//! The messages Galamay sends by itself (section 12): the user's scheduled
 //! messages, and word of background processes that ended while the user was
 //! away.
 //!
@@ -509,13 +509,12 @@ impl Core {
                 t.present && site.is_none_or(|s| t.site.as_deref().unwrap_or_default() == s)
             })
             .collect();
-        tabs.sort_by_key(|(id, _)| *id);
+        // A tab in front before one in the background, which some sites are
+        // slow in.
+        tabs.sort_by_key(|(id, t)| (t.hidden, *id));
         for (id, t) in tabs {
             why = match t.state {
                 AdapterState::Busy => "the AI was still writing in the chat".into(),
-                AdapterState::Ready if t.hidden => {
-                    "the chat's tab is in the background, where the browser holds it back".into()
-                }
                 AdapterState::Ready => {
                     let task = t.open_task.as_ref().and_then(|x| self.tasks.get(x));
                     match task.map(|x| (x.state, x.phase)) {

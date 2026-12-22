@@ -146,8 +146,9 @@
     <p data-testid="help-schedules">
       Under Settings, Scheduled messages, Galamay can send a message into an open chat at a set time: once, on chosen days, or every few
       hours. On Home, each chat also has a switch that tells the AI when a command it left running has ended. Both are yours to set, only
-      here; both need Galamay running and the chat open and free, send nothing in Bypass, and keep to a daily limit. Whatever the AI then
-      wants to change still asks you first. The chat site counts these messages like your own, and some sites do not allow automatic use.
+      here; both need Galamay running and the chat open and free, send nothing in Bypass, and keep to a daily limit. Some sites work slowly in
+      a background tab, so a chat left in front is surer. Whatever the AI then wants to change still asks you first. The chat site counts
+      these messages like your own, and some sites do not allow automatic use.
     </p>
     <button type="button" class="btn btn-outline" onclick={() => go('schedules')}>See scheduled messages</button>
   </section>

@@ -244,7 +244,7 @@ pub enum EngineEvent {
         approved: bool,
     },
     /// The schedules, or the chats whose ended processes the AI is told of,
-    /// changed (section 11). Read them with `Engine::unattended`.
+    /// changed (section 12). Read them with `Engine::unattended`.
     UnattendedChanged {},
     /// A message Galamay should have sent by itself was not sent, or it
     /// stopped sending them somewhere.
