@@ -20,6 +20,7 @@
   import ProcessesScreen from './screens/ProcessesScreen.svelte';
   import ServersScreen from './screens/ServersScreen.svelte';
   import SkillsScreen from './screens/SkillsScreen.svelte';
+  import SchedulesScreen from './screens/SchedulesScreen.svelte';
   import SitesScreen from './screens/SitesScreen.svelte';
   import AboutScreen from './screens/AboutScreen.svelte';
   import HelpScreen from './screens/HelpScreen.svelte';
@@ -216,6 +217,8 @@
           <ServersScreen {app} />
         {:else if app.screen === 'skills'}
           <SkillsScreen {app} />
+        {:else if app.screen === 'schedules'}
+          <SchedulesScreen {app} />
         {:else if app.screen === 'sites'}
           <SitesScreen {app} />
         {:else if app.screen === 'help'}

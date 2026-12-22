@@ -711,6 +711,43 @@ pub async fn set_prompts(
     core.set_prompts(prompts).await
 }
 
+/// The scheduled messages and the chats with process updates.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn unattended(core: Core<'_>) -> Result<galamay_engine::Unattended, AppError> {
+    core.unattended().await
+}
+
+/// Makes or changes a scheduled message.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn save_schedule(
+    core: Core<'_>,
+    draft: galamay_engine::ScheduleDraft,
+) -> Result<String, AppError> {
+    core.save_schedule(draft).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn remove_schedule(core: Core<'_>, id: String) -> Result<(), AppError> {
+    core.remove_schedule(&id).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn pause_schedule(core: Core<'_>, id: String, paused: bool) -> Result<(), AppError> {
+    core.pause_schedule(&id, paused).await
+}
+
+/// Sends a scheduled message now.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn run_schedule_now(core: Core<'_>, id: String) -> Result<(), AppError> {
+    core.run_schedule_now(&id).await
+}
+
+/// Switches on or off telling the AI in a chat of ended processes.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_away_updates(core: Core<'_>, chat: String, on: bool) -> Result<(), AppError> {
+    core.set_away_updates(&chat, on).await
+}
+
 /// Every skill folder found, with whether it can be used and why not.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn skills(core: Core<'_>) -> Result<Vec<SkillInfo>, AppError> {

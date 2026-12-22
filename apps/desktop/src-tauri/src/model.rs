@@ -346,6 +346,9 @@ pub enum UiEvent {
     /// The user clicked a notification about a process: the window opens
     /// Processes.
     ShowProcesses,
+    /// The user clicked a notification about a message Galamay did not send
+    /// by itself: the window opens Scheduled messages.
+    ShowSchedules,
     /// The user asked to quit while the AI's processes run: the window asks
     /// first.
     QuitRequested,

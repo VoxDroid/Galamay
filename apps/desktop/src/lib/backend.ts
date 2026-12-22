@@ -43,7 +43,7 @@ import type {
   PendingApproval,
   TodoList,
   ChatInstructions,
-  Role, SavedCommand, HookList, SavedHook, SavedPrompt,
+  Role, SavedCommand, HookList, SavedHook, SavedPrompt, ScheduleDraft, Unattended,
   SkillInfo,
   WorkStyleSettings,
   WatchInfo,
@@ -183,6 +183,17 @@ export interface Backend {
   prompts(): Promise<SavedPrompt[]>;
   /** Replaces the saved prompts; the chats get them at once. */
   setPrompts(prompts: SavedPrompt[]): Promise<void>;
+  /** The scheduled messages and the chats with process updates. */
+  unattended(): Promise<Unattended>;
+  /** Makes or changes a scheduled message; returns its id. */
+  saveSchedule(draft: ScheduleDraft): Promise<string>;
+  removeSchedule(id: string): Promise<void>;
+  /** Pauses a scheduled message, or lets it go on from now. */
+  pauseSchedule(id: string, paused: boolean): Promise<void>;
+  /** Sends a scheduled message now; returns once the page has answered. */
+  runScheduleNow(id: string): Promise<void>;
+  /** Switches telling the AI in a chat of ended processes. */
+  setAwayUpdates(chat: string, on: boolean): Promise<void>;
   /** The user-wide instructions as written. */
   userInstructions(): Promise<string>;
   /** Replaces the user-wide instructions; empty text removes the file. */
@@ -350,6 +361,12 @@ export const tauriBackend: Backend = {
   setHooks: (hooks) => call('set_hooks', { hooks }),
   prompts: () => call('prompts'),
   setPrompts: (prompts) => call('set_prompts', { prompts }),
+  unattended: () => call('unattended'),
+  saveSchedule: (draft) => call('save_schedule', { draft }),
+  removeSchedule: (id) => call('remove_schedule', { id }),
+  pauseSchedule: (id, paused) => call('pause_schedule', { id, paused }),
+  runScheduleNow: (id) => call('run_schedule_now', { id }),
+  setAwayUpdates: (chat, on) => call('set_away_updates', { chat, on }),
   skills: () => call('skills'),
   openSkillsFolder: () => call('open_skills_folder'),
   openSkillFolder: (folder) => call('open_skill_folder', { folder }),

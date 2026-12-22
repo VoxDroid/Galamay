@@ -952,6 +952,64 @@ export interface PairingClosed {
   reason: string;
 }
 
+/** When a scheduled message goes, in the computer's local time (protocol section 11). */
+export type When =
+  /** `at` is `YYYY-MM-DDTHH:MM`. */
+  | { kind: 'once'; at: string }
+  /** `days` are 1 (Monday) to 7 (Sunday); `time` is `HH:MM`. */
+  | { kind: 'days'; days: number[]; time: string }
+  | { kind: 'hours'; hours: number };
+
+/** A scheduled message as it is saved. Exactly one of `text` and `prompt`. */
+export interface ScheduleDraft {
+  id: string | null;
+  name: string;
+  text: string | null;
+  prompt: string | null;
+  site: string;
+  chat: string;
+  when: When;
+}
+
+export interface LastRun {
+  /** Milliseconds since 1970. */
+  at: number;
+  result: 'sent' | 'missed' | 'failed';
+  why?: string | null;
+}
+
+export interface ScheduleInfo {
+  id: string;
+  name: string;
+  text?: string | null;
+  prompt?: string | null;
+  chat: ChatLabel;
+  /** A chat tab shows the chat now. */
+  chat_open: boolean;
+  when: When;
+  paused: boolean;
+  failures: number;
+  /** Milliseconds since 1970. */
+  next?: number | null;
+  /** Why a message that is due has not gone yet. */
+  waiting?: string | null;
+  last?: LastRun | null;
+}
+
+/** A chat whose ended processes the AI is told of. */
+export interface AwayChat {
+  chat: string;
+  /** It has had its five updates in a row and waits for the user. */
+  resting: boolean;
+}
+
+export interface Unattended {
+  schedules: ScheduleInfo[];
+  away: AwayChat[];
+  /** A schedule has been saved before. */
+  told: boolean;
+}
+
 /** An engine event, as the engine serializes it (tagged by `event`). */
 export type EngineEvent =
   | { event: 'listening'; port: number }
@@ -983,6 +1041,8 @@ export type EngineEvent =
   | { event: 'servers_changed' }
   | { event: 'chats_changed' }
   | { event: 'probe_report'; report: ProbeReport }
+  | { event: 'unattended_changed' }
+  | { event: 'unattended_notice'; what: string }
   | { event: 'warning'; message: string };
 
 export type UiEvent =
@@ -992,6 +1052,7 @@ export type UiEvent =
   | { kind: 'close_requested' }
   | { kind: 'show_approvals' }
   | { kind: 'show_processes' }
+  | { kind: 'show_schedules' }
   | { kind: 'quit_requested' }
   | { kind: 'update'; update: UpdateView };
 

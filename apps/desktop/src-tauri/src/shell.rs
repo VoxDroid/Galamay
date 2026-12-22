@@ -299,13 +299,14 @@ async fn pump(app: AppHandle, core: Arc<AppCore>, mut rx: broadcast::Receiver<Ui
                     | galamay_engine::EngineEvent::ProcessChanged { .. }
             )
         );
-        let notice = if let UiEvent::Engine {
-            event: galamay_engine::EngineEvent::ProcessNotice { what, .. },
-        } = &e
-        {
-            Some(what.clone())
-        } else {
-            None
+        let notice = match &e {
+            UiEvent::Engine {
+                event: galamay_engine::EngineEvent::ProcessNotice { what, .. },
+            } => Some((notify::process_text(what), UiEvent::ShowProcesses)),
+            UiEvent::Engine {
+                event: galamay_engine::EngineEvent::UnattendedNotice { what },
+            } => Some((what.clone(), UiEvent::ShowSchedules)),
+            _ => None,
         };
         // A start that failed needs the user, even when Galamay started in
         // the tray.
@@ -331,20 +332,16 @@ async fn pump(app: AppHandle, core: Arc<AppCore>, mut rx: broadcast::Receiver<Ui
                 )));
             }
         }
-        if let Some(what) = notice {
+        if let Some((text, open)) = notice {
             let hidden = app
                 .get_webview_window(MAIN)
                 .is_some_and(|w| !w.is_visible().unwrap_or(true));
             if hidden && core.notify_when_hidden() {
                 let shown = app.clone();
-                notify::show_text(
-                    &app.config().identifier,
-                    notify::process_text(&what),
-                    move || {
-                        show_main(&shown);
-                        shown.state::<Hub>().send(UiEvent::ShowProcesses);
-                    },
-                );
+                notify::show_text(&app.config().identifier, text, move || {
+                    show_main(&shown);
+                    shown.state::<Hub>().send(open.clone());
+                });
             }
         }
         if approvals_changed {
@@ -528,6 +525,12 @@ pub fn run() {
             commands::set_hooks,
             commands::prompts,
             commands::set_prompts,
+            commands::unattended,
+            commands::save_schedule,
+            commands::remove_schedule,
+            commands::pause_schedule,
+            commands::run_schedule_now,
+            commands::set_away_updates,
             commands::skills,
             commands::open_skills_folder,
             commands::open_skill_folder,

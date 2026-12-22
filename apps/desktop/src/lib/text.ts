@@ -9,7 +9,7 @@
 // in the browser extension (apps/extension/src/ui/lib/visible.ts); the table
 // in test/fixtures/visible-table.json holds both apps to them.
 
-import type { CallPreview, CheckLine, CommandClass, EffectOp, HistoryState, PageState, PathStyle, Risk, SiteMode, StepStatus } from './types.ts';
+import type { LastRun, When, CallPreview, CheckLine, CommandClass, EffectOp, HistoryState, PageState, PathStyle, Risk, SiteMode, StepStatus } from './types.ts';
 
 const hex = (c: string): string => `\\u{${(c.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`;
 
@@ -1177,3 +1177,72 @@ export const SELF_CHECK_WORDS = {
     page: { screen: 'sites', label: 'See the sites' },
   },
 } as const;
+
+export const SCHEDULE_WORDS = {
+  title: 'Scheduled messages',
+  explain:
+    'Galamay types a message into a chat at a set time and sends it as yours, with a first line that says Galamay sent it and you may be away. It does this only while it runs, and only into a chat that is open: it opens no tab and no new chat.',
+  limits:
+    'If the chat is busy, not open or in the background, Galamay waits up to 15 minutes, then the message counts as missed. Three misses or failures in a row pause it. Nothing is sent in Bypass. At most one a minute and 24 a day in one chat, and 60 a day in all. Calls the AI then makes need your approval as always.',
+  sites: "The chat site counts these messages like your own. Some sites do not allow automatic use, so know their rules before you save one.",
+  none: 'No scheduled messages yet.',
+  noChat: 'Open a chat on one of the sites first: a message goes into a chat that is already there.',
+  add: 'Add a message',
+  name: 'Name',
+  chat: 'Chat',
+  source: 'Message',
+  ownText: 'Written here',
+  savedPrompt: 'One of your saved prompts',
+  text: 'Text',
+  prompt: 'Saved prompt',
+  promptHelp: 'The prompt is read when the message is sent. {input} in it is left empty.',
+  noPrompts: 'You have no saved prompts.',
+  when: 'When',
+  once: 'Once',
+  days: 'On chosen days',
+  hours: 'Every few hours',
+  at: 'Date and time',
+  time: 'Time',
+  every: 'Hours between two messages',
+  timeHelp: "Times are this computer's local time.",
+  runNow: 'Run now',
+  pause: 'Pause',
+  goOn: 'Go on',
+  sure: 'Remove it',
+  paused: 'Paused.',
+  pausedByFailures: 'Paused after three misses or failures in a row.',
+  notOpen: 'The chat is not open now.',
+  gone: (name: string): string => `"${name}" is not among your saved prompts any more.`,
+} as const;
+
+export const AWAY_WORDS = {
+  label: 'Tell the AI when its processes end',
+  on: 'While you are away, Galamay writes one short message into this chat when a command it left running ends. Nothing in Bypass, and at most 5 in a row without a word from you.',
+  resting: 'It has had 5 in a row. Write in this chat or answer an approval there, and it goes on.',
+} as const;
+
+export const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const;
+
+/** When a scheduled message goes, in words. */
+export function scheduleWords(w: When): string {
+  switch (w.kind) {
+    case 'once': {
+      const d = new Date(w.at);
+      return Number.isNaN(d.getTime()) ? `Once, ${w.at}` : `Once, ${dateFmt.format(d)} ${timeFmt.format(d)}`;
+    }
+    case 'days': {
+      const days = w.days.length === 7 ? 'Every day' : [...w.days].sort((a, b) => a - b).map((d) => WEEKDAYS[d - 1]).join(', ');
+      return `${days} at ${w.time}`;
+    }
+    case 'hours':
+      return w.hours === 1 ? 'Every hour' : `Every ${String(w.hours)} hours`;
+  }
+}
+
+/** The last thing a schedule did, in words. */
+export function lastRunWords(last: LastRun, now: Date = new Date()): string {
+  const what = { sent: 'Sent', missed: 'Missed', failed: 'Failed' }[last.result];
+  const why = last.why ? `: ${last.why}.` : '.';
+  return `${what} ${whenMs(last.at, now)}${why}`;
+}
+

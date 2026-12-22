@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-unattended"
+description = "Enables the unattended command without any pre-configured scope."
+commands.allow = ["unattended"]
+
+[[permission]]
+identifier = "deny-unattended"
+description = "Denies the unattended command without any pre-configured scope."
+commands.deny = ["unattended"]

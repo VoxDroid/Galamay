@@ -1466,6 +1466,36 @@ impl AppCore {
         Ok(self.engine().await?.set_prompts(prompts).await?)
     }
 
+    /// The scheduled messages and the chats with process updates (protocol
+    /// section 11). Only this window makes or changes them.
+    pub async fn unattended(&self) -> Result<galamay_engine::Unattended, AppError> {
+        Ok(self.engine().await?.unattended().await?)
+    }
+
+    /// Makes or changes a scheduled message; the engine checks it.
+    pub async fn save_schedule(
+        &self,
+        draft: galamay_engine::ScheduleDraft,
+    ) -> Result<String, AppError> {
+        Ok(self.engine().await?.save_schedule(draft).await?)
+    }
+
+    pub async fn remove_schedule(&self, id: &str) -> Result<(), AppError> {
+        Ok(self.engine().await?.remove_schedule(id).await?)
+    }
+
+    pub async fn pause_schedule(&self, id: &str, paused: bool) -> Result<(), AppError> {
+        Ok(self.engine().await?.pause_schedule(id, paused).await?)
+    }
+
+    pub async fn run_schedule_now(&self, id: &str) -> Result<(), AppError> {
+        Ok(self.engine().await?.run_schedule_now(id).await?)
+    }
+
+    pub async fn set_away_updates(&self, chat: &str, on: bool) -> Result<(), AppError> {
+        Ok(self.engine().await?.set_away_updates(chat, on).await?)
+    }
+
     /// Every skill folder found, with whether it can be used and why not.
     pub async fn skills(&self) -> Result<Vec<SkillInfo>, AppError> {
         Ok(self.engine().await?.skills().await?)

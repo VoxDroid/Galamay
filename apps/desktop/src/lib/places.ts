@@ -17,6 +17,7 @@ export const SETTINGS_PLACES: Place[] = [
   { id: 'privacy', label: 'Privacy and web', detail: 'Passwords and keys, access for new chats, notes, web tools', glyph: 'blocked' },
   { id: 'commands', label: 'Commands', detail: 'What may run, how long, and the logs', glyph: 'settings' },
   { id: 'processes', label: 'Processes', detail: 'What runs now, with its output', glyph: 'running' },
+  { id: 'schedules', label: 'Scheduled messages', detail: 'Messages sent into a chat at a set time', glyph: 'chats' },
   { id: 'servers', label: 'Tool servers', detail: 'More tools for the AI', glyph: 'tools' },
   { id: 'skills', label: 'Skills', detail: 'Skills, your prompts, roles and commands', glyph: 'file' },
   { id: 'general', label: 'Window and startup', detail: 'Closing, the tray, notifications, keyboard', glyph: 'home' },
