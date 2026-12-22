@@ -1,7 +1,7 @@
 //! The git tools (section 6, "Git"): git runs directly, with no shell, and
 //! with everything that could run another program turned off: hooks,
 //! fsmonitor, pagers, external diff programs, text conversion, filter
-//! drivers named in the repository's settings, and signing.
+//! drivers and hooks named in the repository's settings, and signing.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -57,41 +57,7 @@ pub(crate) fn run(
     })?;
     let _ = std::fs::create_dir_all(empty);
     let mut all = safe_settings(empty);
-    // Filter drivers named in the repository's settings run programs on
-    // file content; each one found is turned off.
-    let query = GitRun {
-        program: program.to_path_buf(),
-        cwd: crate::git::plain(cwd),
-        args: [
-            all.clone(),
-            vec![
-                "config".into(),
-                "-z".into(),
-                "--get-regexp".into(),
-                r"^filter\.".into(),
-            ],
-        ]
-        .concat(),
-        stdin: None,
-        reading: true,
-    };
-    if let Ok(found) = runner(&query) {
-        for key in found.stdout.split('\0') {
-            let key = key.split('\n').next().unwrap_or("");
-            let Some(rest) = key.strip_prefix("filter.") else {
-                continue;
-            };
-            let Some((name, _)) = rest.rsplit_once('.') else {
-                continue;
-            };
-            for var in ["clean", "smudge", "process"] {
-                all.push("-c".into());
-                all.push(format!("filter.{name}.{var}="));
-            }
-            all.push("-c".into());
-            all.push(format!("filter.{name}.required=false"));
-        }
-    }
+    all.extend(programs_off(Some(runner), program, cwd, empty)?);
     all.extend(args.iter().cloned());
     runner(&GitRun {
         program: program.to_path_buf(),
@@ -100,6 +66,62 @@ pub(crate) fn run(
         stdin: stdin.map(<[u8]>::to_vec),
         reading,
     })
+}
+
+/// Filter drivers and hooks named in the repository's settings run
+/// programs: the settings that turn off each one git finds from `cwd`.
+/// `core.hooksPath` does not reach hooks set in the settings, which newer
+/// versions of git have.
+fn programs_off(
+    runner: Option<&GitRunner>,
+    program: &Path,
+    cwd: &Path,
+    empty: &Path,
+) -> Result<Vec<String>, String> {
+    let mut off: Vec<String> = Vec::new();
+    let Some(runner) = runner else {
+        return Ok(off);
+    };
+    let mut args = safe_settings(empty);
+    args.extend(["config", "-z", "--get-regexp", r"^(filter|hook)\."].map(String::from));
+    let query = GitRun {
+        program: program.to_path_buf(),
+        cwd: plain(cwd),
+        args,
+        stdin: None,
+        reading: true,
+    };
+    // git ends with an error when the settings name none.
+    let Ok(found) = runner(&query) else {
+        return Ok(off);
+    };
+    for key in found.stdout.split('\0') {
+        let key = key.split('\n').next().unwrap_or("");
+        let Some((section, rest)) = key.split_once('.') else {
+            continue;
+        };
+        let Some((name, _)) = rest.rsplit_once('.') else {
+            continue;
+        };
+        // `-c` takes a setting's name up to the first `=`, so such a name
+        // cannot be turned off.
+        if name.contains('=') {
+            return Err(format!(
+                "The repository's settings name a {section} {} that Galamay cannot turn off (its name holds =), so it runs no git command there.",
+                quote(name, 80)
+            ));
+        }
+        let settings: &[&str] = match section {
+            "filter" => &["clean=", "smudge=", "process=", "required=false"],
+            "hook" => &["event=", "enabled=false"],
+            _ => continue,
+        };
+        for setting in settings {
+            off.push("-c".into());
+            off.push(format!("{section}.{name}.{setting}"));
+        }
+    }
+    Ok(off)
 }
 
 /// The settings every git command of Galamay runs with.

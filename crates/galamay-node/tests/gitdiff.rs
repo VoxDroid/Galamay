@@ -171,6 +171,22 @@ fn git_reads_and_commits_with_hooks_and_filters_off() {
     fs::write(root.join(".gitattributes"), "*.txt filter=evil\n").unwrap();
     fs::write(root.join("a.txt"), "hello\n").unwrap();
 
+    // A hook set in the settings, as newer versions of git have them.
+    assert!(git_in(
+        &root,
+        &[
+            "config",
+            "hook.evil.command",
+            &format!("echo c > '{marker}'")
+        ]
+    ));
+    for event in ["pre-commit", "post-commit", "reference-transaction"] {
+        assert!(git_in(
+            &root,
+            &["config", "--add", "hook.evil.event", event]
+        ));
+    }
+
     let o = e.ok1("t", "git.status", json!({"path": e.p("")}));
     assert!(o.body.contains("?? a.txt"), "{}", o.body);
     assert!(o.body.contains("Branch: "), "{}", o.body);
@@ -294,4 +310,21 @@ fn git_outside_a_repository_says_so() {
         "{}",
         p[0].reason
     );
+}
+
+#[test]
+fn a_filter_whose_name_cannot_be_turned_off_stops_git() {
+    let e = git_env();
+    let root = e.sp("");
+    if !git_in(&root, &["init", "-q", "-b", "main"]) {
+        skip("git is not installed");
+        return;
+    }
+    let config = root.join(".git/config");
+    let mut text = fs::read_to_string(&config).unwrap();
+    text.push_str("[filter \"a=b\"]\n\tclean = cat\n");
+    fs::write(&config, text).unwrap();
+    let p = e.plan("t", &[req("c", "git.status", json!({"path": e.p("")}))]);
+    assert_eq!(p[0].verdict, Verdict::Blocked);
+    assert!(p[0].reason.contains("cannot turn off"), "{}", p[0].reason);
 }
