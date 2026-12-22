@@ -11,8 +11,15 @@ All notable changes to Galamay. The format follows
 - Hooks, under Settings, Skills in the app: a program of yours that runs before
   or after a tool. Before a tool it can stop the call, after it it can add a
   note to the result; it can never allow anything. It gets the call as JSON on
-  its standard input, runs without a shell, in every approval mode, and History
-  shows each run.
+  its standard input, with the arguments whole, runs without a shell, in every
+  approval mode, and History shows each run. A hook for `proc.run` is also for
+  lines in a terminal, restarts and text typed into a program, and is told the
+  program, its arguments and folder. A hook limited to a folder is for the calls
+  that name a place in it or a folder that holds it; a command can reach files
+  its call does not name. While a hook runs before a call, the calls of other
+  chats wait, and Stop, Undo and the chat's access level are looked at again
+  after the wait. If the list of hooks cannot be read, nothing a hook may be for
+  is run until you save it again in the app.
 - Tool servers can be reached over a WebSocket: type a `wss://` address (or
   `ws://` for a server on this computer) in Settings, Tool servers. The same
   rules apply as for the HTTP ones: the address check, the token, the time

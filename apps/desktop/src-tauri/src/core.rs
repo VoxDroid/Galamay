@@ -33,6 +33,13 @@ use crate::store::{CloseWindow, Look, PrefsFile};
 use crate::validate;
 use crate::validate::MAX_PATH_CHARS;
 
+/// The user's hooks, and the file of a list that could not be read.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct HookList {
+    pub hooks: Vec<galamay_engine::SavedHook>,
+    pub lost: Option<String>,
+}
+
 /// How the app starts its engine.
 #[derive(Debug, Clone, Default)]
 pub struct CoreOptions {
@@ -1400,8 +1407,12 @@ impl AppCore {
     }
 
     /// The user's hooks, in the order they run.
-    pub async fn hooks(&self) -> Result<Vec<galamay_engine::SavedHook>, AppError> {
-        Ok(self.engine().await?.hooks())
+    pub async fn hooks(&self) -> Result<HookList, AppError> {
+        let engine = self.engine().await?;
+        Ok(HookList {
+            hooks: engine.hooks(),
+            lost: engine.hooks_lost(),
+        })
     }
 
     /// Replaces the user's hooks; the engine checks them.

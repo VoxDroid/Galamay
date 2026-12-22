@@ -42,7 +42,7 @@ import type {
   PendingApproval,
   TodoList,
   ChatInstructions,
-  Role, SavedCommand, SavedHook, SavedPrompt,
+  Role, SavedCommand, HookList, SavedHook, SavedPrompt,
   SkillInfo,
   WorkStyleSettings,
   WatchInfo,
@@ -168,7 +168,7 @@ export interface Backend {
   /** Replaces the user's own commands. */
   setMyCommands(commands: SavedCommand[]): Promise<void>;
   /** The user's hooks, in the order they run. */
-  hooks(): Promise<SavedHook[]>;
+  hooks(): Promise<HookList>;
   /** Replaces the user's hooks. */
   setHooks(hooks: SavedHook[]): Promise<void>;
   /** The user's saved prompts, in their order. */

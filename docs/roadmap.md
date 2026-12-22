@@ -153,7 +153,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Slash shortcuts: `/name` at the start of a message sends a saved prompt (on a mock chat; a site's own menu for `/` is not tried yet) | done |
 | Hand a long chat off to a new one, and go on there: the prompts `handoff` and `resume`, over a folder's notes | done |
 | Roles: an access level, the tools that are off and a few words for the AI under one name, given to a chat in one step | done |
-| Hooks: the user's own script before or after a tool (made only in the app, under Settings, Skills; tested on Windows against a mock chat, not yet on Linux or macOS, on a real chat site, or by hand in the running app) | done |
+| Hooks: the user's own script before or after a tool (made only in the app, under Settings, Skills; a folder limit goes by the paths a call names, so it does not cover what a command reaches by itself; other chats wait while a hook runs before a call; tested on Windows against a mock chat, not yet on Linux or macOS, on a real chat site, or by hand in the running app) | done |
 | Git worktree per task | later |
 | A second chat given part of the work | later |
 | Model switch awareness | later |

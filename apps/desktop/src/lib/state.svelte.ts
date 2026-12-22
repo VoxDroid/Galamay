@@ -130,6 +130,8 @@ export class AppState {
   /** The user's hooks; null until the Skills screen first loads them. */
   hooks = $state<SavedHook[] | null>(null);
   hooksError = $state<string | null>(null);
+  /** The file of a list of hooks that could not be read. */
+  hooksLost = $state<string | null>(null);
   /** The user's roles; null until a screen first loads them. */
   roles = $state<Role[] | null>(null);
   rolesError = $state<string | null>(null);
@@ -1288,7 +1290,9 @@ export class AppState {
   /** Reads the user's hooks again. Left unknown when that fails, as with the prompts. */
   async loadHooks(): Promise<void> {
     try {
-      this.hooks = await this.backend.hooks();
+      const list = await this.backend.hooks();
+      this.hooks = list.hooks;
+      this.hooksLost = list.lost;
       this.hooksError = null;
     } catch (e) {
       this.hooksError = AppFailure.from(e).message;
@@ -1299,6 +1303,7 @@ export class AppState {
     return this.guarded('hooks', async () => {
       await this.backend.setHooks(list);
       this.hooks = list;
+      this.hooksLost = null;
     });
   }
 

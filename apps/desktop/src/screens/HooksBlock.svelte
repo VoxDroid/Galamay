@@ -110,9 +110,13 @@
   <p class="explain">{HOOK_WORDS.explain}</p>
   <p class="sm explain" data-testid="hooks-trust">{HOOK_WORDS.trust}</p>
   {#if app.hooksError}<Alert kind="failed" text={app.hooksError} testid="hooks-load-error" />{/if}
+  {#if app.hooksLost !== null}
+    <Alert kind="failed" text="{HOOK_WORDS.lost} {app.hooksLost}" testid="hooks-lost" />
+    <div><button type="button" class="btn btn-outline" data-testid="hooks-go-on" disabled={busy} onclick={() => void keep([])}>{HOOK_WORDS.goOn}</button></div>
+  {/if}
   {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="hooks-error" />{/if}
 
-  {#if app.hooks !== null && hooks.length === 0 && editing === undefined}
+  {#if app.hooks !== null && app.hooksLost === null && hooks.length === 0 && editing === undefined}
     <p class="muted" data-testid="hooks-empty">{HOOK_WORDS.none}</p>
   {:else}
     <ul class="list">
@@ -122,7 +126,7 @@
             <span class="mono strong">{h.name}</span>
             <span class="sm text" data-testid="hook-for"><SafeText value={hookLine(h)} max={300} /></span>
             <code class="mono sm text" data-testid="hook-command"><SafeText value={commandLine(h)} max={260} /></code>
-            {#if h.folder}<span class="sm muted text">only in <SafeText value={h.folder} max={160} /></span>{/if}
+            {#if h.folder}<span class="sm muted text">only for <SafeText value={h.folder} max={160} /></span>{/if}
           </div>
           <div class="actions">
             <label class="box sm">
@@ -168,6 +172,7 @@
           <option value="">{HOOK_WORDS.anyFolder}</option>
           {#each folders as f (f)}<option value={f}>{f}</option>{/each}
         </select>
+        <span class="sm muted">{HOOK_WORDS.folderHelp}</span>
       </label>
       <label>
         <span class="strong">Program</span>

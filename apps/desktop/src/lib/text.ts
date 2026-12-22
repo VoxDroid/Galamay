@@ -964,17 +964,21 @@ export function commandLine(c: { program: string; args: string[] }): string {
 export const HOOK_WORDS = {
   title: 'Your hooks',
   explain:
-    'A hook is a program of yours that Galamay runs by itself before or after a tool, to check a change or to tidy a file. Before a tool it can only stop the call: unless it ends with exit code 0 in its time, the call is not run. After a tool it can only add a note to the result.',
+    'A hook is a program of yours that Galamay runs by itself before or after a tool, to check a change or to tidy a file. Before a tool it can only stop the call: unless it ends with exit code 0 in its time, the call is not run. After a tool it can only add a note to the result. While a hook runs before a call, the calls of other chats wait.',
   trust:
-    'You are not asked before a hook runs, in any approval mode. It gets the call as JSON on its standard input and starts in the folder of its program, without a shell. Keep the program and its scripts where the AI cannot write.',
+    'You are not asked before a hook runs, in any approval mode. It gets the call as JSON on its standard input, with the arguments whole, and starts in the folder of its program, without a shell. Keep the program and its scripts where the AI cannot write.',
   none: 'No hooks yet.',
   on: 'On',
   before: 'Before the tool',
   after: 'After the tool',
   nameHelp: 'Up to 32 of a-z, 0-9, - and _.',
   toolsHelp:
-    'A tool such as fs.write, or a start with a star, such as fs.* or *. Your own commands run as proc.run. No hook runs for the help, the task list, plan mode, skills, project instructions, watches, or reading and stopping processes. Hooks run in the order of this list, and the first that refuses ends it.',
+    'A tool such as fs.write, or a start with a star, such as fs.* or *. Your own commands run as proc.run, and a hook for proc.run also sees lines in a terminal, restarts and text typed into a program. No hook runs for the help, the task list, plan mode, skills, project instructions, watches, or reading and stopping processes. Hooks run in the order of this list, and the first that refuses ends it.',
   anyFolder: 'Any folder',
+  folderHelp:
+    'For calls that name a place in this folder, or a folder that holds it. A command can reach files its call does not name, so this limit does not cover them.',
+  lost: 'Your list of hooks could not be read, so nothing the AI asks for is run. Go on without the old hooks, or add them anew. The file:',
+  goOn: 'Go on without the old hooks',
   programHelp: 'Its full path.',
   argsHelp: 'Given as written; nothing of the call is put into them. Do not write secrets here: the file is not protected.',
   timeHelp: '1 to 60. A hook that takes longer is stopped.',

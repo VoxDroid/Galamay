@@ -644,9 +644,9 @@ pub async fn set_my_commands(
     core.set_my_commands(commands).await
 }
 
-/// The user's hooks, in the order they run.
+/// The user's hooks, in the order they run, and the file of lost ones.
 #[tauri::command]
-pub async fn hooks(core: Core<'_>) -> Result<Vec<galamay_engine::SavedHook>, AppError> {
+pub async fn hooks(core: Core<'_>) -> Result<crate::core::HookList, AppError> {
     core.hooks().await
 }
 

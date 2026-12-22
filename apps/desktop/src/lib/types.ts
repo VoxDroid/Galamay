@@ -143,6 +143,13 @@ export interface SavedHook {
   enabled: boolean;
 }
 
+/** The user's hooks, and the file of a list that could not be read. */
+export interface HookList {
+  hooks: SavedHook[];
+  /** While set, the calls a hook may be for are all refused. */
+  lost: string | null;
+}
+
 /** One skill folder (galamay-engine SkillInfo). */
 export interface SkillInfo {
   name: string;

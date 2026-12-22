@@ -284,7 +284,7 @@ describe("the user's hooks", () => {
 
   it('adds one switched on, switches, orders and deletes only on the second press', async () => {
     const { app, backend } = await started(snapshot());
-    vi.mocked(backend.hooks).mockResolvedValue([GUARD]);
+    vi.mocked(backend.hooks).mockResolvedValue({ hooks: [GUARD], lost: null });
     const { target } = render(SkillsScreen, { app });
     await settle();
     expect(byTestId(target, 'hook-for').textContent).toBe('before fs.write, at most 10 s');
@@ -323,6 +323,20 @@ describe("the user's hooks", () => {
     click(allByTestId<HTMLButtonElement>(target, 'hook-delete')[0] as HTMLButtonElement);
     await settle();
     expect(backend.setHooks).toHaveBeenLastCalledWith([GUARD]);
+  });
+
+  it('says when the list could not be read and goes on without it on a press', async () => {
+    const { app, backend } = await started(snapshot());
+    vi.mocked(backend.hooks).mockResolvedValue({ hooks: [], lost: 'C:/data/hooks.json' });
+    const { target } = render(SkillsScreen, { app });
+    await settle();
+    expect(byTestId(target, 'hooks-lost').textContent).toContain('C:/data/hooks.json');
+    expect(target.querySelector('[data-testid="hooks-empty"]')).toBeNull();
+    click(byTestId(target, 'hooks-go-on'));
+    await settle();
+    expect(backend.setHooks).toHaveBeenLastCalledWith([]);
+    expect(target.querySelector('[data-testid="hooks-lost"]')).toBeNull();
+    expect(byTestId(target, 'hooks-empty').textContent).toBe('No hooks yet.');
   });
 
   it('shows why a hook was not saved and keeps the form', async () => {
