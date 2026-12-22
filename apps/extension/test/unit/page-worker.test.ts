@@ -143,6 +143,23 @@ describe('the worker', () => {
     side.close();
   });
 
+  it('tells the chip its word on a page that connects before the end of the one before it was told', async () => {
+    const hello = { k: 'hello', chatId: null, session: 'test-session-0002', state: 'ready', inflight: [], lost: 0 };
+    const first = chat(9);
+    first.say(hello);
+    await settle(1000);
+    expect(first.of('chip')).toHaveLength(1);
+    // The tab went straight to another chat page: its port comes first, the end of the old one after it (seen live).
+    const second = chat(9);
+    second.say({ ...hello, session: 'test-session-0003' });
+    await settle();
+    first.close();
+    await settle(1000);
+    expect(second.of('chip')).toEqual(first.of('chip'));
+    expect(second.of('activity')).toEqual(first.of('activity'));
+    second.close();
+  });
+
   it('shows the waiting file again once a page that connected anew has told it', async () => {
     const side = panel();
     side.say({ k: 'subscribe' });

@@ -225,6 +225,8 @@ const activities = new Map<number, string>();
 const typingIn = new Map<number, Set<string>>();
 /** tab -> send keys held there until the chat is free. */
 const heldIn = new Map<number, Set<string>>();
+/** tab -> send keys pressed there while the tab was in the background, not yet seen sent. */
+const parkedIn = new Map<number, Set<string>>();
 /** tab -> the page waits to type Galamay's last message again after a short speed limit of the site. */
 const resendIn = new Map<number, { at: number; attempt: number; of: number }>();
 /** `task/card` -> when the card was first seen running. */
@@ -1038,7 +1040,11 @@ function onSendText(engineId: string, tab: number, task: string, seq: number, te
   const list = waiting.get(key) ?? [];
   list.push({ engineId, gen });
   waiting.set(key, list);
-  if (known) return; // being typed now: this request gets the same answer
+  if (known) {
+    // Being typed now: this request gets the same answer. Unless the page waits for its tab to be shown.
+    if (parkedIn.get(tab)?.has(key) === true) answerBusy(key);
+    return;
+  }
   if (!contentPorts.has(tab)) {
     waiting.delete(key);
     reply(engineId, false, 'tab_not_available');
@@ -1079,6 +1085,19 @@ function onSendText(engineId: string, tab: number, task: string, seq: number, te
   });
 }
 
+/**
+ * The message `key` was pressed in a background tab, and whether the site took
+ * it shows once the tab is looked at. That can take hours, so the app hears
+ * `chat_busy`: it counts that as no failure and asks again every two seconds,
+ * and the first ask after the send is settled gets its result.
+ */
+function answerBusy(key: string): void {
+  const gen = link.sessionGeneration;
+  const waiters = (waiting.get(key) ?? []).filter((w) => w.gen === gen);
+  waiting.delete(key);
+  for (const w of waiters) reply(w.engineId, false, 'chat_busy');
+}
+
 /** The send record could not be stored: nothing was typed, and the app is told so. */
 function notRecorded(key: string, tab: number): void {
   delete state.sendLog[key];
@@ -1116,9 +1135,38 @@ function senderProvider(port: chrome.runtime.Port): ProviderSpec | null {
   return origin ? providerForOrigin(PROVIDERS, origin) : null;
 }
 
+/** What was known of the page a tab showed, and what still waits for an answer from it, when that page is gone. */
+function forgetPage(tab: number): void {
+  // The next page has been told nothing yet: without this it would never get its chip.
+  chips.delete(tab);
+  activities.delete(tab);
+  typingIn.delete(tab);
+  heldIn.delete(tab);
+  parkedIn.delete(tab);
+  resendIn.delete(tab);
+  notSentUntil.delete(tab);
+  pageAttaches.left(tab);
+  pageFiles.delete(tab);
+  for (const [rid, w] of says) {
+    if (w.tab !== tab) continue;
+    says.delete(rid);
+    if (w.gen === link.sessionGeneration) reply(w.engineId, false, 'page_left_during_send');
+  }
+  for (const [rid, w] of modeAsks) {
+    if (w.tab !== tab) continue;
+    modeAsks.delete(rid);
+    if (w.gen === link.sessionGeneration) replyMode(w.engineId, false, null, 'The page was left before it answered.');
+  }
+}
+
 function onContentConnect(port: chrome.runtime.Port, provider: ProviderSpec, tab: number): void {
   const prev = contentPorts.get(tab);
-  if (prev && prev !== port) prev.disconnect();
+  if (prev && prev !== port) {
+    // The tab went straight to another chat page, which connected before the old one's end was told
+    // (and closing a port here never fires onDisconnect here). Its sends are settled by the `hello`.
+    prev.disconnect();
+    forgetPage(tab);
+  }
   contentPorts.set(tab, port);
   const timer = closeTimers.get(tab);
   if (timer !== undefined) {
@@ -1136,26 +1184,9 @@ function onContentConnect(port: chrome.runtime.Port, provider: ProviderSpec, tab
   port.onDisconnect.addListener(() => {
     if (contentPorts.get(tab) !== port) return;
     contentPorts.delete(tab);
-    chips.delete(tab);
-    activities.delete(tab);
-    typingIn.delete(tab);
-    heldIn.delete(tab);
-    resendIn.delete(tab);
-    notSentUntil.delete(tab);
     // The page went away while typing: we cannot know whether the text was sent.
     pageLeft(tab);
-    pageAttaches.left(tab);
-    pageFiles.delete(tab);
-    for (const [rid, w] of says) {
-      if (w.tab !== tab) continue;
-      says.delete(rid);
-      if (w.gen === link.sessionGeneration) reply(w.engineId, false, 'page_left_during_send');
-    }
-    for (const [rid, w] of modeAsks) {
-      if (w.tab !== tab) continue;
-      modeAsks.delete(rid);
-      if (w.gen === link.sessionGeneration) replyMode(w.engineId, false, null, 'The page was left before it answered.');
-    }
+    forgetPage(tab);
     // A reload reconnects within moments; only a tab that stays away is closed.
     closeTimers.set(
       tab,
@@ -1364,6 +1395,7 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       }
       markSend(typingIn, tab, m.key, false);
       markSend(heldIn, tab, m.key, false);
+      markSend(parkedIn, tab, m.key, false);
       settleSend(m.key, m.ok, m.error);
       break;
     case 'attach_result':
@@ -1387,6 +1419,11 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       if (m.rid !== null) probes.answered(tab, m.rid, { ok: m.ok, checks: m.checks, busy: m.busy, composerChars: m.composerChars, ...(m.trace !== undefined ? { trace: m.trace } : {}) });
       break;
     }
+    case 'parked':
+      if (state.sendLog[m.key]?.tab !== tab) return;
+      markSend(parkedIn, tab, m.key, m.on);
+      if (m.on) answerBusy(m.key);
+      return;
     case 'held':
       if (state.sendLog[m.key]?.tab !== tab) break;
       markSend(heldIn, tab, m.key, m.on);
