@@ -485,6 +485,8 @@ export interface ChatClosedMsg extends Base<'chat_closed'> {
 export interface UserMessageMsg extends Base<'user_message'> {
   tab: number;
   text: string;
+  /** Typed for a `say` with `now`: a message the app sent by itself, so not the user's act. */
+  own?: true;
 }
 /** Section 3, "Reply size": a reply over the limit is sent without its text. */
 export interface Oversize {

@@ -1,8 +1,8 @@
 /**
  * The messages the app sends by itself (docs/protocol.md section 12): a
  * scheduled message, and word that a background process ended. Each starts
- * with one of these lines. Seen in the chat, it is never the user's own act:
- * it closes no request for approval, ends no hold and stops no send again.
+ * with one of these lines. A page tells by them that a row it did not type
+ * itself may be one. Whether a send it saw is one, it knows from the send.
  */
 import { INSTRUCTIONS_END, INSTRUCTIONS_START } from './internal.ts';
 

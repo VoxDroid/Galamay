@@ -23,7 +23,6 @@ import { REPLY_MAX_CHARS, type AdapterState, type SiteMode } from '../shared/pro
 const PAGE_LOOK_MS = 2000;
 import { ATTACH_WORDS } from '../background/attachments.ts';
 import { pageTitle } from '../shared/client.ts';
-import { isAutomatic } from '../shared/automatic.ts';
 import { Holds, attachRefusal } from './hold.ts';
 import { CapRetry } from './cap-retry.ts';
 import { PROBE_SELF_DELAY_MS, answerFrom } from '../shared/probe.ts';
@@ -143,11 +142,11 @@ function run(spec: ProviderSpec): void {
       if (!carried) models.reset(Date.now());
       engage.chatChanged(previous, next, carried);
     },
-    onUserMessage: (text, turn) => {
+    onUserMessage: (text, turn, own) => {
       // The user spoke: what Galamay sent last is no longer the last word in the chat.
       // A message the app sent by itself is not the user speaking.
-      if (!isAutomatic(text)) cap.forget();
-      report({ k: 'user_message', ...adapter.conv(), text, turn });
+      if (own !== true) cap.forget();
+      report({ k: 'user_message', ...adapter.conv(), text, turn, ...(own === true ? { own } : {}) });
     },
     onExpect: (turn) => report({ k: 'expect', ...adapter.conv(), turn }),
     // A reply over the limit is not carried further than this page: only its length is.

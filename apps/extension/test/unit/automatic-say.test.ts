@@ -209,12 +209,14 @@ describe('a message the app sent by itself, seen in the chat', () => {
     let turn = 1;
     for (const line of AUTOMATIC_LINES) {
       const text = `${line}\nRun the tests.`;
-      page.say({ k: 'user_message', chatId: null, session: SESSION, text, turn: ++turn });
+      // The page says which message it typed for the app; the words alone do not.
+      page.say({ k: 'user_message', chatId: null, session: SESSION, text, turn: ++turn, own: true });
       await vi.waitFor(() => expect(sent.some((m) => m['type'] === 'user_message' && m['text'] === text)).toBe(true), { timeout: 5000 });
       await new Promise((r) => setTimeout(r, 300));
       expect(task()?.['approval']).toBeTruthy();
     }
-    page.say({ k: 'user_message', chatId: null, session: SESSION, text: 'Stop that.', turn: turn + 1 });
+    // A line of the app's that the user copied, with their own word after it, is theirs.
+    page.say({ k: 'user_message', chatId: null, session: SESSION, text: `${AUTOMATIC_LINES[0]}\nstop`, turn: turn + 1 });
     await vi.waitFor(() => expect(task()?.['approval']).toBeFalsy(), { timeout: 5000 });
   }, 20_000);
 

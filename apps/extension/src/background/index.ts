@@ -7,7 +7,6 @@
  * in a top frame, panels only from the extension's own pages.
  */
 import { ATTACH_WORDS, AttachError, fetchAll, type AskPart, type Part } from './attachments.ts';
-import { isAutomatic } from '../shared/automatic.ts';
 import { PACING_SPREAD, Pacer, pacingFor, pacingMs } from './pacing.ts';
 import { PROVIDERS, BUILD_KIND } from '#providers';
 import { siteList } from '../shared/sites.ts';
@@ -1295,8 +1294,9 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       announce(t);
       break;
     case 'user_message': {
-      // A message the app sent by itself is passed on, and is not the user's act.
-      const own = isAutomatic(m.text);
+      // A message the app sent by itself is passed on, and is not the user's act. The page
+      // knows which one it typed: the words alone do not say, since the user may copy them.
+      const own = m.own === true;
       if (!own) notSentUntil.delete(tab);
       const userChat = follow(t, m);
       bgTrace.add(tab, `bg user_message turn=${m.turn} chat=${shortId(userChat)}`);
@@ -1306,7 +1306,7 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       if (!own) for (const task of Object.values(state.tasks)) if (task.tab === tab) task.approval = null;
       if (m.text.length > REPLY_MAX_CHARS) {
         // A frame holds at most 1 MiB; the app uses the start of a message as the task's goal.
-        sentForTab(link.send({ type: 'user_message', tab, text: cutUnits(m.text, REPLY_MAX_CHARS) }, true), tab);
+        sentForTab(link.send({ type: 'user_message', tab, text: cutUnits(m.text, REPLY_MAX_CHARS), ...(own ? { own } : {}) }, true), tab);
         addNotice(
           state,
           tab,
@@ -1314,7 +1314,7 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
           `Your message has ${count(m.text.length)} characters. Only the first ${count(REPLY_MAX_CHARS)} were passed to the app.`,
           Date.now(),
         );
-      } else sentForTab(link.send({ type: 'user_message', tab, text: m.text }, true), tab);
+      } else sentForTab(link.send({ type: 'user_message', tab, text: m.text, ...(own ? { own } : {}) }, true), tab);
       break;
     }
     case 'expect':

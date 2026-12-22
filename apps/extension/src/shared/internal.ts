@@ -211,7 +211,8 @@ export type ContentToBg =
   /** `lost`: messages this page could not keep for the worker since its last hello. */
   | ({ k: 'hello'; state: AdapterState; inflight: string[]; lost: number; problems?: PageProblem[]; notes?: PageNote[] } & Conv)
   | ({ k: 'state'; state: AdapterState; problems?: PageProblem[]; notes?: PageNote[] } & Conv)
-  | ({ k: 'user_message'; text: string; turn: number } & Conv)
+  /** `own`: typed for a message the app sent by itself, so not the user's act. */
+  | ({ k: 'user_message'; text: string; turn: number; own?: true } & Conv)
   | ({ k: 'expect'; turn: number } & Conv)
   | ({ k: 'assistant_done' } & ReplyReport & Conv)
   /** The reply for `turn` finished with a code block that could not be read whole: it is not passed on, and the side panel says so. */
@@ -762,7 +763,8 @@ export function parseContentMessage(x: unknown): ContentToBg | null {
     }
     case 'user_message': {
       const c = conv(x);
-      return c && isStr(x['text']) && isTurn(x['turn']) ? { k: 'user_message', ...c, text: x['text'], turn: x['turn'] } : null;
+      if (x['own'] !== undefined && x['own'] !== true) return null;
+      return c && isStr(x['text']) && isTurn(x['turn']) ? { k: 'user_message', ...c, text: x['text'], turn: x['turn'], ...(x['own'] === true ? { own: true } : {}) } : null;
     }
     case 'expect': {
       const c = conv(x);

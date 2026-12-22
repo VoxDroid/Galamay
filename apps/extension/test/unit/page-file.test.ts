@@ -58,13 +58,20 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function start(spec: ProviderSpec): { a: ChatAdapter; told: boolean[]; users: string[] } {
+function start(spec: ProviderSpec): { a: ChatAdapter; told: boolean[]; users: string[]; own: boolean[] } {
   const told: boolean[] = [];
   const users: string[] = [];
-  const a = new ChatAdapter(spec, window, { onPageFile: (w) => told.push(w), onUserMessage: (t) => users.push(t) }, { isTrusted: () => true });
+  const own: boolean[] = [];
+  const a = new ChatAdapter(spec, window, {
+      onPageFile: (w) => told.push(w),
+      onUserMessage: (t, _turn, mine) => {
+        users.push(t);
+        own.push(mine === true);
+      },
+    }, { isTrusted: () => true });
   a.start();
   adapter = a;
-  return { a, told, users };
+  return { a, told, users, own };
 }
 
 function el(tag: string, attrs: Record<string, string> = {}, text = ''): HTMLElement {
@@ -107,7 +114,7 @@ function chatGpt(opts: { takes?: boolean; dead?: boolean } = {}): { lines: strin
         const bubble = el('div', { 'data-user-message-bubble': 'true' });
         bubble.append(el('div', { dir: 'auto' }, words));
         turn.append(bubble);
-        $('main').prepend(turn);
+        $('main').append(turn);
         ed.lines.splice(0, ed.lines.length, '');
         editor.replaceChildren(el('p'));
         button?.remove();
@@ -159,17 +166,29 @@ describe('a site that shows no mark for a waiting file (ChatGPT)', () => {
     expect(page.sent).toEqual([]);
   });
 
-  it('a message the app sent by itself, seen on the page, does not end the wait', async () => {
+  it('tells a message it typed for the app from the same words typed by the user', async () => {
     const page = chatGpt();
-    const { a, told, users } = start(chatGptProvider);
-    await attach(a);
+    const { a, users, own } = start(chatGptProvider);
     const text = `${AUTOMATIC_LINES[0]}\nRun the tests.`;
-    page.type(text);
+    const said = a.say(text, undefined, true);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await said).toEqual({ ok: true });
+    page.type(`${AUTOMATIC_LINES[0]}\nstop`);
     page.press();
     await vi.advanceTimersByTimeAsync(1000);
-    expect(users).toEqual([text]);
-    expect(a.pageFileWaiting()).toBe(true);
-    expect(told).toEqual([true]);
+    expect(users).toEqual([text, `${AUTOMATIC_LINES[0]}\nstop`]);
+    expect(own).toEqual([true, false]);
+  });
+
+  it('a copied line of the app with words of the user ends the wait like any message', async () => {
+    const page = chatGpt();
+    const { a, told } = start(chatGptProvider);
+    await attach(a);
+    page.type(`${AUTOMATIC_LINES[0]}\nstop`);
+    page.press();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(a.pageFileWaiting()).toBe(false);
+    expect(told).toEqual([true, false]);
   });
 
   it('a message the user sends takes the file with it, and Galamay goes on', async () => {
