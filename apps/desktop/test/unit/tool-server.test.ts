@@ -112,6 +112,30 @@ describe('Settings: the tool server', () => {
     expect(target.querySelector('[data-testid="tool-server-program"]')).toBeNull();
   });
 
+  it('offers a new token also while the port is taken', async () => {
+    const problem = 'Port 49321 on this computer cannot be used: press New token.';
+    const { app, backend } = await started(snapshot({ tool_server: toolServerView({ enabled: true, problem, port_taken: true }) }));
+    const { target } = render(SettingsScreen, { app });
+    click(byTestId(target, 'tool-server-new-token'));
+    await settle();
+    click(byTestId(target, 'tool-server-token-confirm-yes'));
+    await settle();
+    expect(backend.newToolServerToken).toHaveBeenCalledTimes(1);
+  });
+
+  it('says that it will be on again when switching it off could not be saved', async () => {
+    const problem = 'The tool server is off now, but that could not be saved, so it will be on again when Galamay next starts.';
+    const { app, backend } = await started(running);
+    backend.setToolServer.mockResolvedValueOnce(toolServerView({ problem }));
+    const { target } = render(SettingsScreen, { app });
+    const box = byTestId<HTMLInputElement>(target, 'tool-server');
+    click(box);
+    await settle();
+    expect(box.checked).toBe(false);
+    expect(text(byTestId(target, 'tool-server-problem'))).toContain('on again');
+    expect(target.querySelector('[data-testid="tool-server-note"]')).toBeNull();
+  });
+
   it('says that the port is taken and moves only when the user asks', async () => {
     const problem = 'The tool server could not start: port 49321 is in use.';
     const { app, backend } = await started(snapshot({ tool_server: toolServerView({ enabled: true, problem, port_taken: true }) }));

@@ -162,7 +162,8 @@
       tool server under Settings, For developers, and give the program the address and the token shown there. It starts read only; raise
       it under Chat access while it is connected. It asks for approval as a chat does (in Bypass it is treated as Auto), and History and
       Undo cover what it did. It is not the control server, which lets a program look at Galamay itself. New token there cuts off every
-      program that had the old one.
+      program that had the old one. After 40 calls a program's work is paused until you press Continue for it, and connecting again
+      does not start the count anew.
     </p>
   </section>
 

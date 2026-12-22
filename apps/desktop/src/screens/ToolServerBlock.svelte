@@ -40,8 +40,9 @@
     const r = await app.setToolServer(false);
     input.checked = server?.enabled ?? false;
     shown = null;
-    if (r.ok) note = TOOL_SERVER_WORDS.turnedOff;
-    else error = r.error.message;
+    // With a problem left, it is off now and could not be saved so.
+    if (!r.ok) error = r.error.message;
+    else if (!server?.problem) note = TOOL_SERVER_WORDS.turnedOff;
   }
 
   async function turnOn(): Promise<void> {
@@ -101,9 +102,11 @@
     </span>
   </label>
 
+  {#if server?.problem}
+    <Alert kind="failed" text={server.problem} testid="tool-server-problem" />
+  {/if}
   {#if server?.enabled}
     {#if server.problem}
-      <Alert kind="failed" text={server.problem} testid="tool-server-problem" />
       {#if server.port_taken}
         <div class="actions">
           <button type="button" class="btn btn-outline" data-testid="tool-server-new-port" disabled={busy} onclick={() => void newPort()}
@@ -138,19 +141,20 @@
         </div>
       </dl>
       <p class="muted sm" data-testid="tool-server-add">{TOOL_SERVER_WORDS.add} {TOOL_SERVER_WORDS.kept}</p>
-      <div>
-        <button
-          type="button"
-          class="btn btn-outline"
-          data-testid="tool-server-new-token"
-          disabled={busy || ask !== null}
-          onclick={() => {
-            clear();
-            ask = 'token';
-          }}>{TOOL_SERVER_WORDS.newToken}</button
-        >
-      </div>
     {/if}
+    <!-- Also while it does not run: the taken port's text asks for it. -->
+    <div>
+      <button
+        type="button"
+        class="btn btn-outline"
+        data-testid="tool-server-new-token"
+        disabled={busy || ask !== null}
+        onclick={() => {
+          clear();
+          ask = 'token';
+        }}>{TOOL_SERVER_WORDS.newToken}</button
+      >
+    </div>
 
     <h3 class="sm strong programs-head">{TOOL_SERVER_WORDS.programs}</h3>
     {#if server.programs.length === 0}
