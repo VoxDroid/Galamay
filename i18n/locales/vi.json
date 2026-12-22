@@ -2088,7 +2088,7 @@
  "The message of git.commit is empty.": "Thông điệp của git.commit đang trống.",
  "The message of git.commit must be at most {limit} characters, with no control characters but line breaks and tabs.": "Thông điệp của git.commit được tối đa {limit} ký tự, không có ký tự điều khiển ngoài dấu xuống dòng và tab.",
  "The mode can be changed while Galamay's engine runs.": "Có thể đổi chế độ khi bộ máy của Galamay đang chạy.",
- "The mode is chosen in the Galamay app. The side panel can only lower it.": "Chế độ được chọn trong ứng dụng Galamay. Bảng bên chỉ có thể hạ nó xuống.",
+ "The mode is chosen in the Galamay app. The side panel can only lower it.": "Chế độ được chọn trong ứng dụng Galamay. Bảng bên chỉ có thể chuyển sang chế độ hỏi nhiều hơn.",
  "The mode was not changed: {reason}": "Chế độ không được thay đổi: {reason}",
  "The model changed from {from} to {to}.": "Mô hình đã đổi từ {from} sang {to}.",
  "The model changed from {was} to {name}.": "Mô hình đã đổi từ {was} sang {name}.",

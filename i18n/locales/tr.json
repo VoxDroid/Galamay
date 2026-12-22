@@ -2121,7 +2121,7 @@
  "The message of git.commit is empty.": "git.commit iletisi boş.",
  "The message of git.commit must be at most {limit} characters, with no control characters but line breaks and tabs.": "git.commit iletisi en fazla {limit} karakter olmalı ve satır sonu ile sekme dışında denetim karakteri içermemelidir.",
  "The mode can be changed while Galamay's engine runs.": "Mod, Galamay'ın motoru çalışırken değiştirilebilir.",
- "The mode is chosen in the Galamay app. The side panel can only lower it.": "Mod Galamay uygulamasında seçilir. Yan panel onu yalnızca düşürebilir.",
+ "The mode is chosen in the Galamay app. The side panel can only lower it.": "Mod Galamay uygulamasında seçilir. Yan panelden yalnızca daha çok soran bir moda geçilebilir.",
  "The mode was not changed: {reason}": "Mod değiştirilmedi: {reason}",
  "The model changed from {from} to {to}.": "Model {from} yerine {to} oldu.",
  "The model changed from {was} to {name}.": "Model {was} yerine {name} oldu.",

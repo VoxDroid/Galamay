@@ -2187,7 +2187,7 @@
  "The message of git.commit is empty.": "Сообщение git.commit пустое.",
  "The message of git.commit must be at most {limit} characters, with no control characters but line breaks and tabs.": "Сообщение git.commit должно содержать не более {limit} символов, без управляющих символов, кроме переносов строк и табуляций.",
  "The mode can be changed while Galamay's engine runs.": "Режим можно менять, пока работает движок Galamay.",
- "The mode is chosen in the Galamay app. The side panel can only lower it.": "Режим выбирается в приложении Galamay. Боковая панель может только понизить его.",
+ "The mode is chosen in the Galamay app. The side panel can only lower it.": "Режим выбирается в приложении Galamay. В боковой панели можно перейти только к режиму, который спрашивает чаще.",
  "The mode was not changed: {reason}": "Режим не изменён: {reason}",
  "The model changed from {from} to {to}.": "Модель изменилась: была {from}, стала {to}.",
  "The model changed from {was} to {name}.": "Модель изменилась: была {was}, стала {name}.",

@@ -2088,7 +2088,7 @@
  "The message of git.commit is empty.": "git.commit 的提交说明为空。",
  "The message of git.commit must be at most {limit} characters, with no control characters but line breaks and tabs.": "git.commit 的提交说明最多 {limit} 个字符，除换行符和制表符外不能包含控制字符。",
  "The mode can be changed while Galamay's engine runs.": "模式可以在 Galamay 引擎运行时更改。",
- "The mode is chosen in the Galamay app. The side panel can only lower it.": "模式在 Galamay 应用中选择。侧边栏只能将它调低。",
+ "The mode is chosen in the Galamay app. The side panel can only lower it.": "模式在 Galamay 应用中选择。侧边栏只能切换到询问更多的模式。",
  "The mode was not changed: {reason}": "模式未更改：{reason}",
  "The model changed from {from} to {to}.": "模型已从 {from} 变为 {to}。",
  "The model changed from {was} to {name}.": "模型已从 {was} 变为 {name}。",

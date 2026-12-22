@@ -2187,7 +2187,7 @@
  "The message of git.commit is empty.": "Opis commita w git.commit jest pusty.",
  "The message of git.commit must be at most {limit} characters, with no control characters but line breaks and tabs.": "Opis commita w git.commit może mieć najwyżej {limit} znaków, bez znaków sterujących innych niż podziały wiersza i tabulatory.",
  "The mode can be changed while Galamay's engine runs.": "Tryb można zmienić, gdy silnik Galamay działa.",
- "The mode is chosen in the Galamay app. The side panel can only lower it.": "Tryb wybiera się w aplikacji Galamay. Panel boczny może go tylko obniżyć.",
+ "The mode is chosen in the Galamay app. The side panel can only lower it.": "Tryb wybiera się w aplikacji Galamay. Panel boczny może przełączyć tylko na tryb, który pyta częściej.",
  "The mode was not changed: {reason}": "Trybu nie zmieniono: {reason}",
  "The model changed from {from} to {to}.": "Model zmienił się z {from} na {to}.",
  "The model changed from {was} to {name}.": "Model zmienił się z {was} na {name}.",

@@ -2088,7 +2088,7 @@
  "The message of git.commit is empty.": "Pesan git.commit kosong.",
  "The message of git.commit must be at most {limit} characters, with no control characters but line breaks and tabs.": "Pesan git.commit boleh berisi paling banyak {limit} karakter, tanpa karakter kontrol selain ganti baris dan tab.",
  "The mode can be changed while Galamay's engine runs.": "Mode bisa diubah selagi mesin Galamay berjalan.",
- "The mode is chosen in the Galamay app. The side panel can only lower it.": "Mode dipilih di aplikasi Galamay. Panel samping hanya bisa menurunkannya.",
+ "The mode is chosen in the Galamay app. The side panel can only lower it.": "Mode dipilih di aplikasi Galamay. Panel samping hanya bisa beralih ke mode yang lebih banyak bertanya.",
  "The mode was not changed: {reason}": "Mode tidak diubah: {reason}",
  "The model changed from {from} to {to}.": "Model berubah dari {from} menjadi {to}.",
  "The model changed from {was} to {name}.": "Model berubah dari {was} menjadi {name}.",
