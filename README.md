@@ -173,7 +173,7 @@ folder and press Reload on the extensions page. Firefox has an add-on signed by 
 | Gemini, Google AI Studio, claude.ai, T3 Chat | Passed the long test in full on 2026-12-15 |
 | DeepSeek, Kimi, Mistral Le Chat, OpenRouter | Ran on 2026-12-15 until the site's own limit for free use, which Galamay reports |
 | ChatGPT, Grok | Run by hand on 2026-12-09, not with the long test |
-| Z.ai, Perplexity, Qwen | Built from a recording of each page on 2026-12-22; Galamay has not been run on them yet |
+| Z.ai, Perplexity, Qwen, Duck.ai | Built from a recording of each page on 2026-12-22; Galamay has not been run on them yet |
 
 The long test is ten files one step at a time, a 600-line read, five calls in
 one reply, an exact copy, and an edit with its undo. The tools added after it
@@ -320,8 +320,8 @@ grants a folder. The full list is in the
 Extension, in `apps/extension`:
 
 ```
-pnpm build        # production build into dist/production (the thirteen chat sites)
-pnpm build:dev    # development build into dist/development (the mock chat pages and the thirteen sites)
+pnpm build        # production build into dist/production (the fourteen chat sites)
+pnpm build:dev    # development build into dist/development (the mock chat pages and the fourteen sites)
 pnpm mock-chat    # serves the mock chat page on http://127.0.0.1:47690
 ```
 

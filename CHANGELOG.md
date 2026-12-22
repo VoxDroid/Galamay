@@ -44,7 +44,7 @@ All notable changes to Galamay. The format follows
   and filters do not run, so a repository with Git LFS files is refused.
 - The chosen model is shown with the chat, in History and in the side panel,
   and a change while a task runs is said; Settings, Safety can pause the task
-  then. Read only, on the nine sites that show it; not tried in a real chat.
+  then. Read only, on the ten sites that show it; not tried in a real chat.
 - "Attach a page" in the side panel puts the visible text of tabs you choose,
   as far as Galamay can tell, into the chat as a text file, without sending
   it. The browser is asked for the permissions at the click, and they are
@@ -60,6 +60,8 @@ All notable changes to Galamay. The format follows
   an editor, a desktop chat app or an agent in a terminal that speaks MCP can
   use Galamay's file, git, command and web tools, with your folders, approvals,
   History and undo. A program starts read only.
+- Duck.ai as a chat site. Built from a recording of its page and tested with
+  stand-ins; not yet run on the real site.
 
 ### Fixed
 
