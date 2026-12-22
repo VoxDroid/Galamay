@@ -25,8 +25,9 @@ const FIRST_LINE: &str = "Galamay sent this for another chat. The user may not h
 const SECOND_LINE: &str = "Your reply without a tool call goes back to that chat.";
 /// Who the note about a question's `say` names.
 const WHO: &str = "another chat";
-/// The most of an answer that is given, in characters.
-const ANSWER_MAX: usize = 8_000;
+/// The most of an answer that is given, in characters: with the line before
+/// it, a result of at most 8,000, the full size of a result body.
+const ANSWER_MAX: usize = 7_600;
 /// How long a question waits for the other chat to be free.
 const FREE_WAIT: Duration = Duration::from_secs(60);
 /// How long a question stays open without an answer.

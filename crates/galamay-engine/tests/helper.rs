@@ -782,3 +782,22 @@ async fn a_tab_that_reports_another_chat_in_the_middle_stays_lowered() {
     assert!(got.contains("shows another chat"), "{got}");
     env.stop().await;
 }
+
+#[tokio::test]
+async fn an_answer_is_cut_and_only_the_asking_chat_reads_it() {
+    let (env, mut c) = two_chats().await;
+    put_question(&env, &mut c, 1, "Help.").await;
+    c.reply(2, 1, &format!("{}END", "word ".repeat(2_000)))
+        .await;
+    settle().await;
+    let got = read_q1(&mut c, 2).await;
+    assert!(got.contains("cut: the reply has 10003 characters"), "{got}");
+    assert!(!got.contains("END"), "{got}");
+    // The chat that answered, and any other, cannot read it.
+    let got = run(&mut c, 2, 2, answer_call("w1", "q1", 0)).await;
+    assert!(
+        got.contains("There is no question q1 of this chat"),
+        "{got}"
+    );
+    env.stop().await;
+}
