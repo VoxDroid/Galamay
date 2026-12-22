@@ -116,6 +116,10 @@ All notable changes to Galamay. The format follows
 - In the app, an approval unlocked its buttons once the box holding a long text,
   a change to a file or a long list of paths was on screen, though its end was
   still out of sight inside the box. Now each box has to be scrolled to its end.
+- An approval, a file preview and other shown text could hide text in
+  characters that draw nothing, such as variation selectors. Those are now
+  shown as escapes like other hidden characters, and the text of an approval
+  also shows a fourth or later combining mark in a row as one.
 
 ## [0.3.0] - 2026-12-17
 

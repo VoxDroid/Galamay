@@ -17,7 +17,7 @@ use serde_json::{Map, Value};
 use crate::node::Inner;
 use crate::paths::display;
 use crate::policy::{Action, PlanResult, blocked, effect, rough_summary};
-use crate::text::{cut_shown_end, is_shown_escaped, quote, shown_str, thousands};
+use crate::text::{cut_shown_end, quote, shown_str, thousands};
 use crate::types::{Kind, Planned, Request, Verdict};
 
 /// What `sqlite.query` and `sqlite.schema` do.
@@ -150,21 +150,17 @@ pub fn parse_screen_target(text: &str) -> Result<ScreenTarget, String> {
     }
 }
 
-/// `text` as the approval shows it: line breaks and tabs kept, every other
-/// control, format or direction character written as an escape (section 7
-/// item 11), cut to `max` characters with the full size stated.
+/// `text` as the approval shows it: line breaks and tabs kept, the rest as
+/// every other shown text is (section 7 item 11), cut to `max` characters
+/// with the full size stated.
 pub fn shown_text(text: &str, max: usize) -> (String, bool) {
     let total = text.chars().count();
+    let cut: String = text.chars().take(max).collect();
     let mut out = String::new();
-    for (n, c) in text.chars().enumerate() {
-        if n >= max {
-            break;
-        }
-        match c {
-            '\n' | '\t' => out.push(c),
-            c if is_shown_escaped(c) => out.push_str(&format!("\\u{{{:X}}}", u32::from(c))),
-            c => out.push(c),
-        }
+    for part in cut.split_inclusive(['\n', '\t']) {
+        let line = part.strip_suffix(['\n', '\t']).unwrap_or(part);
+        out.push_str(&shown_str(line));
+        out.push_str(&part[line.len()..]);
     }
     let complete = total <= max;
     if !complete {
@@ -465,6 +461,16 @@ mod tests {
         ] {
             assert!(parse_screen_target(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn shown_text_escapes_what_draws_nothing_and_piled_marks() {
+        let (s, _) = shown_text("a\u{E0100}\u{E01EF}b\nc\u{34F}\t\u{2764}\u{FE0F}", 100);
+        assert_eq!(s, "a\\u{E0100}\\u{E01EF}b\nc\\u{34F}\t\u{2764}\u{FE0F}");
+        let (s, _) = shown_text("e\u{301}\u{301}\u{301}\u{301}\u{301}", 100);
+        assert_eq!(s, "e\u{301}\u{301}\u{301}\\u{301}\\u{301}");
+        // Text that only looks like an escape is told apart.
+        assert_eq!(shown_text("\\u{202E}", 100).0, "\\u{5C}u{202E}");
     }
 
     #[test]

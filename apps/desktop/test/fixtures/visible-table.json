@@ -56,6 +56,11 @@
     { "name": "paths in prose: a trailing separator before u{ in the text after it", "kind": "pathsIn", "style": "windows", "input": "In C:/p/u{41} now", "paths": ["C:/p/"], "pieces": [[false, "In C:\\p"], [true, "\\u{5C}"], [false, "u{41} now"]] },
     { "name": "paths in prose: a path ending in u, with { in the text after it", "kind": "pathsIn", "style": "windows", "input": "Open C:/x/u{202E}", "paths": ["C:/x/u"], "pieces": [[false, "Open C:\\x"], [true, "\\u{5C}"], [false, "u{202E}"]] },
     { "name": "paths in prose: a raw path found as the engine quotes it", "kind": "pathsIn", "style": "windows", "input": "Move C:/x/a\\u{202E}b.txt away", "paths": ["C:/x/a\u202eb.txt"], "pieces": [[false, "Move C:\\x\\a"], [true, "\\u{202E}"], [false, "b.txt away"]] },
-    { "name": "paths in prose: nothing changes elsewhere than Windows", "kind": "pathsIn", "style": "posix", "input": "Move /home/me/a\\u{202E}b", "paths": ["/home/me/a\\u{202E}b"], "pieces": [[false, "Move /home/me/a"], [true, "\\u{202E}"], [false, "b"]] }
+    { "name": "paths in prose: nothing changes elsewhere than Windows", "kind": "pathsIn", "style": "posix", "input": "Move /home/me/a\\u{202E}b", "paths": ["/home/me/a\\u{202E}b"], "pieces": [[false, "Move /home/me/a"], [true, "\\u{202E}"], [false, "b"]] },
+    { "name": "variation selectors after a letter", "kind": "prose", "style": "posix", "input": "a\udb40\udd00\udb40\uddefb\ufe00", "pieces": [[false, "a"], [true, "\\u{E0100}"], [true, "\\u{E01EF}"], [false, "b"], [true, "\\u{FE00}"]] },
+    { "name": "other characters that draw nothing", "kind": "prose", "style": "posix", "input": "x\u034f\u17b4\u180by", "pieces": [[false, "x"], [true, "\\u{34F}"], [true, "\\u{17B4}"], [true, "\\u{180B}"], [false, "y"]] },
+    { "name": "the selector that picks an emoji form stays", "kind": "prose", "style": "posix", "input": "\u2764\ufe0f 1\ufe0f\u20e3", "pieces": [[false, "\u2764\ufe0f 1\ufe0f\u20e3"]] },
+    { "name": "only one selector after a symbol", "kind": "prose", "style": "posix", "input": "\u2764\ufe0f\ufe0f", "pieces": [[false, "\u2764\ufe0f"], [true, "\\u{FE0F}"]] },
+    { "name": "no selector after a letter or a lone digit", "kind": "prose", "style": "posix", "input": "\u2139\ufe0f1\ufe0f", "pieces": [[false, "\u2139"], [true, "\\u{FE0F}"], [false, "1"], [true, "\\u{FE0F}"]] }
   ]
 }
