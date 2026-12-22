@@ -154,7 +154,7 @@ describe('the announcer tells the app only what differs from a chat shown with n
       active: () => false,
       providerName: () => 'Gemini',
     });
-    return { a, sent, use, tab: { tab: 7, provider: 'gemini', state: 'ready', chat: 'sess-1' } };
+    return { a, sent, use, tab: { tab: 7, provider: 'gemini', state: 'ready', chat: 'sess-1', chatId: null } };
   }
   const pages = (sent: Outgoing[]): unknown[] => sent.filter((m) => m.type === 'chat_page');
 

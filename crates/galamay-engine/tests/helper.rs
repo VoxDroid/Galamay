@@ -1013,10 +1013,14 @@ async fn a_question_drawn_late_in_a_hidden_tab_is_then_known_to_be_typed() {
     env.stop().await;
 }
 
-/// The page of tab 2 says it shows the conversation `chat`.
-async fn shows(c: &mut Client, chat: &str) {
-    c.send(json!({"type": "chat_ready", "tab": 2, "provider": "chatgpt", "chat": chat, "state": "ready"}))
-        .await;
+/// The page of tab 2 says it shows the conversation `chat`, and whether the
+/// site has given it no id yet.
+async fn shows(c: &mut Client, chat: &str, no_id: Option<bool>) {
+    let mut m = json!({"type": "chat_ready", "tab": 2, "provider": "chatgpt", "chat": chat, "state": "ready"});
+    if let Some(no_id) = no_id {
+        m["no_id"] = json!(no_id);
+    }
+    c.send(m).await;
     c.sync().await;
 }
 
@@ -1031,19 +1035,25 @@ async fn a_page_without_an_id_stays_held_when_it_gets_a_new_name() {
     // It has answered: no question and no task is open there.
     c.reply(2, 1, "Done.").await;
     settle().await;
-    // Loaded again: the same conversation.
-    let now = "Zq0vYxXyvNewSessionToken";
-    shows(&mut c, now).await;
-    assert_eq!(level(&env, now).await, Some(AccessLevel::ReadOnly));
-    // A chat keeps this name when it gets its id, so another one is another
-    // conversation, also after a look at the page of a new chat.
-    for other in [
-        "c1f-2k9qwz_1f-8d0aaa",
-        "Zq0vYxXyvAnotherNewChat",
-        "c2a-77pqrs_2a-19zzzz",
+    // Loaded again: the same conversation. An extension that does not say
+    // whether the page has an id is judged by the name.
+    for (now, no_id) in [
+        ("Zq0vYxXyvNewSessionToken", Some(true)),
+        ("Zq0vYxXyvNewSessionAgain", None),
     ] {
-        shows(&mut c, other).await;
+        shows(&mut c, now, no_id).await;
+        assert_eq!(level(&env, now).await, Some(AccessLevel::ReadOnly), "{now}");
+    }
+    // A chat keeps this name when it gets its id, so another one is another
+    // conversation: also one that kept such an early name of its own.
+    for other in ["Zq0vYxXyvOlderChatWithId", "c1f-2k9qwz_1f-8d0aaa"] {
+        shows(&mut c, other, Some(false)).await;
         assert_eq!(level(&env, other).await, None, "{other}");
+        shows(&mut c, "Zq0vYxXyvNewSessionAgain", Some(false)).await;
+        assert_eq!(
+            level(&env, "Zq0vYxXyvNewSessionAgain").await,
+            Some(AccessLevel::ReadOnly)
+        );
     }
     env.stop().await;
 }

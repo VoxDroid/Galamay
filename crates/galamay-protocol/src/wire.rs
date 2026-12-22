@@ -2116,6 +2116,11 @@ pub enum ExtensionMessage {
         /// taken as yes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         can_attach: Option<bool>,
+        /// Whether the page shows a conversation the site has given no id
+        /// yet, such as the page of a new chat. Absent: not said (an older
+        /// extension).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        no_id: Option<bool>,
     },
     /// The title of a chat changed (section 3, `chat_title`).
     ChatTitle {

@@ -145,7 +145,7 @@ describe('chat_page.model', () => {
       active: () => false,
       providerName: () => 'Mistral Le Chat',
     });
-    return { a, sent, tab: { tab: 7, provider: 'mistral', state: 'ready', chat: 'sess-1' } };
+    return { a, sent, tab: { tab: 7, provider: 'mistral', state: 'ready', chat: 'sess-1', chatId: null } };
   }
 
   it('is told once, again when it changes, and left out when the page shows none', () => {
