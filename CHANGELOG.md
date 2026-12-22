@@ -113,6 +113,9 @@ All notable changes to Galamay. The format follows
   typed no longer makes the AI's reply to Galamay's message count as asked by
   you. A message Galamay could not send is taken out of the message box again,
   and a chat where a message of yours is on its way is left alone.
+- In the app, an approval unlocked its buttons once the box holding a long text,
+  a change to a file or a long list of paths was on screen, though its end was
+  still out of sight inside the box. Now each box has to be scrolled to its end.
 
 ## [0.3.0] - 2026-12-17
 

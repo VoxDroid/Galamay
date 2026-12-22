@@ -8,7 +8,10 @@
   import Alert from './Alert.svelte';
   import { EXTRA_CALL_WORDS as W } from '../text.ts';
 
-  let { app, task, call }: { app: AppState; task: string; call: CallPreview } = $props();
+  import type { Action } from 'svelte/action';
+
+  /** `end`: marks the end of a text in its box, which has to have been on screen before an answer. */
+  let { app, task, call, end }: { app: AppState; task: string; call: CallPreview; end: Action<Element> } = $props();
 
   const extra = $derived(call.extra);
   const writes = $derived(extra?.kind === 'clipboard_write');
@@ -45,7 +48,7 @@
       <p class="strong">{W.readTitle}</p>
       <p class="sm muted">{W.readNote}</p>
       {#if extra.text}
-        <pre class="mono sm shown" data-testid="extra-text"><SafeText value={extra.text} max={4200} /></pre>
+        <pre class="mono sm shown" data-testid="extra-text"><SafeText value={extra.text} max={4200} /><span class="end" aria-hidden="true" use:end></span></pre>
         {#if !extra.text_complete}
           <p class="sm strong" data-testid="extra-text-cut">
             Only the start is shown here. The clipboard holds {(extra.text_chars ?? 0).toLocaleString('en')} characters; the AI receives at most the first 6,000.
@@ -58,7 +61,7 @@
       <p class="strong">{W.writeTitle}</p>
       <p class="sm muted">{W.writeNote}</p>
       {#if call.external}
-        <pre class="mono sm shown" data-testid="extra-text"><SafeText value={call.external.arguments} max={13000} /></pre>
+        <pre class="mono sm shown" data-testid="extra-text"><SafeText value={call.external.arguments} max={13000} /><span class="end" aria-hidden="true" use:end></span></pre>
         {#if !call.external.complete}<p class="sm strong" data-testid="extra-text-cut">Not all of it is shown.</p>{/if}
       {/if}
       <p class="sm" data-testid="extra-size">{(extra.text_chars ?? 0).toLocaleString('en')} characters in all.</p>
@@ -117,6 +120,11 @@
     overflow-wrap: anywhere;
     background: var(--gm-sunk);
     border-radius: var(--gm-radius-sm);
+  }
+
+  .end {
+    display: block;
+    height: 1px;
   }
 
   .shot {
