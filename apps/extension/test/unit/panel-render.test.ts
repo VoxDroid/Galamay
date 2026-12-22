@@ -290,7 +290,7 @@ describe('panel text helpers', () => {
 
   it('describes every link state and pairing failure in words', () => {
     expect(linkStatusText({ kind: 'app_not_found', retryInMs: 1500, found: 'nothing' })).toBe(
-      'The paired Galamay app was not found. Is it running? Trying again in 2 s.',
+      'The paired Galamay app was not found. Is it running? If it is, it may be paired with another browser since: its Home screen says so. Then unpair there and pair this browser again. Trying again in 2 s.',
     );
     expect(linkStatusText({ kind: 'app_not_found', retryInMs: 1500, found: 'other_app' })).toContain('not the one this browser is paired with');
     expect(linkStatusText({ kind: 'disconnected', retryInMs: 500, found: 'needs_update' })).toContain('needs an update');

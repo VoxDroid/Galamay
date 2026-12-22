@@ -11,7 +11,7 @@ use tokio::sync::{broadcast, watch};
 
 use crate::clock::Clock;
 use crate::config::{Limits, PAIR_RATE_BURST, PAIR_RATE_PER_SEC};
-use crate::events::EngineEvent;
+use crate::events::{BrowserFamily, EngineEvent};
 use crate::pairing::Pairing;
 use crate::taskstore::TaskStore;
 
@@ -268,6 +268,11 @@ impl Bucket {
     }
 }
 
+/// How long the status names a browser that was refused because another one is
+/// paired. Its extension tries again every few seconds while the browser is
+/// in use, and at least every two minutes.
+const TURNED_AWAY_FOR: Duration = Duration::from_secs(150);
+
 /// Shared by every part of the running engine.
 #[derive(Debug)]
 pub(crate) struct Shared {
@@ -278,6 +283,8 @@ pub(crate) struct Shared {
     pub events: broadcast::Sender<EngineEvent>,
     pairing: Mutex<Pairing>,
     pair_bucket: Mutex<Bucket>,
+    /// The browser last refused because another one is paired, and when.
+    turned_away: Mutex<Option<(Duration, BrowserFamily)>>,
     conns: Mutex<ConnTable>,
     tasks: Mutex<TaskStore>,
     next_id: AtomicU64,
@@ -320,6 +327,7 @@ impl Shared {
             events,
             pairing: Mutex::new(pairing),
             pair_bucket: Mutex::new(Bucket::new(PAIR_RATE_BURST, PAIR_RATE_PER_SEC)),
+            turned_away: Mutex::new(None),
             conns: Mutex::new(ConnTable::default()),
             tasks: Mutex::new(tasks),
             next_id: AtomicU64::new(1),
@@ -446,6 +454,22 @@ impl Shared {
     pub(crate) fn msg_id(&self) -> Option<MessageId> {
         let n = self.next_id.fetch_add(1, Ordering::Relaxed);
         MessageId::new(format!("e{n}")).ok()
+    }
+
+    /// Notes that an extension of another browser was refused, and tells the
+    /// UI unless it was told of the same one a moment ago.
+    pub(crate) fn turned_away(&self, browser: BrowserFamily) {
+        let known = self.other_browser() == Some(browser);
+        *lock(&self.turned_away) = Some((self.clock.now(), browser));
+        if !known {
+            self.emit(EngineEvent::OtherBrowser { browser });
+        }
+    }
+
+    /// The browser refused in the last [`TURNED_AWAY_FOR`] because another one is paired.
+    pub(crate) fn other_browser(&self) -> Option<BrowserFamily> {
+        let (at, browser) = (*lock(&self.turned_away))?;
+        (self.clock.now().saturating_sub(at) < TURNED_AWAY_FOR).then_some(browser)
     }
 
     pub(crate) fn emit(&self, ev: EngineEvent) {

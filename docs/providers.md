@@ -23,9 +23,9 @@ known not to work, and how to check a site by hand.
 | Kimi | `https://www.kimi.ai` | `/`, `/chat/<id>` | Fixtures and browser tests; observed by hand on 2026-12-09; run live on 2026-12-15 until the site's own limit for free use | Generic (not yet confirmed live) |
 | OpenRouter | `https://openrouter.ai` | `/chat`, `/chat?room=<id>` | Fixtures and browser tests; observed by hand on 2026-12-09; run live on 2026-12-15 until the site's own limit for free use | Recorded (paste; not yet confirmed live), then generic |
 | T3 Chat | `https://t3.chat` | `/`, `/chat/<id>` | Fixtures and browser tests; observed by hand on 2026-12-09; the long live test passed on 2026-12-15 | Refused by the site for non-subscribers (its own page says so); the generic chain tries and reports the refusal |
-| Z.ai | `https://chat.z.ai` | `/`, `/c/<id>` | Fixtures and unit tests from a recording of 2026-12-22; Galamay not yet run on the site | Generic (not tried) |
-| Perplexity | `https://www.perplexity.ai` | `/`, `/session/<id>` (`/search/new/<id>` between them) | Fixtures and unit tests from a recording of 2026-12-22; Galamay not yet run on the site | Generic (not tried) |
-| Qwen | `https://chat.qwen.ai` | `/`, `/c/<id>` (`/c/new-chat` between them) | Fixtures and unit tests from a recording of 2026-12-22; Galamay not yet run on the site | Generic (not tried) |
+| Z.ai | `https://chat.z.ai` | `/`, `/c/<id>` | Fixtures and unit tests from a recording of 2026-12-22; a first task (list, write, read back) went through on the site the same day; the long test not run | Generic (not tried) |
+| Perplexity | `https://www.perplexity.ai` | `/`, `/session/<id>` (`/search/new/<id>` between them) | Fixtures and unit tests from a recording of 2026-12-22; a first task (list, write, read back) went through on the site the same day; the long test not run | Generic (not tried) |
+| Qwen | `https://chat.qwen.ai` | `/`, `/c/<id>` (`/c/new-chat` between them) | Fixtures and unit tests from a recording of 2026-12-22; first runs on the site the same day found that code was read too early, corrected since; the long test not run | Generic (not tried) |
 | Duck.ai | `https://duck.ai` | `/`, `/?chatID=<id>` | Fixtures and unit tests from a recording of 2026-12-22; Galamay not yet run on the site | Generic (not tried) |
 
 **New-chat addresses.** Each site's spec names one address that starts a new
@@ -553,9 +553,10 @@ privacy policy.
 ## Z.ai
 
 Recorded on 2026-12-22 at `chat.z.ai`, signed in on a free account (one new
-chat) and as a guest. Galamay has not been run on the site itself: the spec
-(`apps/extension/src/providers/zai.ts`) is tested against fixtures rebuilt
-from that recording.
+chat) and as a guest. The spec (`apps/extension/src/providers/zai.ts`) is
+tested against fixtures rebuilt from that recording. A first task went through
+on the site the same day with GLM-5.3-Flash: three calls in one block, an
+approval, the results typed back, and a file written byte for byte.
 
 **Terms and data.** Read Z.ai's terms of use and privacy policy before using
 Galamay there. Everything Galamay types into the chat (the instructions, and
@@ -571,7 +572,8 @@ document.
 | Composer | `textarea#chat-input`; Galamay sets its value and clicks the send button. Enter right after such a value was not taken once | Recorded, line breaks included |
 | Send and stop | Send is `button#send-message-button`. While a reply is written its place holds a button without that id, labelled "Stop", and only the English label tells it: how the row of controls is built was not recorded. In another language the page would not be seen as writing (the end of a reply is still seen by its row of actions) | Recorded; other languages **unconfirmed** |
 | Rows | Every message has `id="message-<uuid>"`; a user's row has the class `user-message`, a reply's holds `.chat-assistant`. The empty `message-<uuid>-start` inside a row is not one | Recorded |
-| User text | `[data-user-bubble="true"]`: one text node, exactly as typed, whole although the box is cut off on screen | Recorded |
+| User text | `[data-user-bubble="true"]`: one text node, exactly as typed, whole although the box is cut off on screen. In a long message the button "Show full message" follows inside the same element and is left out | Recorded; the button seen live |
+| Tab in the background (2026-12-22) | A press of the send button does nothing that can be seen, the text stays in the box, and the message goes out when the tab is shown | Seen live |
 | Reply | `.chat-markdown`. The thinking before it (seen to take 3 to 60 s) is behind a "Thought Process" button and its text is not in the page. Inline code is `code` | Recorded |
 | End of a reply | The row gets the actions "Copy" and "Regenerate" at the moment the send button is back | Recorded; the labels in other languages **unconfirmed** |
 | Code blocks | `pre.app-code-pre > code` with whole lines; the tag from `data-lang` or the `language-` class, none for a plain box (its label reads "text") | Recorded; checked byte for byte in the fixtures |
@@ -584,9 +586,10 @@ document.
 ## Perplexity
 
 Recorded on 2026-12-22 at `www.perplexity.ai`, signed in on a free account,
-in one new chat. Galamay has not been run on the site itself: the spec
-(`apps/extension/src/providers/perplexity.ts`) is tested against fixtures
-rebuilt from that recording. A recording of 2026-12-15 showed an older design
+in one new chat. The spec (`apps/extension/src/providers/perplexity.ts`) is
+tested against fixtures rebuilt from that recording. A first task went through
+on the site the same day: three calls in one block, an approval, the results
+typed back, and a file written byte for byte. A recording of 2026-12-15 showed an older design
 of the page; only the newer one is read.
 
 **Terms and data.** Read Perplexity's terms of use and privacy policy before
@@ -601,12 +604,12 @@ models, was not checked for this document.
 | --- | --- | --- |
 | Pages | `/` (a new chat) and `/session/<uuid>`, the chat's id. In between, `/search/new/<uuid>` for some seconds, with another uuid that is no id. Elsewhere Galamay reads nothing | Recorded; other pages **unconfirmed**: not visited |
 | Signed out | The site needs an account: the question is taken, then the dialog "Sign in to continue using Perplexity" covers the page. Galamay tells it by that line (`states.signedOutText`) and reports you as signed out; it presses nothing | Recorded; the dialog's structure and `role="dialog"` **unconfirmed**; English only |
-| Composer | A Lexical editor. Galamay writes with an `insertText` input event, then a paste of at most 4,000 bytes, as on Kimi | Typed text recorded; how it takes line breaks, and both ways, **unconfirmed** |
+| Composer | A Lexical editor. Galamay writes with an `insertText` input event, then a paste of at most 4,000 bytes, as on Kimi | Typed text recorded; `insertText` with line breaks seen live; the paste **unconfirmed** |
 | Send and stop | `button[aria-label="Submit"]`, disabled while empty; while a reply is written "Stop response (Esc)". The labels follow the page's language and no other mark was seen, so in another language neither is found and nothing is sent | Recorded in English; other languages **unconfirmed** |
 | Message ids | None seen; messages are told apart by their place and text | Recorded |
 | User text | Drawn as markdown (ticks as `code`), whole in the page behind "Show more". Read as a reply is read and compared by its letters | Recorded |
 | Reply | `.prose` inside `div[data-workflow-final-text]`; paragraphs, lists and code boxes | Recorded |
-| End of a reply | Submit is back and the buttons Copy, Share, Helpful, Not helpful, Fork and More actions come after the reply. Where they sit in the page was not recorded, so Galamay takes a reply as finished when the stop button is gone and the text stayed the same for 2 s. The suggestions added a second later are not part of the reply | Recorded end; the rule **unconfirmed live** |
+| End of a reply | Submit is back and the buttons Copy, Share, Helpful, Not helpful, Fork and More actions come after the reply. Where they sit in the page was not recorded, so Galamay takes a reply as finished when the stop button is gone and the text stayed the same for 2 s. The suggestions added a second later are not part of the reply | Recorded end; the rule worked live |
 | Code blocks | `pre > figure`: the tag in the caption ("text" for none), the whole text in `code`, a line of 1,638 characters included | Recorded; checked byte for byte in the fixtures |
 | Web search | "Search" is pressed by default; the side panel says while it is. Galamay never presses it, nor "Computer" | Recorded; the marks of sources in a reply **unconfirmed** |
 | Model | Not shown: the button reads "Model" when the site chooses | Recorded |
@@ -615,9 +618,9 @@ models, was not checked for this document.
 ## Qwen
 
 Recorded on 2026-12-22 at `chat.qwen.ai`, signed in on a free account, in one
-new chat. Galamay has not been run on the site itself: the spec
-(`apps/extension/src/providers/qwen.ts`) is tested against fixtures rebuilt
-from that recording.
+new chat. The spec (`apps/extension/src/providers/qwen.ts`) is tested against
+fixtures rebuilt from that recording, and was corrected after first runs of
+Galamay on the site the same day (see "Code boxes").
 
 **Code boxes.** Qwen was left out before because of how it draws them. While a
 reply is written, a box holds a plain `code` element with the exact text. Some
@@ -628,12 +631,15 @@ tool request with a long file content in it is one long line, which is
 exactly what Monaco cuts. So Galamay never reads the editor's lines. It keeps
 the text of `code` while the site still has it (`codeBlock.redrawn`), and
 takes it as whole only when it was read after the box's "streaming" class was
-gone, or at the end of the reply (stop button gone, footer there). When a box
-of a reply has no whole text, for example because the tab was in the
-background and the site did the last words and the editor in one step, or
-because a box was drawn again while later parts were still being written
-without its class having gone first, the reply is not passed on: no request
-in it runs, and the side panel says "Not passed on. A code block in the AI's
+gone, or at the end of the reply (stop button gone, footer there), and no
+editor stands there. The first runs showed that this is not enough: with a
+quick model the site puts the editor in while the code is still being written,
+beside a `code` element that has only its start, and that start was taken for
+the whole. For a box with an editor Galamay now asks the page's own data: a
+small script in the page's own world (`page-code.js`, on Qwen only) answers
+with the text the site drew the box from. It only reads, and it is told
+nothing. The text counts when every line the editor draws is in it. When a box
+of a reply has no whole text, the reply is not passed on: no request in it runs, and the side panel says "Not passed on. A code block in the AI's
 reply could not be read whole, so nothing in the reply was run. Ask the AI to
 send it again."
 
@@ -901,9 +907,9 @@ several lines, inside a copy of a recorded user message.
 | Kimi | `.user-content__text`, one text | Not collapsed, as ChatGPT | One text recorded; **unconfirmed live** |
 | OpenRouter | The bubble's collapse region, one text | Not collapsed, as ChatGPT | One text recorded; **unconfirmed live** |
 | T3 Chat | The message's `.prose`, drawn as markdown (2026-12-15; before, one paragraph with `<br>`) | The block's lines (the children of `.prose`) are collapsed; the user's paragraph stays. A results message is collapsed whole | Seen in a saved page; the chip itself **unconfirmed live** |
-| Z.ai | `[data-user-bubble="true"]`, one text | Not collapsed, as ChatGPT | One text recorded; **unconfirmed live** |
-| Perplexity | `div.whitespace-pre-wrap`, drawn as markdown | The whole message is hidden behind the chip; the user's words are shown after it | Recorded; **unconfirmed live** |
-| Qwen | `p.user-message-content`, one text | The whole message is hidden behind the chip; the user's words are shown after it | One text recorded; **unconfirmed live** |
+| Z.ai | `[data-user-bubble="true"]`, one text | The whole message is hidden behind the chip; the user's words are shown after it | Seen live, 2026-12-22 |
+| Perplexity | `div.whitespace-pre-wrap`, drawn as markdown | The whole message is hidden behind the chip; the user's words are shown after it | Seen live, 2026-12-22 |
+| Qwen | `p.user-message-content`, one text | The whole message is hidden behind the chip; the user's words are shown after it | Seen live, 2026-12-22 |
 | Duck.ai | The one paragraph of the user's row, one text | The whole message is hidden behind the chip; the user's words are shown after it | One text recorded; **unconfirmed live** |
 
 A results message is collapsed whole on every site.
@@ -926,8 +932,8 @@ a live page.
 | Kimi | `.segment-code`, with its label and Copy | Recorded (finished-galamay); **unconfirmed live** |
 | OpenRouter | `[class~="group/codeblock"]`, with its header | Recorded (finished-galamay); **unconfirmed live** |
 | T3 Chat | The block around the label and `div.shiki`, with Download, wrap and Copy | Recorded (finished-galamay); **unconfirmed live** |
-| Z.ai | The box with its label and Copy button | Recorded; **unconfirmed live** |
-| Perplexity | `pre.not-prose`, with its caption and buttons | Recorded; **unconfirmed live** |
+| Z.ai | The box with its label and Copy button | Seen live, 2026-12-22 |
+| Perplexity | `pre.not-prose`, with its caption and buttons | Seen live, 2026-12-22 |
 | Qwen | `pre.qwen-markdown-code`, with its header; drawn again as an editor the box keeps its chip | Recorded; **unconfirmed live** |
 | Duck.ai | `[data-streamdown="code-block"]`, with its header and buttons | Recorded; **unconfirmed live** |
 

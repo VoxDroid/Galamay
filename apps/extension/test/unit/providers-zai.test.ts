@@ -50,6 +50,8 @@ function livePage(): { sent: string[] } {
     );
     const bubble = row.querySelector('[data-user-bubble]');
     if (bubble) bubble.textContent = box().value;
+    // As seen live: a long message gets its button inside the bubble, after the whole text.
+    if (bubble && box().value.length > 500) bubble.append(element('<div class="fade"></div>'), element('<button type="button">Show full message</button>'));
     list.append(row);
     box().value = '';
     button.disabled = true;
@@ -180,5 +182,7 @@ describe('Z.ai', () => {
     await expect(res).resolves.toEqual({ ok: true });
     expect(live.sent).toEqual([text]);
     expect(expects).toEqual([1]);
+    // The words of the site's button are no part of the message.
+    expect(a.traceList().some((e) => e.text.includes('match=alike'))).toBe(false);
   });
 });

@@ -72,6 +72,11 @@
     overflow-wrap: anywhere;
   }
 
+  /* The text of a file: its spaces and indentation are part of what is approved. */
+  .text :global(.untrusted) {
+    white-space: pre-wrap;
+  }
+
   .ln[data-op='add'] {
     background: var(--gm-diff-add-bg);
     color: var(--gm-diff-add-fg);

@@ -21,7 +21,7 @@ import { AppFailure } from '../../src/lib/backend.ts';
 import type { CallPreview, ServerStatus, SignInPlan } from '../../src/lib/types.ts';
 import { PATH_SHOWN_WHOLE } from '../../src/lib/text.ts';
 import type { AppState } from '../../src/lib/state.svelte.ts';
-import type { AllowedBy, CommandPreview, PendingApproval } from '../../src/lib/types.ts';
+import type { AllowedBy, CommandPreview, PendingApproval, StatusView } from '../../src/lib/types.ts';
 import { showAll } from './setup.ts';
 import {
   HOSTILE,
@@ -1524,6 +1524,26 @@ describe('Who allowed a step', () => {
     );
     expect(say(null)).toBeNull();
     expect(say(undefined)).toBeNull();
+  });
+});
+
+describe('Home while the paired browser is away', () => {
+  const client = { browser: 'Brave', browser_version: '147', platform: 'Windows' };
+  const away = (more: Partial<StatusView> = {}): StatusView =>
+    status({ connected: false, paired: { origin: 'chrome-extension://abcdefghijklmnopabcdefghijklmnop', paired_at: 0, client }, ...more });
+
+  it('names the browser it is paired with', async () => {
+    const { app } = await started(snapshot({ status: away() }));
+    const { target } = render(StatusScreen, { app, go: vi.fn() });
+    expect(byTestId(target, 'status-headline').textContent).toBe('Paired, but Brave is not connected.');
+    expect(target.textContent).toContain('Open Brave with the Galamay extension.');
+  });
+
+  it('says that another browser tried, and what to do', async () => {
+    const { app } = await started(snapshot({ status: away({ other_browser: 'firefox' }) }));
+    const { target } = render(StatusScreen, { app, go: vi.fn() });
+    expect(target.textContent).toContain('Firefox tried to connect, but Galamay works with one browser at a time and is paired with Brave.');
+    expect(target.textContent).toContain('unpair under Settings, Pairing');
   });
 });
 

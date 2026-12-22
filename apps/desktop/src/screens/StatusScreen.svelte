@@ -48,6 +48,9 @@
   const liveChats = $derived(groupByChat(live));
   const pairedName = $derived(s?.paired?.name ?? null);
   const pairedBrowser = $derived(browserText(s?.paired?.client));
+  /** The paired browser's name alone, for a sentence. */
+  const browserName = $derived(browserText(s?.paired?.client ? { browser: s.paired.client.browser } : null));
+  const otherBrowser = $derived(s?.other_browser == null ? null : s.other_browser === 'firefox' ? 'Firefox' : 'A Chrome, Edge or Brave browser');
 
   const waiting = $derived(app.waitingCount + app.pendingPlans.length);
   const lately = $derived(app.history.filter((h) => !h.live).slice(0, 3));
@@ -56,7 +59,7 @@
     if (waiting > 0) return waiting === 1 ? 'One question for you' : `${String(waiting)} questions for you`;
     if (app.engine.state !== 'running' || !s) return 'Galamay is starting.';
     if (!paired) return 'Pair your browser to begin.';
-    if (!connected) return 'Paired, but your browser is not connected.';
+    if (!connected) return `Paired, but ${browserName ?? 'your browser'} is not connected.`;
     if (folders === 0) return 'Connected. Now grant a folder.';
     return 'All clear';
   });
@@ -66,8 +69,10 @@
     if (app.engine.state !== 'running' || !s) return 'This takes a moment.';
     if (!paired)
       return 'Galamay turns web AI chats like ChatGPT and Gemini into agents on this computer. They can edit your files, run commands and use other programs, and Galamay asks you first. Start by connecting its browser extension to this app.';
+    if (!connected && otherBrowser)
+      return `${otherBrowser} tried to connect, but Galamay works with one browser at a time and is paired with ${browserName ?? 'another one'}. To use the other browser, unpair under Settings, Pairing, then pair it there.`;
     if (!connected)
-      return 'Open Chrome or Edge with the Galamay extension. It connects on its own within a few seconds. If it does not, open the Galamay side panel in the browser.';
+      return `Open ${browserName ?? 'the browser'} with the Galamay extension. It connects on its own within a few seconds. If it does not, open the Galamay side panel in the browser.`;
     if (folders === 0)
       return 'Galamay can only work inside folders you grant. Until you grant one, a chat can ask but nothing on this computer can be read or changed.';
     return 'Galamay is connected and nothing is waiting for you.';

@@ -146,7 +146,8 @@ describe('a say the site took while the tab is in the background', () => {
     expect(result).toEqual({ ok: false, error: 'not_sent' });
   });
 
-  it('a send the site did not take (the text stays in the box) is not_sent even in the background', async () => {
+  // Z.ai keeps the text in the box until the tab is shown and then sends it, so "nothing was sent" could be wrong.
+  it('a text that stays in the box after the press is taken_tab_hidden in the background, and pressed once', async () => {
     const run = begin();
     setVisibility('hidden');
     box().addEventListener('input', () => $(ROUND).classList.toggle('ds-button--disabled', box().value.trim() === ''));
@@ -154,7 +155,8 @@ describe('a say the site took while the tab is in the background', () => {
     void run.a.say('List my files').then((r) => (result = r));
     await flush();
     await tick(14_000);
-    expect(result).toEqual({ ok: false, error: 'not_sent' });
+    expect(result).toEqual({ ok: false, error: TAKEN_TAB_HIDDEN });
     expect(run.trace().some((x) => x.startsWith('send taken'))).toBe(false);
+    expect(run.trace().filter((x) => x.startsWith('send pressed')).length).toBe(1);
   });
 });

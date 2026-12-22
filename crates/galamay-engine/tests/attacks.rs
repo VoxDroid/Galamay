@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use common::*;
 use futures_util::{SinkExt as _, StreamExt as _};
-use galamay_engine::{Access, Limits, NodeOptions};
+use galamay_engine::{Access, BrowserFamily, EngineEvent, Limits, NodeOptions};
 use galamay_protocol::auth::{self, Label, Party, Role};
 use galamay_protocol::wire::{EngineMessage, ExtensionMessage, decode};
 use serde_json::{Value, json};
@@ -758,6 +758,37 @@ async fn fail_from(port: u16, origin: &str, code: &str) -> String {
         Err(ExchangeEnd::Error(e)) => e,
         other => panic!("{other:?}"),
     }
+}
+
+#[tokio::test]
+async fn another_browser_is_refused_and_the_status_says_which_kind_for_a_while() {
+    let mut env = Env::new().await;
+    env.session().await.close().await;
+    let port = env.port();
+    let mut events = env.engine().subscribe();
+    assert!(env.engine().status().await.unwrap().other_browser.is_none());
+    let firefox = "moz-extension://6f1b6f2c-0d3a-4f6e-9a55-3c1d2e4b7a90";
+    for _ in 0..3 {
+        assert!(Client::connect(port, Some(firefox)).await.is_err());
+    }
+    // A web page is no other browser: nothing is said of it.
+    assert!(
+        Client::connect(port, Some("https://example.com"))
+            .await
+            .is_err()
+    );
+    let st = env.engine().status().await.unwrap();
+    assert_eq!(st.other_browser, Some(BrowserFamily::Firefox));
+    // The paired one stays paired, and the UI was told once.
+    assert_eq!(st.paired_origin.as_deref(), Some(ORIGIN));
+    let mut told = 0;
+    while let Ok(e) = events.try_recv() {
+        told += usize::from(matches!(e, EngineEvent::OtherBrowser { .. }));
+    }
+    assert_eq!(told, 1);
+    env.advance(Duration::from_secs(151)).await;
+    assert!(env.engine().status().await.unwrap().other_browser.is_none());
+    still_serves(&mut env).await;
 }
 
 /// What `pair` is answered while pairing is locked: `pairing_closed` and its
