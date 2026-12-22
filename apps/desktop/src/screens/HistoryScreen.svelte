@@ -86,7 +86,7 @@
               <li class="sm">
                 <Chip look={STEP_LOOK[s.status]} />
                 <span class="untrusted"><SafeText value={say(s.summary)} max={200} oneLine /></span>
-                <span class="muted untrusted"><SafeText value={say(s.note)} max={300} /></span>
+                <span class="muted untrusted"><SafeText value={s.tool.startsWith('mcp.') ? s.note : say(s.note)} max={300} /></span>
               </li>
             {/each}
           </ul>

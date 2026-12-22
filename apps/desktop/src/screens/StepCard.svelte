@@ -30,6 +30,8 @@
   const look = $derived(STEP_LOOK[entry.status]);
   // Every form in which the step's text may name its paths.
   const named = $derived([...entry.paths, ...cardPaths]);
+  // What a connected server answered stays as it wrote it: translated, it would read as Galamay's own words.
+  const note = $derived(nativePathsIn(entry.tool.startsWith('mcp.') ? (entry.note ?? '') : say(entry.note ?? ''), named));
   const classLook = $derived(isCommand(entry.tool) ? commandClassLook(entry.class) : null);
   let asking = $state(false);
   let undoButton = $state<HTMLButtonElement | null>(null);
@@ -61,8 +63,8 @@
   {/if}
   {#if entry.note}
     <p class="sm muted note">
-      <SafeText value={nativePathsIn(say(entry.note), named)} max={500} />
-      <CopyButton text={visibleProse(nativePathsIn(say(entry.note), named))} what={tr('Copy this note')} testid="step-note-copy" />
+      <SafeText value={note} max={500} />
+      <CopyButton text={visibleProse(note)} what={tr('Copy this note')} testid="step-note-copy" />
     </p>
   {/if}
   <p class="faint xs">
