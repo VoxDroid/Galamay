@@ -27,7 +27,7 @@ const SCHEMES: readonly ('light' | 'dark')[] = LANG === undefined ? ['light', 'd
 const PATH_STYLE = process.platform === 'win32' ? 'windows' : 'posix';
 
 /** A word of the chip as the language set says it. */
-const WORDS = LANG === undefined || LANG === 'en' ? {} : (JSON.parse(readFileSync(path.resolve(HERE, '..', '..', 'public', 'locales', `${LANG}.json`), 'utf8')) as Record<string, string>);
+const WORDS = LANG === undefined || LANG === 'en' ? {} : (JSON.parse(readFileSync(path.resolve(HERE, '..', '..', 'dist', 'development', 'locales', `${LANG}.json`), 'utf8')) as Record<string, string>);
 
 type Mock = { mockChat: { enqueue(r: Record<string, unknown>): void } };
 
