@@ -12,7 +12,7 @@
   import Pieces from './Pieces.svelte';
   import RawText from './RawText.svelte';
   import SafeText from './SafeText.svelte';
-  import { say, tr } from '../../generated/i18n/tr.ts';
+  import { say, sayFirstLine, tr } from '../../generated/i18n/tr.ts';
 
   /**
    * `paths`: the paths the app named for this task. They are used only when
@@ -40,11 +40,14 @@
   // The app's own note on such a card ("Not run, because call ... did not succeed.") names only the call id: the line above replaces it.
   const detail = $derived(cause !== null && card.detail?.kind === 'error' && (card.detail.text ?? '').startsWith('Not run') ? undefined : card.detail);
   // The app's own sentences are translated where drawn; what a command, a file or a server gave stays as it is.
+  const COMMANDS = /^proc\.(run|restart|shell)$/;
   const FILE_CHANGES = /^fs\.(write|edit|mkdir|copy|move|delete|replace|patch|restore)$/;
   const nothingRan = $derived(['waiting', 'needs_approval', 'blocked', 'denied', 'skipped'].includes(card.status));
   const text = $derived.by(() => {
     const own = detail?.text ?? '';
-    if (detail?.kind === 'error') return card.tool.startsWith('mcp.') ? own : say(own);
+    // How the command ended, then its last output, which is never shown as if the app had said it.
+    if (COMMANDS.test(card.tool) && (detail?.kind === 'error' || detail?.kind === 'text')) return sayFirstLine(own);
+    if (detail?.kind === 'error') return card.tool.startsWith('mcp.') ? own : sayFirstLine(own);
     if (detail?.kind === 'list') return say(own);
     return detail?.kind === 'text' && (nothingRan || FILE_CHANGES.test(card.tool)) ? say(own) : own;
   });

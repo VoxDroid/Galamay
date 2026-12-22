@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { items } from '../scripts/catalogs.ts';
 import { engineSentences } from '../scripts/collect.ts';
 import { literalsOf, missing, rustLiterals } from '../scripts/engine-check.ts';
-import { say, setLanguage, type Catalog } from '../src/tr.ts';
+import { say, sayFirstLine, setLanguage, type Catalog } from '../src/tr.ts';
 
 const list = engineSentences();
 const hasPlaces = (key: string): boolean => /\{\w+\}/.test(key);
@@ -92,4 +92,39 @@ describe('a name an AI or a page chose', () => {
     expect(other).toEqual([]);
     expect(known).toBeGreaterThan(5000);
   }, 60_000);
+
+  it('never lets the end of a name turn a question into another sentence', () => {
+    const all = items().items;
+    const marked = (text: string): string => `<<${text}>>`;
+    const plain = (text: string): string => text.replace(/\{(\w+)\}/g, (_, p: string) => (p === 'n' ? '7' : 'C:/p/x'));
+    const tails = [...new Set(all.filter((i) => i.marked).flatMap((i) => /^\{\w+\}([^\n]+)$/.exec(i.text)?.[1] ?? []))].map(plain);
+    const asked = all.filter((i) => i.marked && /^(Create|Delete|Move|Copy|Write|Edit|Read|Run|Replace|Restore|Search|Stop|Open|Fetch|Send)\b.*\{\w+\}$/.test(i.text) && i.text.length < 70);
+    const other: string[] = [];
+    for (const a of asked) {
+      for (const tail of tails) {
+        const text = plain(a.text) + tail;
+        const said = say(text);
+        if (said !== text && said !== marked(text)) other.push(`${text} -> ${said}`);
+      }
+    }
+    expect(asked.length * tails.length).toBeGreaterThan(5000);
+    expect(other).toEqual([]);
+  }, 60_000);
+
+  it('is not slowed down by a long text made of the words of a sentence', () => {
+    const texts = [' is a image, 1 x 1 pixels of 1 (1', ' to  in : . (1) 1, 1 and ', '1,111', '1', ' ', ': ', 'a: 1 change, ', 'Nothing was run: ', ' Nothing was changed.'];
+    for (const head of ['', 'Exit code 1 after 0 s.\nThe last output:\n', 'Edit 3 files: ']) {
+      for (const t of texts) {
+        const start = performance.now();
+        say((head + t.repeat(4000)).slice(0, 4000));
+        expect([t, performance.now() - start < 500]).toEqual([t, true]);
+      }
+    }
+  }, 60_000);
+
+  it('leaves the lines a command wrote as they are', () => {
+    setLanguage('de', { 'Exit code {code} after {time} s.': 'DE {code} {time}', 'Nothing was changed.': 'NICHTS' }, ['Exit code {code} after {time} s.']);
+    expect(sayFirstLine('Exit code 1 after 0 s.\nNothing was changed.')).toBe('DE 1 0\nNothing was changed.');
+    expect(sayFirstLine('Nothing was changed.')).toBe('NICHTS');
+  });
 });

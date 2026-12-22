@@ -36,7 +36,7 @@
     <p class="muted">
       {tr('Nothing on your computer was changed. Until Galamay starts, the browser extension cannot connect and no chat can use your files.')}
     </p>
-    {#if error && error !== failure.message}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} />{/if}
+    {#if error && say(error) !== say(failure.message)}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} />{/if}
     <div class="actions">
       <button type="button" class="btn btn-ink" data-testid="retry" disabled={app.busy.has('retry')} onclick={retry}>{tr('Try again')}</button>
       <button type="button" class="btn btn-outline" disabled={app.busy.has('quit')} onclick={() => void app.quit()}>{tr('Quit Galamay')}</button>
