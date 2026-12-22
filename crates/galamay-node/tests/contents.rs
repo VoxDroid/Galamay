@@ -88,7 +88,12 @@ fn moving_a_folder_shows_what_is_inside_it() {
     );
     assert_eq!(p.verdict, Verdict::NeedsApproval);
     assert_eq!(p.contents, Some(photos_contents()));
-    assert!(p.summary.contains("4 files and 1 folder"), "{}", p.summary);
+    assert!(
+        p.summary
+            .ends_with("Files inside: 4, folders inside: 1 (1,300 bytes)"),
+        "{}",
+        p.summary
+    );
 }
 
 #[test]

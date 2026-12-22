@@ -312,7 +312,8 @@ fn gone() -> EngineError {
 fn chat_name(label: &ChatLabel) -> String {
     match (&label.title, &label.site_name) {
         (Some(t), _) => format!("\"{}\"", clip(t, 60)),
-        (None, Some(s)) => format!("a chat on {s}"),
+        // Only the name: it fits into the sentence in every language.
+        (None, Some(s)) => s.clone(),
         (None, None) => "a chat".to_owned(),
     }
 }
