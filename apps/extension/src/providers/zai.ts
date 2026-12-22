@@ -80,7 +80,10 @@ export const zaiProvider: ProviderSpec = {
   // A long message has the site's "Show full message" button inside the bubble, after the whole text.
   userText: { selector: '[data-user-bubble="true"]', ignore: 'button' },
   fold: { body: '[data-user-bubble="true"]', request: BOX },
-  assistantContent: '.chat-markdown',
+  // When the AI runs a tool of the site's in the middle, the reply goes on in a second element after it (seen live). The
+  // thinking and such a tool's row stand beside them in boxes of their own.
+  assistantContent: '.markdown-prose > .chat-markdown',
+  assistantContentAll: true,
   // Not in a row the site refused: that one has the same actions.
   replyDone: `[id^="message-"]:not(:has(${REFUSED})) [aria-label="Regenerate"]`,
   codeBlock: {

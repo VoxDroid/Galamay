@@ -4,6 +4,7 @@
  * (test/fixtures/providers/zai). Ids and texts are made up.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readReply } from '../../src/content/extract.ts';
 import { zaiProvider as spec } from '../../src/providers/zai.ts';
 import { pageTitle } from '../../src/shared/client.ts';
 import { chatKey } from '../../src/shared/internal.ts';
@@ -63,6 +64,18 @@ describe('Z.ai', () => {
   it('is served on chat.z.ai only, with match patterns for that origin only', () => {
     expect(spec.origins).toEqual(['https://chat.z.ai']);
     expect(spec.matches).toEqual(['https://chat.z.ai/*']);
+  });
+
+  it('reads a reply that goes on after a tool of the site, and not that tool nor the thinking', () => {
+    const row = element(
+      '<div id="message-aaaaaaaa-0000-4000-8000-000000000002"><div class="chat-assistant"><div class="markdown-prose">' +
+        '<div class="not-prose"><button>Thought Process</button><div class="chat-markdown"><p>a thought</p></div></div>' +
+        '<div class="chat-markdown"><p>I will look in both folders:</p></div>' +
+        '<div class="not-prose"><button>Ran 1 command</button></div>' +
+        '<div class="chat-markdown"><div class="relative" dir="ltr"><div class="absolute">galamay</div><div class="language-galamay"><div class="app-code" data-code-view="" data-lang="galamay"><pre class="app-code-pre"><code>{"calls":[]}</code></pre></div></div></div></div>' +
+        '</div></div></div>',
+    );
+    expect(readReply(row, spec)).toBe('I will look in both folders:\n\n```galamay\n{"calls":[]}\n```');
   });
 
   it.each([
