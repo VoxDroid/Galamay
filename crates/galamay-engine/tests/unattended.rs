@@ -1575,3 +1575,26 @@ async fn a_busy_chat_does_not_bring_back_the_old_time_of_a_changed_schedule() {
     assert_eq!(one(&env, &id).await.next, Some(utc("2027-01-04T14:00:00")));
     env.stop().await;
 }
+
+/// The user wrote while the page had not typed the scheduled message yet:
+/// it goes in after theirs, and the reply to it is still nobody's asking.
+#[tokio::test]
+async fn a_schedule_typed_after_the_users_message_still_asks() {
+    let (env, mut c) = auto_mode().await;
+    env.engine()
+        .save_schedule(draft("morning", 1, daily("09:00")))
+        .await
+        .unwrap();
+    set(&env, utc("2027-01-04T09:00:00")).await;
+    let say = c.expect_type("say").await;
+    c.user(1, "thanks").await;
+    echo(&mut c, &say).await;
+    c.send(delivery(&say, None)).await;
+    c.sync().await;
+    c.calls(1, 1, delete(&env, "a.txt")).await;
+    let ask = c.approval(1).await;
+    assert!(env.path("a.txt").exists());
+    deny(&mut c, &ask, 2).await;
+    a_typed_message_runs_it(&env, &mut c, 3).await;
+    env.stop().await;
+}

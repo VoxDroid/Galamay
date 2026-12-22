@@ -640,6 +640,17 @@ impl Core {
         };
         match failed {
             None => {
+                // It ended while it was typed: nobody waits for its answer.
+                if let State::Ended(why) = &q.state {
+                    let said = format!(
+                        "The question was typed into {}, but it ended: {why}. No answer will come for it.",
+                        q.name
+                    );
+                    if let Some(reply) = q.reply.take() {
+                        let _ = reply.send(Err(said));
+                    }
+                    return;
+                }
                 if let State::Open { seen, .. } = &mut q.state {
                     *seen = true;
                 }
@@ -751,10 +762,11 @@ impl Core {
     }
 
     /// A message in the chat of `tab` that Galamay did not send by itself.
-    /// The question to that chat is over. When the user wrote it, the chat is
-    /// theirs again, and calls of the AI that still wait to run are dropped:
-    /// they answer what was said before.
-    pub(super) fn question_interrupted(&mut self, tab: TabId, user: bool) {
+    /// The question to that chat is over. When the user wrote it, calls of
+    /// the AI that still wait to run are dropped: they answer what was said
+    /// before. With `back`, the chat is theirs again too; without it, a text
+    /// of Galamay's may still go in after theirs.
+    pub(super) fn question_interrupted(&mut self, tab: TabId, user: bool, back: bool) {
         let chat = self.chat_id_of(tab);
         let why = if user {
             "the user wrote in that chat"
@@ -764,7 +776,7 @@ impl Core {
         self.end_questions(why, |q| {
             q.to == chat && matches!(q.state, State::Open { .. })
         });
-        if !user || !self.chats.give_back(&chat) {
+        if !user || self.chats.lent_to(&chat).is_none() {
             return;
         }
         let tasks: Vec<String> = self
@@ -778,7 +790,16 @@ impl Core {
                 t.notes.push("A call block that waited to run was dropped, because the user wrote meanwhile. Send its calls again if they are still needed.".into());
             }
         }
-        self.send_instructions_to_chat(&chat);
+        if back {
+            self.give_chat_back(&chat);
+        }
+    }
+
+    /// The user wrote in `chat`: what a question left on it is over.
+    pub(super) fn give_chat_back(&mut self, chat: &str) {
+        if self.chats.give_back(chat) {
+            self.send_instructions_to_chat(chat);
+        }
     }
 
     /// The page reports the question's message in its chat.

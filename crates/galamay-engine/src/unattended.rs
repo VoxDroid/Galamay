@@ -106,6 +106,11 @@ pub(crate) struct Saved {
     /// user writes.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub alone: BTreeMap<String, String>,
+    /// The chats with a message of Galamay's own that the page has not said
+    /// it typed: it may still go in after what the user writes next, so that
+    /// message does not give the chat back (sections 12 and 13).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub unconfirmed: BTreeSet<String>,
     /// The chats the user let ask other chats (section 13).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub may_ask: BTreeSet<String>,

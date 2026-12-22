@@ -1468,9 +1468,7 @@ impl Core {
 
     fn on_delivery(&mut self, re: &MessageId, ok: bool, error: Option<String>) {
         if let Some(say) = self.says.remove(re.as_str()) {
-            if !ok {
-                self.page_refused(re.as_str(), error.as_deref());
-            }
+            self.page_answered(re.as_str(), ok, error.as_deref());
             self.say_answered(say, ok, error);
             return;
         }

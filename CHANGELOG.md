@@ -109,6 +109,10 @@ All notable changes to Galamay. The format follows
 - A web page could lock the control server for 15 minutes with a few requests
   that had no token. Only a wrong token is counted now, and requests a browser
   marks as its own are refused.
+- A message you wrote just before a scheduled message or a process update was
+  typed no longer makes the AI's reply to Galamay's message count as asked by
+  you. A message Galamay could not send is taken out of the message box again,
+  and a chat where a message of yours is on its way is left alone.
 
 ## [0.3.0] - 2026-12-17
 

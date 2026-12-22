@@ -31,6 +31,15 @@ const ENDED_LINE: &str =
 
 /// How long ended processes are gathered into one message.
 const GATHER: Duration = Duration::from_secs(30);
+/// What a page answers when it did not send the text, at whatever step.
+const NOT_PRESSED: [&str; 5] = [
+    "not_inserted",
+    "pasted_as_attachment",
+    "composer_changed",
+    "send_button_unavailable",
+    "chat_changed",
+];
+
 /// How long a chat whose page said it is busy is left alone. The page says
 /// so too while the message box holds the user's draft.
 const BUSY_HOLD: Duration = Duration::from_secs(30);
@@ -231,6 +240,14 @@ struct Flight {
     /// The mark it left on the chat (`alone`), and the one that was there
     /// before, to put back when nothing was typed.
     mark: (String, Option<String>),
+    /// What it types, to know the page's report of it.
+    text: String,
+    /// The page said it typed it.
+    heard: bool,
+    /// The user wrote in the chat before the page had said so.
+    spoke: bool,
+    /// An earlier message to the chat was not confirmed either.
+    earlier: bool,
     /// The `say` that carries it; none when the app refused it at once.
     say: Option<String>,
     /// What the page answered instead of sending it.
@@ -328,15 +345,70 @@ impl Core {
     }
 
     /// Notes what a page answered to a `say` of Galamay's own.
-    pub(super) fn page_refused(&mut self, id: &str, error: Option<&str>) {
-        if let Some(f) = self
+    pub(super) fn page_answered(&mut self, id: &str, ok: bool, error: Option<&str>) {
+        let Some(f) = self
             .auto
             .flights
             .iter_mut()
             .find(|f| f.say.as_deref() == Some(id))
-        {
-            f.code = error.map(str::to_owned);
+        else {
+            return;
+        };
+        f.code = error.map(str::to_owned);
+        if ok {
+            f.heard = true;
+            let chat = f.chat.clone();
+            self.confirmed(&chat);
         }
+    }
+
+    /// The page reports a message it typed for Galamay in the chat of `tab`.
+    fn say_seen(&mut self, tab: TabId, text: &str) {
+        let chat = self.chat_id_of(tab);
+        let words = squeeze(text);
+        for f in self.auto.flights.iter_mut().filter(|f| f.chat == chat) {
+            if f.text == words {
+                f.heard = true;
+            } else {
+                // An earlier one, drawn late.
+                f.earlier = false;
+            }
+        }
+        self.confirmed(&chat);
+    }
+
+    /// Nothing typed for `chat` is waited for any more, unless a message
+    /// still on its way says otherwise.
+    fn confirmed(&mut self, chat: &str) {
+        let out = self.auto.flights.iter().any(|f| f.chat == chat && !f.heard);
+        if !out && self.auto.store.data.unconfirmed.remove(chat) {
+            self.keep();
+        }
+    }
+
+    /// The user wrote in `chat`. Whether a message of Galamay's may still go
+    /// in after theirs, so that what it set on the chat stays.
+    fn still_out(&mut self, chat: &str) -> bool {
+        if !self.auto.store.data.unconfirmed.contains(chat) {
+            return false;
+        }
+        let mut flying = false;
+        for f in self
+            .auto
+            .flights
+            .iter_mut()
+            .filter(|f| f.chat == chat && !f.heard)
+        {
+            f.spoke = true;
+            flying = true;
+        }
+        // Never heard of again: this message keeps what it set, the user's
+        // next one does not.
+        if !flying {
+            self.auto.store.data.unconfirmed.remove(chat);
+            self.keep();
+        }
+        true
     }
 
     fn schedule(&self, id: &str) -> Option<&Schedule> {
@@ -368,21 +440,23 @@ impl Core {
     /// is the user writing.
     pub(super) fn heard_user_message(&mut self, tab: TabId, text: &str, own: bool) -> bool {
         if own {
+            self.say_seen(tab, text);
             self.question_heard(tab);
             return true;
         }
         let words = squeeze(text);
         if let Some(i) = self.auto.others.iter().position(|t| *t == words) {
             self.auto.others.remove(i);
-            self.question_interrupted(tab, false);
+            self.question_interrupted(tab, false, false);
             return false;
         }
         let chat = self.chat_id_of(tab);
-        if self.auto.store.data.alone.remove(&chat).is_some() {
+        let held = self.still_out(&chat);
+        if !held && self.auto.store.data.alone.remove(&chat).is_some() {
             self.keep();
         }
         self.user_answered(tab);
-        self.question_interrupted(tab, true);
+        self.question_interrupted(tab, true, !held);
         false
     }
 
@@ -768,6 +842,7 @@ impl Core {
         let before = self.auto.store.data.clone();
         keep_first(&mut self.auto.store.data);
         self.auto.store.count(&chat, at);
+        let earlier = !self.auto.store.data.unconfirmed.insert(chat.clone());
         let was = self
             .auto
             .store
@@ -784,6 +859,7 @@ impl Core {
             .and_then(|t| t.open_task.clone())
             .unwrap_or_else(|| "control".to_owned());
         let (tx, rx) = oneshot::channel();
+        let words = squeeze(&text);
         // Typed at once or not at all: what was checked here holds now.
         let say = self.start_say(tab, text, Some(&chat), who, true, tx);
         self.auto.flights.push(Flight {
@@ -793,6 +869,10 @@ impl Core {
             task,
             at,
             mark: (goal, was),
+            text: words,
+            heard: false,
+            spoke: false,
+            earlier,
             say,
             code: None,
             answer: rx,
@@ -1001,6 +1081,9 @@ impl Core {
             mark: (goal, was),
             say,
             code,
+            heard,
+            spoke,
+            earlier,
             ..
         } = flight;
         let code = code.as_deref();
@@ -1012,18 +1095,35 @@ impl Core {
         let busy = code == Some(CHAT_BUSY)
             || say.is_none()
                 && matches!(&answer, Err(EngineError::Refused(w)) if w.contains(CHAT_BUSY));
+        // Whether the page said for certain that nothing went in.
+        let not_typed =
+            !heard && !unknown && (untyped || code.is_some_and(|c| NOT_PRESSED.contains(&c)));
         if untyped && !unknown {
             self.auto.store.uncount(&chat, at);
             // Nothing went: the chat is as it was, unless the user has
             // written there since.
             let alone = &mut self.auto.store.data.alone;
-            if alone.get(&chat) == Some(&goal) {
+            if !spoke && alone.get(&chat) == Some(&goal) {
                 match was {
                     Some(was) => alone.insert(chat.clone(), was),
                     None => alone.remove(&chat),
                 };
             }
         }
+        let typed = heard || matches!(answer, Ok(SayOutcome::Sent));
+        let out = self.auto.flights.iter().any(|f| f.chat == chat && !f.heard);
+        // Nothing is waited for any more. Where it is not known whether the
+        // text went in, the user's first message keeps what it set.
+        if !out && (typed || not_typed && !earlier || spoke) {
+            self.auto.store.data.unconfirmed.remove(&chat);
+        }
+        // The user wrote while it was on its way, and nothing went in: what
+        // they wrote gives the chat back.
+        if spoke && not_typed && !out && !earlier {
+            self.auto.store.data.alone.remove(&chat);
+            self.give_chat_back(&chat);
+        }
+        self.keep();
         if answer.is_ok() || unknown {
             let (tool, summary) = match (&what, unknown) {
                 (What::Ended { .. }, false) => ("away.say", "Sent because a process ended"),

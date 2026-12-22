@@ -801,3 +801,214 @@ async fn an_answer_is_cut_and_only_the_asking_chat_reads_it() {
     );
     env.stop().await;
 }
+
+// ---- a message of the user's while a question is on its way ---------------------
+
+/// Chat 1 may only read, and everything runs without asking. It asks chat 2:
+/// the `say` is out and the page has not said anything yet.
+async fn on_its_way() -> (Env, Client, Value) {
+    let (env, mut c) = two_chats().await;
+    env.engine()
+        .set_chat_access("chat1", AccessLevel::ReadOnly)
+        .await
+        .unwrap();
+    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+    let to = name(&env, 2).await;
+    c.calls(1, 1, ask_call(&to, "Delete a.txt.")).await;
+    let say = c.expect_type("say").await;
+    (env, c, say)
+}
+
+/// The user writes in chat 2, shown in `tab`.
+async fn user_says(env: &Env, c: &mut Client, tab: i64) {
+    c.user(tab, "thanks").await;
+    c.sync().await;
+    ticked(env).await;
+}
+
+/// The page reports the question's message, or answers the `say`.
+async fn own_report(c: &mut Client, say: &Value) {
+    c.send(json!({"type": "user_message", "tab": say["tab"], "text": say["text"], "own": true}))
+        .await;
+    c.sync().await;
+}
+
+async fn answered(env: &Env, c: &mut Client, say: &Value, error: Option<&str>) {
+    let mut d = json!({"type": "delivery", "re": say["id"], "ok": error.is_none()});
+    if let Some(e) = error {
+        d["error"] = json!(e);
+    }
+    c.send(d).await;
+    c.sync().await;
+    ticked(env).await;
+}
+
+/// Whether chat 2 is still held to what chat 1 may do.
+async fn held(env: &Env) -> bool {
+    level(env, "chat2").await == Some(AccessLevel::ReadOnly)
+}
+
+#[tokio::test]
+async fn a_question_typed_after_the_users_message_runs_no_higher() {
+    let (env, mut c, say) = on_its_way().await;
+    user_says(&env, &mut c, 2).await;
+    assert!(held(&env).await);
+    own_report(&mut c, &say).await;
+    answered(&env, &mut c, &say, None).await;
+    // The asking chat is not told it was asked and may be read later.
+    let st = c.send_text(1).await;
+    assert!(
+        words(&st).contains("was typed into chat-2, but it ended: the user wrote in that chat"),
+        "{st}"
+    );
+    assert!(!words(&st).contains("Asked chat-2"), "{st}");
+    c.deliver(&st).await;
+    assert!(held(&env).await);
+    let got = run(&mut c, 2, 1, delete(&env, "d1", "a.txt")).await;
+    assert!(got.contains("status=blocked"), "{got}");
+    assert!(env.path("a.txt").exists());
+    // Written after it: theirs again.
+    user_says(&env, &mut c, 2).await;
+    assert_eq!(level(&env, "chat2").await, None);
+    let got = run(&mut c, 2, 2, delete(&env, "d2", "a.txt")).await;
+    assert!(got.contains("status=ok"), "{got}");
+    assert!(!env.path("a.txt").exists());
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn either_word_of_the_page_says_the_question_was_typed() {
+    for report in [true, false] {
+        let (env, mut c, say) = on_its_way().await;
+        user_says(&env, &mut c, 2).await;
+        if report {
+            own_report(&mut c, &say).await;
+        } else {
+            answered(&env, &mut c, &say, None).await;
+        }
+        assert!(held(&env).await, "report={report}");
+        if report {
+            answered(&env, &mut c, &say, None).await;
+        } else {
+            own_report(&mut c, &say).await;
+        }
+        assert!(held(&env).await, "report={report}");
+        user_says(&env, &mut c, 2).await;
+        assert_eq!(level(&env, "chat2").await, None, "report={report}");
+        env.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn a_question_not_typed_after_the_users_message_leaves_the_chat_to_them() {
+    for error in ["chat_busy", "composer_changed", "send_button_unavailable"] {
+        let (env, mut c, say) = on_its_way().await;
+        user_says(&env, &mut c, 2).await;
+        assert!(held(&env).await, "{error}");
+        answered(&env, &mut c, &say, Some(error)).await;
+        assert_eq!(level(&env, "chat2").await, None, "{error}");
+        let st = c.send_text(1).await;
+        assert!(words(&st).contains("nothing was sent") || words(&st).contains("Nothing was sent"));
+        c.deliver(&st).await;
+        let got = run(&mut c, 2, 1, delete(&env, "d1", "a.txt")).await;
+        assert!(got.contains("status=ok"), "{error}: {got}");
+        env.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn the_users_message_after_the_question_was_typed_gives_the_chat_back() {
+    for report in [true, false] {
+        let (env, mut c, say) = on_its_way().await;
+        // Before the next tick of the engine: the page's word is enough.
+        if report {
+            c.send(json!({"type": "user_message", "tab": 2, "text": say["text"], "own": true}))
+                .await;
+        } else {
+            c.send(json!({"type": "delivery", "re": say["id"], "ok": true}))
+                .await;
+        }
+        user_says(&env, &mut c, 2).await;
+        assert_eq!(level(&env, "chat2").await, None, "report={report}");
+        env.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn what_is_not_known_keeps_the_chat_held_until_the_user_writes_again() {
+    for error in ["not_sent", "page_left_during_send", "taken_tab_hidden"] {
+        for first in [true, false] {
+            let (env, mut c, say) = on_its_way().await;
+            if first {
+                user_says(&env, &mut c, 2).await;
+                answered(&env, &mut c, &say, Some(error)).await;
+            } else {
+                answered(&env, &mut c, &say, Some(error)).await;
+                user_says(&env, &mut c, 2).await;
+            }
+            assert!(held(&env).await, "{error} first={first}");
+            user_says(&env, &mut c, 2).await;
+            assert_eq!(level(&env, "chat2").await, None, "{error} first={first}");
+            env.stop().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn no_answer_a_new_session_and_a_restart_keep_the_chat_held() {
+    for how in ["silence", "session", "restart"] {
+        let (mut env, mut c, _say) = on_its_way().await;
+        match how {
+            "silence" => {
+                env.advance(galamay_engine::DELIVERY_TIMEOUT + Duration::from_secs(1))
+                    .await;
+                ticked(&env).await;
+            }
+            "session" => {
+                c.close().await;
+                c = env.ready(2).await;
+                c.chat_ready(1).await;
+            }
+            _ => {
+                c.close().await;
+                env.restart().await;
+                env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+                c = env.ready(2).await;
+                c.chat_ready(1).await;
+            }
+        }
+        ticked(&env).await;
+        user_says(&env, &mut c, 2).await;
+        assert!(held(&env).await, "{how}");
+        user_says(&env, &mut c, 2).await;
+        assert_eq!(level(&env, "chat2").await, None, "{how}");
+        env.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn a_tab_closed_before_the_question_was_typed_keeps_the_chat_held() {
+    let (env, mut c, _say) = on_its_way().await;
+    c.send(json!({"type": "tab_closed", "tab": 2})).await;
+    c.send(json!({"type": "chat_ready", "tab": 3, "provider": "chatgpt", "chat": "chat2", "state": "ready"}))
+        .await;
+    user_says(&env, &mut c, 3).await;
+    env.advance(galamay_engine::DELIVERY_TIMEOUT + Duration::from_secs(1))
+        .await;
+    ticked(&env).await;
+    ticked(&env).await;
+    assert!(held(&env).await);
+    user_says(&env, &mut c, 3).await;
+    assert_eq!(level(&env, "chat2").await, None);
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_question_drawn_late_in_a_hidden_tab_is_then_known_to_be_typed() {
+    let (env, mut c, say) = on_its_way().await;
+    answered(&env, &mut c, &say, Some("taken_tab_hidden")).await;
+    own_report(&mut c, &say).await;
+    user_says(&env, &mut c, 2).await;
+    assert_eq!(level(&env, "chat2").await, None);
+    env.stop().await;
+}
