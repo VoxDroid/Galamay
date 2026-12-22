@@ -1623,7 +1623,8 @@ describe('Commands', () => {
   });
 
   it('says in two sentences that a background command has no time limit', async () => {
-    const { limit_secs: _none, ...command } = run.command as CommandPreview;
+    const command = { ...(run.command as CommandPreview) };
+    delete command.limit_secs;
     const { app } = await started(snapshot({ approvals: [approval('t1', [{ ...run, command }])] }));
     const { target } = render(ApprovalsScreen, { app });
     expect(byTestId(target, 'command-how').textContent.trim()).toBe('In the background. No time limit.');
