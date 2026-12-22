@@ -204,6 +204,8 @@ export type ContentToBg =
   | ({ k: 'user_message'; text: string; turn: number } & Conv)
   | ({ k: 'expect'; turn: number } & Conv)
   | ({ k: 'assistant_done' } & ReplyReport & Conv)
+  /** The reply for `turn` finished with a code block that could not be read whole: it is not passed on, and the side panel says so. */
+  | ({ k: 'reply_unread'; turn: number } & Conv)
   | { k: 'delivery'; rid: string; key: string; ok: boolean; error?: string }
   | { k: 'instructions_delivered'; chatId: string; hash: string }
   /** The block will go in front of the next message in this chat again (the user asked in the side panel): forget that it went there. */
@@ -758,6 +760,10 @@ export function parseContentMessage(x: unknown): ContentToBg | null {
       // Text over the limit is never carried; only its length is.
       if (text === null) return chars > REPLY_MAX_CHARS ? { k: 'assistant_done', ...c, turn: x['turn'], text: null, chars, complete: x['complete'], ...again } : null;
       return isStr(text) ? { k: 'assistant_done', ...c, turn: x['turn'], text, chars: text.length, complete: x['complete'], ...again } : null;
+    }
+    case 'reply_unread': {
+      const c = conv(x);
+      return c && isTurn(x['turn']) ? { k: 'reply_unread', ...c, turn: x['turn'] } : null;
     }
     case 'delivery': {
       if (!isStr(x['rid'], 128) || !isStr(x['key'], MAX_KEY) || typeof x['ok'] !== 'boolean') return null;

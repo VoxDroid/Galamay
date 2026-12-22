@@ -161,6 +161,10 @@ function run(spec: ProviderSpec): void {
         ...(reply.again === true ? { again: true } : {}),
       });
     },
+    onUnreadCode: (turn) => {
+      cap.replyCame();
+      report({ k: 'reply_unread', ...adapter.conv(), turn });
+    },
     onInstructionsDelivered: (record) => report({ k: 'instructions_delivered', chatId: record.chatId, hash: record.hash }),
     // The chat judged to be another one: the record that the block went into it is taken back.
     onInstructionsUndone: (chatId) => report({ k: 'instructions_again', chatId }),

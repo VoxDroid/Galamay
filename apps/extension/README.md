@@ -492,6 +492,15 @@ selectors, a spec can say:
   without a `code` element is named by `inlineCode`. List items are found
   also where the site wraps each in an element of its own, and their
   markers are written by Galamay, as some sites draw them only by CSS.
+- **A code box the site draws again** (`codeBlock.redrawn`, Qwen): where a
+  finished box is replaced by a code editor, which draws only the lines in
+  view, the text is kept from the plain `code` element while the site still
+  has it, and the editor's lines are never read. A kept text counts as whole
+  only when it was read after the box's mark for "still written" (`writing`)
+  was gone, or at the end of the reply. When a box has no whole text, the
+  reply is not passed on at all, so no request in it runs, and the side panel
+  says "Not passed on. A code block in the AI's reply could not be read
+  whole, so nothing in the reply was run. Ask the AI to send it again."
 - **Identity**: the chat id from the address (a temporary id must not
   match), a message id read from inside the message (`messageIdFrom`) and ids
   that are only temporary (`messageIdTemporary`), the exact text of a user

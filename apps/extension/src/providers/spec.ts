@@ -512,6 +512,18 @@ export interface CodeBlockRule {
    * breaks; no-break spaces become spaces.
    */
   lines?: string;
+  /**
+   * The site draws a finished block again with a code editor, some time after
+   * the reply (Qwen). The editor draws only the lines in view and cuts very
+   * long ones, so its lines are never read. Instead the text of the `code`
+   * element is kept while the site still has it, and used once it is gone.
+   * `editor` matches the block or something in it once it has been drawn
+   * again; `writing` while its code is still written. A kept text is whole
+   * only when it was read with `writing` gone, or at the end of the reply.
+   * A reply with a block that has no whole text is not passed on; the side
+   * panel says so.
+   */
+  redrawn?: { editor: string; writing: string };
   /** Where the language tag is, tried in order. */
   language?: LanguageSource[];
   /** The site's code text always ends with one extra line break: remove it. */

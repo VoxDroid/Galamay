@@ -67,11 +67,87 @@ function lineTop(el: Element): number {
   return Number.isFinite(n) ? n : Number.NaN;
 }
 
+function languageOf(block: Element, rule: CodeBlockRule): string {
+  for (const src of rule.language ?? []) {
+    const language = languageFrom(block, src);
+    if (language !== '') return language;
+  }
+  return '';
+}
+
+/**
+ * The code of one block. `unread`: a block of a site that draws finished
+ * blocks again (`redrawn`) and no whole text of it is known; `code` is empty.
+ */
+export interface CodeRead {
+  code: string;
+  language: string;
+  unread?: true;
+}
+
+/**
+ * The last text read from the code element of a block that is drawn again
+ * later (`CodeBlockRule.redrawn`). `whole`: read with the block no longer
+ * written, or at the end of the reply. `owner`: the nearest id around the
+ * block then, so an element the page uses again for another message does not
+ * get this one's text.
+ */
+const kept = new WeakMap<Element, { code: string; language: string; whole: boolean; owner: string }>();
+
+/** A block with `redrawn`: its code element where the site still has it, else the whole text kept from it. Never its drawn lines. */
+function readRedrawn(block: Element, rule: CodeBlockRule, redrawn: NonNullable<CodeBlockRule['redrawn']>): CodeRead {
+  const language = languageOf(block, rule);
+  const owner = block.closest('[id]')?.id ?? '';
+  const was = kept.get(block);
+  const before = was?.owner === owner ? was : undefined;
+  const el = inside(block, rule.code ?? 'code');
+  if (el !== null) {
+    let code = el.textContent;
+    if (rule.trimTrailingNewline && code.endsWith('\n')) code = code.slice(0, -1);
+    // An element emptied just before the editor takes its place does not replace what was read.
+    if (code === '' && before !== undefined && before.code !== '') return { code: '', language, unread: true };
+    // A text once whole stays whole when it is read again unchanged.
+    const whole = inside(block, redrawn.writing) === null || (before?.whole === true && before.code === code);
+    kept.set(block, { code, language, whole, owner });
+    return { code, language };
+  }
+  const sameLanguage = before === undefined || language === '' || before.language === '' || language === before.language;
+  if (before?.whole === true && sameLanguage) return { code: before.code, language: before.language || language };
+  return { code: '', language, unread: true };
+}
+
+/**
+ * At the end of a reply: the text of each block whose code element is still
+ * there is whole, whether or not the block still says it is written.
+ */
+export function keepWholeCode(reply: Element, rule: CodeBlockRule | undefined): void {
+  if (rule?.redrawn === undefined) return;
+  let blocks: Element[];
+  try {
+    blocks = [...reply.querySelectorAll(rule.block)];
+  } catch {
+    return;
+  }
+  for (const block of blocks) {
+    if (inside(block, rule.code ?? 'code') === null) continue;
+    const read = readCodeBlock(block, rule);
+    const entry = kept.get(block);
+    if (entry !== undefined && read?.unread !== true) entry.whole = true;
+  }
+}
+
+/** A block that can no longer be read: the editor stands there and no whole text was kept. */
+export function codeLost(box: Element, rule: CodeBlockRule | undefined): boolean {
+  if (rule?.redrawn === undefined || !matchesSafe(box, rule.block) || inside(box, rule.redrawn.editor) === null) return false;
+  return readCodeBlock(box, rule)?.unread === true;
+}
+
 /**
  * The exact code and language of one code block drawn the way `rule` says.
  * Null when the block holds no code element, no code attribute and no lines.
  */
-export function readCodeBlock(block: Element, rule: CodeBlockRule): { code: string; language: string } | null {
+export function readCodeBlock(block: Element, rule: CodeBlockRule): CodeRead | null {
+  if (rule.redrawn !== undefined) return readRedrawn(block, rule, rule.redrawn);
   let code: string | null = null;
   if (rule.codeAttr) {
     const v = inside(block, rule.codeAttr.selector)?.getAttribute(rule.codeAttr.name);
@@ -107,23 +183,20 @@ export function readCodeBlock(block: Element, rule: CodeBlockRule): { code: stri
   }
   if (code === null) return null;
   if (rule.trimTrailingNewline && code.endsWith('\n')) code = code.slice(0, -1);
-  let language = '';
-  for (const src of rule.language ?? []) {
-    language = languageFrom(block, src);
-    if (language !== '') break;
-  }
-  return { code, language };
+  return { code, language: languageOf(block, rule) };
 }
 
 /**
  * The code and language of one code box of a reply, read the way a reply is
  * read: by the spec's code block rule where the box is one of its blocks,
- * else as a plain `pre` (the box itself or the first inside it).
+ * else as a plain `pre` (the box itself or the first inside it). Null for a
+ * block whose code cannot be read (see `CodeRead.unread`).
  */
 export function readCodeBox(box: Element, rule?: CodeBlockRule): { code: string; language: string } | null {
   if (rule && matchesSafe(box, rule.block)) {
     const read = readCodeBlock(box, rule);
-    if (read !== null) return read;
+    // Such a box is not read as a plain `pre` either: it holds the editor's drawn lines.
+    if (read !== null) return read.unread === true ? null : read;
   }
   const pre = box.tagName.toUpperCase() === 'PRE' ? box : box.querySelector('pre');
   if (pre === null) return null;
@@ -185,8 +258,10 @@ function inlineCodeText(t: string): string {
 /**
  * `inlineCode`: elements the site draws inline code with when it does not
  * use `code` (AI Studio: `span.inline-code`); read as text in backticks.
+ * `onUnread` is called for a code block whose code cannot be read; an empty
+ * fence stands in its place.
  */
-export function toMarkdown(root: Element, ignore?: string, codeRule?: CodeBlockRule, inlineCode?: string): string {
+export function toMarkdown(root: Element, ignore?: string, codeRule?: CodeBlockRule, inlineCode?: string, onUnread?: () => void): string {
   let out: string[] = [];
   const blocks: string[] = [];
 
@@ -231,6 +306,7 @@ export function toMarkdown(root: Element, ignore?: string, codeRule?: CodeBlockR
     if (codeRule && matchesSafe(el, codeRule.block)) {
       const read = readCodeBlock(el, codeRule);
       if (read !== null) {
+        if (read.unread === true) onUnread?.();
         pushBlock(read.code, read.language);
         return;
       }
@@ -373,10 +449,12 @@ export function readEditable(root: Element): string {
  * The text of a reply as the spec says to read it. Where the spec names a
  * content element, only that element is read (the final one, else the one
  * written into while streaming); a reply without it has no text yet.
+ * `onUnread`: see `toMarkdown`.
  */
 export function readReply(
   el: Element,
   spec: Pick<ProviderSpec, 'assistantContent' | 'assistantContentAll' | 'streamingContent' | 'extract' | 'replyIgnore' | 'codeBlock' | 'inlineCode'>,
+  onUnread?: () => void,
 ): string {
   const find = (sel: string | undefined): Element | null => {
     if (sel === undefined || sel === '') return null;
@@ -388,7 +466,7 @@ export function readReply(
   };
   const read = (content: Element): string =>
     spec.extract === 'markdown'
-      ? toMarkdown(content, spec.replyIgnore, spec.codeBlock, spec.inlineCode)
+      ? toMarkdown(content, spec.replyIgnore, spec.codeBlock, spec.inlineCode, onUnread)
       : toPlainText(content, spec.replyIgnore);
   // Where the spec says so, a reply is drawn as several content elements side by side (the words in one, a code box in the next): all are read, in page order.
   const parts = spec.assistantContentAll === true ? several(el, spec.assistantContent) : [];

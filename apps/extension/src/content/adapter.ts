@@ -41,7 +41,7 @@ import type { AdapterState, SavedPrompt } from '../shared/protocol.ts';
 import { expandPrompt, fillPrompt } from '../shared/prompts.ts';
 import { cleanModelName } from '../shared/model-name.ts';
 import { specForVariant, specRegExp, type Insertion, type ProviderSpec, type SiteMode, type SpecVariant } from '../providers/spec.ts';
-import { readCodeBox, readEditable, readReply, toPlainText } from './extract.ts';
+import { codeLost, keepWholeCode, readCodeBox, readEditable, readReply, toPlainText } from './extract.ts';
 import { Fold } from './fold.ts';
 import { Trace, shortId, type TraceEntry } from './trace.ts';
 import type { MarkUrls } from './mark.ts';
@@ -78,6 +78,8 @@ export interface AdapterHooks {
   onExpect?(turn: number): void;
   onStream?(turn: number, text: string): void;
   onDone?(reply: Reply): void;
+  /** The reply for `turn` finished with a code block that could not be read whole (`CodeBlockRule.redrawn`): `onDone` is not called for it. */
+  onUnreadCode?(turn: number): void;
   /**
    * The page shows another conversation, or (`previous === next`) a new one
    * in place of the one shown. `carried`: a chat without an id just got its
@@ -3313,7 +3315,18 @@ export class ChatAdapter {
     } catch {
       return false;
     }
-    return boxes.some((box) => (readCodeBox(box, rule)?.code ?? '').trim() === '');
+    // A block that can never be read is not waited for: `finish` says so instead.
+    return boxes.some((box) => !codeLost(box, rule) && (readCodeBox(box, rule)?.code ?? '').trim() === '');
+  }
+
+  /** Whether the reply holds a code block whose code could not be read whole. */
+  private unreadCode(el: Element): boolean {
+    if (this.spec.codeBlock?.redrawn === undefined) return false;
+    let found = false;
+    readReply(el, this.spec, () => {
+      found = true;
+    });
+    return found;
   }
 
   /**
@@ -3448,6 +3461,7 @@ export class ChatAdapter {
       this.hooks.onStream?.(turn, text);
     }
     const marker = this.doneMarker(el);
+    if (marker && !generating) keepWholeCode(el, this.spec.codeBlock);
     const history = !generating && !this.current.watched && (marker || (!this.spec.replyDone && text.length > 0));
     if (!this.current.traced) this.noteReplySeen(this.current, el, turn, history);
     if (history) {
@@ -3542,6 +3556,7 @@ export class ChatAdapter {
       this.recheckSeen = null;
       return;
     }
+    if (this.spec.replyDone !== undefined) keepWholeCode(el, this.spec.codeBlock);
     const text = this.readReply(el);
     if (text === '') {
       this.recheckSeen = null;
@@ -3653,6 +3668,7 @@ export class ChatAdapter {
       }
     }
     const complete = !cut && !this.stoppedByUs;
+    const unread = this.unreadCode(el);
     const key = chatKey(this.conv());
     const again = this.expect?.again === true;
     const heldAt = this.current?.heldAt ?? null;
@@ -3667,6 +3683,12 @@ export class ChatAdapter {
     this.stalled = false;
     this.clearStall();
     this.clearSettle();
+    // Half a tool call must not run, and the rest of the reply is not passed on as if it were all.
+    if (unread) {
+      this.trace.add(`reply_dropped turn=${turn} why=unread_code`);
+      this.hooks.onUnreadCode?.(turn);
+      return;
+    }
     const before = this.lastReply.get(key);
     this.lastReply.set(key, { turn, text });
     if (again && before?.turn === turn && before.text === text) {

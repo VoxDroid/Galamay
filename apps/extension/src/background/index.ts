@@ -109,6 +109,8 @@ const BOOT_KEY = 'galamay.boot';
 const OPEN_STATES: readonly string[] = ['running', 'waiting_approval', 'paused'];
 const WAKE_ALARM = 'galamay.wake';
 const CLOSE_GRACE_MS = 4000;
+/** Said in the side panel after "Not passed on." (see `CodeBlockRule.redrawn`). */
+const UNREAD_CODE_NOTICE = "A code block in the AI's reply could not be read whole, so nothing in the reply was run. Ask the AI to send it again.";
 
 const log = (msg: string): void => console.info(`[galamay] ${msg}`);
 
@@ -1348,6 +1350,17 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
           }
         }
       }
+      break;
+    }
+    case 'reply_unread': {
+      const k = chatKey(m);
+      const chat = follow(t, m);
+      if ((t.reported[k] ?? 0) < m.turn) t.reported[k] = m.turn;
+      useTurn(chat, m.turn);
+      if (t.expect && t.expect.turn <= m.turn) t.expect = null;
+      bgTrace.add(tab, `bg reply_unread turn=${m.turn}`);
+      // Nothing goes to the app: a reply with a part missing is neither run nor answered for.
+      addNotice(state, tab, 'unreadable', UNREAD_CODE_NOTICE, Date.now());
       break;
     }
     case 'delivery':
