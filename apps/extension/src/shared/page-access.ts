@@ -112,7 +112,16 @@ async function removeAccess(api: AccessApi, access: Access): Promise<void> {
  */
 export async function endAccess(api: AccessApi, ids: readonly string[], opts: { orphaned?: boolean; now?: number } = {}): Promise<void> {
   const before = await api.all();
-  const keys = ids.map(accessKey).filter((k) => before[k] !== undefined);
+  const now = opts.now ?? Date.now();
+  // A question remembered too long is forgotten first: what is allowed by then, the user has allowed by hand.
+  const expired = (e: AccessEntry): boolean => e.state === 'orphaned' && now - e.at >= ORPHAN_MS;
+  const keys: string[] = [];
+  for (const k of ids.map(accessKey)) {
+    const e = before[k];
+    if (e === undefined) continue;
+    if (expired(e)) await api.drop(k);
+    else keys.push(k);
+  }
   if (keys.length === 0) return;
   // Marked first, so that two ending at once do not each leave the other's in place.
   for (const k of keys) {
@@ -134,7 +143,6 @@ export async function endAccess(api: AccessApi, ids: readonly string[], opts: { 
   }
   if (remove.permissions.length > 0 || remove.origins.length > 0) await removeAccess(api, remove);
   const left = await api.granted();
-  const now = opts.now ?? Date.now();
   const latest = await api.all();
   for (const k of keys) {
     const e = latest[k];

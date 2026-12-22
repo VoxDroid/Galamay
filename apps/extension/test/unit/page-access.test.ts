@@ -297,6 +297,19 @@ describe('a grant that comes after its panel closed at either question', () => {
   it('the site question, with the tab permissions already given', async () => {
     await late(true);
   });
+
+  it('and one the user allows by hand long after it stays', async () => {
+    const b = fakeBrowser({ allowed: ['https://one.example.org/*'] });
+    await b.access.set(accessKey('x'), {
+      asked: { permissions: [], origins: ['https://one.example.org/*'] },
+      keep: NONE,
+      at: Date.now() - ORPHAN_MS,
+      state: 'orphaned',
+    });
+    await new AccessKeeper(b.access).sweep();
+    expect(b.stored.size).toBe(0);
+    expect(b.extra()).toEqual(['https://one.example.org/*']);
+  });
 });
 
 describe('giving back that does not work at once', () => {
