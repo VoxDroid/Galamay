@@ -1068,6 +1068,32 @@ async fn at_most_ten_new_connections_in_ten_minutes() {
     env.stop().await;
 }
 
+/// A program that used up what all connections share does not keep others
+/// out once the user has made a new token.
+#[tokio::test]
+async fn a_new_token_clears_what_the_old_connections_used_up() {
+    let env = env_with_files().await;
+    let server = start(&env).await;
+    let p = server.connect("greedy").await;
+    for _ in 0..40 {
+        p.call("fs_stat", json!({"path": env.at("a.txt")})).await;
+    }
+    p.delete().await;
+    for _ in 0..9 {
+        server.connect("greedy").await.delete().await;
+    }
+    assert_eq!(server.initialize("x").await.status, 429);
+    env.engine().new_tool_server_token().await.unwrap();
+    let server = Server {
+        port: server.port,
+        token: env.engine().tool_server_token().await.unwrap(),
+    };
+    let p = server.connect("x").await;
+    let (text, failed) = p.call("fs_stat", json!({"path": env.at("a.txt")})).await;
+    assert!(!failed, "{text}");
+    env.stop().await;
+}
+
 #[tokio::test]
 async fn a_new_token_also_refuses_a_request_already_let_in() {
     let env = env_with_files().await;

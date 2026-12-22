@@ -176,6 +176,8 @@ pub(super) struct Program {
     steps: VecDeque<Duration>,
     /// Its task started with steps of other connections.
     carried: bool,
+    /// It took back the call that runs.
+    taken_back: bool,
 }
 
 /// A call of a connection.
@@ -319,6 +321,10 @@ impl Core {
                 for session in all {
                     self.program_close(&session, why);
                 }
+                // The user did this, to shut out whoever had the token: what
+                // those programs used up is not held against the next ones.
+                self.program_limits.steps.clear();
+                self.program_limits.opened.clear();
                 let _ = reply.send(());
             }
             ProgramRequest::List { reply } => {
@@ -395,6 +401,7 @@ impl Core {
                 next_call: 1,
                 steps: VecDeque::new(),
                 carried: false,
+                taken_back: false,
             },
         );
         self.shared.note(
@@ -486,6 +493,9 @@ impl Core {
                         for c in &b.calls {
                             c.call_stop.store(true, Ordering::SeqCst);
                         }
+                    }
+                    if let Some(p) = self.programs.get_mut(session) {
+                        p.taken_back = true;
                     }
                 }
                 _ => return,
@@ -638,13 +648,23 @@ impl Core {
 
     /// The batch of a program's task ended.
     pub(super) fn program_batch_done(&mut self, task_id: &str) {
-        if self.tasks.get(task_id).is_some_and(Task::ended) {
-            self.mark_not_run(
-                task_id,
-                CardStatus::Failed,
-                "Not run, because the task ended.",
-            );
-        }
+        let session = self
+            .tasks
+            .get(task_id)
+            .and_then(|t| self.program_session(t.tab));
+        let taken_back = session
+            .as_ref()
+            .and_then(|s| self.programs.get_mut(s))
+            .is_some_and(|p| std::mem::take(&mut p.taken_back));
+        // A call stopped before it started has no outcome.
+        let (status, why) = if self.tasks.get(task_id).is_some_and(Task::ended) {
+            (CardStatus::Failed, "Not run, because the task ended.")
+        } else if taken_back {
+            (CardStatus::Skipped, CANCELLED_CARD)
+        } else {
+            (CardStatus::Skipped, "Stopped before it ran.")
+        };
+        self.mark_not_run(task_id, status, why);
         let Some(task) = self.tasks.get_mut(task_id) else {
             return;
         };
@@ -657,6 +677,13 @@ impl Core {
             .into_iter()
             .filter_map(|c| Some((c.card_id, c.outcome?)))
             .collect();
+        if taken_back && results.is_empty() {
+            if let Some(p) = session.and_then(|s| self.programs.get_mut(&s)) {
+                if let Some(id) = p.current.take() {
+                    p.finish(&id, refused(CANCELLED));
+                }
+            }
+        }
         self.program_results(task_id, &results);
     }
 
