@@ -37,6 +37,7 @@ mod extras;
 mod frames;
 mod gitrun;
 mod hooks;
+mod httpgate;
 mod instrfiles;
 pub mod link;
 mod liststore;
