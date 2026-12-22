@@ -303,11 +303,16 @@ pub const PLAN_MODE_LINE: &str = "Plan mode is on in this chat: only tools that 
 
 /// `block` with [`PLAN_MODE_LINE`] on its own line before the closing marker.
 pub fn with_plan_mode_line(block: &str) -> String {
+    with_line(block, PLAN_MODE_LINE)
+}
+
+/// `block` with `line`, a fixed text of Galamay's, before the closing marker.
+pub fn with_line(block: &str, line: &str) -> String {
     match block.rfind(INSTRUCTIONS_END) {
         Some(at) => {
-            let mut out = String::with_capacity(block.len() + PLAN_MODE_LINE.len() + 2);
+            let mut out = String::with_capacity(block.len() + line.len() + 2);
             out.push_str(&block[..at]);
-            out.push_str(PLAN_MODE_LINE);
+            out.push_str(line);
             out.push('\n');
             out.push_str(&block[at..]);
             out
