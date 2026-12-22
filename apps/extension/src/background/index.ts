@@ -7,6 +7,7 @@
  * in a top frame, panels only from the extension's own pages.
  */
 import { ATTACH_WORDS, AttachError, fetchAll, type AskPart, type Part } from './attachments.ts';
+import { isAutomatic } from '../shared/automatic.ts';
 import { PACING_SPREAD, Pacer, pacingFor, pacingMs } from './pacing.ts';
 import { PROVIDERS, BUILD_KIND } from '#providers';
 import { siteList } from '../shared/sites.ts';
@@ -721,7 +722,7 @@ const pageAttaches = new PageAttaches({
     return t === undefined ? undefined : { live: t.live, provider: PROVIDERS.find((p) => p.id === t.provider) };
   },
   taskRuns: (tab) => Object.values(state.tasks).some((x) => x.tab === tab && x.gone !== true && (x.state === 'running' || x.state === 'waiting_approval')),
-  messageWaits: (tab) => (heldIn.get(tab)?.size ?? 0) > 0 || (typingIn.get(tab)?.size ?? 0) > 0 || resendIn.has(tab),
+  messageWaits,
   send: toTab,
   newId: () => crypto.randomUUID(),
 });
@@ -735,32 +736,44 @@ const accessKeeper = new AccessKeeper(browserAccess);
 /** `say` messages handed to a page and not answered yet, by request id. */
 const says = new Map<string, { engineId: string; gen: number; tab: number }>();
 
+/** Whether a text of Galamay's is held, being typed or waiting to be typed again on the page of `tab`. */
+function messageWaits(tab: number): boolean {
+  return (heldIn.get(tab)?.size ?? 0) > 0 || (typingIn.get(tab)?.size ?? 0) > 0 || resendIn.has(tab);
+}
+
+/** Whether a `say` for `tab` could not be typed at once: the site's gap, a text on its way or a file of the user in the box. */
+function sayWaits(tab: number, site: string): boolean {
+  return !pacer.idle(site) || messageWaits(tab) || pageFiles.has(tab) || [...says.values()].some((s) => s.tab === tab);
+}
+
 /**
  * The app asks for a message to be typed and sent as the user's own (protocol
  * section 3, `say`). Routed to the page of `tab` like a `send_text`, at the
  * pace the user set for the site, but with no send record, no task and no
  * status of Galamay typing: the page reports the message as the user's.
- * Answered with `delivery`.
+ * Answered with `delivery`. With `now` it is typed at once or answered
+ * `chat_busy`: the app checked what holds now, not what may hold later.
  */
-function onSay(engineId: string, tab: number, text: string, chat?: string): void {
+function onSay(engineId: string, tab: number, text: string, chat?: string, now = false): void {
   const gen = link.sessionGeneration;
   const t = state.tabs[String(tab)];
   if (t === undefined) return reply(engineId, false, 'unknown_tab');
   if (!contentPorts.has(tab)) return reply(engineId, false, 'tab_not_available');
+  if (now && sayWaits(tab, t.provider)) return reply(engineId, false, 'chat_busy');
   pacer.run(t.provider, () => {
     // A new session meanwhile: the app that asked is gone.
     if (link.sessionGeneration !== gen) return false;
     // The tab went on to another conversation: the message is not for that one.
-    const now = state.tabs[String(tab)];
-    if (chat !== undefined && now?.chat !== chat) {
+    const page = state.tabs[String(tab)];
+    if (chat !== undefined && page?.chat !== chat) {
       reply(engineId, false, 'chat_changed');
       return false;
     }
     const rid = crypto.randomUUID();
     says.set(rid, { engineId, gen, tab });
     // The page looks again itself: it may have moved on before this worker heard of it.
-    const conv = chat !== undefined && now !== undefined ? { chatId: now.chatId, session: now.session } : undefined;
-    if (toTab(tab, { k: 'say', rid, text, ...(conv !== undefined ? { conv } : {}) })) return true;
+    const conv = chat !== undefined && page !== undefined ? { chatId: page.chatId, session: page.session } : undefined;
+    if (toTab(tab, { k: 'say', rid, text, ...(conv !== undefined ? { conv } : {}), ...(now ? { now: true } : {}) })) return true;
     says.delete(rid);
     reply(engineId, false, 'tab_not_available');
     return false;
@@ -850,7 +863,7 @@ function onEngine(m: EngineMessage): void {
       onProbe(m.id, m.tab, m.trace === true);
       return;
     case 'say':
-      onSay(m.id, m.tab, m.text, m.chat);
+      onSay(m.id, m.tab, m.text, m.chat, m.now === true);
       return;
     case 'set_page_mode':
       onSetPageMode(m.id, m.tab, m.mode, m.any_chat === true);
@@ -1282,13 +1295,15 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       announce(t);
       break;
     case 'user_message': {
-      notSentUntil.delete(tab);
+      // A message the app sent by itself is passed on, and is not the user's act.
+      const own = isAutomatic(m.text);
+      if (!own) notSentUntil.delete(tab);
       const userChat = follow(t, m);
       bgTrace.add(tab, `bg user_message turn=${m.turn} chat=${shortId(userChat)}`);
       useTurn(userChat, m.turn);
       t.expect = { key: chatKey(m), turn: m.turn };
       // The user's own message in the chat closes every request waiting in that tab, all parts (section 3).
-      for (const task of Object.values(state.tasks)) if (task.tab === tab) task.approval = null;
+      if (!own) for (const task of Object.values(state.tasks)) if (task.tab === tab) task.approval = null;
       if (m.text.length > REPLY_MAX_CHARS) {
         // A frame holds at most 1 MiB; the app uses the start of a message as the task's goal.
         sentForTab(link.send({ type: 'user_message', tab, text: cutUnits(m.text, REPLY_MAX_CHARS) }, true), tab);

@@ -48,6 +48,7 @@ import { Trace, shortId, type TraceEntry } from './trace.ts';
 import type { MarkUrls } from './mark.ts';
 import { orderedChecks, PROBE_MESSAGES_MIN_CHARS, type PageReading } from '../shared/probe.ts';
 import { looksLikeSent } from '../shared/own-text.ts';
+import { isAutomatic } from '../shared/automatic.ts';
 import {
   InstructionGate,
   composeWithInstructions,
@@ -1136,9 +1137,9 @@ export class ChatAdapter {
   /**
    * A page file the user attached may still be in the message box: Galamay
    * sends nothing of its own, in whatever chat the page shows. It ends when a
-   * new message of the user is seen on the page, when the user says the file
-   * is gone, with a new page, or when the attach surely added nothing
-   * (src/content/page-hold.ts).
+   * new message of the user is seen on the page (not one the app sent by
+   * itself), when the user says the file is gone, with a new page, or when
+   * the attach surely added nothing (src/content/page-hold.ts).
    */
   pageFileWaiting(): boolean {
     this.lookAtHold();
@@ -1201,6 +1202,7 @@ export class ChatAdapter {
     if (earlier.some((i) => (text === '' ? this.intents.includes(i) : this.sentBy(i, text, this.isCut(el)) !== null))) return true;
     // Galamay's own messages start with its marker; one with the instruction block in front is the user's.
     if (/^\s*\[galamay(?! instructions\])/i.test(text)) return true;
+    if (isAutomatic(text)) return true;
     // Not filled in yet while a text of Galamay's is on its way: it may be that one.
     if (text === '') return this.ownTexts.some((o) => !o.sent && o.until >= Date.now());
     return this.ownDrawn(text, this.isCut(el)) !== null;
@@ -2608,8 +2610,8 @@ export class ChatAdapter {
    * With `to`, only into that conversation: looked at before typing and again
    * right before the press, else `chat_changed` and nothing is sent.
    */
-  async say(text: string, to?: Conv): Promise<SendResult> {
-    return this.sendResult(await this.sayNow(text, to));
+  async say(text: string, to?: Conv, atOnce = false): Promise<SendResult> {
+    return this.sendResult(await this.sayNow(text, to, atOnce));
   }
 
   /** Whether the page shows conversation `to`; a chat without an id yet goes by its session. */
@@ -2618,11 +2620,11 @@ export class ChatAdapter {
     return id === to.chatId && (id !== null || this.sessionToken === to.session);
   }
 
-  private async sayNow(text: string, to?: Conv): Promise<SendResult> {
+  private async sayNow(text: string, to?: Conv, atOnce = false): Promise<SendResult> {
     if (!this.started) return { ok: false, error: 'adapter_stopped' };
     this.evaluate();
     if (to !== undefined && !this.shows(to)) return { ok: false, error: 'chat_changed' };
-    if (this.pageFileWaiting()) return { ok: false, error: PAGE_FILE_HELD };
+    if (this.pageFileWaiting()) return { ok: false, error: atOnce ? 'chat_busy' : PAGE_FILE_HELD };
     if (this.typing > 0) return { ok: false, error: 'chat_busy' };
     const state = this.state();
     if (state === 'busy') return { ok: false, error: 'chat_busy' };
@@ -3273,7 +3275,7 @@ export class ChatAdapter {
     this.seenSent(el);
     this.intents = this.intents.filter((i) => i !== intent);
     if (this.hold !== null) {
-      if (this.hold.sent(intent)) this.endHold();
+      if (!isAutomatic(intent.text) && this.hold.sent(intent)) this.endHold();
       else this.notNewRows.add(el);
     }
     if (intent.block !== null) {

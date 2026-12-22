@@ -13,6 +13,7 @@ import { attachRefusal } from '../../src/content/hold.ts';
 import { PAGE_FILE_HELD, notTyped } from '../../src/shared/internal.ts';
 import { chatGptProvider } from '../../src/providers/chatgpt.ts';
 import { claudeAiProvider } from '../../src/providers/claudeai.ts';
+import { AUTOMATIC_LINES } from '../../src/shared/automatic.ts';
 import type { ProviderSpec } from '../../src/providers/spec.ts';
 import { $, UUID, flush, load, proseMirror } from './provider-fixtures.ts';
 
@@ -148,6 +149,27 @@ describe('a site that shows no mark for a waiting file (ChatGPT)', () => {
     expect(a.sendTyped()).toBe(false);
     expect(page.sent).toEqual([]);
     expect(page.lines).toEqual(['']);
+  });
+
+  it('a message that must go at once is told that the chat is busy', async () => {
+    const page = chatGpt();
+    const { a } = start(chatGptProvider);
+    await attach(a);
+    expect(await a.say('Run the tests', undefined, true)).toEqual({ ok: false, error: 'chat_busy' });
+    expect(page.sent).toEqual([]);
+  });
+
+  it('a message the app sent by itself, seen on the page, does not end the wait', async () => {
+    const page = chatGpt();
+    const { a, told, users } = start(chatGptProvider);
+    await attach(a);
+    const text = `${AUTOMATIC_LINES[0]}\nRun the tests.`;
+    page.type(text);
+    page.press();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(users).toEqual([text]);
+    expect(a.pageFileWaiting()).toBe(true);
+    expect(told).toEqual([true]);
   });
 
   it('a message the user sends takes the file with it, and Galamay goes on', async () => {

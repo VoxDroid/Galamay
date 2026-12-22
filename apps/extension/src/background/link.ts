@@ -760,7 +760,7 @@ export class LinkClient {
    */
   private async session(socket: SocketLike, reader: Reader, port: number, keys: SessionKeys): Promise<SessionOutcome> {
     const ne = this.o.nonce();
-    const helloId = this.write(socket, { type: 'hello', nonce: encodeB64(ne), ext_version: this.o.extVersion });
+    const helloId = this.write(socket, { type: 'hello', nonce: encodeB64(ne), ext_version: this.o.extVersion, say_now: true });
     if (helloId === null) return next('could not send');
     const challenge = await this.answer(reader, helloId);
     if (this.socket !== socket) return { kind: 'superseded' };
@@ -879,7 +879,7 @@ export class LinkClient {
    */
   private async confirmPairing(socket: SocketLike, reader: Reader, port: number, key: Bytes): Promise<ConfirmOutcome> {
     const ne = this.o.nonce();
-    const helloId = this.write(socket, { type: 'hello', nonce: encodeB64(ne), ext_version: this.o.extVersion });
+    const helloId = this.write(socket, { type: 'hello', nonce: encodeB64(ne), ext_version: this.o.extVersion, say_now: true });
     if (helloId === null) return failed('could not send hello');
     const challenge = await this.answer(reader, helloId);
     if (this.socket !== socket) return { kind: 'superseded' };

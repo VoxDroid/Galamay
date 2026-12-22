@@ -662,7 +662,14 @@ function buildEngine(o: Obj): EngineMessage {
     case 'probe':
       return { ...base, type, tab: tab(o, p), ...(has(o, 'trace') ? { trace: bool(o, 'trace', p) } : {}) };
     case 'say':
-      return { ...base, type, tab: tab(o, p), text: chars(o, 'text', p, 1, SAY_CHARS), ...(has(o, 'chat') ? { chat: str(o, 'chat', p, 1, 64) } : {}) };
+      return {
+        ...base,
+        type,
+        tab: tab(o, p),
+        text: chars(o, 'text', p, 1, SAY_CHARS),
+        ...(has(o, 'chat') ? { chat: str(o, 'chat', p, 1, 64) } : {}),
+        ...(has(o, 'now') && bool(o, 'now', p) ? { now: true } : {}),
+      };
     case 'set_page_mode':
       return {
         ...base,
@@ -689,7 +696,7 @@ function buildExtension(o: Obj): ExtensionMessage {
       return { ...base, type, confirm: tag(o, 'confirm', p) };
     case 'hello':
       // Nothing about the browser here: it goes in `client_info`, once the engine has proven itself.
-      return { ...base, type, nonce: b64(o, 'nonce', p), ext_version: str(o, 'ext_version', p, 0, 128) };
+      return { ...base, type, nonce: b64(o, 'nonce', p), ext_version: str(o, 'ext_version', p, 0, 128), ...(has(o, 'say_now') && bool(o, 'say_now', p) ? { say_now: true } : {}) };
     case 'client_info':
       return {
         ...base,

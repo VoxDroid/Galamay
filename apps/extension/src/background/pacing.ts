@@ -70,6 +70,11 @@ export class Pacer {
     this.pump(site);
   }
 
+  /** Whether a send of `site` queued now would go at once: none waits before it, and the gap has passed. */
+  idle(site: string): boolean {
+    return !this.timers.has(site) && !this.queues.has(site) && this.waitFor(site) === 0;
+  }
+
   /** How long the next send of `site` would wait now. */
   waitFor(site: string): number {
     const last = this.last.get(site);

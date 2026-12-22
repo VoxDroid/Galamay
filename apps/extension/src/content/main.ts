@@ -23,6 +23,7 @@ import { REPLY_MAX_CHARS, type AdapterState, type SiteMode } from '../shared/pro
 const PAGE_LOOK_MS = 2000;
 import { ATTACH_WORDS } from '../background/attachments.ts';
 import { pageTitle } from '../shared/client.ts';
+import { isAutomatic } from '../shared/automatic.ts';
 import { Holds, attachRefusal } from './hold.ts';
 import { CapRetry } from './cap-retry.ts';
 import { PROBE_SELF_DELAY_MS, answerFrom } from '../shared/probe.ts';
@@ -144,7 +145,8 @@ function run(spec: ProviderSpec): void {
     },
     onUserMessage: (text, turn) => {
       // The user spoke: what Galamay sent last is no longer the last word in the chat.
-      cap.forget();
+      // A message the app sent by itself is not the user speaking.
+      if (!isAutomatic(text)) cap.forget();
       report({ k: 'user_message', ...adapter.conv(), text, turn });
     },
     onExpect: (turn) => report({ k: 'expect', ...adapter.conv(), turn }),
@@ -392,7 +394,7 @@ function run(spec: ProviderSpec): void {
       case 'say': {
         // The app's message as the user: never held, never a result, no record of a send of Galamay's.
         const { rid } = m;
-        void adapter.say(m.text, m.conv).then((r) => {
+        void adapter.say(m.text, m.conv, m.now === true).then((r) => {
           post(r.ok ? { k: 'say_result', rid, ok: true } : { k: 'say_result', rid, ok: false, error: r.error.slice(0, 500) });
           // A message that failed for a reason on the page, not because Galamay is off or the chat is busy.
           if (!r.ok && r.error !== 'chat_changed' && r.error !== SWITCHED_OFF && r.error !== NOT_IN_USE && r.error !== 'chat_busy' && r.error !== PAGE_FILE_HELD) probeSelf();
