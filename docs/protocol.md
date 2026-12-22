@@ -1203,15 +1203,16 @@ A local MCP server with which a developer's own agent can look at what Galamay d
 | --- | --- |
 | Locked (below) | 429 with `Retry-After` |
 | More than 8 requests being handled | 503 |
-| An `Origin` header, whatever it holds | 403 |
+| An `Origin`, `Sec-Fetch-Site` or `Sec-Fetch-Dest` header, whatever it holds, or a `Sec-Fetch-Mode` other than `cors` | 403 |
 | `Host` is not `127.0.0.1:<port>` or `localhost:<port>` | 403 |
-| `Authorization: Bearer <token>` missing or wrong (compared in constant time) | 401, counted |
+| No `Authorization: Bearer <token>` | 401, not counted |
+| A wrong token after `Bearer` (compared in constant time) | 401, counted |
 | Path is not `/mcp` | 404 |
 | Method is not `POST` | 405 with `Allow: POST` |
 | Body over 1 MiB (by `Content-Length`, or while reading) | 413 |
 | Not JSON, a batch, or not a JSON-RPC 2.0 request | 400 with a JSON-RPC error (`-32700`, `-32600`) |
 
-Five answers of 401 within 60 seconds lock the server: every request is answered 429 for 15 minutes, whatever it holds, then the count starts again. Time here is the engine's clock. A request with an `Origin` or a wrong `Host` is no wrong token and is not counted. A header or body that takes more than 10 seconds to arrive is dropped.
+Five wrong tokens within 60 seconds lock the server: every request is answered 429 for 15 minutes, whatever it holds, then the count starts again. Time here is the engine's clock. Nothing else is counted: not a request without a token, one a browser marks as its own, or one with a wrong `Host`. So a web page cannot lock the server. What a browser sends by itself for a page carries no `Bearer` value; a page may set `Authorization` for another origin only after a preflight, which carries `Origin` and is refused (in `no-cors` mode the browser drops the header); and a page served under a name that was made to point at `127.0.0.1` sends that name as `Host`. `Sec-Fetch-Mode: cors` alone passes because the `fetch` of Node sends it; a browser sends `Sec-Fetch-Site` with it. A header or body that takes more than 10 seconds to arrive is dropped.
 
 **Methods.** `initialize` answers with the protocol version the client asked for when it is one of `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`, otherwise `2025-06-18`; the server is `galamay-control` with the version of the engine crate, and offers `tools` without `listChanged`. `notifications/*` and any other notification, and a response from the client, are answered 202 with no body. `ping` answers `{}`. `tools/list` and `tools/call` are below. Any other method is the JSON-RPC error `-32601`; an unknown tool name, a missing `name` or an `arguments` that is not an object is `-32602`.
 

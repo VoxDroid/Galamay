@@ -55,6 +55,9 @@ All notable changes to Galamay. The format follows
 - A changed file kept by Git LFS is no longer committed by `git.commit`:
   Galamay runs no filters, so the commit would have held the whole file in
   place of its pointer. The AI is told why.
+- A web page could lock the control server for 15 minutes with a few requests
+  that had no token. Only a wrong token is counted now, and requests a browser
+  marks as its own are refused.
 
 ## [0.3.0] - 2026-12-17
 

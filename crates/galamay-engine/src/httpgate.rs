@@ -105,9 +105,10 @@ impl Gate {
     }
 
     /// The checks every request passes before anything is read from its
-    /// body, in this order: locked out (429), too many at once (503), an
-    /// `Origin` header (403), a `Host` that is not this server (403), the
-    /// token (401), the path (404) and the method (405). The value counts
+    /// body, in this order: locked out (429), too many at once (503), what
+    /// a browser says of its own requests (403), a `Host` that is not this
+    /// server (403), the token (401), the path (404) and the method (405).
+    /// Only a wrong `Bearer` value counts towards the lock. The value counts
     /// the request until it is dropped.
     pub(crate) fn enter(&self, req: &Request<Incoming>) -> Result<InFlight<'_>, Box<Reply>> {
         let now = self.shared.now();
@@ -139,7 +140,14 @@ impl Gate {
         }
         let in_flight = InFlight(&self.in_flight);
         let headers = req.headers();
-        if headers.contains_key(ORIGIN) {
+        // Node's `fetch`, which programs are written with, sends
+        // `Sec-Fetch-Mode: cors` and none of the others, so that value
+        // alone passes. A browser sends `Sec-Fetch-Site` with it.
+        let from_a_browser = headers.contains_key(ORIGIN)
+            || headers.contains_key("sec-fetch-site")
+            || headers.contains_key("sec-fetch-dest")
+            || headers.get("sec-fetch-mode").is_some_and(|m| m != "cors");
+        if from_a_browser {
             return Err(Box::new(reply(
                 StatusCode::FORBIDDEN,
                 "Requests from a web page are refused.\n",
@@ -168,7 +176,11 @@ impl Gate {
         let token_ok =
             given.is_some_and(|g| crate::secure::ct_eq(g.as_bytes(), lock(&self.token).as_bytes()));
         if !token_ok {
-            self.wrong_token(now);
+            // A request without a token guesses nothing, and a web page can
+            // make one without a header of its own: it is not counted.
+            if given.is_some() {
+                self.wrong_token(now);
+            }
             let mut r = reply(StatusCode::UNAUTHORIZED, "A valid token is needed.\n");
             r.headers_mut().insert(
                 "www-authenticate",

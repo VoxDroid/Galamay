@@ -508,6 +508,69 @@ async fn five_wrong_tokens_in_a_minute_lock_the_server_for_fifteen_minutes() {
 }
 
 #[tokio::test]
+async fn a_web_page_cannot_lock_the_server() {
+    let env = Env::new().await;
+    let ctl = start(&env, false).await;
+    let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}).to_string();
+    let send = |method: &str, extra: &[(&'static str, String)]| {
+        let mut h = vec![("Host", ctl.host())];
+        h.extend_from_slice(extra);
+        request(method, "/mcp", &h, ping.as_bytes())
+    };
+    // No Bearer value presented: refused, and not counted.
+    let none: [&[(&str, String)]; 3] = [
+        &[],
+        &[("Authorization", "Basic dXNlcjpwYXNz".to_owned())],
+        &[("Authorization", ctl.token.clone())],
+    ];
+    for h in none {
+        for _ in 0..6 {
+            assert_eq!(exchange(ctl.port, &send("GET", h)).await.status, 401);
+        }
+    }
+    // What a browser says of its own requests is refused before anything
+    // is counted, with a wrong token too.
+    for (name, value) in [
+        ("Sec-Fetch-Site", "cross-site"),
+        ("Sec-Fetch-Site", "same-origin"),
+        ("Sec-Fetch-Dest", "image"),
+        ("Sec-Fetch-Mode", "no-cors"),
+        ("Sec-Fetch-Mode", "navigate"),
+    ] {
+        for _ in 0..6 {
+            let r = send(
+                "GET",
+                &[
+                    (name, value.to_owned()),
+                    ("Authorization", "Bearer wrong".to_owned()),
+                ],
+            );
+            assert_eq!(exchange(ctl.port, &r).await.status, 403, "{name}: {value}");
+        }
+    }
+    // A page may set Authorization only after a preflight, which is refused.
+    let preflight = send(
+        "OPTIONS",
+        &[
+            ("Origin", "https://example.com".to_owned()),
+            ("Access-Control-Request-Method", "POST".to_owned()),
+            ("Access-Control-Request-Headers", "authorization".to_owned()),
+        ],
+    );
+    let r = exchange(ctl.port, &preflight).await;
+    assert_eq!(r.status, 403);
+    assert!(!r.headers.contains("access-control-"), "{r:?}");
+    assert_eq!(ctl.post(&serde_json::from_str(&ping).unwrap()).await.status, 200);
+    // Node's own fetch sends `Sec-Fetch-Mode: cors` and nothing else of
+    // these: a program written with it is not a web page.
+    let mut h = ctl.headers();
+    h.push(("Sec-Fetch-Mode", "cors".to_owned()));
+    let r = request("POST", "/mcp", &h, ping.as_bytes());
+    assert_eq!(exchange(ctl.port, &r).await.status, 200);
+    env.stop().await;
+}
+
+#[tokio::test]
 async fn at_most_eight_requests_are_handled_at_once() {
     let env = Env::new().await;
     let ctl = start(&env, false).await;

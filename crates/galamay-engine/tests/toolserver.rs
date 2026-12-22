@@ -415,6 +415,40 @@ async fn requests_are_checked_as_the_control_servers_are() {
 // ---- what a program may do -----------------------------------------------------
 
 #[tokio::test]
+async fn a_web_page_cannot_lock_the_tool_server() {
+    let env = Env::new().await;
+    let server = start(&env).await;
+    let host = format!("127.0.0.1:{}", server.port);
+    let get = |extra: &[(&'static str, String)]| {
+        let mut h = vec![("Host", host.clone())];
+        h.extend_from_slice(extra);
+        request("GET", "/mcp", &h, b"")
+    };
+    for _ in 0..6 {
+        assert_eq!(exchange(server.port, get(&[])).await.status, 401);
+    }
+    for name in ["Sec-Fetch-Site", "Sec-Fetch-Dest"] {
+        for _ in 0..6 {
+            let r = get(&[
+                (name, "cross-site".to_owned()),
+                ("Authorization", "Bearer wrong".to_owned()),
+            ]);
+            assert_eq!(exchange(server.port, r).await.status, 403, "{name}");
+        }
+    }
+    let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"});
+    assert_eq!(server.connect("p").await.raw("ping", json!({})).await.status, 200);
+    // A program with the token is still counted when the token is wrong.
+    let mut wrong = server.clone();
+    wrong.token = "0".repeat(64);
+    for _ in 0..5 {
+        assert_eq!(wrong.post(&ping).await.status, 401);
+    }
+    assert_eq!(server.post(&ping).await.status, 429);
+    env.stop().await;
+}
+
+#[tokio::test]
 async fn a_new_program_only_reads_until_the_user_raises_it() {
     let env = env_with_files().await;
     assert_eq!(env.engine().default_access(), AccessLevel::Full);
