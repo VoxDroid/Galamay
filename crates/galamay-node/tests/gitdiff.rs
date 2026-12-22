@@ -189,6 +189,53 @@ fn git_reads_and_commits_with_hooks_and_filters_off() {
     assert_eq!(p[0].verdict, Verdict::Blocked);
 }
 
+/// Galamay runs no filters, so a file of Git LFS would be stored whole. The
+/// attribute counts, whether Git LFS is set up or not.
+#[test]
+fn a_changed_file_of_git_lfs_is_not_committed() {
+    let e = git_env();
+    let root = e.sp("");
+    if !git_in(&root, &["init", "-q", "-b", "main"]) {
+        skip("git is not installed");
+        return;
+    }
+    assert!(git_in(&root, &["config", "user.name", "Test"]));
+    assert!(git_in(
+        &root,
+        &["config", "user.email", "test@example.invalid"]
+    ));
+    fs::write(root.join("old.bin"), "a pointer\n").unwrap();
+    assert!(git_in(&root, &["add", "old.bin"]));
+    assert!(git_in(&root, &["commit", "-q", "-m", "Start"]));
+    fs::write(root.join(".gitattributes"), "*.bin filter=lfs -text\n").unwrap();
+    fs::write(root.join("a.txt"), "hello\n").unwrap();
+    let commit = |id: &str, path: &str| {
+        req(
+            id,
+            "git.commit",
+            json!({"paths": [e.p(path)], "message": "Change"}),
+        )
+    };
+    // One that did not change is no reason to refuse the rest.
+    let o = e.run("t", &[commit("c1", "")]).remove(0);
+    assert_eq!(o.status, Status::Ok, "{}", o.body);
+    // A new one, a changed one, and either through its folder.
+    fs::write(root.join("new.bin"), "whole\n").unwrap();
+    for path in ["new.bin", ""] {
+        let p = e.plan("t", &[commit("c2", path)]).remove(0);
+        assert_eq!(p.verdict, Verdict::Blocked, "{path}");
+        assert!(p.reason.contains("Git LFS"), "{}", p.reason);
+    }
+    fs::remove_file(root.join("new.bin")).unwrap();
+    fs::write(root.join("old.bin"), "a whole file\n").unwrap();
+    let p = e.plan("t", &[commit("c3", "old.bin")]).remove(0);
+    assert_eq!(p.verdict, Verdict::Blocked);
+    // Taking one away stores nothing.
+    fs::remove_file(root.join("old.bin")).unwrap();
+    let o = e.run("t", &[commit("c4", "old.bin")]).remove(0);
+    assert_eq!(o.status, Status::Ok, "{}", o.body);
+}
+
 #[test]
 fn a_commit_of_a_whole_repository_leaves_out_galamays_folder_inside_it() {
     let e = Env::new();

@@ -2702,6 +2702,10 @@ impl Inner {
                     format!("A commit changes the repository {}, which must be inside a folder granted read and write: {e}", display(&top))
                 })?;
                 let top = c.res.path;
+                let git = self.worktree_git()?;
+                if let Some(why) = crate::worktree::lfs_change(&git, &top, &rels)? {
+                    return Err(why);
+                }
                 let first = message.lines().next().unwrap_or("");
                 let summary = format!(
                     "Commit {} in {}: {} ({})",

@@ -252,6 +252,61 @@ pub(crate) fn filtered(git: &Git, cwd: &Path, rev: &str) -> Result<Option<String
         return Err("The repository has too many files for Galamay to check which of them need a filter, so it makes no worktree of it.".into());
     }
     let files: Vec<&str> = files.stdout.split('\0').filter(|f| !f.is_empty()).collect();
+    Ok(first_filtered(git, cwd, &files, &drivers)?.map(|(file, value)| {
+        format!(
+            "{} is stored through the filter `{}`{}. Galamay runs no filters, so a worktree would hold the stored form in place of such files, and none is made. The user can make it with git worktree add.",
+            quote(&file, 200),
+            quote(&value, 64),
+            if value == "lfs" { " (Git LFS)" } else { "" }
+        )
+    }))
+}
+
+/// Why a commit of `rels` is not made: it would add a changed file that Git
+/// LFS keeps. Galamay runs no filters, so the commit would hold the whole
+/// file in place of its pointer.
+pub(crate) fn lfs_change(git: &Git, top: &Path, rels: &[String]) -> Result<Option<String>, String> {
+    let mut args = vec![
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--no-renames",
+        "--untracked-files=all",
+        "--ignore-submodules=all",
+        "--",
+    ];
+    args.extend(rels.iter().map(String::as_str));
+    let out = git.read(top, &args)?;
+    if out.cut {
+        return Err(
+            "There are too many changed files for Galamay to check; commit fewer paths at a time."
+                .into(),
+        );
+    }
+    let files: Vec<&str> = out
+        .stdout
+        .split('\0')
+        .filter(|e| e.get(1..2).is_some_and(|c| c != "D") && !e.starts_with("D "))
+        .filter_map(|e| e.get(3..))
+        .collect();
+    Ok(
+        first_filtered(git, top, &files, &["lfs".into()])?.map(|(file, _)| {
+            format!(
+                "{} is kept by Git LFS. Galamay runs no filters, so the commit would hold the whole file in place of its pointer, and it is not made. The user can commit it, or leave such files out of the paths.",
+                quote(&file, 200)
+            )
+        }),
+    )
+}
+
+/// The first of `files` whose `filter` attribute is one of `drivers`, with
+/// that filter's name.
+fn first_filtered(
+    git: &Git,
+    cwd: &Path,
+    files: &[&str],
+    drivers: &[String],
+) -> Result<Option<(String, String)>, String> {
     for chunk in files.chunks(ATTR_CHUNK) {
         let input: String = chunk.iter().flat_map(|f| [f, "\0"]).collect();
         let out = git.call(
@@ -261,17 +316,12 @@ pub(crate) fn filtered(git: &Git, cwd: &Path, rev: &str) -> Result<Option<String
             true,
         )?;
         if out.cut {
-            return Err("Git wrote more about the files' attributes than Galamay reads, so it makes no worktree.".into());
+            return Err("Git wrote more about the files' attributes than Galamay reads, so nothing was done.".into());
         }
         let mut parts = out.stdout.split('\0');
         while let (Some(file), Some(_), Some(value)) = (parts.next(), parts.next(), parts.next()) {
             if drivers.iter().any(|d| d == value) {
-                return Ok(Some(format!(
-                    "{} is stored through the filter `{}`{}. Galamay runs no filters, so a worktree would hold the stored form in place of such files, and none is made. The user can make it with git worktree add.",
-                    quote(file, 200),
-                    quote(value, 64),
-                    if value == "lfs" { " (Git LFS)" } else { "" }
-                )));
+                return Ok(Some((file.to_string(), value.to_string())));
             }
         }
     }

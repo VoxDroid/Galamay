@@ -33,6 +33,9 @@ All notable changes to Galamay. The format follows
 - The git tools also turn off hooks set in git's settings, which newer versions
   of git have, and run nothing in a repository that names a filter with `=`,
   which could not be turned off.
+- A changed file kept by Git LFS is no longer committed by `git.commit`:
+  Galamay runs no filters, so the commit would have held the whole file in
+  place of its pointer. The AI is told why.
 
 ## [0.3.0] - 2026-12-17
 
