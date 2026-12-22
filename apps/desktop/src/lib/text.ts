@@ -1289,7 +1289,7 @@ export const HELPER_WORDS = {
   ask: 'May ask other chats',
   takes: 'Takes work from other chats',
   named: (name: string): string => `Other chats and the AI know this chat as ${name}.`,
-  told: 'A question from another chat is typed into this one, so its text goes to another service, and the site counts the message like your own.',
+  told: 'A question from another chat is typed into this one, so its text goes to another service, and the site counts the message like your own. The answer goes back to the asking chat\'s site, and may hold what this chat contains, including output of commands running in it.',
   asked: (level: string): string =>
     `Another chat asked this one for work. Until you write in it, its access is ${level}, Bypass counts as Auto, and it cannot ask other chats.`,
 } as const;
