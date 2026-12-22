@@ -12,6 +12,8 @@ use galamay_node::{GitOutput, GitRun, GitRunner};
 
 /// Longest a git command may run.
 const GIT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Longest one that writes a whole working folder may run.
+const GIT_LONG_TIMEOUT: Duration = Duration::from_secs(180);
 /// Most bytes kept of what git writes to its output.
 const GIT_OUTPUT_MAX: usize = 8 * 1024 * 1024;
 /// Most bytes kept of what git writes to its error output.
@@ -55,9 +57,6 @@ fn raw(program: &Path, run: &GitRun) -> Result<GitOutput, String> {
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Git could not start: {}.", e))?;
-    if let (Some(data), Some(mut w)) = (stdin, child.stdin.take()) {
-        let _ = w.write_all(data);
-    }
     let read_all = |r: Option<Box<dyn Read + Send>>, max: usize| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
@@ -94,11 +93,24 @@ fn raw(program: &Path, run: &GitRun) -> Result<GitOutput, String> {
             .map(|r| Box::new(r) as Box<dyn Read + Send>),
         GIT_ERROR_MAX,
     );
+    // Written while the output is read: git may answer before it has read
+    // all of its input.
+    if let (Some(data), Some(mut w)) = (stdin, child.stdin.take()) {
+        let data = data.to_vec();
+        std::thread::spawn(move || {
+            let _ = w.write_all(&data);
+        });
+    }
+    let limit = if run.long {
+        GIT_LONG_TIMEOUT
+    } else {
+        GIT_TIMEOUT
+    };
     let start = Instant::now();
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break Some(s),
-            Ok(None) if start.elapsed() < GIT_TIMEOUT => {
+            Ok(None) if start.elapsed() < limit => {
                 std::thread::sleep(Duration::from_millis(10));
             }
             _ => {
@@ -113,7 +125,7 @@ fn raw(program: &Path, run: &GitRun) -> Result<GitOutput, String> {
     let Some(status) = status else {
         return Err(format!(
             "Git did not finish within {} seconds and was stopped.",
-            GIT_TIMEOUT.as_secs()
+            limit.as_secs()
         ));
     };
     if !status.success() {

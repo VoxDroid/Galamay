@@ -30,6 +30,8 @@ pub const TOOLS: &[&str] = &[
     "git.diff",
     "git.log",
     "git.commit",
+    "git.worktree_add",
+    "git.worktree_remove",
     "fs.zip",
     "fs.unzip",
     "notes.read",
@@ -645,6 +647,7 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
         "git.diff" => &["path", "staged", "commit", "offset"],
         "git.log" => &["path", "count", "offset"],
         "git.commit" => &["paths", "message"],
+        "git.worktree_add" | "git.worktree_remove" => &["path", "name"],
         "fs.zip" => &["paths", "to"],
         "fs.unzip" => &["path", "to"],
         "notes.read" => &["path"],
@@ -1035,6 +1038,14 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
             count: a.opt_uint("count", 20, 1, 100)?,
             offset: a.opt_uint("offset", 0, 0, 1_000_000)?,
         }),
+        "git.worktree_add" => ToolCall::Git(GitCall::WorktreeAdd {
+            path: a.string("path")?.to_string(),
+            name: a.string("name")?.to_string(),
+        }),
+        "git.worktree_remove" => ToolCall::Git(GitCall::WorktreeRemove {
+            path: a.string("path")?.to_string(),
+            name: a.string("name")?.to_string(),
+        }),
         "git.commit" => {
             let message = a.string("message")?.replace("\r\n", "\n");
             if message.trim().is_empty() {
@@ -1307,6 +1318,10 @@ pub enum GitCall {
     },
     /// `git.commit`.
     Commit { paths: Vec<String>, message: String },
+    /// `git.worktree_add`.
+    WorktreeAdd { path: String, name: String },
+    /// `git.worktree_remove`.
+    WorktreeRemove { path: String, name: String },
 }
 
 /// Longest message of `git.commit`, in characters.

@@ -164,7 +164,8 @@
     <h2 id="help-history" class="display d1">History and Undo</h2>
     <p>
       History lists every task with its steps and who allowed each one. Undo puts files back as they were before a step or a whole
-      task; it asks first, and an undo cannot itself be undone. Commands and calls to other programs cannot be undone.
+      task; it asks first, and an undo cannot itself be undone. Commands, Git commits and
+      worktrees, and calls to other programs cannot be undone.
     </p>
   </section>
 

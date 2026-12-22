@@ -4,7 +4,6 @@
 mod common;
 
 use std::fs;
-use std::path::Path;
 use std::process::Command;
 
 use common::*;
@@ -89,57 +88,6 @@ fn diff_compares_two_files_or_a_file_with_its_saved_version() {
     assert_eq!(p[0].verdict, Verdict::Blocked);
 }
 
-/// A git runner for the tests, as the engine's: the node builds the
-/// arguments, this starts git.
-fn git_runner() -> galamay_node::GitRunner {
-    std::sync::Arc::new(|run: &galamay_node::GitRun| {
-        use std::io::Write;
-        let mut cmd = Command::new("git");
-        cmd.args(&run.args).current_dir(&run.cwd);
-        for (k, _) in std::env::vars_os() {
-            if k.to_string_lossy().to_ascii_uppercase().starts_with("GIT_") {
-                cmd.env_remove(&k);
-            }
-        }
-        cmd.env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C");
-        cmd.stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        let mut child = cmd.spawn().map_err(|e| format!("Git was not found: {e}"))?;
-        if let Some(mut w) = child.stdin.take() {
-            if let Some(data) = &run.stdin {
-                w.write_all(data).unwrap();
-            }
-        }
-        let out = child.wait_with_output().map_err(|e| e.to_string())?;
-        if out.status.success() {
-            Ok(galamay_node::GitOutput {
-                stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-                cut: false,
-            })
-        } else {
-            let mut msg = String::from_utf8_lossy(&out.stderr).into_owned();
-            msg.push_str(&String::from_utf8_lossy(&out.stdout));
-            Err(format!("Git reported an error: {}", msg.trim()))
-        }
-    })
-}
-
-fn git_env() -> Env {
-    Env::with(galamay_node::NodeOptions {
-        git: Some(git_runner()),
-        ..galamay_node::NodeOptions::default()
-    })
-}
-
-fn git_in(dir: &Path, args: &[&str]) -> bool {
-    Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .is_ok_and(|o| o.status.success())
-}
-
 #[test]
 fn git_reads_and_commits_with_hooks_and_filters_off() {
     let e = git_env();
@@ -170,6 +118,22 @@ fn git_reads_and_commits_with_hooks_and_filters_off() {
     ));
     fs::write(root.join(".gitattributes"), "*.txt filter=evil\n").unwrap();
     fs::write(root.join("a.txt"), "hello\n").unwrap();
+
+    // A hook set in the settings, as newer versions of git have them.
+    assert!(git_in(
+        &root,
+        &[
+            "config",
+            "hook.evil.command",
+            &format!("echo c > '{marker}'")
+        ]
+    ));
+    for event in ["pre-commit", "post-commit", "reference-transaction"] {
+        assert!(git_in(
+            &root,
+            &["config", "--add", "hook.evil.event", event]
+        ));
+    }
 
     let o = e.ok1("t", "git.status", json!({"path": e.p("")}));
     assert!(o.body.contains("?? a.txt"), "{}", o.body);
@@ -223,6 +187,53 @@ fn git_reads_and_commits_with_hooks_and_filters_off() {
         )],
     );
     assert_eq!(p[0].verdict, Verdict::Blocked);
+}
+
+/// Galamay runs no filters, so a file of Git LFS would be stored whole. The
+/// attribute counts, whether Git LFS is set up or not.
+#[test]
+fn a_changed_file_of_git_lfs_is_not_committed() {
+    let e = git_env();
+    let root = e.sp("");
+    if !git_in(&root, &["init", "-q", "-b", "main"]) {
+        skip("git is not installed");
+        return;
+    }
+    assert!(git_in(&root, &["config", "user.name", "Test"]));
+    assert!(git_in(
+        &root,
+        &["config", "user.email", "test@example.invalid"]
+    ));
+    fs::write(root.join("old.bin"), "a pointer\n").unwrap();
+    assert!(git_in(&root, &["add", "old.bin"]));
+    assert!(git_in(&root, &["commit", "-q", "-m", "Start"]));
+    fs::write(root.join(".gitattributes"), "*.bin filter=lfs -text\n").unwrap();
+    fs::write(root.join("a.txt"), "hello\n").unwrap();
+    let commit = |id: &str, path: &str| {
+        req(
+            id,
+            "git.commit",
+            json!({"paths": [e.p(path)], "message": "Change"}),
+        )
+    };
+    // One that did not change is no reason to refuse the rest.
+    let o = e.run("t", &[commit("c1", "")]).remove(0);
+    assert_eq!(o.status, Status::Ok, "{}", o.body);
+    // A new one, a changed one, and either through its folder.
+    fs::write(root.join("new.bin"), "whole\n").unwrap();
+    for path in ["new.bin", ""] {
+        let p = e.plan("t", &[commit("c2", path)]).remove(0);
+        assert_eq!(p.verdict, Verdict::Blocked, "{path}");
+        assert!(p.reason.contains("Git LFS"), "{}", p.reason);
+    }
+    fs::remove_file(root.join("new.bin")).unwrap();
+    fs::write(root.join("old.bin"), "a whole file\n").unwrap();
+    let p = e.plan("t", &[commit("c3", "old.bin")]).remove(0);
+    assert_eq!(p.verdict, Verdict::Blocked);
+    // Taking one away stores nothing.
+    fs::remove_file(root.join("old.bin")).unwrap();
+    let o = e.run("t", &[commit("c4", "old.bin")]).remove(0);
+    assert_eq!(o.status, Status::Ok, "{}", o.body);
 }
 
 #[test]
@@ -294,4 +305,21 @@ fn git_outside_a_repository_says_so() {
         "{}",
         p[0].reason
     );
+}
+
+#[test]
+fn a_filter_whose_name_cannot_be_turned_off_stops_git() {
+    let e = git_env();
+    let root = e.sp("");
+    if !git_in(&root, &["init", "-q", "-b", "main"]) {
+        skip("git is not installed");
+        return;
+    }
+    let config = root.join(".git/config");
+    let mut text = fs::read_to_string(&config).unwrap();
+    text.push_str("[filter \"a=b\"]\n\tclean = cat\n");
+    fs::write(&config, text).unwrap();
+    let p = e.plan("t", &[req("c", "git.status", json!({"path": e.p("")}))]);
+    assert_eq!(p[0].verdict, Verdict::Blocked);
+    assert!(p[0].reason.contains("cannot turn off"), "{}", p[0].reason);
 }

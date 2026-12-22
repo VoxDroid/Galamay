@@ -30,7 +30,7 @@ export interface GroupWords {
 /** The groups of tools that can be off in a chat, in the engine's order. */
 export const TOOL_GROUPS: readonly GroupWords[] = [
   { value: 'commands', label: 'Commands', detail: 'Programs, terminals and what they print' },
-  { value: 'git', label: 'Git', detail: 'Status, changes, history and commits' },
+  { value: 'git', label: 'Git', detail: 'Status, changes, history, commits and worktrees' },
   { value: 'web', label: 'Web', detail: 'Fetching pages and web requests' },
   { value: 'servers', label: 'Tool servers', detail: 'Every tool of the servers you connected' },
   { value: 'computer', label: 'This computer', detail: 'System information, clipboard and screen' },

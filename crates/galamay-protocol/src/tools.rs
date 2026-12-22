@@ -415,7 +415,7 @@ fn make_builtin() -> Vec<ToolDef> {
             Read,
             false,
             vec![req("path", Path)],
-            "Branch and changed files below path.",
+            "Branch and changes. Own copy: git.worktree_add.",
         ),
         builtin(
             "git.diff",
@@ -449,6 +449,30 @@ fn make_builtin() -> Vec<ToolDef> {
                 "Commit exactly these files. The user approves every time; it cannot be undone.",
             );
             d.undoable = false;
+            d
+        },
+        {
+            let mut d = builtin(
+                "git.worktree_add",
+                Change,
+                false,
+                vec![req("path", Path), req("name", Text)],
+                "A new branch with its own copy of the files. The user approves every time.",
+            );
+            d.undoable = false;
+            d.shown_when = ShownWhen::Folded;
+            d
+        },
+        {
+            let mut d = builtin(
+                "git.worktree_remove",
+                Change,
+                false,
+                vec![req("path", Path), req("name", Text)],
+                "Remove such a copy when it is clean; its branch stays.",
+            );
+            d.undoable = false;
+            d.shown_when = ShownWhen::Folded;
             d
         },
         {
@@ -886,6 +910,8 @@ mod tests {
             assert_eq!(d.source, ToolSource::Builtin);
             let never = [
                 "git.commit",
+                "git.worktree_add",
+                "git.worktree_remove",
                 "todo.write",
                 "todo.read",
                 "project.instructions",

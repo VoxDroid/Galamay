@@ -216,6 +216,10 @@ impl Inner {
                 rec,
                 "Galamay stopped while git was committing, so whether the commit was made is not known; git.log shows it.",
             ),
+            OpRecord::GitWorktree { .. } => failed(
+                rec,
+                "Galamay stopped while git was making or removing a worktree, so how far it got is not known; git worktree list in the repository shows it.",
+            ),
             OpRecord::Mkdir { path, created } => {
                 let present: Vec<String> = created
                     .iter()
@@ -387,6 +391,7 @@ impl Inner {
             OpRecord::Run { .. } => done("A command is never undone."),
             OpRecord::External { .. } => done("A server call is never undone."),
             OpRecord::GitCommit { .. } => done("A commit is never undone by Galamay."),
+            OpRecord::GitWorktree { .. } => done("A git worktree is never undone by Galamay."),
             OpRecord::Note { .. } => done("A note is never undone."),
             OpRecord::Extract { path, .. } => match &row.progress {
                 Some(Progress::Aside { aside, .. }) if exists(Path::new(aside)) => {

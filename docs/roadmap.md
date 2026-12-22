@@ -154,7 +154,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Hand a long chat off to a new one, and go on there: the prompts `handoff` and `resume`, over a folder's notes | done |
 | Roles: an access level, the tools that are off and a few words for the AI under one name, given to a chat in one step | done |
 | Hooks: the user's own script before or after a tool | later |
-| Git worktree per task | later |
+| Git worktree per task: `git.worktree_add` makes a branch `galamay/<name>` with its own copy under `.galamay/worktrees`, and `git.worktree_remove` takes a clean one away, keeping the branch. A repository with Git LFS or another checkout filter, a submodule and a partial clone are refused | done (tested with real git in temporary folders on Windows; not tried in a real chat, on Linux or macOS, or with a large repository) |
 | A second chat given part of the work | later |
 | Model switch awareness | later |
 

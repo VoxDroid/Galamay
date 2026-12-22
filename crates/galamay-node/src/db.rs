@@ -124,6 +124,13 @@ pub(crate) enum OpRecord {
         #[serde(default)]
         commit: Option<String>,
     },
+    /// A `git.worktree_add` or `git.worktree_remove`: never undone by
+    /// Galamay. `path` is the worktree's folder.
+    GitWorktree {
+        repo: String,
+        path: String,
+        branch: String,
+    },
     /// A call to a connected server's tool (section 8): never undone.
     /// `arguments` is the JSON sent, cut to 4,000 characters; `end` says how
     /// it ended, once it did.
@@ -164,6 +171,7 @@ impl OpRecord {
             OpRecord::Run { cwd, .. } => vec![cwd],
             OpRecord::External { .. } | OpRecord::Note { .. } => Vec::new(),
             OpRecord::GitCommit { repo, .. } => vec![repo],
+            OpRecord::GitWorktree { path, .. } => vec![path],
         }
     }
 }
