@@ -7,6 +7,7 @@ import { aiStudioProvider } from './aistudio.ts';
 import { chatGptProvider } from './chatgpt.ts';
 import { claudeAiProvider } from './claudeai.ts';
 import { deepSeekProvider } from './deepseek.ts';
+import { duckAiProvider } from './duckai.ts';
 import { geminiProvider } from './gemini.ts';
 import { grokProvider } from './grok.ts';
 import { kimiProvider } from './kimi.ts';
@@ -35,5 +36,6 @@ export const PROVIDERS: readonly ProviderSpec[] = Object.freeze([
   zaiProvider,
   perplexityProvider,
   qwenProvider,
+  duckAiProvider,
 ]);
 export const BUILD_KIND: 'production' | 'development' = 'development';

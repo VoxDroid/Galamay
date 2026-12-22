@@ -37,6 +37,7 @@ pub const SITES: &[(&str, &str, usize)] = &[
     ("chatgpt", "ChatGPT", 8_000),
     ("claudeai", "claude.ai", 8_000),
     ("deepseek", "DeepSeek", 8_000),
+    ("duckai", "Duck.ai", 8_000),
     ("gemini", "Gemini", 8_000),
     ("grok", "Grok", 8_000),
     ("kimi", "Kimi", 8_000),

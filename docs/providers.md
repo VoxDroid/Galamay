@@ -26,6 +26,7 @@ known not to work, and how to check a site by hand.
 | Z.ai | `https://chat.z.ai` | `/`, `/c/<id>` | Fixtures and unit tests from a recording of 2026-12-22; Galamay not yet run on the site | Generic (not tried) |
 | Perplexity | `https://www.perplexity.ai` | `/`, `/session/<id>` (`/search/new/<id>` between them) | Fixtures and unit tests from a recording of 2026-12-22; Galamay not yet run on the site | Generic (not tried) |
 | Qwen | `https://chat.qwen.ai` | `/`, `/c/<id>` (`/c/new-chat` between them) | Fixtures and unit tests from a recording of 2026-12-22; Galamay not yet run on the site | Generic (not tried) |
+| Duck.ai | `https://duck.ai` | `/`, `/?chatID=<id>` | Fixtures and unit tests from a recording of 2026-12-22; Galamay not yet run on the site | Generic (not tried) |
 
 **New-chat addresses.** Each site's spec names one address that starts a new
 chat, `newChatUrl`, taken only from the paths in the table above. The
@@ -50,6 +51,7 @@ address that is not `https` on one of the site's own origins.
 | Z.ai | `https://chat.z.ai/` |
 | Perplexity | `https://www.perplexity.ai/` |
 | Qwen | `https://chat.qwen.ai/` |
+| Duck.ai | `https://duck.ai/` |
 
 Opening the address signs nothing in and chooses no model: the site does
 what it does for a visitor, and the user signs in and picks a model there.
@@ -656,6 +658,40 @@ document.
 | Stall | A reply that does not move for 10 minutes is told as needing you | Set for the long thinking |
 | Signed out, limits, bot check, questions, attaching | Not recorded or not tried | **Unconfirmed** |
 
+## Duck.ai
+
+Recorded on 2026-12-22 at `duck.ai`, without an account, on the free model
+GPT-6 Luna, in one chat of two messages. Galamay has not been run on the site
+itself: the spec (`apps/extension/src/providers/duckai.ts`) is tested against
+fixtures built from that recording. The chat that `duckduckgo.com` may also
+show was not looked at and is not supported.
+
+**Terms and data.** Read DuckDuckGo's terms of use and privacy policy for
+Duck.ai before using Galamay there. Everything Galamay types into the chat
+(the instructions, and results with the file names and file content the AI
+asked for) goes to Duck.ai, and from there to the provider of the model that
+answers, like any message you write. Where it is stored and processed, and
+whether it is used to train models, was not checked for this document.
+
+| Point | Value | Backed by |
+| --- | --- | --- |
+| Pages | The path `/` only. A chat's id is in the query, `/?chatID=<uuid>`; anything else there is a new chat. Elsewhere Galamay reads nothing | Recorded; when the address changes after the first send **unconfirmed**: it was there at the end of the first reply |
+| Signed out | No account is needed, so no state is told for it | Recorded |
+| Composer | `textarea[name="user-prompt"]`; Galamay sets its value and clicks Send | Recorded, line breaks included; whether Enter sends **unconfirmed** |
+| Send | The submit button of the composer's form, so that it is found in any language, else the submit button labelled "Send" | Recorded with the label; the form, and that it holds no other submit button, **unconfirmed**: the fixtures are built that way |
+| Stop | `button[aria-label="Stop generating"]`. It is always in the page and enabled only while a reply is written. Only the English label tells it: in another language of the page, no reply is taken as finished and none is passed on, and after three minutes the chat is told as needing you | Recorded in English; other languages **unconfirmed** |
+| Rows | A user's row is `[data-testid="user-message"]`, a reply's has `id` with `assistant-message-` in it. No list around them is named, so the element that holds the user rows is taken | Recorded |
+| User text | One paragraph with one text, exactly as typed; the screen reader heading and the buttons are left out | Recorded |
+| Reply | `[data-citation-scope="true"]` of the row marked `data-activeresponse="true"`. The "Duck.ai said" heading and the model's name are not part of it. Inline code is `code` | Recorded; that a turn can hold more than one answer, and what that looks like, **unconfirmed**. Headings, tables, bold and links in a reply were not recorded |
+| End of a reply | The Stop button disabled again and the text unchanged for 1.2 s. The row of actions under a reply is there while it is still written, so it is no sign | Recorded with one model, whose text came all at once; a model that streams **unconfirmed** |
+| Code blocks | `[data-streamdown="code-block"]` with the tag in `data-language`. `code` holds one element per line with no line break between them; Galamay joins them (`codeBlock.linePerElement`) | Recorded; checked byte for byte in the fixtures. Whether an empty line is an empty element or one with a line break **unconfirmed**: both are read |
+| Page title | A long name on the start page, which is no title; later the chat's title alone | Recorded |
+| Model | The heading over the last reply ("GPT-6 Luna"), else the picker of the start page. The picker writes the name shorter ("6 Luna"), so the first reply of a chat may be told as another model, and with the setting on, pause a task that already runs | Recorded |
+| Never pressed | Only Send and Stop. "2nd Opinion", "Switch model", the model picker, the reasoning button and the attach button are never pressed | Recorded; not pressed |
+| Status chip | The usual place | **Not checked on the real site** |
+| Attaching | A file input and an attach button are there | Recorded; attaching **unconfirmed**: not tried |
+| Daily limit, bot check, questions, a stopped reply | A daily limit for free use exists but was not seen, so none is told | **Unconfirmed** |
+
 ## The chosen model
 
 Where a site's spec says where the page shows the name of the chosen model
@@ -673,6 +709,7 @@ task runs. It only reads it. It is the label of the model picker:
 | T3 Chat | `button[aria-label^="Select model"]` | Live start page, 2026-12-22 (English page) |
 | Qwen | `[aria-label="Select Model"]` | Recorded chat, 2026-12-22 |
 | Z.ai | The first line of `button.modelSelectorButton`, without the effort under it | Recorded chat, 2026-12-22 |
+| Duck.ai | The heading over the last reply (`div[id^="heading-"]`), else `button[data-testid="model-picker-button"]` on the start page | Recorded chat, 2026-12-22 |
 
 ChatGPT (a free account), DeepSeek and OpenRouter showed no name of a chosen
 model on their start pages that day, and Perplexity's button reads "Model" when
@@ -867,6 +904,7 @@ several lines, inside a copy of a recorded user message.
 | Z.ai | `[data-user-bubble="true"]`, one text | Not collapsed, as ChatGPT | One text recorded; **unconfirmed live** |
 | Perplexity | `div.whitespace-pre-wrap`, drawn as markdown | The whole message is hidden behind the chip; the user's words are shown after it | Recorded; **unconfirmed live** |
 | Qwen | `p.user-message-content`, one text | The whole message is hidden behind the chip; the user's words are shown after it | One text recorded; **unconfirmed live** |
+| Duck.ai | The one paragraph of the user's row, one text | The whole message is hidden behind the chip; the user's words are shown after it | One text recorded; **unconfirmed live** |
 
 A results message is collapsed whole on every site.
 
@@ -891,6 +929,7 @@ a live page.
 | Z.ai | The box with its label and Copy button | Recorded; **unconfirmed live** |
 | Perplexity | `pre.not-prose`, with its caption and buttons | Recorded; **unconfirmed live** |
 | Qwen | `pre.qwen-markdown-code`, with its header; drawn again as an editor the box keeps its chip | Recorded; **unconfirmed live** |
+| Duck.ai | `[data-streamdown="code-block"]`, with its header and buttons | Recorded; **unconfirmed live** |
 
 ## Pacing
 
