@@ -9,6 +9,7 @@
   import { plural } from '../text.ts';
 
   import type { Action } from 'svelte/action';
+  import { tr } from '../../generated/i18n/tr.ts';
 
   /** `end`: marks the end of the lines' box, for an approval that unlocks once it was on screen. */
   let { content, end }: { content: ContentPreview; end?: Action<Element> } = $props();
@@ -27,7 +28,7 @@
 <div class="content" data-testid="content-preview" data-kind={content.kind}>
   <p class="strong sm">{heading}</p>
   {#if content.lines.length === 0}
-    <p class="muted sm" data-testid="content-none">No lines to show; the line above says what is written.</p>
+    <p class="muted sm" data-testid="content-none">{tr('No lines to show; the line above says what is written.')}</p>
   {:else}
     <ol class="lines mono sm" aria-label={heading}>
       {#each content.lines as l, i (i)}
@@ -45,7 +46,7 @@
     </ol>
   {/if}
   {#if !content.complete}
-    <p class="sm strong" data-testid="content-incomplete">Not all of it is shown.</p>
+    <p class="sm strong" data-testid="content-incomplete">{tr('Not all of it is shown.')}</p>
   {/if}
 </div>
 

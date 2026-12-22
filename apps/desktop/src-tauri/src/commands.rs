@@ -26,10 +26,11 @@ use crate::model::{
     ControlStatus, DecideInput, EngineView, HistoryRow, PairingView, ScopeView, Snapshot,
     StatusView, ToolServerView, UiEvent, UndoOutcome,
 };
+use crate::notify::NativeWords;
 use crate::shell;
 use crate::store::{CloseWindow, Look};
 use crate::updates::{self, UpdateView, Updates};
-use crate::validate::MAX_PATH_CHARS;
+use crate::validate::{self, MAX_PATH_CHARS};
 
 type Core<'a> = State<'a, Arc<AppCore>>;
 
@@ -325,6 +326,39 @@ pub fn set_start_in_tray(core: Core<'_>, value: bool) -> Result<(), AppError> {
 #[tauri::command(rename_all = "snake_case")]
 pub fn set_look(core: Core<'_>, value: Look) -> Result<(), AppError> {
     core.set_look(value)
+}
+
+/// The language chosen for the window; null follows the system's.
+#[tauri::command(rename_all = "snake_case")]
+pub fn language(core: Core<'_>) -> Option<String> {
+    core.language()
+}
+
+/// Sets the language of the window; null follows the system's.
+#[tauri::command(rename_all = "snake_case")]
+pub fn set_language(core: Core<'_>, value: Option<String>) -> Result<(), AppError> {
+    if let Some(v) = &value {
+        validate::language(v)?;
+    }
+    core.set_language(value)
+}
+
+/// The language the window shows now, with its words for the tray and the
+/// notifications; without words they are English.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn use_language(
+    app: AppHandle,
+    core: Core<'_>,
+    code: String,
+    words: Option<NativeWords>,
+) -> Result<(), AppError> {
+    validate::language(&code)?;
+    if let Some(w) = &words {
+        w.check()?;
+    }
+    core.use_language(code, words).await;
+    crate::shell::tray_words(&app).await;
+    Ok(())
 }
 
 /// Where an update stands.

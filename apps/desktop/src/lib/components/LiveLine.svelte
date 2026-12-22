@@ -16,6 +16,7 @@
   import Alert from './Alert.svelte';
   import { refocus } from '../focus.ts';
   import { TAB_HIDDEN_WORDS, duration, isServerTool, progressFraction, progressText } from '../text.ts';
+  import { tr } from '../../generated/i18n/tr.ts';
 
   let { app, row }: { app: AppState; row: HistoryRow } = $props();
 
@@ -91,7 +92,7 @@
             <div
               class="bar"
               role="progressbar"
-              aria-label="Progress of this call"
+              aria-label={tr('Progress of this call')}
               aria-valuemin="0"
               aria-valuemax={c.progress.total ?? 0}
               aria-valuenow={Math.min(c.progress.done, c.progress.total ?? 0)}
@@ -108,8 +109,8 @@
         {#if isServerTool(c.tool)}
           {#if asking === c.id}
             <Confirm
-              question="Stop this call?"
-              confirmLabel="Stop call"
+              question={tr('Stop this call?')}
+              confirmLabel={tr('Stop call')}
               busy={app.busy.has(`stop-call:${row.task}:${c.call_id}`)}
               testid="call-stop-confirm"
               onconfirm={() => void stopCall(c)}
@@ -118,8 +119,7 @@
                 refocus(() => stopButtons[c.id]);
               }}
             >
-              The tool server is told to cancel it. It may already have done part of the work, which Galamay cannot undo. The task goes
-              on, and the AI reads that you stopped this call.
+              {tr('The tool server is told to cancel it. It may already have done part of the work, which Galamay cannot undo. The task goes on, and the AI reads that you stopped this call.')}
             </Confirm>
           {:else}
             <div>
@@ -129,7 +129,7 @@
                 data-testid="call-stop"
                 bind:this={stopButtons[c.id]}
                 disabled={app.busy.has(`stop-call:${row.task}:${c.call_id}`)}
-                onclick={() => (asking = c.id)}><Glyph name="stop" size={16} /> Stop this call</button
+                onclick={() => (asking = c.id)}><Glyph name="stop" size={16} /> {tr('Stop this call')}</button
               >
             </div>
           {/if}
@@ -142,7 +142,7 @@
     {#if paused && row.live}
       <div>
         <button type="button" class="btn btn-ink" data-testid="task-continue" disabled={app.busy.has(`resume:${row.task}`)} onclick={() => void resume()}
-          >Continue</button
+          >{tr('Continue')}</button
         >
       </div>
     {/if}

@@ -6,6 +6,7 @@
   import type { AccessLevel, SiteSize } from '../lib/types.ts';
   import { ACCESS_LEVELS, ACCESS_WORDS, accessLabel } from '../lib/access.ts';
   import Alert from '../lib/components/Alert.svelte';
+  import { tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -56,7 +57,7 @@
   </p>
   <p class="muted sm">{ACCESS_WORDS.defaultHelp}</p>
 
-  <h3 class="strong sites-head">Result size per site</h3>
+  <h3 class="strong sites-head">{tr('Result size per site')}</h3>
   <p class="muted sm">{ACCESS_WORDS.sitesLead}</p>
   {#if app.siteSizes.length === 0}
     <p class="muted sm">{ACCESS_WORDS.noEngine}</p>
@@ -77,11 +78,11 @@
               data-testid="site-size-input"
               onchange={(e) => void changeSize(e, s)}
             />
-            <span class="muted sm">characters</span>
+            <span class="muted sm">{tr('characters')}</span>
           </label>
           {#if s.changed}
             <button type="button" class="text-btn sm" data-testid="site-size-reset" onclick={() => void reset(s)}
-              >Use {s.default_chars}</button
+              >{tr('Use {default_chars}', { default_chars: s.default_chars })}</button
             >
           {/if}
         </li>

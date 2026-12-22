@@ -9,6 +9,7 @@
   import { chatWords } from '../lib/chat.ts';
   import { SCHEDULE_WORDS as WORDS, UPDATE_EXTENSION, WEEKDAYS, lastRunWords, scheduleWords, whenMs } from '../lib/text.ts';
   import { onMount, tick } from 'svelte';
+  import { tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -140,7 +141,7 @@
             {scheduleWords(s.when)}{#if !s.paused && s.next}<span class="muted">, next {whenMs(s.next)}</span>{/if}
           </p>
           {#if s.paused}<p class="sm" data-testid="schedule-paused">{s.failures >= 3 ? WORDS.pausedByFailures : WORDS.paused}</p>{/if}
-          {#if s.waiting}<p class="sm" data-testid="schedule-waiting" role="status">Waiting: {s.waiting}.</p>{/if}
+          {#if s.waiting}<p class="sm" data-testid="schedule-waiting" role="status">{tr('Waiting: {waiting}.', { waiting: s.waiting })}</p>{/if}
           {#if s.last}<p class="sm muted" data-testid="schedule-last">{lastRunWords(s.last)}</p>{/if}
           {#if !s.chat_open}<p class="sm muted" data-testid="schedule-closed">{WORDS.notOpen}</p>{/if}
           {#if s.prompt && app.prompts !== null && !prompts.some((p) => p.name === s.prompt)}<p class="sm">{WORDS.gone(s.prompt)}</p>{/if}
@@ -149,7 +150,7 @@
             <button type="button" class="text-btn sm" data-testid="schedule-pause" aria-label="{s.paused ? WORDS.goOn : WORDS.pause}: {s.name}" disabled={acting} onclick={() => void act(app.pauseSchedule(s.id, !s.paused))}
               >{s.paused ? WORDS.goOn : WORDS.pause}</button
             >
-            <button type="button" class="text-btn sm" data-testid="schedule-edit" aria-label="Edit {s.name}" disabled={acting} onclick={() => void edit(s)}>Edit</button>
+            <button type="button" class="text-btn sm" data-testid="schedule-edit" aria-label="Edit {s.name}" disabled={acting} onclick={() => void edit(s)}>{tr('Edit')}</button>
             <button type="button" class="text-btn sm" data-testid="schedule-remove" aria-label="{removing === s.id ? WORDS.sure : 'Remove'}: {s.name}" disabled={acting} onclick={() => void remove(s)}
               >{removing === s.id ? WORDS.sure : 'Remove'}</button
             >
@@ -234,8 +235,8 @@
       {/if}
       <p class="sm muted">{WORDS.timeHelp}</p>
       <div class="actions">
-        <button type="submit" class="btn btn-ink" data-testid="schedule-save" disabled={busy || !complete}>Save</button>
-        <button type="button" class="btn btn-outline" data-testid="schedule-cancel" onclick={() => (editing = undefined)}>Cancel</button>
+        <button type="submit" class="btn btn-ink" data-testid="schedule-save" disabled={busy || !complete}>{tr('Save')}</button>
+        <button type="button" class="btn btn-outline" data-testid="schedule-cancel" onclick={() => (editing = undefined)}>{tr('Cancel')}</button>
       </div>
     </form>
   {/if}

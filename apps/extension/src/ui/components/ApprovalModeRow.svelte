@@ -8,6 +8,7 @@
   import { APPROVAL_MODES, type ApprovalMode } from '../../shared/protocol.ts';
   import { EVERY_MODE_WORDS, MODE_WORDS, modeWarning } from '../../shared/approval-modes.ts';
   import Glyph from './Glyph.svelte';
+  import { tr } from '../../generated/i18n/tr.ts';
 
   let {
     mode,
@@ -30,17 +31,17 @@
   const warning = $derived(mode === null ? null : modeWarning(mode));
 </script>
 
-<section class="mode-row" data-testid="approval-mode" data-mode={mode ?? 'unknown'} aria-label="Approval mode">
+<section class="mode-row" data-testid="approval-mode" data-mode={mode ?? 'unknown'} aria-label={tr('Approval mode')}>
   <p class="sm">
-    <span class="strong">Approval mode:</span>
+    <span class="strong">{tr('Approval mode:')}</span>
     {#if mode === null}
-      <span class="muted" data-testid="approval-mode-name">not known yet</span>
+      <span class="muted" data-testid="approval-mode-name">{tr('not known yet')}</span>
     {:else}
       <span class="strong" data-testid="approval-mode-name">{MODE_WORDS[mode].name}</span>
     {/if}
   </p>
   {#if mode === null}
-    <p class="sm muted">The Galamay app says which changes it lets through without asking once it is connected.</p>
+    <p class="sm muted">{tr('The Galamay app says which changes it lets through without asking once it is connected.')}</p>
   {:else}
     <p class="sm muted" data-testid="approval-mode-line">{MODE_WORDS[mode].line}</p>
   {/if}
@@ -56,21 +57,21 @@
     <div class="lower">
       {#each lower as m (m)}
         <button type="button" class="btn btn-outline" data-testid="mode-lower-{m}" disabled={!canChange || pending} onclick={() => onlower(m)}
-          >Switch to {MODE_WORDS[m].name}</button
+          >{tr('Switch to {name}', { name: MODE_WORDS[m].name })}</button
         >
       {/each}
     </div>
   {/if}
   {#if mode !== null}
     <details class="exact sm">
-      <summary class="strong">What holds in every mode</summary>
+      <summary class="strong">{tr('What holds in every mode')}</summary>
       <p class="muted" data-testid="approval-mode-every">{EVERY_MODE_WORDS}</p>
       {#if mode !== 'bypass'}
-        <p class="muted" data-testid="mode-raise-note">To let Galamay ask less, change the approval mode in the Galamay app.</p>
+        <p class="muted" data-testid="mode-raise-note">{tr('To let Galamay ask less, change the approval mode in the Galamay app.')}</p>
       {/if}
     </details>
   {/if}
-  {#if pending}<p class="sm muted" role="status" data-testid="mode-pending">Asking the Galamay app to change the mode.</p>{/if}
+  {#if pending}<p class="sm muted" role="status" data-testid="mode-pending">{tr('Asking the Galamay app to change the mode.')}</p>{/if}
   {#if note}<p class="sm" role="status" data-testid="mode-note">{note}</p>{/if}
 </section>
 

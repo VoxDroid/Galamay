@@ -4,6 +4,7 @@
   // a single press of Enter never confirms. Keyboard: hold Enter or Space.
   import Glyph from './Glyph.svelte';
   import type { GlyphName } from '../../generated/glyphs.ts';
+  import { tr } from '../../generated/i18n/tr.ts';
 
   let {
     label,
@@ -70,7 +71,7 @@
   class:holding
   {disabled}
   data-testid={testid}
-  title="Press and hold to confirm"
+  title={tr('Press and hold to confirm')}
   onpointerdown={(e) => {
     if (e.button === 0) begin();
   }}

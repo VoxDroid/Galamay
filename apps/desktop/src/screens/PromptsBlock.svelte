@@ -8,6 +8,7 @@
   import Alert from '../lib/components/Alert.svelte';
   import { PROMPT_WORDS } from '../lib/text.ts';
   import { onMount, tick } from 'svelte';
+  import { tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -81,7 +82,7 @@
             <span class="sm text"><SafeText value={p.text} max={260} /></span>
           </div>
           <div class="actions">
-            <button type="button" class="text-btn sm" data-testid="prompt-edit" aria-label="Edit {p.name}" disabled={busy} onclick={() => void edit(p)}>Edit</button>
+            <button type="button" class="text-btn sm" data-testid="prompt-edit" aria-label="Edit {p.name}" disabled={busy} onclick={() => void edit(p)}>{tr('Edit')}</button>
             <button type="button" class="text-btn sm" data-testid="prompt-delete" aria-label="{deleting === p.name ? PROMPT_WORDS.sure : 'Delete'} {p.name}" disabled={busy} onclick={() => void remove(p)}
               >{deleting === p.name ? PROMPT_WORDS.sure : 'Delete'}</button
             >
@@ -92,7 +93,7 @@
   {/if}
 
   {#if editing === undefined}
-    <div><button type="button" class="btn btn-outline" data-testid="prompt-add" disabled={app.prompts === null || busy} onclick={() => void edit(null)}>Add a prompt</button></div>
+    <div><button type="button" class="btn btn-outline" data-testid="prompt-add" disabled={app.prompts === null || busy} onclick={() => void edit(null)}>{tr('Add a prompt')}</button></div>
   {:else}
     <form class="card form" novalidate onsubmit={(e) => void save(e)} data-testid="prompt-form">
       <label>
@@ -106,8 +107,8 @@
         <span class="sm muted">{PROMPT_WORDS.textHelp}</span>
       </label>
       <div class="actions">
-        <button type="submit" class="btn btn-ink" data-testid="prompt-save" disabled={busy || name.trim() === '' || text.trim() === ''}>Save</button>
-        <button type="button" class="btn btn-outline" data-testid="prompt-cancel" onclick={() => (editing = undefined)}>Cancel</button>
+        <button type="submit" class="btn btn-ink" data-testid="prompt-save" disabled={busy || name.trim() === '' || text.trim() === ''}>{tr('Save')}</button>
+        <button type="button" class="btn btn-outline" data-testid="prompt-cancel" onclick={() => (editing = undefined)}>{tr('Cancel')}</button>
       </div>
     </form>
   {/if}

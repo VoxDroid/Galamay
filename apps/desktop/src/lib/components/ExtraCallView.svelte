@@ -9,6 +9,7 @@
   import { EXTRA_CALL_WORDS as W } from '../text.ts';
 
   import type { Action } from 'svelte/action';
+  import { tr } from '../../generated/i18n/tr.ts';
 
   /** `end`: marks the end of a text in its box, which has to have been on screen before an answer. */
   let { app, task, call, end }: { app: AppState; task: string; call: CallPreview; end: Action<Element> } = $props();
@@ -62,7 +63,7 @@
       <p class="sm muted">{W.writeNote}</p>
       {#if call.external}
         <pre class="mono sm shown" data-testid="extra-text"><SafeText value={call.external.arguments} max={13000} /><span class="end" aria-hidden="true" use:end></span></pre>
-        {#if !call.external.complete}<p class="sm strong" data-testid="extra-text-cut">Not all of it is shown.</p>{/if}
+        {#if !call.external.complete}<p class="sm strong" data-testid="extra-text-cut">{tr('Not all of it is shown.')}</p>{/if}
       {/if}
       <p class="sm" data-testid="extra-size">{(extra.text_chars ?? 0).toLocaleString('en')} characters in all.</p>
     {:else if extra.choose_window}

@@ -30,6 +30,7 @@
   } from '../lib/approval.ts';
   import { OP_WORDS, RULE_WORDS, allowLabel, folderContentsLine, kindOfChange, nativePathsIn, plural, toolInfo } from '../lib/text.ts';
   import { seen } from '../lib/seen.ts';
+  import { tr } from '../generated/i18n/tr.ts';
 
   let {
     app,
@@ -158,7 +159,7 @@
       <span class="paths">
         {#if e.op === 'move' || e.op === 'copy'}
           <PathText value={e.from ?? ''} {copy} />
-          <span class="muted sm">to</span>
+          <span class="muted sm">{tr('to')}</span>
           <PathText value={e.to ?? ''} {copy} />
         {:else}
           <PathText value={e.path ?? ''} {copy} />
@@ -166,7 +167,7 @@
       </span>
     </li>
   {:else}
-    <li class="muted sm">The engine did not list the paths for this request.</li>
+    <li class="muted sm">{tr('The engine did not list the paths for this request.')}</li>
   {/each}
 {/snippet}
 
@@ -179,14 +180,14 @@
     <ul class="row-effects" data-testid="effects">{@render changes(undefined)}</ul>
     <div class="row-buttons">
       <button type="button" class="btn btn-accent" data-testid="allow" disabled={allowLocked} onclick={() => void answer(true)}>{allowLabel(call)}</button>
-      <button type="button" class="btn btn-outline" data-testid="deny" disabled={locked} onclick={() => void answer(false)}>Deny</button>
+      <button type="button" class="btn btn-outline" data-testid="deny" disabled={locked} onclick={() => void answer(false)}>{tr('Deny')}</button>
     </div>
   </div>
   {#if call.reason !== row.reason}
     <p class="sm muted" data-testid="row-reason"><SafeText value={nativePathsIn(call.reason, paths)} max={400} /></p>
   {/if}
   {#if error}<Alert kind="failed" text={nativePathsIn(error, paths)} ondismiss={() => (error = null)} testid="approval-error" />{/if}
-  {#if sent}<span class="muted sm" role="status">Answer sent.</span>{/if}
+  {#if sent}<span class="muted sm" role="status">{tr('Answer sent.')}</span>{/if}
   <div class="end" aria-hidden="true" use:end></div>
 </article>
 {:else}
@@ -215,18 +216,18 @@
         {#if !question}
           <dl class="facts sm">
             <div>
-              <dt class="muted">Server</dt>
+              <dt class="muted">{tr('Server')}</dt>
               <dd data-testid="external-server"><SafeText value={external.server} max={100} /></dd>
             </div>
             <div>
-              <dt class="muted">Tool</dt>
+              <dt class="muted">{tr('Tool')}</dt>
               <dd data-testid="external-tool"><SafeText value={external.tool} max={200} /></dd>
             </div>
           </dl>
         {/if}
         <p class="strong sm">{question ? 'The text to send' : 'Arguments'}</p>
         <pre class="mono sm args" data-testid="external-arguments"><SafeText value={external.arguments} max={13000} /><span class="end" aria-hidden="true" use:end></span></pre>
-        {#if !external.complete}<p class="sm strong" data-testid="external-incomplete">Not all of it is shown.</p>{/if}
+        {#if !external.complete}<p class="sm strong" data-testid="external-incomplete">{tr('Not all of it is shown.')}</p>{/if}
         {#if external.read_only || external.destructive}
           <p class="sm muted">
             {external.read_only ? 'The server says this tool only reads.' : ''}
@@ -237,7 +238,7 @@
       </div>
     {:else if command}
       <div class="change" data-testid="command-call">
-        <p class="strong">Run a command.</p>
+        <p class="strong">{tr('Run a command.')}</p>
         <p class="sm strong" data-testid="command-warning">{COMMAND_SENTENCE}</p>
         <CommandView {command} folder={runFolder} />
         <div class="end" aria-hidden="true" use:end></div>
@@ -250,11 +251,11 @@
         {#if long}<li class="end" aria-hidden="true" use:end></li>{/if}
       </ul>
       {#if contents}
-        <p class="strong sm">Inside the folder</p>
+        <p class="strong sm">{tr('Inside the folder')}</p>
         <p class="sm" data-testid="contents-counts">{folderContentsLine(contents)}</p>
         {#if !contents.complete}
           <p class="sm strong" data-testid="contents-incomplete">
-            Galamay stopped counting before the end, so the folder holds more than this.
+            {tr('Galamay stopped counting before the end, so the folder holds more than this.')}
           </p>
         {/if}
         {#if contents.sample.length > 0}
@@ -276,15 +277,15 @@
 
     <dl class="facts sm">
       <div>
-        <dt class="muted">Kind of change</dt>
+        <dt class="muted">{tr('Kind of change')}</dt>
         <dd class="strong">{kindOfChange(call)}</dd>
       </div>
       <div>
-        <dt class="muted">Undo</dt>
+        <dt class="muted">{tr('Undo')}</dt>
         <dd>{call.reversible ? 'Can be undone from History' : 'Cannot be undone'}</dd>
       </div>
       <div>
-        <dt class="muted">Why it asks</dt>
+        <dt class="muted">{tr('Why it asks')}</dt>
         <dd><SafeText value={nativePathsIn(call.reason, paths)} max={400} /></dd>
       </div>
     </dl>
@@ -314,11 +315,11 @@
       {/if}
       {#if canListHost && web}
         <button type="button" class="btn btn-outline" data-testid="allow-host" disabled={locked} onclick={() => void allowHost()}
-          >Always allow {web.host}</button
+          >{tr('Always allow {host}', { host: web.host })}</button
         >
       {/if}
       <button type="button" class="btn btn-outline" data-testid="deny" disabled={locked} onclick={() => void answer(false)}
-        ><Glyph name="deny" size={16} /> Deny</button
+        ><Glyph name="deny" size={16} /> {tr('Deny')}</button
       >
       {#if command && offer && (offer.exact || offer.any)}
         <div class="always" data-testid="always">
@@ -336,9 +337,9 @@
         </p>
       {/if}
       {#if sent}
-        <span class="muted sm" role="status">Answer sent.</span>
+        <span class="muted sm" role="status">{tr('Answer sent.')}</span>
       {:else if needsWindow}
-        <span class="muted sm" data-testid="window-hint">Choose a window above to be able to allow this.</span>
+        <span class="muted sm" data-testid="window-hint">{tr('Choose a window above to be able to allow this.')}</span>
       {:else if !armed}
         <span class="muted sm" data-testid="locked-hint"
           >{long ? 'Scroll through the whole list to unlock the buttons.' : 'Read what will change first.'}</span

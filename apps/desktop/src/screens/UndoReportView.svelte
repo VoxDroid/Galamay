@@ -6,6 +6,7 @@
   import PathText from '../lib/components/PathText.svelte';
   import SafeText from '../lib/components/SafeText.svelte';
   import { nativePathsIn, plural } from '../lib/text.ts';
+  import { tr } from '../generated/i18n/tr.ts';
 
   let { report }: { report: UndoReport } = $props();
 
@@ -21,7 +22,7 @@
     />
     <p class="strong" data-testid="undo-restored">
       {#if report.restored === 0 && clean}
-        There was nothing left to undo.
+        {tr('There was nothing left to undo.')}
       {:else}
         Restored {plural(report.restored, 'change', 'changes')}.
       {/if}
@@ -35,7 +36,7 @@
     <ul class="failed" data-testid="undo-failed">
       {#each report.failed as f, i (i)}
         <li>
-          <span class="faint xs">step {f.step}</span>
+          <span class="faint xs">{tr('step {step}', { step: f.step })}</span>
           <PathText value={f.path} />
           <span class="sm"><SafeText value={nativePathsIn(f.reason, [f.path])} max={400} /></span>
         </li>

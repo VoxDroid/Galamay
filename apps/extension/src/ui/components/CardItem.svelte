@@ -12,6 +12,7 @@
   import Pieces from './Pieces.svelte';
   import RawText from './RawText.svelte';
   import SafeText from './SafeText.svelte';
+  import { tr } from '../../generated/i18n/tr.ts';
 
   /**
    * `paths`: the paths the app named for this task. They are used only when
@@ -52,7 +53,7 @@
     <span class="spacer"></span>
     <Chip {look} testid="card-status" />
     {#if stopCall && card.status === 'running' && card.tool.startsWith('mcp.')}
-      <button type="button" class="btn btn-outline" data-testid="stop-call" onclick={stopCall}>Stop</button>
+      <button type="button" class="btn btn-outline" data-testid="stop-call" onclick={stopCall}>{tr('Stop')}</button>
     {/if}
   </header>
 
@@ -91,7 +92,7 @@
       >
     </div>
     {#if showRaw}
-      <RawText value={card.raw} testid="card-raw" label="The exact text exchanged with the chat" />
+      <RawText value={card.raw} testid="card-raw" label={tr('The exact text exchanged with the chat')} />
     {/if}
   {/if}
 </li>

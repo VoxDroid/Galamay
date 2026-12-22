@@ -8,6 +8,7 @@
   import { durationText, plural } from '../lib/text.ts';
   import PathText from './PathText.svelte';
   import RawText from './RawText.svelte';
+  import { tr } from '../../generated/i18n/tr.ts';
 
   let { command, folder }: { command: CommandPreview; folder: string | null } = $props();
 
@@ -27,10 +28,10 @@
 
 <div class="command" data-testid="approval-command">
   <p class="strong">{command.input !== undefined ? 'Type into a running command.' : command.terminal !== undefined ? `Run a line in the terminal ${command.terminal}.` : 'Run a command.'}</p>
-  <p class="sm warn" data-testid="command-warning">Commands are not limited to your granted folders, can use the network, and cannot be undone by Galamay.</p>
+  <p class="sm warn" data-testid="command-warning">{tr('Commands are not limited to your granted folders, can use the network, and cannot be undone by Galamay.')}</p>
   <dl class="parts sm">
     <div>
-      <dt class="muted">Program</dt>
+      <dt class="muted">{tr('Program')}</dt>
       <dd><RawText value={command.program} testid="command-program" /></dd>
     </div>
     {#if command.input === undefined}
@@ -38,7 +39,7 @@
         <dt class="muted">{command.args.length === 0 ? 'Arguments' : plural(command.args.length, 'argument', 'arguments')}</dt>
         <dd>
           {#if command.args.length === 0}
-            <span class="muted">None.</span>
+            <span class="muted">{tr('None.')}</span>
           {:else}
             <ol class="plain args">
               {#each command.args as arg, i (i)}
@@ -55,8 +56,8 @@
     </div>
     {#if folder !== null}
       <div>
-        <dt class="muted">In the folder</dt>
-        <dd><PathText value={folder} testid="command-folder" copy="Copy the path" /></dd>
+        <dt class="muted">{tr('In the folder')}</dt>
+        <dd><PathText value={folder} testid="command-folder" copy={tr('Copy the path')} /></dd>
       </div>
     {/if}
   </dl>

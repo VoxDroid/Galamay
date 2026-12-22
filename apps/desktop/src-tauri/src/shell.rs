@@ -19,7 +19,7 @@ use crate::autostart::{self, AUTOSTART_FLAG, Autostart};
 use crate::commands::{self, Hub};
 use crate::core::{AppCore, CoreOptions};
 use crate::model::{EngineView, UiEvent};
-use crate::notify::{self, Notified};
+use crate::notify::{self, NativeWords, Notified};
 use crate::portable;
 use crate::store::CloseWindow;
 use crate::updates::{self, Updates};
@@ -227,11 +227,40 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-fn build_tray(app: &AppHandle) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "Open Galamay", true, None::<&str>)?;
-    let quit_item = MenuItem::with_id(app, "quit", "Quit Galamay", true, None::<&str>)?;
+fn tray_menu(app: &AppHandle, words: Option<&NativeWords>) -> tauri::Result<Menu<tauri::Wry>> {
+    let (open, quit) = words.map_or(("Open Galamay", "Quit Galamay"), |w| (&w.open, &w.quit));
+    let open = MenuItem::with_id(app, "open", open, true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", quit, true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&open, &sep, &quit_item])?;
+    Menu::with_items(app, &[&open, &sep, &quit])
+}
+
+/// Puts the tray's menu and tooltip into the language the window shows.
+pub async fn tray_words(app: &AppHandle) {
+    let core = app.state::<Arc<AppCore>>().inner().clone();
+    if let Some(tray) = app.tray_by_id(TRAY) {
+        if let Ok(menu) = tray_menu(app, core.native_words().as_ref()) {
+            let _ = tray.set_menu(Some(menu));
+        }
+        tray_tip(&tray, &core).await;
+    }
+}
+
+async fn tray_tip(tray: &tauri::tray::TrayIcon, core: &AppCore) {
+    let waiting = core.waiting().await;
+    let running = core.running_processes().await;
+    let mode = core.mode().await.ok();
+    let words = core.native_words();
+    let _ = tray.set_tooltip(Some(notify::tray_tip(
+        waiting,
+        mode,
+        running,
+        words.as_ref(),
+    )));
+}
+
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let menu = tray_menu(app, None)?;
     let icon = Image::from_bytes(include_bytes!("../icons/tray.png"))?;
     TrayIconBuilder::with_id(TRAY)
         .icon(icon)
@@ -302,10 +331,17 @@ async fn pump(app: AppHandle, core: Arc<AppCore>, mut rx: broadcast::Receiver<Ui
         let notice = match &e {
             UiEvent::Engine {
                 event: galamay_engine::EngineEvent::ProcessNotice { what, .. },
-            } => Some((notify::process_text(what), UiEvent::ShowProcesses)),
+            } => Some((
+                notify::process_text(what, core.native_words().as_ref()),
+                UiEvent::ShowProcesses,
+            )),
             UiEvent::Engine {
                 event: galamay_engine::EngineEvent::UnattendedNotice { what },
-            } => Some((what.clone(), UiEvent::ShowSchedules)),
+            } => Some((
+                core.native_words()
+                    .map_or_else(|| what.clone(), |w| w.schedule),
+                UiEvent::ShowSchedules,
+            )),
             _ => None,
         };
         // A start that failed needs the user, even when Galamay started in
@@ -322,14 +358,8 @@ async fn pump(app: AppHandle, core: Arc<AppCore>, mut rx: broadcast::Receiver<Ui
             show_main(&app);
         }
         if approvals_changed || mode_changed || running || processes_changed {
-            let waiting = core.waiting().await;
-            let procs = core.running_processes().await;
             if let Some(tray) = app.tray_by_id(TRAY) {
-                let _ = tray.set_tooltip(Some(notify::tray_tip(
-                    waiting,
-                    core.mode().await.ok(),
-                    procs,
-                )));
+                tray_tip(&tray, &core).await;
             }
         }
         if let Some((text, open)) = notice {
@@ -356,7 +386,8 @@ async fn pump(app: AppHandle, core: Arc<AppCore>, mut rx: broadcast::Receiver<Ui
                 core.notify_when_hidden(),
             ) {
                 let shown = app.clone();
-                notify::show(&app.config().identifier, waiting, move || {
+                let text = notify::text(waiting, core.native_words().as_ref());
+                notify::show_text(&app.config().identifier, text, move || {
                     show_main(&shown);
                     shown.state::<Hub>().send(UiEvent::ShowApprovals);
                 });
@@ -452,6 +483,9 @@ pub fn run() {
             commands::set_start_at_login,
             commands::set_start_in_tray,
             commands::set_look,
+            commands::language,
+            commands::set_language,
+            commands::use_language,
             commands::window_control,
             commands::update_state,
             commands::look_for_update,

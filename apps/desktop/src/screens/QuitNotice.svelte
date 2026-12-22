@@ -7,6 +7,7 @@
   import type { AppState } from '../lib/state.svelte.ts';
   import Mark from '../lib/components/Mark.svelte';
   import Alert from '../lib/components/Alert.svelte';
+  import { tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -51,7 +52,7 @@
 <div class="notice raised reach" role="alertdialog" aria-modal="true" aria-labelledby="quit-title" aria-describedby="quit-text" data-testid="quit-notice">
   <div class="head">
     <Mark size={32} />
-    <h2 id="quit-title" class="display d1">Quit Galamay?</h2>
+    <h2 id="quit-title" class="display d1">{tr('Quit Galamay?')}</h2>
   </div>
   <div id="quit-text" class="text">
     {#if left === 0}
@@ -67,8 +68,8 @@
   </div>
   {#if error}<Alert kind="failed" text={error} testid="quit-error" />{/if}
   <div class="actions">
-    <button type="button" class="btn btn-ink" data-testid="quit-cancel" bind:this={cancelButton} disabled={busy} onclick={cancel}>Cancel</button>
-    <button type="button" class="btn btn-outline" data-testid="quit-yes" disabled={busy} onclick={() => void quit()}>Quit Galamay</button>
+    <button type="button" class="btn btn-ink" data-testid="quit-cancel" bind:this={cancelButton} disabled={busy} onclick={cancel}>{tr('Cancel')}</button>
+    <button type="button" class="btn btn-outline" data-testid="quit-yes" disabled={busy} onclick={() => void quit()}>{tr('Quit Galamay')}</button>
   </div>
 </div>
 

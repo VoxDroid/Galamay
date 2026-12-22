@@ -5,6 +5,7 @@
   import { undoableChanges, type TaskView } from '../../shared/internal.ts';
   import Confirm from './Confirm.svelte';
   import Glyph from './Glyph.svelte';
+  import { tr } from '../../generated/i18n/tr.ts';
 
   let { task, connected, undo, testid = 'undo' }: { task: TaskView; connected: boolean; undo: () => void; testid?: string } = $props();
 
@@ -29,8 +30,7 @@
       queueMicrotask(() => button?.focus());
     }}
   >
-    Galamay puts the files back as they were before this task, newest change first. A file that was changed again since is left alone and
-    listed in the report. An undo cannot itself be undone.
+    {tr('Galamay puts the files back as they were before this task, newest change first. A file that was changed again since is left alone and listed in the report. An undo cannot itself be undone.')}
   </Confirm>
 {:else}
   <button
@@ -39,6 +39,6 @@
     bind:this={button}
     data-testid={testid}
     disabled={!connected || task.undo?.pending === true}
-    onclick={() => (asking = true)}><Glyph name="undo" size={16} /> Undo this task</button
+    onclick={() => (asking = true)}><Glyph name="undo" size={16} /> {tr('Undo this task')}</button
   >
 {/if}

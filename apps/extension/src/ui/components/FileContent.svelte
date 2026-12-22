@@ -12,6 +12,7 @@
   import { rawParts } from '../lib/visible.ts';
   import Glyph from './Glyph.svelte';
   import Pieces from './Pieces.svelte';
+  import { tr } from '../../generated/i18n/tr.ts';
 
   let { content }: { content: FileContent } = $props();
 
@@ -32,7 +33,7 @@
     <span data-testid="content-counts">{counts}</span>
   </p>
   {#if content.kind === 'summary'}
-    <p class="sm muted" data-testid="content-summary">The change is not shown line by line: it is too large, or the file is not text.</p>
+    <p class="sm muted" data-testid="content-summary">{tr('The change is not shown line by line: it is too large, or the file is not text.')}</p>
   {:else if content.lines.length > 0}
     <ol class="plain lines" data-testid="content-lines">
       {#each content.lines as line, i (i)}
@@ -53,7 +54,7 @@
   {/if}
   {#if !content.complete}
     <p class="sm partial" data-testid="content-incomplete">
-      <Glyph name="blocked" size={16} /><span>Not all of it is shown: the app left lines out or cut a long line.</span>
+      <Glyph name="blocked" size={16} /><span>{tr('Not all of it is shown: the app left lines out or cut a long line.')}</span>
     </p>
   {/if}
 </div>

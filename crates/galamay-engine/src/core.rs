@@ -220,6 +220,8 @@ pub(crate) enum Api {
     SetAttachmentSettings {
         settings: crate::attach::AttachmentSettings,
     },
+    /// The language the app's window shows; the extension's pages follow it.
+    SetLanguage { language: Option<String> },
     /// The user's saved prompts changed.
     PromptsChanged,
     /// The user's own commands changed: the open chats are told.
@@ -766,6 +768,8 @@ pub(crate) struct Core {
     mcp: crate::mcp::Mcp,
     attach: crate::attach::AttachStore,
     attach_settings: crate::attach::AttachmentSettings,
+    /// The language the app's window shows, for the extension's pages only.
+    language: Option<String>,
     prompts: crate::prompts::Prompts,
     /// The user's own commands.
     my_commands: crate::mycommands::MyCommands,
@@ -875,6 +879,7 @@ impl Core {
             mcp,
             attach,
             attach_settings,
+            language: None,
             prompts: crate::prompts::Prompts::none(&crate::prompts::PROMPTS),
             my_commands: crate::mycommands::MyCommands::none(&crate::mycommands::COMMANDS),
             hooks: Arc::new(crate::hooks::HookRunner::none()),
@@ -3748,11 +3753,7 @@ impl Core {
                 re: None,
                 mode: self.mode,
             },
-            EngineMessage::Settings {
-                long_results_as_file: self.attach_settings.long_results_as_file,
-                ai_attachments: self.attach_settings.ai_attachments,
-                prompts: self.prompts.list(),
-            },
+            self.settings_message(),
         ];
         for (id, tab, state, reason) in listed {
             let activity = self.tasks.get(&id).map(|t| self.activity_of(t));
@@ -3924,6 +3925,16 @@ impl Core {
             card.progress = progress;
         }
         self.send_cards(task_id, &[id]);
+    }
+
+    /// The settings the extension shows or follows, as they are now.
+    fn settings_message(&self) -> EngineMessage {
+        EngineMessage::Settings {
+            long_results_as_file: self.attach_settings.long_results_as_file,
+            ai_attachments: self.attach_settings.ai_attachments,
+            prompts: self.prompts.list(),
+            language: self.language.clone(),
+        }
     }
 
     /// What Galamay is doing for `t` now, in plain words.
@@ -5061,20 +5072,20 @@ impl Core {
             Api::SetAttachmentSettings { settings } => {
                 self.attach_settings = settings;
                 if self.session.is_some() {
-                    let _ = self.send(EngineMessage::Settings {
-                        long_results_as_file: settings.long_results_as_file,
-                        ai_attachments: settings.ai_attachments,
-                        prompts: self.prompts.list(),
-                    });
+                    let _ = self.send(self.settings_message());
                 }
             }
             Api::PromptsChanged => {
                 if self.session.is_some() {
-                    let _ = self.send(EngineMessage::Settings {
-                        long_results_as_file: self.attach_settings.long_results_as_file,
-                        ai_attachments: self.attach_settings.ai_attachments,
-                        prompts: self.prompts.list(),
-                    });
+                    let _ = self.send(self.settings_message());
+                }
+            }
+            Api::SetLanguage { language } => {
+                if self.language != language {
+                    self.language = language;
+                    if self.session.is_some() {
+                        let _ = self.send(self.settings_message());
+                    }
                 }
             }
             Api::ScopesChanged {

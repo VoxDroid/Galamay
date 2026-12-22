@@ -11,6 +11,7 @@
   import Pieces from './Pieces.svelte';
   import CopyButton from './CopyButton.svelte';
   import { PATH_SHOWN_WHOLE, charCount, displayPath, piecesText, plural, shownPath, splitShortened } from '../text.ts';
+  import { tr } from '../../generated/i18n/tr.ts';
 
   let {
     value,
@@ -43,7 +44,7 @@
     ><Pieces pieces={shown} /></span
   >
   {#if split.fullLength !== null}
-    <span class="muted sm" data-testid="path-shortened">Shortened by Galamay; the full path has {split.fullLength} characters.</span>
+    <span class="muted sm" data-testid="path-shortened">{tr('Shortened by Galamay; the full path has {fullLength} characters.', { fullLength: split.fullLength })}</span>
   {/if}
   {#if cut.cut}
     <button type="button" class="text-btn sm toggle" onclick={() => (whole = !whole)}>

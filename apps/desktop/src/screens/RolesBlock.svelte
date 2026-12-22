@@ -8,6 +8,7 @@
   import Alert from '../lib/components/Alert.svelte';
   import { ROLE_WORDS } from '../lib/text.ts';
   import { onMount, tick } from 'svelte';
+  import { tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -90,7 +91,7 @@
             {#if r.words !== ''}<span class="sm text"><SafeText value={r.words} max={260} /></span>{/if}
           </div>
           <div class="actions">
-            <button type="button" class="text-btn sm" data-testid="role-edit" aria-label="Edit {r.name}" disabled={busy} onclick={() => void edit(r)}>Edit</button>
+            <button type="button" class="text-btn sm" data-testid="role-edit" aria-label="Edit {r.name}" disabled={busy} onclick={() => void edit(r)}>{tr('Edit')}</button>
             <button type="button" class="text-btn sm" data-testid="role-delete" aria-label="{deleting === r.name ? ROLE_WORDS.sure : 'Delete'} {r.name}" disabled={busy} onclick={() => void remove(r)}
               >{deleting === r.name ? ROLE_WORDS.sure : 'Delete'}</button
             >
@@ -101,7 +102,7 @@
   {/if}
 
   {#if editing === undefined}
-    <div><button type="button" class="btn btn-outline" data-testid="role-add" disabled={app.roles === null || busy} onclick={() => void edit(null)}>Add a role</button></div>
+    <div><button type="button" class="btn btn-outline" data-testid="role-add" disabled={app.roles === null || busy} onclick={() => void edit(null)}>{tr('Add a role')}</button></div>
   {:else}
     <form class="card form" novalidate onsubmit={(e) => void save(e)} data-testid="role-form">
       <label>
@@ -139,8 +140,8 @@
       </label>
       <p class="sm muted">{ROLE_WORDS.keeps}</p>
       <div class="actions">
-        <button type="submit" class="btn btn-ink" data-testid="role-save" disabled={busy || name.trim() === ''}>Save</button>
-        <button type="button" class="btn btn-outline" data-testid="role-cancel" onclick={() => (editing = undefined)}>Cancel</button>
+        <button type="submit" class="btn btn-ink" data-testid="role-save" disabled={busy || name.trim() === ''}>{tr('Save')}</button>
+        <button type="button" class="btn btn-outline" data-testid="role-cancel" onclick={() => (editing = undefined)}>{tr('Cancel')}</button>
       </div>
     </form>
   {/if}

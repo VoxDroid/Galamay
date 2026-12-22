@@ -637,7 +637,7 @@ function buildEngine(o: Obj): EngineMessage {
       return { ...base, type, re: requireRe(re), task: task(o, p), attachment: attachmentId(o, p), offset, data, last: bool(o, 'last', p) };
     }
     case 'settings':
-      return { ...base, type, long_results_as_file: bool(o, 'long_results_as_file', p), ai_attachments: bool(o, 'ai_attachments', p), ...(has(o, 'prompts') ? { prompts: prompts(o, p) } : {}) };
+      return { ...base, type, long_results_as_file: bool(o, 'long_results_as_file', p), ai_attachments: bool(o, 'ai_attachments', p), ...(has(o, 'prompts') ? { prompts: prompts(o, p) } : {}), ...(has(o, 'language') ? { language: str(o, 'language', p, 2, 16) } : {}) };
     case 'processes':
       return {
         ...base,

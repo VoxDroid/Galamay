@@ -9,6 +9,7 @@
   import CopyButton from '../lib/components/CopyButton.svelte';
   import Alert from '../lib/components/Alert.svelte';
   import Updates from './Updates.svelte';
+  import { tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -30,21 +31,21 @@
     <Mark size={48} />
     <h1 id="about-title" class="display d2">Galamay</h1>
   </div>
-  <p class="lg" data-testid="about-pitch">Turns web AI chats like ChatGPT and Gemini into agents on your computer.</p>
+  <p class="lg" data-testid="about-pitch">{tr('Turns web AI chats like ChatGPT and Gemini into agents on your computer.')}</p>
   <dl class="facts">
-    <div><dt class="muted">Version</dt><dd data-testid="about-version">{app.appVersion}</dd></div>
-    <div><dt class="muted">Made by</dt><dd>Developed by VoxDroid</dd></div>
+    <div><dt class="muted">{tr('Version')}</dt><dd data-testid="about-version">{app.appVersion}</dd></div>
+    <div><dt class="muted">{tr('Made by')}</dt><dd>{tr('Developed by VoxDroid')}</dd></div>
     <div>
-      <dt class="muted">Project</dt>
+      <dt class="muted">{tr('Project')}</dt>
       <dd class="page">
         <button type="button" class="text-btn" data-testid="about-page" onclick={() => void openPage()}>{PAGE}</button>
-        <CopyButton text={PAGE} what="Copy the address" testid="about-page-copy" />
+        <CopyButton text={PAGE} what={tr('Copy the address')} testid="about-page-copy" />
       </dd>
     </div>
-    <div><dt class="muted">Licence</dt><dd>MIT or Apache 2.0, at your choice</dd></div>
+    <div><dt class="muted">{tr('Licence')}</dt><dd>{tr('MIT or Apache 2.0, at your choice')}</dd></div>
     <div>
-      <dt class="muted">Data folder</dt>
-      <dd><PathText value={app.dataDir} copy="Copy the folder path" copyTestid="about-data-dir-copy" /></dd>
+      <dt class="muted">{tr('Data folder')}</dt>
+      <dd><PathText value={app.dataDir} copy={tr('Copy the folder path')} copyTestid="about-data-dir-copy" /></dd>
     </div>
   </dl>
   <Updates {app} />

@@ -18,6 +18,7 @@
   import { SvelteSet } from 'svelte/reactivity';
   import { ARM_DELAY_MS, BRIEF_FROM, REMEMBER_TEXT, canRememberForTask, commonReason, fingerprint, isBrief, needsHold } from '../lib/approval.ts';
   import { FROM_PROGRAM, allowAllLabel, nativePathsIn, plural } from '../lib/text.ts';
+  import { tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -79,7 +80,7 @@
 </script>
 
 <section aria-labelledby="approvals-title" class="screen">
-  <h1 id="approvals-title" class="display d2">Approvals</h1>
+  <h1 id="approvals-title" class="display d2">{tr('Approvals')}</h1>
   <ModeLine {app} />
 
   {#if app.withdrawn}
@@ -90,10 +91,9 @@
 
   {#if app.approvals.length === 0 && app.pendingPlans.length === 0}
     <div class="empty" data-testid="no-approvals">
-      <p class="display d3">Nothing is waiting for you.</p>
+      <p class="display d3">{tr('Nothing is waiting for you.')}</p>
       <p class="lg muted">
-        When an AI chat asks to create, move, replace or delete files, the request appears here and in the browser's side
-        panel. Nothing changes until you answer.
+        {tr("When an AI chat asks to create, move, replace or delete files, the request appears here and in the browser's side panel. Nothing changes until you answer.")}
       </p>
     </div>
   {:else if app.approvals.length > 0}
@@ -108,10 +108,10 @@
       {@const bk = batchKey(p)}
       {@const from = p.chat?.chat ? p.chat : (app.task(p.task)?.chat ?? p.chat)}
       {@const program = from?.site === 'program'}
-      <section class="group" data-testid="approval-group" data-task={p.task} aria-label="Requests for one task">
+      <section class="group" data-testid="approval-group" data-task={p.task} aria-label={tr('Requests for one task')}>
         <header class="group-head">
           <p class="sm from" data-testid="approval-chat">
-            {#if !program}<span class="muted">From the chat</span>{/if}
+            {#if !program}<span class="muted">{tr('From the chat')}</span>{/if}
             <ChatName chat={from} tab={p.tab} />
           </p>
           {#if program}<p class="sm" data-testid="approval-from-program">{FROM_PROGRAM}</p>{/if}
@@ -122,9 +122,9 @@
               {accessLabel(p.access)}{p.plan ? ', plan mode on' : ''}
             </p>
           {/if}
-          <p class="sm muted">For the request</p>
+          <p class="sm muted">{tr('For the request')}</p>
           <p class="goal">
-            {#if goal}<SafeText value={goal} max={300} />{:else}<span class="muted">No request text was recorded for this task.</span>{/if}
+            {#if goal}<SafeText value={goal} max={300} />{:else}<span class="muted">{tr('No request text was recorded for this task.')}</span>{/if}
           </p>
           <p class="sm faint">{plural(p.calls.length, 'change asks', 'changes ask')} for your answer.</p>
         </header>
@@ -173,10 +173,10 @@
                 >
               {/if}
               <button type="button" class="btn btn-outline" data-testid="deny-all" disabled={!armed} onclick={() => void answerAll(p, false)}
-                ><Glyph name="deny" size={16} /> Deny all</button
+                ><Glyph name="deny" size={16} /> {tr('Deny all')}</button
               >
               {#if !armedBatches.has(bk)}
-                <span class="muted sm">Unlocks once every change above has been on screen.</span>
+                <span class="muted sm">{tr('Unlocks once every change above has been on screen.')}</span>
               {/if}
             </div>
           </div>

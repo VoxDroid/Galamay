@@ -134,10 +134,21 @@ pub struct Prefs {
     /// How the window looks.
     #[serde(default)]
     pub look: Look,
+    /// The language of the window, as a BCP 47 tag; none follows the
+    /// system's. A file from before there were languages has no such field
+    /// and stays in English.
+    #[serde(default = "english")]
+    pub language: Option<String>,
     /// Galamay asks GitHub by itself whether a newer version exists. On
     /// unless turned off; only a release build can look.
     #[serde(default = "on")]
     pub look_for_updates: bool,
+}
+
+// The type is the field's, which serde asks for.
+#[allow(clippy::unnecessary_wraps)]
+fn english() -> Option<String> {
+    Some("en".to_owned())
 }
 
 const fn on() -> bool {
@@ -152,6 +163,7 @@ impl Default for Prefs {
             notify_when_hidden: true,
             bypass_on: false,
             look: Look::default(),
+            language: None,
             look_for_updates: true,
         }
     }
@@ -224,6 +236,19 @@ mod tests {
     }
 
     #[test]
+    fn a_new_install_follows_the_system_language_and_an_older_one_stays_english() {
+        let d = tempfile::tempdir().unwrap();
+        let p = PrefsFile::open(d.path());
+        assert_eq!(p.prefs.language, None);
+        assert!(p.save());
+        assert_eq!(PrefsFile::open(d.path()).prefs.language, None);
+        fs::write(d.path().join(PREFS_FILE), b"{\"start_in_tray\":true}").unwrap();
+        let p = PrefsFile::open(d.path());
+        assert_eq!(p.prefs.language.as_deref(), Some("en"));
+        assert!(p.prefs.start_in_tray);
+    }
+
+    #[test]
     fn prefs_round_trip() {
         let d = tempfile::tempdir().unwrap();
         let mut p = PrefsFile::open(d.path());
@@ -237,7 +262,7 @@ mod tests {
         assert!(p.save());
         assert_eq!(
             fs::read_to_string(d.path().join(PREFS_FILE)).unwrap(),
-            r#"{"close_window":"tray","start_in_tray":false,"notify_when_hidden":true,"bypass_on":false,"look":{"style":"lively","text":"medium","theme":"system","spacing":"roomy"},"look_for_updates":true}"#
+            r#"{"close_window":"tray","start_in_tray":false,"notify_when_hidden":true,"bypass_on":false,"look":{"style":"lively","text":"medium","theme":"system","spacing":"roomy"},"language":null,"look_for_updates":true}"#
         );
         p.prefs.start_in_tray = true;
         assert!(p.save());

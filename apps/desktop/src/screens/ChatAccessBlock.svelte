@@ -10,6 +10,7 @@
   import Alert from '../lib/components/Alert.svelte';
   import { AWAY_WORDS, HELPER_WORDS, PROGRAM_ACCESS_WORDS, ROLE_WORDS, UPDATE_EXTENSION } from '../lib/text.ts';
   import { onMount } from 'svelte';
+  import { tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -113,7 +114,7 @@
             </label>
           {/if}
           <label class="level">
-            <span class="muted sm">Access</span>
+            <span class="muted sm">{tr('Access')}</span>
             <span class="select"
               ><select data-testid="chat-level" disabled={busy || id === ''} onchange={(e) => void level(e, id)}>
                 {#each ACCESS_LEVELS as l (l.value)}
@@ -152,7 +153,7 @@
           <p class="sm" data-testid="chat-asked-note">{HELPER_WORDS.asked(accessLabel(c.asked))}</p>
         {/if}
         <p class="muted sm" data-testid="chat-access-note">
-          {#if program}{c.own ? PROGRAM_ACCESS_WORDS.own : PROGRAM_ACCESS_WORDS.starts}{:else if c.plan}{ACCESS_WORDS.planOn}{:else if c.own}Set by you for this chat.{:else}Follows the level of new chats.{/if}
+          {#if program}{c.own ? PROGRAM_ACCESS_WORDS.own : PROGRAM_ACCESS_WORDS.starts}{:else if c.plan}{ACCESS_WORDS.planOn}{:else if c.own}{tr('Set by you for this chat.')}{:else}{tr('Follows the level of new chats.')}{/if}
         </p>
         <details class="tools sm" data-testid="chat-tools">
           <summary data-testid="chat-tools-line">{toolsLine(c.off ?? [])}</summary>

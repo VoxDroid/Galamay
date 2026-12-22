@@ -22,6 +22,7 @@
   import { hasArm } from '../lib/look.ts';
   import CopyButton from '../lib/components/CopyButton.svelte';
   import { onMount } from 'svelte';
+  import { tr } from '../generated/i18n/tr.ts';
 
   let { app, go }: { app: AppState; go: (s: Screen) => void } = $props();
 
@@ -96,17 +97,17 @@
 
   {#if app.update.state === 'available'}
     <div class="update" data-testid="update-note">
-      <p><span class="strong">Galamay <SafeText value={app.update.version} max={40} oneLine /> is out.</span> <span class="muted">You have {app.appVersion}.</span></p>
-      <button type="button" class="btn btn-outline" onclick={() => go('about')}>See what is new</button>
+      <p><span class="strong">Galamay <SafeText value={app.update.version} max={40} oneLine /> is out.</span> <span class="muted">{tr('You have {appVersion}.', { appVersion: app.appVersion })}</span></p>
+      <button type="button" class="btn btn-outline" onclick={() => go('about')}>{tr('See what is new')}</button>
     </div>
   {/if}
 
   {#if app.notices.length > 0}
-    <ul class="notices" data-testid="notices" aria-label="Notices">
+    <ul class="notices" data-testid="notices" aria-label={tr('Notices')}>
       {#each app.notices as n (n.id)}
         <li>
           <p class="sm"><SafeText value={n.text} max={400} /></p>
-          <button type="button" class="text-btn sm" onclick={() => app.dismissNotice(n.id)}>Dismiss</button>
+          <button type="button" class="text-btn sm" onclick={() => app.dismissNotice(n.id)}>{tr('Dismiss')}</button>
         </li>
       {/each}
     </ul>
@@ -117,31 +118,31 @@
       <li data-done={paired}>
         <span class="n strong">1</span>
         <div>
-          <p class="strong">Pair the browser extension</p>
+          <p class="strong">{tr('Pair the browser extension')}</p>
           {#if paired}
-            <p class="muted sm">Done.</p>
+            <p class="muted sm">{tr('Done.')}</p>
           {:else}
-            <p class="muted sm">The next page says where to get the extension, and shows a six-digit code to type into it.</p>
-            <button type="button" class="btn btn-ink step-btn" onclick={() => go('pairing')}>Go to pairing</button>
+            <p class="muted sm">{tr('The next page says where to get the extension, and shows a six-digit code to type into it.')}</p>
+            <button type="button" class="btn btn-ink step-btn" onclick={() => go('pairing')}>{tr('Go to pairing')}</button>
           {/if}
         </div>
       </li>
       <li data-done={connected}>
         <span class="n strong">2</span>
         <div>
-          <p class="strong">Keep the browser open</p>
+          <p class="strong">{tr('Keep the browser open')}</p>
           <p class="muted sm">{connected ? 'Done. The extension is connected.' : 'The extension connects by itself while the browser is open.'}</p>
         </div>
       </li>
       <li data-done={folders > 0}>
         <span class="n strong">3</span>
         <div>
-          <p class="strong">Grant a folder</p>
+          <p class="strong">{tr('Grant a folder')}</p>
           {#if folders > 0}
             <p class="muted sm">Done. {plural(folders, 'folder', 'folders')} granted.</p>
           {:else}
-            <p class="muted sm">Choose the folders an AI may work in, read only or read and write.</p>
-            <button type="button" class="btn btn-ink step-btn" onclick={() => go('folders')}>Go to folders</button>
+            <p class="muted sm">{tr('Choose the folders an AI may work in, read only or read and write.')}</p>
+            <button type="button" class="btn btn-ink step-btn" onclick={() => go('folders')}>{tr('Go to folders')}</button>
           {/if}
         </div>
       </li>
@@ -151,50 +152,50 @@
   {#snippet details()}
   {#if s}
     <details class="more" data-testid="connection-details">
-    <summary class="strong">Connection details</summary>
+    <summary class="strong">{tr('Connection details')}</summary>
     <dl class="facts">
       <div>
-        <dt class="muted">Browser extension</dt>
+        <dt class="muted">{tr('Browser extension')}</dt>
         <dd>
           {#if connected}
-            <span class="on strong"><Glyph name="connected" size={16} /> Connected</span>
+            <span class="on strong"><Glyph name="connected" size={16} /> {tr('Connected')}</span>
             {#if s.ext_version}<span class="muted sm">version <SafeText value={s.ext_version} max={40} oneLine /></span>{/if}
           {:else}
-            <span class="off strong"><Glyph name="disconnected" size={16} /> Not connected</span>
+            <span class="off strong"><Glyph name="disconnected" size={16} /> {tr('Not connected')}</span>
           {/if}
         </dd>
       </div>
       <div>
-        <dt class="muted">Pairing</dt>
+        <dt class="muted">{tr('Pairing')}</dt>
         <dd>
           {#if s.paired_origin}
             {#if pairedName}
               <span data-testid="status-paired-with">Paired with <span class="strong"><SafeText value={pairedName} max={60} oneLine /></span></span>
               {#if pairedBrowser}<span class="muted sm">{pairedBrowser}</span>{/if}
             {:else if pairedBrowser}
-              <span data-testid="status-paired-with">Paired with the extension in {pairedBrowser}</span>
+              <span data-testid="status-paired-with">{tr('Paired with the extension in {pairedBrowser}', { pairedBrowser })}</span>
             {:else}
-              <span data-testid="status-paired-with">Paired with the extension</span>
+              <span data-testid="status-paired-with">{tr('Paired with the extension')}</span>
             {/if}
             <span class="mono untrusted-path faint id">{originText(s.paired_origin)}</span>
           {:else}
-            <span>Not paired</span>
+            <span>{tr('Not paired')}</span>
           {/if}
         </dd>
       </div>
       <div>
-        <dt class="muted">Port</dt>
+        <dt class="muted">{tr('Port')}</dt>
         <dd>
           <span class="mono" data-testid="port">{s.port}</span>
-          <span class="muted sm">The extension looks for Galamay on ports 47615 to 47624 on this computer only.</span>
+          <span class="muted sm">{tr('The extension looks for Galamay on ports 47615 to 47624 on this computer only.')}</span>
         </dd>
       </div>
       <div>
-        <dt class="muted">Folders</dt>
+        <dt class="muted">{tr('Folders')}</dt>
         <dd>{folders === 0 ? 'None granted yet' : `${plural(folders, 'folder', 'folders')} granted`}</dd>
       </div>
       <div>
-        <dt class="muted">Data folder</dt>
+        <dt class="muted">{tr('Data folder')}</dt>
         <dd><PathText value={app.dataDir} raw /></dd>
       </div>
     </dl>
@@ -204,10 +205,10 @@
   {/snippet}
 
   {#if live.length > 0}
-    <h2 class="display d1 sub">Running now</h2>
+    <h2 class="display d1 sub">{tr('Running now')}</h2>
     {#if stopError}<Alert kind="failed" text={stopError} ondismiss={() => (stopError = null)} />{/if}
     {#if liveChats.length > 1}
-      <p class="muted sm" data-testid="live-chats-count">{liveChats.length} chats are working at the same time. Each is listed with its own tasks.</p>
+      <p class="muted sm" data-testid="live-chats-count">{tr('{length} chats are working at the same time. Each is listed with its own tasks.', { length: liveChats.length })}</p>
     {/if}
     <ul class="chats">
       {#each liveChats as g (g.key)}
@@ -225,7 +226,7 @@
               <li class="card" data-testid="live-task" data-palette={TASK_LOOK[t.state].palette}>
                 <div class="live-row">
                   <p class="goal">
-                    {#if t.goal}<SafeText value={t.goal} max={160} oneLine />{:else}<span class="muted">No request was recorded</span>{/if}
+                    {#if t.goal}<SafeText value={t.goal} max={160} oneLine />{:else}<span class="muted">{tr('No request was recorded')}</span>{/if}
                   </p>
                   <Chip look={TASK_LOOK[t.state]} />
                 </div>
@@ -238,7 +239,7 @@
                     onclick={async () => {
                       const r = await app.stopTask(t.task);
                       stopError = r.ok ? null : r.error.message;
-                    }}><Glyph name="stop" size={16} /> Stop this task</button
+                    }}><Glyph name="stop" size={16} /> {tr('Stop this task')}</button
                   >
                 </div>
               </li>
@@ -253,13 +254,13 @@
 
   {#if lately.length > 0}
     <div>
-      <h2 class="display d1">Lately</h2>
+      <h2 class="display d1">{tr('Lately')}</h2>
       <ul class="lately" data-testid="lately">
         {#each lately as h (h.task)}
           <li>
             <button type="button" class="row-btn late" onclick={() => go('history')}>
               <span class="late-words">
-                {#if h.goal}<span class="one"><SafeText value={h.goal} max={90} oneLine /></span>{:else}<span class="muted">No request was recorded</span>{/if}
+                {#if h.goal}<span class="one"><SafeText value={h.goal} max={90} oneLine /></span>{:else}<span class="muted">{tr('No request was recorded')}</span>{/if}
                 <span class="muted sm">{when(h.started_at)}</span>
               </span>
               <Chip look={TASK_LOOK[h.state]} />
@@ -272,15 +273,15 @@
 
   {#if firstRun}
     <div class="try">
-      <h2 class="display d1">Is everything working?</h2>
+      <h2 class="display d1">{tr('Is everything working?')}</h2>
       <SelfCheck {app} {go} auto />
     </div>
     <div class="try" data-testid="try-it">
-      <h2 class="display d1">Try it</h2>
-      <p>Open a chat on one of the sites and ask, for example: <q>{FIRST_ASK}</q></p>
+      <h2 class="display d1">{tr('Try it')}</h2>
+      <p>{tr('Open a chat on one of the sites and ask, for example:')} <q>{FIRST_ASK}</q></p>
       <div class="try-actions">
-        <button type="button" class="btn btn-ink" onclick={() => go('sites')}>Open a chat</button>
-        <CopyButton text={FIRST_ASK} what="Copy the example" />
+        <button type="button" class="btn btn-ink" onclick={() => go('sites')}>{tr('Open a chat')}</button>
+        <CopyButton text={FIRST_ASK} what={tr('Copy the example')} />
       </div>
     </div>
   {/if}
@@ -288,8 +289,8 @@
   <ChatAccessBlock {app} />
   {@render details()}
 
-  <div class="how"><button type="button" class="text-btn" data-testid="how-to" onclick={() => go('help')}>How to use Galamay</button></div>
-  <p class="faint xs version">Galamay {app.appVersion}</p>
+  <div class="how"><button type="button" class="text-btn" data-testid="how-to" onclick={() => go('help')}>{tr('How to use Galamay')}</button></div>
+  <p class="faint xs version">{tr('Galamay {appVersion}', { appVersion: app.appVersion })}</p>
 </section>
 
 <style>

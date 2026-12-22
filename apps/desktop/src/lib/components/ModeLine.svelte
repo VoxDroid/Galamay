@@ -3,6 +3,7 @@
   // without asking; shown on the Approvals screen.
   import type { AppState } from '../state.svelte.ts';
   import { modeInfo } from '../modes.ts';
+  import { tr } from '../../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -12,9 +13,9 @@
 {#if info}
   <div class="mode" data-testid="mode-line" data-mode={info.value}>
     <p>
-      <span class="strong">Approval mode: {info.label}.</span>
+      <span class="strong">{tr('Approval mode: {label}.', { label: info.label })}</span>
       <span class="muted">{info.short}</span>
-      <button type="button" class="text-btn sm" data-testid="mode-change" onclick={() => (app.screen = 'settings')}>Change</button>
+      <button type="button" class="text-btn sm" data-testid="mode-change" onclick={() => (app.screen = 'settings')}>{tr('Change')}</button>
     </p>
     {#if app.modeNote}<p class="sm muted" role="status" data-testid="mode-note">{app.modeNote}</p>{/if}
   </div>

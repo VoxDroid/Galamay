@@ -10,6 +10,7 @@
   import SafeText from '../lib/components/SafeText.svelte';
   import Glyph from '../lib/components/Glyph.svelte';
   import Alert from '../lib/components/Alert.svelte';
+  import { tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -35,14 +36,14 @@
   {#each app.pendingPlans as p (`${p.chat.chat}:${String(p.seq)}`)}
     {@const id = p.chat.chat}
     {@const busy = app.busy.has(`plan:${id}`)}
-    <section class="plan" data-testid="plan" aria-label="A plan waiting for your answer">
+    <section class="plan" data-testid="plan" aria-label={tr('A plan waiting for your answer')}>
       <p class="sm from">
-        <span class="muted">From the chat</span>
+        <span class="muted">{tr('From the chat')}</span>
         <ChatName chat={p.chat} />
       </p>
       <div class="text" data-testid="plan-text"><SafeText value={p.text} max={4000} /></div>
       <label class="note sm">
-        <span class="muted">Note for the AI if you reject (optional)</span>
+        <span class="muted">{tr('Note for the AI if you reject (optional)')}</span>
         <textarea
           rows="2"
           maxlength={PLAN_NOTE_MAX}
@@ -54,10 +55,10 @@
       {#if errors[id]}<Alert kind="failed" text={errors[id] ?? ''} ondismiss={() => (errors[id] = undefined)} testid="plan-error" />{/if}
       <div class="buttons">
         <button type="button" class="btn btn-accent" data-testid="plan-approve" disabled={busy} onclick={() => void answer(p, true)}
-          ><Glyph name="approve" size={16} /> Approve the plan</button
+          ><Glyph name="approve" size={16} /> {tr('Approve the plan')}</button
         >
         <button type="button" class="btn btn-outline" data-testid="plan-reject" disabled={busy} onclick={() => void answer(p, false)}
-          ><Glyph name="deny" size={16} /> Reject</button
+          ><Glyph name="deny" size={16} /> {tr('Reject')}</button
         >
       </div>
       <p class="muted sm" data-testid="plan-effect">Approving ends plan mode: the chat goes back to {backTo(p)}. Rejecting keeps plan mode on.</p>

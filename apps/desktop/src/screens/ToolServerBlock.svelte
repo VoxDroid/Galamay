@@ -10,6 +10,7 @@
   import CopyButton from '../lib/components/CopyButton.svelte';
   import { refocus } from '../lib/focus.ts';
   import { TOOL_SERVER_WORDS, whenMs } from '../lib/text.ts';
+  import { tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -122,7 +123,7 @@
           <dt class="muted">{TOOL_SERVER_WORDS.address}</dt>
           <dd>
             <span class="mono untrusted-path" data-testid="tool-server-address">{url}</span>
-            <CopyButton text={url} what="Copy the tool server's address" testid="tool-server-address-copy" />
+            <CopyButton text={url} what={tr("Copy the tool server's address")} testid="tool-server-address-copy" />
           </dd>
         </div>
         <div>
@@ -136,7 +137,7 @@
               aria-pressed={shown !== null}
               onclick={() => void toggleShown()}>{shown === null ? 'Show' : 'Hide'}</button
             >
-            <CopyButton text={token} what="Copy the tool server's token" testid="tool-server-token-copy" />
+            <CopyButton text={token} what={tr("Copy the tool server's token")} testid="tool-server-token-copy" />
           </dd>
         </div>
       </dl>

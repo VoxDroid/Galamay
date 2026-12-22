@@ -29,6 +29,7 @@ use crate::model::{
     ControlStatus, DecideInput, EngineView, FailureKind, HistoryRow, HistoryState, PairingView,
     ScopeView, Snapshot, StatusView, ToolServerView, UiEvent, UndoOutcome,
 };
+use crate::notify::NativeWords;
 use crate::store::{CloseWindow, Look, PrefsFile};
 use crate::validate;
 use crate::validate::MAX_PATH_CHARS;
@@ -213,6 +214,9 @@ pub struct AppCore {
     opts: CoreOptions,
     slot: RwLock<Slot>,
     prefs: Mutex<PrefsFile>,
+    /// The language the window shows and its words for the tray, once it
+    /// said so.
+    shown_language: Mutex<Option<(String, Option<NativeWords>)>>,
     pairing: Mutex<Option<ActivePairing>>,
     decide_gate: tokio::sync::Mutex<()>,
     undoing: Mutex<HashSet<String>>,
@@ -239,6 +243,7 @@ impl AppCore {
         let (events, _) = broadcast::channel(1024);
         Arc::new(Self {
             prefs: Mutex::new(PrefsFile::open(&data_dir)),
+            shown_language: Mutex::new(None),
             data_dir,
             opts,
             slot: RwLock::new(Slot::Starting),
@@ -293,13 +298,18 @@ impl AppCore {
         let result = match Engine::start(cfg).await {
             Ok(engine) => {
                 // Bypass never outlives the engine: it starts in Manual.
-                let mut p = lock(&self.prefs);
-                if p.prefs.bypass_on {
-                    p.prefs.bypass_on = false;
-                    let _ = p.save();
-                    self.bypass_ended.store(true, Ordering::SeqCst);
+                {
+                    let mut p = lock(&self.prefs);
+                    if p.prefs.bypass_on {
+                        p.prefs.bypass_on = false;
+                        let _ = p.save();
+                        self.bypass_ended.store(true, Ordering::SeqCst);
+                    }
                 }
-                drop(p);
+                let language = lock(&self.shown_language).as_ref().map(|(c, _)| c.clone());
+                if language.is_some() {
+                    let _ = engine.set_language(language).await;
+                }
                 let rx = engine.subscribe();
                 tokio::spawn(forward(Arc::downgrade(self), rx));
                 *slot = Slot::Running(Box::new(engine));
@@ -1106,6 +1116,41 @@ impl AppCore {
                     .into(),
             ))
         }
+    }
+
+    /// The language chosen for the window; none follows the system's.
+    pub fn language(&self) -> Option<String> {
+        lock(&self.prefs).prefs.language.clone()
+    }
+
+    /// Sets [`Self::language`] and saves it, as [`Self::set_close_window`]
+    /// does. The window loads itself again in it.
+    pub fn set_language(&self, value: Option<String>) -> Result<(), AppError> {
+        let mut p = lock(&self.prefs);
+        p.prefs.language = value;
+        if p.save() {
+            Ok(())
+        } else {
+            Err(AppError::Failed(
+                "Galamay could not save this setting in its data folder. It holds until Galamay quits."
+                    .into(),
+            ))
+        }
+    }
+
+    /// The window shows `code` and gives the words the tray and the
+    /// notifications use in it (none for English). The extension's pages
+    /// follow.
+    pub async fn use_language(&self, code: String, words: Option<NativeWords>) {
+        *lock(&self.shown_language) = Some((code.clone(), words));
+        if let Ok(engine) = self.engine().await {
+            let _ = engine.set_language(Some(code)).await;
+        }
+    }
+
+    /// The words for the tray and the notifications, unless they are English.
+    pub fn native_words(&self) -> Option<NativeWords> {
+        lock(&self.shown_language).as_ref()?.1.clone()
     }
 
     /// Sets whether Galamay starts in the tray when Windows starts it, and

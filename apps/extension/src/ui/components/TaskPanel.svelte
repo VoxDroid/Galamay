@@ -10,6 +10,7 @@
   import SafeText from './SafeText.svelte';
   import UndoTask from './UndoTask.svelte';
   import { effectPaths, nativePathsIn } from '../lib/visible.ts';
+  import { tr } from '../../generated/i18n/tr.ts';
 
   let {
     task,
@@ -53,7 +54,7 @@
     <h2 class="state" data-palette={look.palette} data-testid="task-state"><Glyph name={look.glyph} size={16} />{gone ? GONE_TEXT : taskStateText(task.state)}</h2>
     <span class="spacer"></span>
     {#if active}
-      <button type="button" class="btn btn-outline" data-testid="stop" onclick={stop}><Glyph name="stop" size={16} /> Stop</button>
+      <button type="button" class="btn btn-outline" data-testid="stop" onclick={stop}><Glyph name="stop" size={16} /> {tr('Stop')}</button>
     {/if}
     {#if undoable}
       <UndoTask {task} {connected} {undo} />
@@ -67,11 +68,11 @@
     </p>
   {/if}
   {#if gone}
-    <p class="sm" data-testid="task-gone">{GONE_WORDS} Nothing of it runs now. Ask the AI again if it should go on.</p>
+    <p class="sm" data-testid="task-gone">{tr('{GONE_WORDS} Nothing of it runs now. Ask the AI again if it should go on.', { GONE_WORDS })}</p>
   {/if}
   {#if task.withdrawn}
     <div class="withdrawn well" data-testid="approval-withdrawn" data-why={task.withdrawn} role="status">
-      <p class="sm strong">Request withdrawn</p>
+      <p class="sm strong">{tr('Request withdrawn')}</p>
       <p class="sm">{withdrawnText(task.withdrawn)}</p>
     </div>
   {/if}
@@ -81,7 +82,7 @@
   {#if task.undo}
     <div class="undo-report well" data-testid="undo-report" role="status">
       {#if task.undo.pending}
-        <p class="sm"><Glyph name="running" size={16} /> Undoing the changes of this task.</p>
+        <p class="sm"><Glyph name="running" size={16} /> {tr('Undoing the changes of this task.')}</p>
       {:else}
         <p class="sm strong" data-testid="undo-restored">Restored {task.undo.restored ?? 0} {task.undo.restored === 1 ? 'change' : 'changes'}.</p>
         {#if task.undo.failed && task.undo.failed.length > 0}
@@ -89,8 +90,8 @@
           <ul class="plain failed" data-testid="undo-failed">
             {#each task.undo.failed as f, i (i)}
               <li class="sm">
-                <span class="muted">Step {f.step}</span>
-                <PathText value={f.path} copy="Copy the path" />
+                <span class="muted">{tr('Step {step}', { step: f.step })}</span>
+                <PathText value={f.path} copy={tr('Copy the path')} />
                 <SafeText value={nativePathsIn(f.reason, [f.path, ...paths])} max={400} />
               </li>
             {/each}
@@ -113,7 +114,7 @@
   {/if}
 
   <div class="steps">
-    <h3 class="sm">Steps</h3>
+    <h3 class="sm">{tr('Steps')}</h3>
     {#if (task.earlier ?? 0) > 0}
       <p class="sm muted" data-testid="earlier-steps">
         {plural(task.earlier ?? 0, 'earlier step is', 'earlier steps are')} in the app's History, not here.
@@ -126,7 +127,7 @@
         {/each}
       </ul>
     {:else}
-      <p class="sm muted">No steps yet.</p>
+      <p class="sm muted">{tr('No steps yet.')}</p>
     {/if}
   </div>
 </section>

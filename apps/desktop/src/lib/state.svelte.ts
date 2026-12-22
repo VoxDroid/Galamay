@@ -234,6 +234,8 @@ export class AppState {
   update = $state<UpdateView>({ state: 'not_set_up' });
   /** Whether Galamay looks for updates by itself. */
   lookForUpdates = $state(true);
+  /** The language chosen for the window; null follows the system's. */
+  language = $state<string | null>('en');
   /** How the window looks. */
   look = $state<Look>(DEFAULT_LOOK);
   /** The last answer given in this window: the arm takes it to History. */
@@ -1022,6 +1024,16 @@ export class AppState {
       await this.backend.setStartInTray(value);
       this.startInTray = value;
     });
+  }
+
+  /** Changes the language. The window loads again in it: nothing is lost, as everything it shows is kept outside it. */
+  async setLanguage(value: string | null, again: () => void = () => location.reload()): Promise<Result> {
+    const r = await this.guarded('language', () => this.backend.setLanguage(value));
+    if (r.ok) {
+      this.language = value;
+      again();
+    }
+    return r;
   }
 
   /** Changes how the window looks. It changes at once, and goes back if it could not be saved. */

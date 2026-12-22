@@ -13,6 +13,7 @@
   import HooksBlock from './HooksBlock.svelte';
   import { SKILL_WORDS, plural } from '../lib/text.ts';
   import { onMount } from 'svelte';
+  import { tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -40,7 +41,7 @@
 </script>
 
 <section aria-labelledby="skills-title" class="screen" data-testid="skills">
-  <h1 id="skills-title" class="display d2">Skills</h1>
+  <h1 id="skills-title" class="display d2">{tr('Skills')}</h1>
   <p class="lg explain">{SKILL_WORDS.explain}</p>
   <p class="sm explain" data-testid="skills-trust">{SKILL_WORDS.trust}</p>
 
@@ -49,7 +50,7 @@
 
   <div class="actions">
     <button type="button" class="btn btn-outline" data-testid="skills-open-folder" disabled={app.busy.has('open-skills')} onclick={() => void open(() => app.openSkillsFolder())}
-      >Open the skills folder</button
+      >{tr('Open the skills folder')}</button
     >
     <span class="sm muted">{SKILL_WORDS.where}</span>
   </div>
@@ -86,7 +87,7 @@
               class="text-btn sm"
               data-testid="skill-open"
               disabled={app.busy.has(`open-skill:${s.folder}`)}
-              onclick={() => void open(() => app.openSkillFolder(s.folder))}>Open folder</button
+              onclick={() => void open(() => app.openSkillFolder(s.folder))}>{tr('Open folder')}</button
             >
           </div>
         </li>

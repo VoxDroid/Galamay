@@ -97,6 +97,8 @@ import {
   type PersistedState,
   type TabRecord,
 } from './state.ts';
+import type { Catalog } from '../generated/i18n/tr.ts';
+import { contentTexts, LANGUAGE_KEY, wantedLanguage } from '../shared/language.ts';
 
 const STATE_KEY = 'galamay.state';
 /** In `chrome.storage.local`: what must outlive a browser restart (see `durablePart`). */
@@ -159,6 +161,19 @@ let dropped = 0;
 let approvalMode: ApprovalMode | null = null;
 /** The app's attachment settings in this session (`settings`). */
 let appSettings: AppSettings | null = null;
+/** The language of the chips, with their texts; null until it was read. */
+let chipLanguage: { code: string; texts: Catalog } | null = null;
+
+/** Reads the language to show and gives it to every chat page when it changed. */
+async function readLanguage(): Promise<void> {
+  const code = await wantedLanguage();
+  if (chipLanguage?.code === code) return;
+  const first = chipLanguage === null;
+  chipLanguage = { code, texts: await contentTexts(code) };
+  if (first && code === 'en') return;
+  for (const tab of contentPorts.keys()) toTab(tab, { k: 'language', ...chipLanguage });
+}
+void readLanguage();
 /** The user's saved prompts, from the newest `settings`; null until the first one. Kept while the app is away. */
 let prompts: SavedPrompt[] | null = null;
 
@@ -881,6 +896,8 @@ function onEngine(m: EngineMessage): void {
       appSettings = { longResultsAsFile: m.long_results_as_file, aiAttachments: m.ai_attachments };
       prompts = m.prompts ?? [];
       for (const tab of contentPorts.keys()) toTab(tab, { k: 'prompts', list: prompts });
+      // An app from before there were languages names none and is in English.
+      chrome.storage.local.set({ [LANGUAGE_KEY]: m.language ?? 'en' }).then(readLanguage, (e: unknown) => log(`could not keep the language: ${String(e)}`));
       break;
     case 'cards':
       applyCards(state, m, now, session);
@@ -1292,6 +1309,7 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       );
     }
     const used = state.turns[t.chat];
+    if (chipLanguage !== null && chipLanguage.code !== 'en') safePost(port, { k: 'language', ...chipLanguage });
     safePost(port, {
       k: 'init',
       instructions: t.instructions,

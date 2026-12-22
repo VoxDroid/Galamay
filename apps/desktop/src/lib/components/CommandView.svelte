@@ -9,6 +9,7 @@
   import CopyButton from './CopyButton.svelte';
   import Chip from './Chip.svelte';
   import { commandClassLook, visibleProse } from '../text.ts';
+  import { tr } from '../../generated/i18n/tr.ts';
 
   let { command, folder }: { command: CommandPreview; folder: string | null } = $props();
 
@@ -28,7 +29,7 @@
 <dl class="command sm" data-testid="command-preview">
   {#if classLook}
     <div>
-      <dt class="muted">Risk</dt>
+      <dt class="muted">{tr('Risk')}</dt>
       <dd class="risk" data-testid="command-class" data-class={command.class}>
         <Chip look={classLook} />
         {#if command.class_why}<span data-testid="command-class-why"><SafeText value={command.class_why} max={200} /></span>{/if}
@@ -36,26 +37,26 @@
     </div>
   {/if}
   <div>
-    <dt class="muted">Program</dt>
-    <dd data-testid="command-program"><PathText value={command.program} copy="Copy the program" /></dd>
+    <dt class="muted">{tr('Program')}</dt>
+    <dd data-testid="command-program"><PathText value={command.program} copy={tr('Copy the program')} /></dd>
   </div>
   {#if command.terminal}
     <div>
-      <dt class="muted">Terminal</dt>
+      <dt class="muted">{tr('Terminal')}</dt>
       <dd data-testid="command-terminal"><SafeText value={command.terminal} max={64} /></dd>
     </div>
   {/if}
   {#if command.input}
     <div>
-      <dt class="muted">Process</dt>
+      <dt class="muted">{tr('Process')}</dt>
       <dd data-testid="command-input"><SafeText value={command.input} max={64} /></dd>
     </div>
   {:else}
     <div>
-      <dt class="muted">Arguments</dt>
+      <dt class="muted">{tr('Arguments')}</dt>
       <dd>
         {#if command.args.length === 0}
-          <span class="muted">None</span>
+          <span class="muted">{tr('None')}</span>
         {:else}
           <ol class="args mono" data-testid="command-args">
             {#each command.args as a, i (i)}
@@ -70,20 +71,20 @@
     <dt class="muted">{command.input ? (lines > 1 ? `Text, ${String(lines)} lines` : 'Text') : 'Exact line'}</dt>
     <dd class="line">
       <code class="mono" data-testid="command-line"><SafeText value={command.line} max={9000} /></code>
-      <CopyButton text={visibleProse(command.line)} what="Copy the line" testid="command-line-copy" />
+      <CopyButton text={visibleProse(command.line)} what={tr('Copy the line')} testid="command-line-copy" />
     </dd>
   </div>
   {#if folder}
     <div>
-      <dt class="muted">Folder</dt>
-      <dd data-testid="command-folder"><PathText value={folder} copy="Copy the path" /></dd>
+      <dt class="muted">{tr('Folder')}</dt>
+      <dd data-testid="command-folder"><PathText value={folder} copy={tr('Copy the path')} /></dd>
     </div>
   {/if}
   <div>
-    <dt class="muted">How it runs</dt>
+    <dt class="muted">{tr('How it runs')}</dt>
     <dd data-testid="command-how">
       {#if command.input}
-        The program already runs. It gets this text as if you typed it.
+        {tr('The program already runs. It gets this text as if you typed it.')}
       {:else if command.background}
         In the background. {command.limit_secs !== undefined ? `Stopped after ${secs(command.limit_secs)} at the latest.` : 'No time limit.'}
       {:else}

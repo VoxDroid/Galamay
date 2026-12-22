@@ -24,6 +24,7 @@
   import AttachPage from '../components/AttachPage.svelte';
   import { ATTACH_LOST } from '../lib/attach-page.ts';
   import SiteAccess from '../components/SiteAccess.svelte';
+  import { tr } from '../../generated/i18n/tr.ts';
 
   /** A panel opened for one tab carries `?tab=<id>`; the global panel follows the active tab. */
 
@@ -204,10 +205,10 @@
     <!-- Pairing again, or with another app, should not depend on the link being down. While the
          status line below offers "Pair with the app", that is the one Pairing control shown. -->
     {#if snapshot === null || !linkNeedsPairing(snapshot.link)}
-      <button type="button" class="text-btn sm" data-testid="open-pairing" onclick={openPairing}>Pairing</button>
+      <button type="button" class="text-btn sm" data-testid="open-pairing" onclick={openPairing}>{tr('Pairing')}</button>
     {/if}
-    <button type="button" class="text-btn sm" data-testid="open-help" onclick={() => (info = 'help')}>Help</button>
-    <button type="button" class="text-btn sm" data-testid="open-about" onclick={() => (info = 'about')}>About</button>
+    <button type="button" class="text-btn sm" data-testid="open-help" onclick={() => (info = 'help')}>{tr('Help')}</button>
+    <button type="button" class="text-btn sm" data-testid="open-about" onclick={() => (info = 'about')}>{tr('About')}</button>
   </header>
 
   <SiteAccess />
@@ -215,14 +216,14 @@
   {#if info !== null}
     <InfoView view={info} onback={() => (info = null)} />
   {:else if snapshot === null}
-    <p class="sm muted">Loading.</p>
+    <p class="sm muted">{tr('Loading.')}</p>
   {:else}
     <LinkStatusLine status={snapshot.link} onPair={openPairing} onRetry={() => bg?.post({ k: 'reconnect' })} />
     {#if tabInfo}
       <p class="chat sm" data-testid="chat-state" data-state={tabInfo.state}>
         <span class="strong">{tabInfo.providerName}</span>
         <span class="muted">{tabInfo.live ? adapterStateText(tabInfo.state) : 'Page closed or reloading'}</span>
-        {#if tabInfo.model !== undefined}<span class="muted" data-testid="chat-model">Model: {tabInfo.model}</span>{/if}
+        {#if tabInfo.model !== undefined}<span class="muted" data-testid="chat-model">{tr('Model: {model}', { model: tabInfo.model })}</span>{/if}
       </p>
       {#if tabInfo.live && pageProblemText(tabInfo.problems) !== null}
         <p class="sm" data-testid="page-problem">{pageProblemText(tabInfo.problems)}</p>
@@ -230,7 +231,7 @@
       {#if tabInfo.live && tabInfo.probeFailed === true && !tabInfo.problems.includes('off_route')}
         <p class="sm muted" data-testid="probe-problem">
           {PROBE_PROBLEM_TEXT}
-          <button type="button" class="text-btn sm" data-testid="probe-again" onclick={checkAgain}>Check again</button>
+          <button type="button" class="text-btn sm" data-testid="probe-again" onclick={checkAgain}>{tr('Check again')}</button>
         </p>
       {/if}
       {#if tabInfo.pageFile === true}
@@ -303,18 +304,18 @@
     {#each notices as n (n.id)}
       <div class="tab-notice" data-testid="tab-notice" data-kind={n.kind}>
         <Alert kind={noticeAlertKind(n.kind)} text={n.text} />
-        <button type="button" class="text-btn sm" data-testid="dismiss-notice" onclick={() => bg?.post({ k: 'dismiss', id: n.id })}>Dismiss</button>
+        <button type="button" class="text-btn sm" data-testid="dismiss-notice" onclick={() => bg?.post({ k: 'dismiss', id: n.id })}>{tr('Dismiss')}</button>
       </div>
     {/each}
 
     {#if snapshot.providers.length === 0}
       <div class="note" data-testid="no-providers">
-        <p>This build of Galamay supports no chat site.</p>
-        <p class="sm muted">It does nothing on any page. Chat sites are added only once their pages have been recorded and tested.</p>
+        <p>{tr('This build of Galamay supports no chat site.')}</p>
+        <p class="sm muted">{tr('It does nothing on any page. Chat sites are added only once their pages have been recorded and tested.')}</p>
       </div>
     {:else if !tabInfo}
       <div class="note" data-testid="not-a-chat">
-        <p>Open a supported chat page to use Galamay here.</p>
+        <p>{tr('Open a supported chat page to use Galamay here.')}</p>
         <p class="sm muted">Supported: {snapshot.providers.map((p) => p.name).join(', ')}.</p>
       </div>
     {:else}
@@ -343,7 +344,7 @@
           <EarlierTasks tasks={earlier} {connected} {undo} />
         {/key}
       {:else}
-        <p class="sm muted" data-testid="no-task">No task in this tab yet. Ask the AI for something that needs your files.</p>
+        <p class="sm muted" data-testid="no-task">{tr('No task in this tab yet. Ask the AI for something that needs your files.')}</p>
       {/if}
       {#if tabInfo.processes}<ProcessesStrip processes={tabInfo.processes} />{/if}
     {/if}

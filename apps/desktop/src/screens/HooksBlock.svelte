@@ -8,6 +8,7 @@
   import Alert from '../lib/components/Alert.svelte';
   import { HOOK_WORDS, commandLine, hookLine } from '../lib/text.ts';
   import { onMount, tick } from 'svelte';
+  import { tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -133,9 +134,9 @@
               <input type="checkbox" data-testid="hook-on" aria-label="{HOOK_WORDS.on}: {h.name}" checked={h.enabled} disabled={busy} onchange={(e) => void turn(e, h)} />
               <span>{HOOK_WORDS.on}</span>
             </label>
-            <button type="button" class="text-btn sm" data-testid="hook-up" aria-label="Move {h.name} up" disabled={busy || i === 0} onclick={() => void move(i, -1)}>Up</button>
-            <button type="button" class="text-btn sm" data-testid="hook-down" aria-label="Move {h.name} down" disabled={busy || i === hooks.length - 1} onclick={() => void move(i, 1)}>Down</button>
-            <button type="button" class="text-btn sm" data-testid="hook-edit" aria-label="Edit {h.name}" disabled={busy} onclick={() => void edit(h)}>Edit</button>
+            <button type="button" class="text-btn sm" data-testid="hook-up" aria-label="Move {h.name} up" disabled={busy || i === 0} onclick={() => void move(i, -1)}>{tr('Up')}</button>
+            <button type="button" class="text-btn sm" data-testid="hook-down" aria-label="Move {h.name} down" disabled={busy || i === hooks.length - 1} onclick={() => void move(i, 1)}>{tr('Down')}</button>
+            <button type="button" class="text-btn sm" data-testid="hook-edit" aria-label="Edit {h.name}" disabled={busy} onclick={() => void edit(h)}>{tr('Edit')}</button>
             <button type="button" class="text-btn sm" data-testid="hook-delete" aria-label="{deleting === h.name ? HOOK_WORDS.sure : 'Delete'} {h.name}" disabled={busy} onclick={() => void remove(h)}
               >{deleting === h.name ? HOOK_WORDS.sure : 'Delete'}</button
             >
@@ -146,28 +147,28 @@
   {/if}
 
   {#if editing === undefined}
-    <div><button type="button" class="btn btn-outline" data-testid="hook-add" disabled={app.hooks === null || busy} onclick={() => void edit(null)}>Add a hook</button></div>
+    <div><button type="button" class="btn btn-outline" data-testid="hook-add" disabled={app.hooks === null || busy} onclick={() => void edit(null)}>{tr('Add a hook')}</button></div>
   {:else}
     <form class="card form" novalidate onsubmit={(e) => void save(e)} data-testid="hook-form">
       <label>
-        <span class="strong">Name</span>
+        <span class="strong">{tr('Name')}</span>
         <input type="text" maxlength="32" autocomplete="off" spellcheck="false" bind:this={nameField} bind:value={form.name} data-testid="hook-name" />
         <span class="sm muted">{HOOK_WORDS.nameHelp}</span>
       </label>
       <label>
-        <span class="strong">When it runs</span>
+        <span class="strong">{tr('When it runs')}</span>
         <select bind:value={form.when} data-testid="hook-when">
           <option value="before">{HOOK_WORDS.before}</option>
           <option value="after">{HOOK_WORDS.after}</option>
         </select>
       </label>
       <label>
-        <span class="strong">Tools, one per line</span>
+        <span class="strong">{tr('Tools, one per line')}</span>
         <textarea rows="3" spellcheck="false" bind:value={form.tools} data-testid="hook-tools"></textarea>
         <span class="sm muted">{HOOK_WORDS.toolsHelp}</span>
       </label>
       <label>
-        <span class="strong">Only in a folder</span>
+        <span class="strong">{tr('Only in a folder')}</span>
         <select bind:value={form.folder} data-testid="hook-folder">
           <option value="">{HOOK_WORDS.anyFolder}</option>
           {#each folders as f (f)}<option value={f}>{f}</option>{/each}
@@ -175,23 +176,23 @@
         <span class="sm muted">{HOOK_WORDS.folderHelp}</span>
       </label>
       <label>
-        <span class="strong">Program</span>
+        <span class="strong">{tr('Program')}</span>
         <input class="wide" type="text" autocomplete="off" spellcheck="false" bind:value={form.program} data-testid="hook-program" />
         <span class="sm muted">{HOOK_WORDS.programHelp}</span>
       </label>
       <label>
-        <span class="strong">Arguments, one per line</span>
+        <span class="strong">{tr('Arguments, one per line')}</span>
         <textarea rows="3" spellcheck="false" bind:value={form.args} data-testid="hook-args"></textarea>
         <span class="sm muted">{HOOK_WORDS.argsHelp}</span>
       </label>
       <label>
-        <span class="strong">Time limit in seconds</span>
+        <span class="strong">{tr('Time limit in seconds')}</span>
         <input type="text" inputmode="numeric" maxlength="3" autocomplete="off" bind:value={form.time} data-testid="hook-time" />
         <span class="sm muted">{HOOK_WORDS.timeHelp}</span>
       </label>
       <div class="actions">
-        <button type="submit" class="btn btn-ink" data-testid="hook-save" disabled={busy || !ready}>Save</button>
-        <button type="button" class="btn btn-outline" data-testid="hook-cancel" onclick={() => (editing = undefined)}>Cancel</button>
+        <button type="submit" class="btn btn-ink" data-testid="hook-save" disabled={busy || !ready}>{tr('Save')}</button>
+        <button type="button" class="btn btn-outline" data-testid="hook-cancel" onclick={() => (editing = undefined)}>{tr('Cancel')}</button>
       </div>
     </form>
   {/if}

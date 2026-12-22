@@ -13,6 +13,7 @@
   import CopyButton from '../lib/components/CopyButton.svelte';
   import { refocus } from '../lib/focus.ts';
   import { browserText, charCount, codeGroups, countdown, originText, pairingClosedText, whenMs } from '../lib/text.ts';
+  import { tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -130,52 +131,49 @@
 </script>
 
 <section aria-labelledby="pairing-title" class="screen">
-  <h1 id="pairing-title" class="display d2">Pairing</h1>
+  <h1 id="pairing-title" class="display d2">{tr('Pairing')}</h1>
   <p class="lg lead">
-    Pairing lets the Galamay extension in your browser talk to this app. Only the browser you pair can connect, and
-    only from this computer.
+    {tr('Pairing lets the Galamay extension in your browser talk to this app. Only the browser you pair can connect, and only from this computer.')}
   </p>
 
   {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} />{/if}
 
   {#if lock && lockLeft > 0}
     <div class="state" data-testid="pairing-lock">
-      <p class="strong">Pairing is locked after several wrong codes</p>
+      <p class="strong">{tr('Pairing is locked after several wrong codes')}</p>
       <p data-testid="pairing-lock-left">
         It can be tried again in <span class="mono strong">{countdown(lockLeft)}</span>. The lock lasts longer each time it happens.
       </p>
       <p class="muted sm">
-        Several codes in a row were wrong or not finished. If these were your own typing mistakes you can end the lock now. If
-        you do not know where they came from, leave it locked: a program on this computer may be guessing.
+        {tr('Several codes in a row were wrong or not finished. If these were your own typing mistakes you can end the lock now. If you do not know where they came from, leave it locked: a program on this computer may be guessing.')}
       </p>
       <div>
-        <button type="button" class="btn btn-outline" data-testid="pairing-unlock" disabled={app.busy.has('pairing')} onclick={unlock}>End the lock now</button>
+        <button type="button" class="btn btn-outline" data-testid="pairing-unlock" disabled={app.busy.has('pairing')} onclick={unlock}>{tr('End the lock now')}</button>
       </div>
     </div>
   {/if}
 
   {#if !s}
-    <p class="muted">Galamay is starting.</p>
+    <p class="muted">{tr('Galamay is starting.')}</p>
   {:else if pairing && left > 0}
     <div class="code-panel" data-testid="pairing-code-panel">
-      <p class="lg">In your browser, open the Galamay side panel and choose Pair with the app. Type this code on the page that opens:</p>
+      <p class="lg">{tr('In your browser, open the Galamay side panel and choose Pair with the app. Type this code on the page that opens:')}</p>
       <p class="code" data-testid="pairing-code" aria-label={`Pairing code ${pairing.code.split('').join(' ')}`}>
         <span>{codeGroups(pairing.code)[0]}</span><span>{codeGroups(pairing.code)[1]}</span>
       </p>
-      <p class="copy-code"><CopyButton text={pairing.code} what="Copy the pairing code" testid="pairing-copy" /></p>
+      <p class="copy-code"><CopyButton text={pairing.code} what={tr('Copy the pairing code')} testid="pairing-copy" /></p>
       <div class="timer">
         <div class="bar" aria-hidden="true"><div class="bar-fill" style:transform={`scaleX(${String(fraction)})`}></div></div>
         <p class="sm" data-testid="pairing-left">
           Works once, for <span class="mono strong">{countdown(left)}</span> more.
         </p>
         <p class="sm muted" data-testid="pairing-tries">
-          After five tries that were wrong or not finished, the code stops working even if time is left. Then get a
-          new code.
+          {tr('After five tries that were wrong or not finished, the code stops working even if time is left. Then get a new code.')}
         </p>
       </div>
       <div class="actions">
-        <button type="button" class="btn btn-outline" disabled={app.busy.has('pairing')} onclick={cancel}>Cancel pairing</button>
-        <button type="button" class="text-btn" disabled={app.busy.has('pairing')} onclick={start}>Get a new code</button>
+        <button type="button" class="btn btn-outline" disabled={app.busy.has('pairing')} onclick={cancel}>{tr('Cancel pairing')}</button>
+        <button type="button" class="text-btn" disabled={app.busy.has('pairing')} onclick={start}>{tr('Get a new code')}</button>
       </div>
     </div>
   {:else if paired}
@@ -186,7 +184,7 @@
       </p>
     {/if}
     <div class="state" data-testid="paired">
-      <p class="lg strong paired"><Glyph name="connected" size={20} /> Paired</p>
+      <p class="lg strong paired"><Glyph name="connected" size={20} /> {tr('Paired')}</p>
       <p>
         {app.justPaired ? 'Your browser is now paired with Galamay.' : 'This app is paired with the Galamay extension'}
         <span class="mono untrusted-path faint sm">{originText(paired)}</span>
@@ -197,11 +195,11 @@
     </div>
     <dl class="facts" data-testid="pairing-facts">
       <div>
-        <dt class="muted">Name</dt>
+        <dt class="muted">{tr('Name')}</dt>
         <dd data-testid="pairing-name">
           {#if renaming}
             <form class="rename" novalidate onsubmit={saveName}>
-              <label class="sm" for="pairing-name-input">A name for this pairing, at most {NAME_MAX} characters, such as Work laptop</label>
+              <label class="sm" for="pairing-name-input">{tr('A name for this pairing, at most {NAME_MAX} characters, such as Work laptop', { NAME_MAX })}</label>
               <input
                 id="pairing-name-input"
                 type="text"
@@ -212,56 +210,56 @@
                 bind:value={nameDraft}
               />
               <span class="rename-actions">
-                <button type="submit" class="btn btn-ink" data-testid="pairing-name-save" disabled={nameBusy}>Save name</button>
-                <button type="button" class="btn btn-outline" data-testid="pairing-name-cancel" disabled={nameBusy} onclick={cancelRename}>Cancel</button>
+                <button type="submit" class="btn btn-ink" data-testid="pairing-name-save" disabled={nameBusy}>{tr('Save name')}</button>
+                <button type="button" class="btn btn-outline" data-testid="pairing-name-cancel" disabled={nameBusy} onclick={cancelRename}>{tr('Cancel')}</button>
               </span>
             </form>
           {:else}
             {#if pairingName}
               <span class="strong" data-testid="pairing-name-value"><SafeText value={pairingName} max={60} oneLine /></span>
             {:else}
-              <span class="muted" data-testid="pairing-name-value">No name given</span>
+              <span class="muted" data-testid="pairing-name-value">{tr('No name given')}</span>
             {/if}
             <button type="button" class="text-btn sm" data-testid="pairing-rename" bind:this={renameButton} disabled={nameBusy} onclick={startRename}
               >{pairingName ? 'Rename' : 'Give it a name'}</button
             >
             {#if pairingName}
-              <button type="button" class="text-btn sm" data-testid="pairing-name-clear" disabled={nameBusy} onclick={() => void clearName()}>Clear name</button>
+              <button type="button" class="text-btn sm" data-testid="pairing-name-clear" disabled={nameBusy} onclick={() => void clearName()}>{tr('Clear name')}</button>
             {/if}
           {/if}
           {#if nameError}<Alert kind="failed" text={nameError} ondismiss={() => (nameError = null)} testid="pairing-name-error" />{/if}
         </dd>
       </div>
       <div>
-        <dt class="muted">Browser</dt>
+        <dt class="muted">{tr('Browser')}</dt>
         <dd data-testid="pairing-browser">
-          {#if browser}{browser}{:else}<span class="muted">The extension has not said which browser it runs in.</span>{/if}
+          {#if browser}{browser}{:else}<span class="muted">{tr('The extension has not said which browser it runs in.')}</span>{/if}
         </dd>
       </div>
       <div>
-        <dt class="muted">Extension version</dt>
+        <dt class="muted">{tr('Extension version')}</dt>
         <dd data-testid="pairing-ext-version">
-          {#if extVersion}<SafeText value={extVersion} max={40} oneLine />{:else}<span class="muted">Not known until it connects</span>{/if}
+          {#if extVersion}<SafeText value={extVersion} max={40} oneLine />{:else}<span class="muted">{tr('Not known until it connects')}</span>{/if}
         </dd>
       </div>
       <div>
-        <dt class="muted">Paired</dt>
+        <dt class="muted">{tr('Paired')}</dt>
         <dd data-testid="pairing-paired-at">
-          {#if details && details.paired_at > 0}{whenMs(details.paired_at)}{:else}<span class="muted">Not recorded: it paired before Galamay kept the time</span>{/if}
+          {#if details && details.paired_at > 0}{whenMs(details.paired_at)}{:else}<span class="muted">{tr('Not recorded: it paired before Galamay kept the time')}</span>{/if}
         </dd>
       </div>
       <div>
-        <dt class="muted">Last connected</dt>
+        <dt class="muted">{tr('Last connected')}</dt>
         <dd data-testid="pairing-last-connected">
-          {#if details?.last_connected_at}{whenMs(details.last_connected_at)}{:else}<span class="muted">Not since it paired</span>{/if}
+          {#if details?.last_connected_at}{whenMs(details.last_connected_at)}{:else}<span class="muted">{tr('Not since it paired')}</span>{/if}
         </dd>
       </div>
     </dl>
     {#if confirmUnpair}
       <Confirm
-        question="Unpair this browser?"
-        confirmLabel="Unpair"
-        cancelLabel="Keep paired"
+        question={tr('Unpair this browser?')}
+        confirmLabel={tr('Unpair')}
+        cancelLabel={tr('Keep paired')}
         busy={app.busy.has('unpair')}
         testid="unpair-confirm"
         onconfirm={unpair}
@@ -270,12 +268,11 @@
           refocus(() => unpairButton);
         }}
       >
-        The extension stops working with Galamay at once, and anything waiting for an answer in the browser is cancelled.
-        To use it again, pair it again with a new code. Your granted folders and history stay as they are.
+        {tr('The extension stops working with Galamay at once, and anything waiting for an answer in the browser is cancelled. To use it again, pair it again with a new code. Your granted folders and history stay as they are.')}
       </Confirm>
     {:else}
       <div>
-        <button type="button" class="btn btn-outline" data-testid="unpair" bind:this={unpairButton} onclick={() => (confirmUnpair = true)}>Unpair</button>
+        <button type="button" class="btn btn-outline" data-testid="unpair" bind:this={unpairButton} onclick={() => (confirmUnpair = true)}>{tr('Unpair')}</button>
       </div>
     {/if}
   {:else}
@@ -284,9 +281,9 @@
         <p class="strong" data-testid="pairing-closed" data-cause={app.pairingClosed.cause}>
           <SafeText value={pairingClosedText(app.pairingClosed)} max={300} oneLine />
         </p>
-        <p class="muted">Start pairing again to get a new code.</p>
+        <p class="muted">{tr('Start pairing again to get a new code.')}</p>
       {:else}
-        <p>No browser is paired.</p>
+        <p>{tr('No browser is paired.')}</p>
       {/if}
       <ol class="how muted">
         <li>
@@ -294,17 +291,16 @@
           <button type="button" class="text-btn inline" data-testid="pairing-project-page" onclick={() => void openPage()}>project page</button>,
           download the file for Chrome and Edge and unpack it into a folder that stays. On the browser's extensions page, turn on developer mode, choose Load unpacked and pick that folder.
         </li>
-        <li>Press Start pairing. A six-digit code appears here.</li>
+        <li>{tr('Press Start pairing. A six-digit code appears here.')}</li>
         <li>
-          In the browser, open the Galamay side panel, choose Pair with the app, and type the code on the page that
-          opens. It works once, for two minutes and at most five tries.
+          {tr('In the browser, open the Galamay side panel, choose Pair with the app, and type the code on the page that opens. It works once, for two minutes and at most five tries.')}
         </li>
       </ol>
       {#if pageError}<Alert kind="failed" text={pageError} ondismiss={() => (pageError = null)} testid="pairing-page-error" />{/if}
     </div>
     <div>
       <button type="button" class="btn btn-ink" data-testid="start-pairing" disabled={app.busy.has('pairing') || (lock !== null && lockLeft > 0)} onclick={start}
-        ><Glyph name="pair" size={16} /> Start pairing</button
+        ><Glyph name="pair" size={16} /> {tr('Start pairing')}</button
       >
     </div>
   {/if}

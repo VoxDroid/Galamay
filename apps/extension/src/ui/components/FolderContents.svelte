@@ -9,6 +9,7 @@
   import { bytesText, plural } from '../lib/text.ts';
   import Glyph from './Glyph.svelte';
   import PathText from './PathText.svelte';
+  import { tr } from '../../generated/i18n/tr.ts';
 
   let { contents }: { contents: FolderContents } = $props();
 
@@ -18,12 +19,11 @@
 </script>
 
 <div class="contents" data-testid="approval-contents" data-complete={contents.complete ? 'true' : 'false'}>
-  <p class="sm"><span class="strong">Inside this folder:</span> <span data-testid="contents-counts">{contents.complete ? '' : 'at least '}{counts}</span></p>
+  <p class="sm"><span class="strong">{tr('Inside this folder:')}</span> <span data-testid="contents-counts">{contents.complete ? '' : 'at least '}{counts}</span></p>
   {#if !contents.complete}
     <p class="sm partial" data-testid="contents-incomplete">
       <Glyph name="blocked" size={16} /><span
-        >The count stopped early, at the limit of 100,000 entries or where part of the folder could not be read. There may be more than
-        this.</span
+        >{tr('The count stopped early, at the limit of 100,000 entries or where part of the folder could not be read. There may be more than this.')}</span
       >
     </p>
   {/if}

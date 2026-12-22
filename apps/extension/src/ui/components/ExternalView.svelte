@@ -7,6 +7,7 @@
   import type { ExternalPreview } from '../../shared/protocol.ts';
   import RawText from './RawText.svelte';
   import SafeText from './SafeText.svelte';
+  import { tr } from '../../generated/i18n/tr.ts';
 
   /** `question`: Galamay's own `chat.ask`, a text for another chat, not a tool of a server. */
   let { external, question = false }: { external: ExternalPreview; question?: boolean } = $props();
@@ -23,38 +24,37 @@
 <div class="external" data-testid="approval-external">
   {#if question}
     <p class="sm warn" data-testid="external-warning">
-      This text is typed into another chat and sent there, so it goes to that chat's site, which counts it like a message of yours.
-      Galamay cannot take it back.
+      {tr("This text is typed into another chat and sent there, so it goes to that chat's site, which counts it like a message of yours. Galamay cannot take it back.")}
     </p>
     <dl class="parts sm">
       <div>
-        <dt class="muted">The text to send</dt>
+        <dt class="muted">{tr('The text to send')}</dt>
         <dd><RawText value={external.arguments} testid="external-arguments" /></dd>
       </div>
     </dl>
   {:else}
   <p class="strong" data-testid="external-head">Use a tool from <SafeText value={external.server} max={24} oneLine />.</p>
   <p class="sm warn" data-testid="external-warning">
-    This tool comes from a program Galamay does not control. Galamay cannot limit it to your folders or undo it.
+    {tr('This tool comes from a program Galamay does not control. Galamay cannot limit it to your folders or undo it.')}
   </p>
   <dl class="parts sm">
     <div>
-      <dt class="muted">Server</dt>
+      <dt class="muted">{tr('Server')}</dt>
       <dd><RawText value={external.server} testid="external-server" /></dd>
     </div>
     <div>
-      <dt class="muted">Tool</dt>
+      <dt class="muted">{tr('Tool')}</dt>
       <dd><RawText value={external.tool} testid="external-tool" /></dd>
     </div>
     <div>
-      <dt class="muted">What Galamay sends it</dt>
+      <dt class="muted">{tr('What Galamay sends it')}</dt>
       <dd><RawText value={external.arguments} testid="external-arguments" /></dd>
     </div>
   </dl>
   {#if !external.complete}
-    <p class="sm" data-testid="external-incomplete">Not all of it is shown: the arguments are longer than this, and the tool gets them whole.</p>
+    <p class="sm" data-testid="external-incomplete">{tr('Not all of it is shown: the arguments are longer than this, and the tool gets them whole.')}</p>
   {/if}
-  <p class="sm" data-testid="external-hint"><span class="muted">The server's words, not Galamay's:</span> {hint}</p>
+  <p class="sm" data-testid="external-hint"><span class="muted">{tr("The server's words, not Galamay's:")}</span> {hint}</p>
   {/if}
 </div>
 

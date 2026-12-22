@@ -30,6 +30,7 @@
   import { refocus } from './lib/focus.ts';
   import { tick } from 'svelte';
   import { IN_SETTINGS } from './lib/places.ts';
+  import { tr } from './generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -121,17 +122,17 @@
 {:else if !app.ready}
   <div class="boot-error">
     <Mark size={48} />
-    <h1 class="display d3">Galamay could not show its window.</h1>
+    <h1 class="display d3">{tr('Galamay could not show its window.')}</h1>
     <p class="lg">{app.loadError}</p>
     <div>
-      <button type="button" class="btn btn-ink" onclick={() => void app.start()}>Try again</button>
+      <button type="button" class="btn btn-ink" onclick={() => void app.start()}>{tr('Try again')}</button>
     </div>
   </div>
 {:else if app.engine.state === 'failed'}
   <StartFailure {app} />
 {:else}
   <div class="shell">
-    <nav class="rail" aria-label="Places" bind:this={rail}>
+    <nav class="rail" aria-label={tr('Places')} bind:this={rail}>
       <span
         class="marker"
         class:down={marker.down}
@@ -167,9 +168,9 @@
         <Glyph name="needs-approval" size={20} />
         <p>
           <span class="strong">{waiting === 1 ? 'A request needs your answer.' : `${String(waiting)} requests need your answer.`}</span>
-          <span class="muted">Nothing changes until you answer.</span>
+          <span class="muted">{tr('Nothing changes until you answer.')}</span>
         </p>
-        <button type="button" class="btn btn-ink" onclick={() => go('approvals')}>Review</button>
+        <button type="button" class="btn btn-ink" onclick={() => go('approvals')}>{tr('Review')}</button>
       </div>
     {/if}
 
@@ -177,21 +178,21 @@
       <div class="band raised reach" role="status" data-palette="running" data-testid="bypass-band">
         <Glyph name="running" size={20} />
         <p>
-          <span class="strong">Bypass is on: every change runs without asking.</span>
-          <span class="muted">It lasts until Galamay quits. File changes can still be undone; commands cannot.</span>
+          <span class="strong">{tr('Bypass is on: every change runs without asking.')}</span>
+          <span class="muted">{tr('It lasts until Galamay quits. File changes can still be undone; commands cannot.')}</span>
         </p>
         <button type="button" class="btn btn-ink" data-testid="bypass-off" disabled={app.busy.has('mode')} onclick={() => void app.setMode('manual')}
-          >Back to Manual</button
+          >{tr('Back to Manual')}</button
         >
       </div>
     {:else if app.bypassEnded}
       <div class="band raised reach" role="status" data-palette="paused" data-testid="bypass-ended">
         <Glyph name="paused" size={20} />
         <p>
-          <span class="strong">The approval mode is back to Manual.</span>
-          <span class="muted">Bypass was on when Galamay last quit, and it lasts only until then.</span>
+          <span class="strong">{tr('The approval mode is back to Manual.')}</span>
+          <span class="muted">{tr('Bypass was on when Galamay last quit, and it lasts only until then.')}</span>
         </p>
-        <button type="button" class="text-btn" data-testid="bypass-ended-dismiss" onclick={() => void app.dismissBypassEnded()}>Dismiss</button>
+        <button type="button" class="text-btn" data-testid="bypass-ended-dismiss" onclick={() => void app.dismissBypassEnded()}>{tr('Dismiss')}</button>
       </div>
     {/if}
 

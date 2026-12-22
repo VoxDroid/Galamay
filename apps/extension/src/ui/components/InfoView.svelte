@@ -6,6 +6,7 @@
   // here makes a network request; links open only when the user follows one.
   import { APPROVAL_MODES } from '../../shared/protocol.ts';
   import { MODE_WORDS } from '../../shared/approval-modes.ts';
+  import { tr } from '../../generated/i18n/tr.ts';
 
   let { view, onback }: { view: 'about' | 'help'; onback: () => void } = $props();
 
@@ -33,27 +34,27 @@
 </script>
 
 <section class="info" data-testid={`info-${view}`} aria-labelledby="info-title">
-  <p><button type="button" class="text-btn sm" data-testid="info-back" onclick={onback}>Back</button></p>
+  <p><button type="button" class="text-btn sm" data-testid="info-back" onclick={onback}>{tr('Back')}</button></p>
 
   {#if view === 'about'}
-    <h2 id="info-title" class="display d3">About Galamay</h2>
-    <p data-testid="about-pitch">Turns web AI chats like ChatGPT and Gemini into agents on your computer.</p>
+    <h2 id="info-title" class="display d3">{tr('About Galamay')}</h2>
+    <p data-testid="about-pitch">{tr('Turns web AI chats like ChatGPT and Gemini into agents on your computer.')}</p>
     <dl class="facts sm">
       <div>
-        <dt class="muted">Version</dt>
+        <dt class="muted">{tr('Version')}</dt>
         <dd data-testid="about-version">{version}</dd>
       </div>
       <div>
-        <dt class="muted">Developed by</dt>
+        <dt class="muted">{tr('Developed by')}</dt>
         <dd>VoxDroid, <a href={REPO} target="_blank" rel="noopener noreferrer" data-testid="about-repo">github.com/VoxDroid/Galamay</a></dd>
       </div>
       <div>
-        <dt class="muted">Licence</dt>
-        <dd>MIT or Apache-2.0, at your choice</dd>
+        <dt class="muted">{tr('Licence')}</dt>
+        <dd>{tr('MIT or Apache-2.0, at your choice')}</dd>
       </div>
       <div>
-        <dt class="muted">Privacy</dt>
-        <dd><a href={`${REPO}/blob/main/PRIVACY.md`} target="_blank" rel="noopener noreferrer" data-testid="about-privacy">What Galamay keeps and sends</a></dd>
+        <dt class="muted">{tr('Privacy')}</dt>
+        <dd><a href={`${REPO}/blob/main/PRIVACY.md`} target="_blank" rel="noopener noreferrer" data-testid="about-privacy">{tr('What Galamay keeps and sends')}</a></dd>
       </div>
     </dl>
     <p class="sm muted" data-testid="about-updates">
@@ -62,67 +63,61 @@
       over the old folder and press Reload on the browser's extensions page.
     </p>
   {:else}
-    <h2 id="info-title" class="display d3">Help</h2>
+    <h2 id="info-title" class="display d3">{tr('Help')}</h2>
 
-    <h3 class="strong">What you can ask for</h3>
+    <h3 class="strong">{tr('What you can ask for')}</h3>
     <p class="sm">
-      Write in the chat as always. The AI can work with files in the folders you granted, run commands where you allow them, and use programs
-      such as Blender and Roblox Studio that you connected in the app. Some things to ask:
+      {tr('Write in the chat as always. The AI can work with files in the folders you granted, run commands where you allow them, and use programs such as Blender and Roblox Studio that you connected in the app. Some things to ask:')}
     </p>
     <ul class="sm">
-      <li>"Sort the photos in my folder by month."</li>
-      <li>"Run the tests, find out why they fail and fix it."</li>
-      <li>"Build a small wooden house in my Blender scene."</li>
+      <li>{tr('"Sort the photos in my folder by month."')}</li>
+      <li>{tr('"Run the tests, find out why they fail and fix it."')}</li>
+      <li>{tr('"Build a small wooden house in my Blender scene."')}</li>
     </ul>
 
-    <h3 class="strong">Pairing</h3>
+    <h3 class="strong">{tr('Pairing')}</h3>
     <p class="sm">
-      The extension works together with the Galamay app on this computer. Open Pairing, then type the six-digit code the app shows. Pair again
-      after you reinstall either one.
+      {tr('The extension works together with the Galamay app on this computer. Open Pairing, then type the six-digit code the app shows. Pair again after you reinstall either one.')}
     </p>
 
-    <h3 class="strong">Where Galamay works</h3>
+    <h3 class="strong">{tr('Where Galamay works')}</h3>
     <ul class="sm">
       <li><span class="strong">Every chat:</span> Galamay works in every chat of the supported sites.</li>
       <li><span class="strong">Only when I ask:</span> Galamay works only in a chat you choose with "Use Galamay in this chat". This is how it starts.</li>
       <li><span class="strong">Off:</span> Galamay leaves every chat page alone. The link to the app stays.</li>
     </ul>
-    <p class="sm">Each site can also be switched off on its own.</p>
+    <p class="sm">{tr('Each site can also be switched off on its own.')}</p>
 
-    <h3 class="strong">Attach a page</h3>
+    <h3 class="strong">{tr('Attach a page')}</h3>
     <p class="sm">
-      "Attach a page" lists the web pages open in this window. Choose up to five and their text, as far as Galamay can tell it is
-      visible, goes into the message box as a file; you send it yourself. Until then Galamay sends nothing of its own on that page, in
-      whatever chat it shows. If you remove the file, press "The file is gone". The browser asks first, for your tabs and then for the chosen sites only, and
-      Galamay gives that back right after. The text is not masked, so check what a page shows. Pictures are not taken.
+      {tr('"Attach a page" lists the web pages open in this window. Choose up to five and their text, as far as Galamay can tell it is visible, goes into the message box as a file; you send it yourself. Until then Galamay sends nothing of its own on that page, in whatever chat it shows. If you remove the file, press "The file is gone". The browser asks first, for your tabs and then for the chosen sites only, and Galamay gives that back right after. The text is not masked, so check what a page shows. Pictures are not taken.')}
     </p>
 
-    <h3 class="strong">The chip on the chat page</h3>
+    <h3 class="strong">{tr('The chip on the chat page')}</h3>
     <ul class="sm">
       {#each CHIPS as [word, means] (word)}
         <li><span class="strong">{word}:</span> {means}</li>
       {/each}
     </ul>
 
-    <h3 class="strong">Approval modes</h3>
+    <h3 class="strong">{tr('Approval modes')}</h3>
     <ul class="sm">
       {#each APPROVAL_MODES as mode (mode)}
         <li><span class="strong">{MODE_WORDS[mode].name}:</span> {MODE_WORDS[mode].line}</li>
       {/each}
     </ul>
-    <p class="sm">The mode is chosen in the Galamay app. The side panel can only lower it.</p>
+    <p class="sm">{tr('The mode is chosen in the Galamay app. The side panel can only lower it.')}</p>
 
-    <h3 class="strong">When a chat site changed</h3>
+    <h3 class="strong">{tr('When a chat site changed')}</h3>
     <p class="sm">
       Chat sites change their pages. When Galamay says it cannot read a chat page, or that a version of the page is not supported yet, it
       does nothing there until it is updated. Your chat goes on as usual. Please report it, with the site's name, at
       <a href={`${REPO}/issues`} target="_blank" rel="noopener noreferrer" data-testid="help-issues">github.com/VoxDroid/Galamay/issues</a>.
     </p>
 
-    <h3 class="strong">History and Undo</h3>
+    <h3 class="strong">{tr('History and Undo')}</h3>
     <p class="sm">
-      "Undo this task" in the side panel puts back what a task changed in your files, after asking first. Earlier tasks of the tab are under
-      "Earlier in this tab". Everything Galamay did is in History in the Galamay app, which can undo it too. Commands cannot be undone.
+      {tr('"Undo this task" in the side panel puts back what a task changed in your files, after asking first. Earlier tasks of the tab are under "Earlier in this tab". Everything Galamay did is in History in the Galamay app, which can undo it too. Commands cannot be undone.')}
     </p>
   {/if}
 </section>

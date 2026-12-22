@@ -893,6 +893,18 @@ export interface RecoveryReport {
 }
 
 /** How the window looks: how much moves, the size of the text, the colours and the room between things. */
+/** What the tray and the notifications say in the window's language (`notify.rs`). */
+export interface NativeWords {
+  open: string;
+  quit: string;
+  waiting: string[];
+  tip: string[];
+  running: string[];
+  modes: Record<string, string>;
+  process: string;
+  schedule: string;
+}
+
 export interface Look {
   style: 'lively' | 'still' | 'simple';
   text: 'medium' | 'large' | 'larger';

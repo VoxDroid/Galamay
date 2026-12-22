@@ -26,6 +26,7 @@ import { pageTitle } from '../shared/client.ts';
 import { Holds, attachRefusal } from './hold.ts';
 import { CapRetry } from './cap-retry.ts';
 import { PROBE_SELF_DELAY_MS, answerFrom } from '../shared/probe.ts';
+import { setLanguage } from '../generated/i18n/tr.ts';
 
 type SendOutcome = { ok: true } | { ok: false; error: string };
 
@@ -281,6 +282,10 @@ function run(spec: ProviderSpec): void {
         break;
       case 'instructions':
         adapter.holdInstructions(m.text);
+        break;
+      case 'language':
+        // What the chip shows from now on; a sentence on screen changes with the next look.
+        setLanguage(m.code, m.texts);
         break;
       case 'prompts':
         adapter.setPrompts(m.list);

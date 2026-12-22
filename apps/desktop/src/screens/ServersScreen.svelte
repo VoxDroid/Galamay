@@ -15,6 +15,7 @@
   import { refocus } from '../lib/focus.ts';
   import { isBareProgramName, isFullPath, plural, programNotFullPath, serverAddress, startFolderNotFullPath } from '../lib/text.ts';
   import { onMount } from 'svelte';
+  import { tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -322,10 +323,9 @@
 </script>
 
 <section aria-labelledby="servers-title" class="screen">
-  <h1 id="servers-title" class="display d2">Tool servers</h1>
+  <h1 id="servers-title" class="display d2">{tr('Tool servers')}</h1>
   <p class="lg explain">
-    A tool server is a program on this computer, or an address, that offers the AI more tools. Galamay does not control what those
-    tools do: it cannot limit them to your folders or undo them.
+    {tr('A tool server is a program on this computer, or an address, that offers the AI more tools. Galamay does not control what those tools do: it cannot limit them to your folders or undo them.')}
   </p>
 
   {#if app.serversError}<Alert kind="failed" text={app.serversError} testid="servers-load-error" />{/if}
@@ -333,7 +333,7 @@
   {#if note && !error}<Alert kind="done" text={note} ondismiss={() => (note = null)} testid="servers-note" />{/if}
 
   {#if config.servers.length === 0}
-    <p class="muted" data-testid="servers-empty">No tool servers yet. Pick one below, or add your own.</p>
+    <p class="muted" data-testid="servers-empty">{tr('No tool servers yet. Pick one below, or add your own.')}</p>
   {:else}
     <ul class="list" data-testid="server-list">
       {#each config.servers as s (s.name)}
@@ -356,7 +356,7 @@
           </p>
 
           <fieldset class="rule sm" disabled={busy} data-testid="server-rule" data-rule={s.rule}>
-            <legend class="strong sm">When the AI calls its tools</legend>
+            <legend class="strong sm">{tr('When the AI calls its tools')}</legend>
             {#each RULES as r (r.value)}
               <label
                 ><input
@@ -380,7 +380,7 @@
           {#if ruling === s.name}
             <Confirm
               question={`Let ${s.name} run without asking in Auto mode?`}
-              confirmLabel="Allow in Auto mode"
+              confirmLabel={tr('Allow in Auto mode')}
               {busy}
               testid="server-rule-confirm"
               onconfirm={() => {
@@ -399,7 +399,7 @@
             <div class="signin sm" data-testid="server-sign-in" data-state={signIn.state}>
               <p data-testid="sign-in-state">
                 {#if signIn.state === 'needed'}
-                  Sign-in needed: the server turned Galamay away. If you gave it a token, check that too.
+                  {tr('Sign-in needed: the server turned Galamay away. If you gave it a token, check that too.')}
                 {:else if signIn.state === 'waiting'}
                   Waiting for the browser. Sign in at <HostName value={signIn.host} />, then come back. Galamay waits 5 minutes.
                 {:else if signIn.state === 'signed_in'}
@@ -408,7 +408,7 @@
                 {:else if signIn.state === 'failed'}
                   Sign-in failed: <SafeText value={signIn.error ?? 'no reason was given'} max={1200} />
                 {:else}
-                  A sign-in is kept.
+                  {tr('A sign-in is kept.')}
                 {/if}
               </p>
               {#if planned?.server === s.name}
@@ -432,7 +432,7 @@
                       />.
                     </Alert>
                   {/if}
-                  <p data-testid="sign-in-host">You will sign in at <HostName value={plan.host} />.</p>
+                  <p data-testid="sign-in-host">{tr('You will sign in at')} <HostName value={plan.host} />.</p>
                   {#if plan.other_host}
                     <p data-testid="sign-in-other-host">
                       This is not the server's own host (<HostName value={plan.server_host} />). Go on only if you expect this server to use it.
@@ -464,26 +464,26 @@
                     <input type="text" bind:value={clientId} data-testid="sign-in-client-id" autocomplete="off" /></label
                   >
                   <label
-                    >Client secret (only if it has one)
+                    >{tr('Client secret (only if it has one)')}
                     <input type="password" bind:value={clientSecret} data-testid="sign-in-client-secret" autocomplete="off" /></label
                   >
-                  <p>The tokens of a sign-in are stored unprotected in Galamay's data folder, in mcp-signin.json.</p>
+                  <p>{tr("The tokens of a sign-in are stored unprotected in Galamay's data folder, in mcp-signin.json.")}</p>
                 </Confirm>
               {:else}
                 <div class="actions">
                   {#if signIn.state === 'waiting'}
                     <button type="button" class="btn btn-outline" data-testid="sign-in-cancel" disabled={signing} onclick={() => void cancelSignIn(s.name)}
-                      >Cancel sign-in</button
+                      >{tr('Cancel sign-in')}</button
                     >
                   {:else}
                     {#if signIn.state !== 'signed_in' && s.enabled && s.rule !== 'block'}
                       <button type="button" class="btn btn-ink" data-testid="sign-in" disabled={signing} onclick={() => void prepare(s.name)}
-                        >Sign in</button
+                        >{tr('Sign in')}</button
                       >
                     {/if}
                     {#if signIn.stored}
                       <button type="button" class="btn btn-outline" data-testid="sign-out" disabled={signing} onclick={() => void signOut(s.name)}
-                        >Sign out</button
+                        >{tr('Sign out')}</button
                       >
                     {/if}
                   {/if}
@@ -495,19 +495,19 @@
           {#if removing === s.name}
             <Confirm
               question={`Remove ${s.name}?`}
-              confirmLabel="Remove"
+              confirmLabel={tr('Remove')}
               {busy}
               testid="server-remove-confirm"
               onconfirm={() => void remove(s.name)}
               oncancel={() => (removing = null)}
             >
-              Its settings, any token among them, are deleted, and the AI can no longer call its tools.
+              {tr('Its settings, any token among them, are deleted, and the AI can no longer call its tools.')}
             </Confirm>
           {:else}
             <div class="actions">
               {#if st?.state === 'failed' || st?.state === 'sign_in'}
                 <button type="button" class="btn btn-ink" data-testid="server-retry" disabled={app.busy.has(`server:${s.name}`)} onclick={() => void app.reconnectServer(s.name)}
-                  >Try again</button
+                  >{tr('Try again')}</button
                 >
               {/if}
               <button
@@ -518,8 +518,8 @@
                 onclick={() => void change(s.name, (x) => ({ ...x, enabled: !x.enabled }), s.enabled ? `${s.name} is off.` : `${s.name} is on.`)}
                 >{s.enabled ? 'Turn off' : 'Turn on'}</button
               >
-              <button type="button" class="text-btn sm" data-testid="server-edit" disabled={busy} onclick={() => edit(s)}>Edit</button>
-              <button type="button" class="btn btn-outline" data-testid="server-remove" disabled={busy} onclick={() => (removing = s.name)}>Remove</button>
+              <button type="button" class="text-btn sm" data-testid="server-edit" disabled={busy} onclick={() => edit(s)}>{tr('Edit')}</button>
+              <button type="button" class="btn btn-outline" data-testid="server-remove" disabled={busy} onclick={() => (removing = s.name)}>{tr('Remove')}</button>
               {#if st && st.tools.length > 0}
                 <button type="button" class="text-btn sm" aria-expanded={openTools === s.name} data-testid="server-tools-toggle" onclick={() => (openTools = openTools === s.name ? null : s.name)}
                   >{openTools === s.name ? 'Hide tools' : 'Show tools'}</button
@@ -543,7 +543,7 @@
                   {#if allowing?.server === s.name && allowing.tool === t.name}
                     <Confirm
                       question={`Let ${t.call_name} run without asking?`}
-                      confirmLabel="Allow without asking"
+                      confirmLabel={tr('Allow without asking')}
                       {busy}
                       testid="tool-allow-confirm"
                       onconfirm={() => {
@@ -563,11 +563,10 @@
                           checked={t.enabled}
                           disabled={busy}
                           onchange={() => void setTool(s.name, t.name, { enabled: !t.enabled }, t.enabled ? `${t.call_name} is off.` : `${t.call_name} is on.`)}
-                        /> On</label
+                        /> {tr('On')}</label
                       >
                       <label
-                        ><input type="checkbox" data-testid="tool-allow" checked={t.allow} disabled={busy || !t.enabled} onchange={(e) => toggleAllow(s.name, t, e)} /> Allow
-                        without asking</label
+                        ><input type="checkbox" data-testid="tool-allow" checked={t.allow} disabled={busy || !t.enabled} onchange={(e) => toggleAllow(s.name, t, e)} /> {tr('Allow without asking')}</label
                       >
                     </div>
                   {/if}
@@ -586,28 +585,28 @@
   <!-- The form takes their place, so it opens right under the list its Edit buttons are in. -->
   {#if !form}<ReadyServers {app} />{/if}
 
-  <h2 class="display d1">Any other tool server</h2>
+  <h2 class="display d1">{tr('Any other tool server')}</h2>
   {#if form}
     <form class="card form" novalidate onsubmit={submit} data-testid="server-form">
       <h3 class="display d1">{form.was ? `Change ${form.was}` : 'Add a tool server'}</h3>
-      <label>Name <input type="text" bind:value={form.name} data-testid="server-name" autocomplete="off" /></label>
+      <label>{tr('Name')} <input type="text" bind:value={form.name} data-testid="server-name" autocomplete="off" /></label>
       <fieldset class="kind">
-        <legend class="strong sm">What it is</legend>
-        <label><input type="radio" name="kind" value="stdio" bind:group={form.kind} data-testid="server-kind-stdio" /> A program on this computer</label>
-        <label><input type="radio" name="kind" value="http" bind:group={form.kind} data-testid="server-kind-http" /> An address</label>
+        <legend class="strong sm">{tr('What it is')}</legend>
+        <label><input type="radio" name="kind" value="stdio" bind:group={form.kind} data-testid="server-kind-stdio" /> {tr('A program on this computer')}</label>
+        <label><input type="radio" name="kind" value="http" bind:group={form.kind} data-testid="server-kind-http" /> {tr('An address')}</label>
       </fieldset>
       {#if form.kind === 'stdio'}
-        <label>Program (its full path) <input type="text" bind:value={form.program} data-testid="server-program" autocomplete="off" /></label>
+        <label>{tr('Program (its full path)')} <input type="text" bind:value={form.program} data-testid="server-program" autocomplete="off" /></label>
         {#if bareName !== null}
           <div class="find" data-testid="server-find">
             {#if lookedNow?.path != null}
               <p class="sm" data-testid="server-found">
                 <SafeText value={bareName} max={80} /> was found here: <PathText value={lookedNow.path} />
               </p>
-              <p class="sm muted">Check that this is the program you mean. Nothing is saved until you choose Save.</p>
+              <p class="sm muted">{tr('Check that this is the program you mean. Nothing is saved until you choose Save.')}</p>
               <div class="actions">
-                <button type="button" class="btn btn-outline" data-testid="server-found-use" onclick={useFound}>Use this path</button>
-                <button type="button" class="btn btn-outline" data-testid="server-found-leave" onclick={() => (looked = null)}>Leave it as typed</button>
+                <button type="button" class="btn btn-outline" data-testid="server-found-use" onclick={useFound}>{tr('Use this path')}</button>
+                <button type="button" class="btn btn-outline" data-testid="server-found-leave" onclick={() => (looked = null)}>{tr('Leave it as typed')}</button>
               </div>
             {:else}
               {#if lookedNow?.failed != null}
@@ -617,31 +616,31 @@
                   No program named <SafeText value={bareName} max={80} /> was found in the folders of PATH. Type its full path.
                 </p>
               {:else}
-                <p class="sm muted">A name alone is not looked up when the server starts. Galamay can look for its full path now.</p>
+                <p class="sm muted">{tr('A name alone is not looked up when the server starts. Galamay can look for its full path now.')}</p>
               {/if}
               <div class="actions">
-                <button type="button" class="btn btn-outline" data-testid="server-find-it" disabled={finding} onclick={() => void findIt()}>Find it</button>
+                <button type="button" class="btn btn-outline" data-testid="server-find-it" disabled={finding} onclick={() => void findIt()}>{tr('Find it')}</button>
               </div>
             {/if}
           </div>
         {/if}
-        <label>Arguments, one per line <textarea rows="3" bind:value={form.args} data-testid="server-args"></textarea></label>
-        <label>Folder it starts in (optional) <input type="text" bind:value={form.cwd} data-testid="server-cwd" autocomplete="off" /></label>
+        <label>{tr('Arguments, one per line')} <textarea rows="3" bind:value={form.args} data-testid="server-args"></textarea></label>
+        <label>{tr('Folder it starts in (optional)')} <input type="text" bind:value={form.cwd} data-testid="server-cwd" autocomplete="off" /></label>
         <label
-          >Environment entries, NAME=value, one per line <textarea rows="3" bind:value={form.env} data-testid="server-env"></textarea></label
+          >{tr('Environment entries, NAME=value, one per line')} <textarea rows="3" bind:value={form.env} data-testid="server-env"></textarea></label
         >
-        <p class="sm muted">Environment entries are stored unprotected in Galamay's data folder, in mcp-servers.json.</p>
+        <p class="sm muted">{tr("Environment entries are stored unprotected in Galamay's data folder, in mcp-servers.json.")}</p>
       {:else}
-        <label>Address <input type="url" bind:value={form.url} data-testid="server-url" autocomplete="off" placeholder="https:// or wss://" /></label>
-        <p class="sm muted" data-testid="server-url-note">A wss:// or ws:// address is reached over a WebSocket; the older HTTP with server-sent events is found by itself. http:// and ws:// work for this computer only.</p>
-        <label>Token (optional) <input type="password" bind:value={form.token} data-testid="server-token" autocomplete="off" /></label>
+        <label>{tr('Address')} <input type="url" bind:value={form.url} data-testid="server-url" autocomplete="off" placeholder={tr('https:// or wss://')} /></label>
+        <p class="sm muted" data-testid="server-url-note">{tr('A wss:// or ws:// address is reached over a WebSocket; the older HTTP with server-sent events is found by itself. http:// and ws:// work for this computer only.')}</p>
+        <label>{tr('Token (optional)')} <input type="password" bind:value={form.token} data-testid="server-token" autocomplete="off" /></label>
         <p class="sm muted" data-testid="server-token-note">{TOKEN_NOTE}</p>
       {/if}
-      <label>Time limit per call, in seconds <input type="number" min="1" max="3600" bind:value={form.callSecs} data-testid="server-call-secs" /></label>
+      <label>{tr('Time limit per call, in seconds')} <input type="number" min="1" max="3600" bind:value={form.callSecs} data-testid="server-call-secs" /></label>
       {#if askStart}
         <Confirm
           question={`Start ${askStart.name} as a tool server?`}
-          confirmLabel="Save and start it"
+          confirmLabel={tr('Save and start it')}
           {busy}
           testid="server-start-confirm"
           onconfirm={() => askStart && void save(askStart)}
@@ -652,15 +651,15 @@
         </Confirm>
       {:else}
         <div class="actions">
-          <button type="submit" class="btn btn-ink" data-testid="server-save" disabled={busy}>Save</button>
-          <button type="button" class="btn btn-outline" data-testid="server-cancel" onclick={() => (form = null)}>Cancel</button>
+          <button type="submit" class="btn btn-ink" data-testid="server-save" disabled={busy}>{tr('Save')}</button>
+          <button type="button" class="btn btn-outline" data-testid="server-cancel" onclick={() => (form = null)}>{tr('Cancel')}</button>
         </div>
       {/if}
     </form>
   {:else}
     <div>
       <button type="button" class="btn btn-ink" data-testid="server-add" bind:this={addButton} disabled={app.mcpConfig === null} onclick={() => (form = blank())}
-        >Add a tool server</button
+        >{tr('Add a tool server')}</button
       >
     </div>
   {/if}

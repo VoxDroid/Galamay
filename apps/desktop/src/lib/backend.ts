@@ -5,6 +5,7 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import type {
   Look,
+  NativeWords,
   UpdateView,
   WindowAction,
   AccessLevel,
@@ -99,6 +100,11 @@ export interface Backend {
   setStartAtLogin(on: boolean): Promise<boolean>;
   setStartInTray(value: boolean): Promise<void>;
   setNotifyWhenHidden(value: boolean): Promise<void>;
+  /** The language chosen for the window; null follows the system's. */
+  language(): Promise<string | null>;
+  setLanguage(value: string | null): Promise<void>;
+  /** Says which language the window shows, with the words for the tray and the notifications (none: English). */
+  useLanguage(code: string, words: NativeWords | null): Promise<void>;
   /** Sets how the window looks. */
   setLook(value: Look): Promise<void>;
   /** A button or a drag of the window's own title bar; returns whether the window now fills the screen. */
@@ -321,6 +327,9 @@ export const tauriBackend: Backend = {
   setCloseWindow: (value) => call('set_close_window', { value }),
   setStartAtLogin: (on) => call('set_start_at_login', { on }),
   setStartInTray: (value) => call('set_start_in_tray', { value }),
+  language: () => call('language'),
+  setLanguage: (value) => call('set_language', { value }),
+  useLanguage: (code, words) => call('use_language', { code, words }),
   setLook: (value) => call('set_look', { value }),
   windowControl: (action) => call('window_control', { action }),
   updateState: () => call('update_state'),

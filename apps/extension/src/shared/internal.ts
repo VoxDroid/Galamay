@@ -39,6 +39,7 @@ import {
   PROMPTS_MAX,
   type SavedPrompt,
 } from './protocol.ts';
+import type { Catalog } from '../generated/i18n/tr.ts';
 import { isB64Value } from './auth.ts';
 import { PAGES_FILE_CHARS_MAX } from './attach-page.ts';
 import { readActivity, type Activity } from './activity.ts';
@@ -319,6 +320,8 @@ export type BgToContent =
   | { k: 'skip_card'; on: boolean }
   /** Put Galamay's instructions in front of the next message in the chat shown once more (the user asked in the side panel). */
   | { k: 'again' }
+  /** The language of the chip, with the texts it needs; none for English. */
+  | { k: 'language'; code: string; texts: Catalog }
   /** The user's saved prompts, for `/name` at the start of their message. */
   | { k: 'prompts'; list: SavedPrompt[] }
   /** Put this prompt into the message box, around what the user has typed there. Nothing is sent. */
@@ -1040,6 +1043,12 @@ export function parseBgToContent(x: unknown): BgToContent | null {
       return typeof x['on'] === 'boolean' ? { k: 'skip_card', on: x['on'] } : null;
     case 'again':
       return { k: 'again' };
+    case 'language': {
+      const { code, texts } = x;
+      if (typeof code !== 'string' || !/^[A-Za-z]{2,8}(-[A-Za-z0-9]{2,8})*$/.test(code) || typeof texts !== 'object' || texts === null || Array.isArray(texts)) return null;
+      const good = Object.values(texts).every((t) => typeof t === 'string' || (Array.isArray(t) && t.every((f) => typeof f === 'string')));
+      return good ? { k: 'language', code, texts: texts as Catalog } : null;
+    }
     case 'prompts': {
       if (!Array.isArray(x['list']) || x['list'].length > PROMPTS_MAX) return null;
       const list = x['list'].map(savedPrompt);

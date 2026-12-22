@@ -12,6 +12,7 @@
   import SafeText from '../lib/components/SafeText.svelte';
   import { exampleFolder, nativePathsIn, when } from '../lib/text.ts';
   import { onMount } from 'svelte';
+  import { tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -184,27 +185,23 @@
 <svelte:window {onkeydown} />
 
 <section aria-labelledby="folders-title" class="screen">
-  <h1 id="folders-title" class="display d2">Folders</h1>
+  <h1 id="folders-title" class="display d2">{tr('Folders')}</h1>
   <div class="explain">
-    <p class="lg">An AI chat can only see and change files inside the folders you grant here.</p>
+    <p class="lg">{tr('An AI chat can only see and change files inside the folders you grant here.')}</p>
     <dl class="kinds">
       <div>
-        <dt class="strong">Read only</dt>
-        <dd class="muted">It can list folders and read files. Nothing is changed.</dd>
+        <dt class="strong">{tr('Read only')}</dt>
+        <dd class="muted">{tr('It can list folders and read files. Nothing is changed.')}</dd>
       </div>
       <div>
-        <dt class="strong">Read and write</dt>
+        <dt class="strong">{tr('Read and write')}</dt>
         <dd class="muted">
-          It can also create, copy, move and delete files. Each change asks you first, unless you allowed that kind of
-          change for the rest of a task. Deleting and replacing files always asks. Deleted files go to Galamay's own
-          trash, and changes can be undone from History.
+          {tr("It can also create, copy, move and delete files. Each change asks you first, unless you allowed that kind of change for the rest of a task. Deleting and replacing files always asks. Deleted files go to Galamay's own trash, and changes can be undone from History.")}
         </dd>
       </div>
     </dl>
     <p class="muted sm">
-      Some places stay blocked even inside a granted folder: SSH and cloud keys, files named .env, password and token
-      files such as .npmrc and .git-credentials, browser profiles, and Galamay's own data folder. A whole drive cannot
-      be granted.
+      {tr("Some places stay blocked even inside a granted folder: SSH and cloud keys, files named .env, password and token files such as .npmrc and .git-credentials, browser profiles, and Galamay's own data folder. A whole drive cannot be granted.")}
     </p>
   </div>
 
@@ -213,13 +210,13 @@
 
   {#if pending}
     <div class="grant raised reach" data-testid="grant-panel" bind:this={panel}>
-      <p class="lg">Grant this folder to Galamay?</p>
+      <p class="lg">{tr('Grant this folder to Galamay?')}</p>
       <PathText value={pending.path} raw />
       <fieldset class="choices">
-        <legend class="strong">How much access?</legend>
+        <legend class="strong">{tr('How much access?')}</legend>
         <label class="choice">
           <input type="radio" name="access" value="read" checked={pending.access === 'read'} onchange={() => pending && (pending.access = 'read')} />
-          <span><span class="strong">Read only</span> <span class="muted">Look, never change.</span></span>
+          <span><span class="strong">{tr('Read only')}</span> <span class="muted">{tr('Look, never change.')}</span></span>
         </label>
         <label class="choice">
           <input
@@ -229,11 +226,11 @@
             checked={pending.access === 'read_write'}
             onchange={() => pending && (pending.access = 'read_write')}
           />
-          <span><span class="strong">Read and write</span> <span class="muted">Changes ask you first and can be undone.</span></span>
+          <span><span class="strong">{tr('Read and write')}</span> <span class="muted">{tr('Changes ask you first and can be undone.')}</span></span>
         </label>
       </fieldset>
       <div class="actions">
-        <button type="button" class="btn btn-outline" data-testid="grant-cancel" onclick={closePanel}>Cancel</button>
+        <button type="button" class="btn btn-outline" data-testid="grant-cancel" onclick={closePanel}>{tr('Cancel')}</button>
         <button
           type="button"
           class="btn btn-ink"
@@ -251,10 +248,10 @@
   {:else}
     <div class="add">
       <button type="button" class="btn btn-ink" data-testid="pick-folder" bind:this={pickButton} disabled={picking || busy} onclick={pick}
-        ><Glyph name="folder" size={16} /> Choose a folder</button
+        ><Glyph name="folder" size={16} /> {tr('Choose a folder')}</button
       >
       <form class="typed" onsubmit={useTyped}>
-        <label for="typed-path" class="muted sm">Or type its location</label>
+        <label for="typed-path" class="muted sm">{tr('Or type its location')}</label>
         <div class="typed-row">
           <input
             id="typed-path"
@@ -265,15 +262,15 @@
             spellcheck="false"
             bind:value={typed}
           />
-          <button type="submit" class="btn btn-outline" data-testid="typed-next">Next</button>
+          <button type="submit" class="btn btn-outline" data-testid="typed-next">{tr('Next')}</button>
         </div>
       </form>
     </div>
   {/if}
 
-  <h2 class="display d1 sub">Granted folders</h2>
+  <h2 class="display d1 sub">{tr('Granted folders')}</h2>
   {#if app.scopes.length === 0}
-    <p class="muted" data-testid="no-folders">None yet. Until you grant a folder, nothing on this computer can be read or changed.</p>
+    <p class="muted" data-testid="no-folders">{tr('None yet. Until you grant a folder, nothing on this computer can be read or changed.')}</p>
   {:else}
     <ul class="list" data-testid="folder-list">
       {#each app.scopes as s (s.path)}
@@ -281,7 +278,7 @@
           <div class="what">
             <span class="glyph muted"><Glyph name="folder" size={20} /></span>
             <div class="main">
-              <PathText value={s.path} copy="Copy the folder path" copyTestid="folder-copy" />
+              <PathText value={s.path} copy={tr('Copy the folder path')} copyTestid="folder-copy" />
               <p class="sm meta">
                 <span class="strong" data-testid="folder-access">{s.access === 'read' ? 'Read only' : 'Read and write'}</span>
                 <span class="faint">granted {when(s.added_at)}</span>
@@ -295,7 +292,7 @@
                     disabled={app.busy.has(`commands:${s.path}`) || commandsAsk !== null}
                     onchange={(e) => toggleCommands(s, e)}
                   />
-                  <span><span class="strong">Let the AI run commands in this folder.</span> {COMMAND_SENTENCE}</span>
+                  <span><span class="strong">{tr('Let the AI run commands in this folder.')}</span> {COMMAND_SENTENCE}</span>
                 </label>
               {/if}
               {#if !s.exists}
@@ -310,8 +307,8 @@
           {#if commandsAsk?.path === s.path && commandsAsk.turn === 'on'}
             <div class="confirm-slot">
               <Confirm
-                question="Let the AI run commands in this folder?"
-                confirmLabel="Turn on commands"
+                question={tr('Let the AI run commands in this folder?')}
+                confirmLabel={tr('Turn on commands')}
                 busy={app.busy.has(`commands:${s.path}`)}
                 testid="commands-on-confirm"
                 onconfirm={() => void setCommands(s, true, false)}
@@ -320,16 +317,15 @@
                   refocus(() => rows[s.path]?.querySelector<HTMLElement>('[data-testid="commands-switch"]'));
                 }}
               >
-                {COMMAND_SENTENCE} A command runs with your rights and can read and change any file you can. Each command asks you first,
-                except in Bypass or where one of your rules allows it.
+                {tr('{COMMAND_SENTENCE} A command runs with your rights and can read and change any file you can. Each command asks you first, except in Bypass or where one of your rules allows it.', { COMMAND_SENTENCE })}
               </Confirm>
             </div>
           {:else if commandsAsk?.path === s.path && commandsAsk.turn === 'off'}
             <div class="confirm-slot">
               <Confirm
-                question="Turn off commands in this folder?"
-                confirmLabel="Turn off and stop them"
-                otherLabel="Turn off, keep them running"
+                question={tr('Turn off commands in this folder?')}
+                confirmLabel={tr('Turn off and stop them')}
+                otherLabel={tr('Turn off, keep them running')}
                 busy={app.busy.has(`commands:${s.path}`)}
                 testid="commands-off-confirm"
                 onconfirm={() => void setCommands(s, false, true)}
@@ -350,8 +346,8 @@
           {:else if widen === s.path}
             <div class="confirm-slot">
               <Confirm
-                question="Allow changes in this folder?"
-                confirmLabel="Change to read and write"
+                question={tr('Allow changes in this folder?')}
+                confirmLabel={tr('Change to read and write')}
                 busy={busy}
                 onconfirm={() => change(s, 'read_write')}
                 oncancel={() => {
@@ -359,14 +355,14 @@
                   refocus(() => rows[s.path]?.querySelector<HTMLElement>('[data-testid="allow-changes"]'));
                 }}
               >
-                An AI chat will be able to ask to create, move and delete files here. Each change still asks you first.
+                {tr('An AI chat will be able to ask to create, move and delete files here. Each change still asks you first.')}
               </Confirm>
             </div>
           {:else if removing === s.path}
             <div class="confirm-slot">
               <Confirm
-                question="Remove this folder from the list?"
-                confirmLabel="Remove"
+                question={tr('Remove this folder from the list?')}
+                confirmLabel={tr('Remove')}
                 busy={busy}
                 testid="remove-confirm"
                 onconfirm={() => void remove(s)}
@@ -383,12 +379,12 @@
             <div class="row-actions">
               {#if s.exists}
                 {#if s.access === 'read'}
-                  <button type="button" class="text-btn sm" data-testid="allow-changes" disabled={busy} onclick={() => (widen = s.path)}>Allow changes</button>
+                  <button type="button" class="text-btn sm" data-testid="allow-changes" disabled={busy} onclick={() => (widen = s.path)}>{tr('Allow changes')}</button>
                 {:else}
-                  <button type="button" class="text-btn sm" disabled={busy} onclick={() => change(s, 'read')}>Make read only</button>
+                  <button type="button" class="text-btn sm" disabled={busy} onclick={() => change(s, 'read')}>{tr('Make read only')}</button>
                 {/if}
               {/if}
-              <button type="button" class="btn btn-outline" data-testid="remove-folder" disabled={busy} onclick={() => void askRemove(s)}>Remove</button>
+              <button type="button" class="btn btn-outline" data-testid="remove-folder" disabled={busy} onclick={() => void askRemove(s)}>{tr('Remove')}</button>
             </div>
           {/if}
         </li>

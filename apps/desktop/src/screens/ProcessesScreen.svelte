@@ -16,6 +16,7 @@
   import { duration, oneLine, portsText, when } from '../lib/text.ts';
   import { refocus } from '../lib/focus.ts';
   import { onMount } from 'svelte';
+  import { tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -136,14 +137,14 @@
 </script>
 
 <section aria-labelledby="processes-title" class="screen">
-  <h1 id="processes-title" class="display d2">Processes</h1>
+  <h1 id="processes-title" class="display d2">{tr('Processes')}</h1>
   <p class="lg explain">
-    Programs the AI started with commands, in folders where you turned commands on. Stopping one here always works.
+    {tr('Programs the AI started with commands, in folders where you turned commands on. Stopping one here always works.')}
   </p>
 
   {#if app.processes.length === 0}
     <p class="muted" data-testid="processes-empty">
-      No processes yet. When the AI runs a command in a folder where commands are on, it shows here with its output.
+      {tr('No processes yet. When the AI runs a command in a folder where commands are on, it shows here with its output.')}
     </p>
   {:else}
     <ul class="list" data-testid="process-list">
@@ -152,7 +153,7 @@
       {/each}
     </ul>
     {#if earlier.length > 0}
-      <h2 class="display d1">From earlier runs of Galamay</h2>
+      <h2 class="display d1">{tr('From earlier runs of Galamay')}</h2>
       <ul class="list" data-testid="earlier-list">
         {#each earlier as p (key(p))}
           {@render row(p)}
@@ -170,10 +171,10 @@
       <code class="mono line"><SafeText value={oneLine(p.line)} max={160} /></code>
       <span class="sm meta">
         <span class="strong" data-testid="process-state"><SafeText value={p.state} max={200} /></span>
-        {#if p.exit_code !== null}<span>exit code {p.exit_code}</span>{/if}
+        {#if p.exit_code !== null}<span>{tr('exit code {exit_code}', { exit_code: p.exit_code })}</span>{/if}
         <span class="faint">started {when(p.started_at / 1000)}</span>
         <span data-testid="process-elapsed">{p.running ? 'running for' : 'ran for'} {duration(elapsed(p))}</span>
-        {#if p.background}<span class="faint">background</span>{/if}
+        {#if p.background}<span class="faint">{tr('background')}</span>{/if}
         {#if p.ports?.length}<span data-testid="process-ports">{portsText(p.ports)}</span>{/if}
         <ChatName chat={p.chat_label} tab={p.tab} id={p.chat} testid="process-chat" />
       </span>
@@ -181,24 +182,24 @@
     {#if openKey === key(p)}
       <div class="detail" data-testid="process-detail">
         <dl class="facts sm">
-          <div><dt class="muted">Command</dt><dd><code class="mono" data-testid="process-line"><SafeText value={p.line} max={9000} /></code></dd></div>
-          <div><dt class="muted">Folder</dt><dd><PathText value={p.cwd} copy="Copy the path" /></dd></div>
-          <div><dt class="muted">Chat</dt><dd><ChatName chat={p.chat_label} tab={p.tab} id={p.chat} max={120} testid="process-chat-full" /></dd></div>
-          {#if p.id}<div><dt class="muted">Process</dt><dd>{p.id}</dd></div>{/if}
-          {#if p.pid !== null}<div><dt class="muted">Process id</dt><dd data-testid="process-pid">{p.pid}</dd></div>{/if}
+          <div><dt class="muted">{tr('Command')}</dt><dd><code class="mono" data-testid="process-line"><SafeText value={p.line} max={9000} /></code></dd></div>
+          <div><dt class="muted">{tr('Folder')}</dt><dd><PathText value={p.cwd} copy={tr('Copy the path')} /></dd></div>
+          <div><dt class="muted">{tr('Chat')}</dt><dd><ChatName chat={p.chat_label} tab={p.tab} id={p.chat} max={120} testid="process-chat-full" /></dd></div>
+          {#if p.id}<div><dt class="muted">{tr('Process')}</dt><dd>{p.id}</dd></div>{/if}
+          {#if p.pid !== null}<div><dt class="muted">{tr('Process id')}</dt><dd data-testid="process-pid">{p.pid}</dd></div>{/if}
           {#if p.ports?.length}
             <div>
-              <dt class="muted">Listens on</dt>
+              <dt class="muted">{tr('Listens on')}</dt>
               <dd data-testid="process-ports-detail">
                 {#each p.ports as x, i (i)}<span class="block">{x.port} on {x.address}, <SafeText value={x.name} max={80} /> (process id {x.pid})</span>{/each}
               </dd>
             </div>
           {/if}
-          {#if p.restarts}<div><dt class="muted">Restarted</dt><dd data-testid="process-restarts">{p.restarts === 1 ? 'Once' : `${String(p.restarts)} times`}</dd></div>{/if}
-          {#if allowedBy}<div><dt class="muted">Allowed</dt><dd data-testid="process-allowed-by">{allowedBy}.</dd></div>{/if}
-          {#if p.limit_left_ms !== null && p.running}<div><dt class="muted">Time limit</dt><dd data-testid="process-limit-left">stops in {duration(limitLeft(p))}</dd></div>{/if}
-          {#if p.detached}<div><dt class="muted">When Galamay quits</dt><dd>It keeps running.</dd></div>{/if}
-          {#if p.log_problem}<div><dt class="muted">Log</dt><dd><SafeText value={p.log_problem} max={300} /></dd></div>{/if}
+          {#if p.restarts}<div><dt class="muted">{tr('Restarted')}</dt><dd data-testid="process-restarts">{p.restarts === 1 ? 'Once' : `${String(p.restarts)} times`}</dd></div>{/if}
+          {#if allowedBy}<div><dt class="muted">{tr('Allowed')}</dt><dd data-testid="process-allowed-by">{allowedBy}.</dd></div>{/if}
+          {#if p.limit_left_ms !== null && p.running}<div><dt class="muted">{tr('Time limit')}</dt><dd data-testid="process-limit-left">stops in {duration(limitLeft(p))}</dd></div>{/if}
+          {#if p.detached}<div><dt class="muted">{tr('When Galamay quits')}</dt><dd>{tr('It keeps running.')}</dd></div>{/if}
+          {#if p.log_problem}<div><dt class="muted">{tr('Log')}</dt><dd><SafeText value={p.log_problem} max={300} /></dd></div>{/if}
         </dl>
 
         {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="process-error" />{/if}
@@ -207,24 +208,24 @@
         {#if !p.earlier && p.tab !== null && p.tab >= 0}
           {#if telling}
             <form class="tell sm" novalidate data-testid="process-tell-form" onsubmit={(e) => { e.preventDefault(); void tell(p); }}>
-              <label for="tell-note">Message to the AI</label>
+              <label for="tell-note">{tr('Message to the AI')}</label>
               <textarea id="tell-note" rows="3" maxlength="2000" bind:value={tellNote} data-testid="process-tell-note"></textarea>
-              <p class="faint">Sent in its chat as your message. Leave it empty to ask the AI to look at this process.</p>
+              <p class="faint">{tr('Sent in its chat as your message. Leave it empty to ask the AI to look at this process.')}</p>
               <div class="actions">
-                <button type="submit" class="btn btn-ink" data-testid="process-tell-send" disabled={busyFor(p)}>Send</button>
+                <button type="submit" class="btn btn-ink" data-testid="process-tell-send" disabled={busyFor(p)}>{tr('Send')}</button>
                 <button
                   type="button"
                   class="btn btn-outline"
                   onclick={() => {
                     telling = false;
                     refocus(() => document.querySelector<HTMLElement>('[data-testid="process-tell"]'));
-                  }}>Cancel</button
+                  }}>{tr('Cancel')}</button
                 >
               </div>
             </form>
           {:else}
             <div class="actions">
-              <button type="button" class="btn btn-outline" data-testid="process-tell" disabled={busyFor(p)} onclick={() => { telling = true; refocus(() => document.getElementById('tell-note')); }}>Tell the AI</button>
+              <button type="button" class="btn btn-outline" data-testid="process-tell" disabled={busyFor(p)} onclick={() => { telling = true; refocus(() => document.getElementById('tell-note')); }}>{tr('Tell the AI')}</button>
             </div>
           {/if}
         {/if}
@@ -232,8 +233,8 @@
         {#if p.running && !p.earlier}
           {#if asking}
             <Confirm
-              question="Stop this process?"
-              confirmLabel="Stop process"
+              question={tr('Stop this process?')}
+              confirmLabel={tr('Stop process')}
               busy={busyFor(p)}
               testid="process-stop-confirm"
               onconfirm={() => void stop(p)}
@@ -242,25 +243,25 @@
                 refocus(() => document.querySelector<HTMLElement>('[data-testid="process-stop"]'));
               }}
             >
-              It and every program it started are stopped. What it already did cannot be undone by Galamay.
+              {tr('It and every program it started are stopped. What it already did cannot be undone by Galamay.')}
             </Confirm>
           {:else}
             <div class="actions">
-              <button type="button" class="btn btn-outline" data-testid="process-stop" disabled={busyFor(p)} onclick={() => (asking = true)}>Stop</button>
+              <button type="button" class="btn btn-outline" data-testid="process-stop" disabled={busyFor(p)} onclick={() => (asking = true)}>{tr('Stop')}</button>
               {#if !p.background}
                 <button type="button" class="btn btn-outline" data-testid="process-more-time" disabled={busyFor(p)} onclick={() => void act(() => app.moreTime(p.id, 300), 'Galamay waits 5 more minutes for it.')}
-                  >5 more minutes</button
+                  >{tr('5 more minutes')}</button
                 >
                 <button type="button" class="btn btn-outline" data-testid="process-to-background" disabled={busyFor(p)} onclick={() => void act(() => app.toBackground(p.id), 'It runs in the background now.')}
-                  >To background</button
+                  >{tr('To background')}</button
                 >
               {/if}
             </div>
             <form class="limit sm" novalidate onsubmit={(e) => { e.preventDefault(); void setLimit(p); }}>
               <label>Stop it <input type="number" min="1" step="1" inputmode="numeric" bind:value={limitMinutes} data-testid="process-limit" /> minutes after it started</label>
-              <button type="submit" class="text-btn" disabled={busyFor(p)}>Set limit</button>
+              <button type="submit" class="text-btn" disabled={busyFor(p)}>{tr('Set limit')}</button>
               {#if p.limit_left_ms !== null}
-                <button type="button" class="text-btn" data-testid="process-limit-clear" disabled={busyFor(p)} onclick={() => void act(() => app.setProcessLimit(p.id, null), 'No time limit now.')}>Clear limit</button>
+                <button type="button" class="text-btn" data-testid="process-limit-clear" disabled={busyFor(p)} onclick={() => void act(() => app.setProcessLimit(p.id, null), 'No time limit now.')}>{tr('Clear limit')}</button>
               {/if}
             </form>
           {/if}
@@ -269,8 +270,8 @@
         {#if p.can_restart && !p.earlier && p.id}
           {#if askingRestart}
             <Confirm
-              question="Restart this process?"
-              confirmLabel="Restart process"
+              question={tr('Restart this process?')}
+              confirmLabel={tr('Restart process')}
               busy={busyFor(p)}
               testid="process-restart-confirm"
               onconfirm={() => void restart(p)}
@@ -284,14 +285,14 @@
             </Confirm>
           {:else}
             <div class="actions">
-              <button type="button" class="btn btn-outline" data-testid="process-restart" disabled={busyFor(p)} onclick={() => (askingRestart = true)}>Restart</button>
+              <button type="button" class="btn btn-outline" data-testid="process-restart" disabled={busyFor(p)} onclick={() => (askingRestart = true)}>{tr('Restart')}</button>
             </div>
           {/if}
         {/if}
 
         {#if p.log}
           <div>
-            <button type="button" class="text-btn sm" data-testid="process-open-log" onclick={() => void act(() => app.openProcessLog(p), 'The log opened in another window.')}>Open log</button>
+            <button type="button" class="text-btn sm" data-testid="process-open-log" onclick={() => void act(() => app.openProcessLog(p), 'The log opened in another window.')}>{tr('Open log')}</button>
           </div>
         {/if}
         {#if p.id && !p.earlier}

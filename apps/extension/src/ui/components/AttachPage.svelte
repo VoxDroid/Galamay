@@ -8,6 +8,7 @@
   import { userHeld, type Access } from '../../shared/page-access.ts';
   import { attachChosen, browserPages, closeTabList, openTabList, type Claim, type PageApi, type TabList } from '../lib/attach-page.ts';
   import SafeText from './SafeText.svelte';
+  import { tr } from '../../generated/i18n/tr.ts';
 
   let {
     site,
@@ -112,15 +113,15 @@
 
 <div class="attach">
   {#if list === null}
-    <button type="button" class="btn btn-outline" data-testid="attach-page" disabled={busy || held === null} onclick={start}>Attach a page</button>
-    {#if busy}<p class="sm muted" role="status">Working.</p>{/if}
+    <button type="button" class="btn btn-outline" data-testid="attach-page" disabled={busy || held === null} onclick={start}>{tr('Attach a page')}</button>
+    {#if busy}<p class="sm muted" role="status">{tr('Working.')}</p>{/if}
   {:else}
     <fieldset disabled={busy}>
-      <legend class="sm strong">Attach a page</legend>
+      <legend class="sm strong">{tr('Attach a page')}</legend>
       {#if list.choices.length === 0}
-        <p class="sm muted" data-testid="attach-none">No other web page is open in this window. Pages of private windows are never offered.</p>
+        <p class="sm muted" data-testid="attach-none">{tr('No other web page is open in this window. Pages of private windows are never offered.')}</p>
       {:else}
-        <p class="sm muted">Choose up to {PAGES_MAX}. Their text, as far as Galamay can tell it is visible, goes into the message box as a file. It is not masked, and nothing is sent.</p>
+        <p class="sm muted">{tr('Choose up to {PAGES_MAX}. Their text, as far as Galamay can tell it is visible, goes into the message box as a file. It is not masked, and nothing is sent.', { PAGES_MAX })}</p>
         <ul>
           {#each list.choices as c (c.id)}
             <li>
@@ -143,9 +144,9 @@
       {/if}
       <div class="buttons">
         {#if list.choices.length > 0}
-          <button type="button" class="btn btn-ink" data-testid="attach-chosen" disabled={picked.length === 0} onclick={attach}>Attach to chat</button>
+          <button type="button" class="btn btn-ink" data-testid="attach-chosen" disabled={picked.length === 0} onclick={attach}>{tr('Attach to chat')}</button>
         {/if}
-        <button type="button" class="text-btn sm" data-testid="attach-cancel" onclick={close}>Cancel</button>
+        <button type="button" class="text-btn sm" data-testid="attach-cancel" onclick={close}>{tr('Cancel')}</button>
       </div>
     </fieldset>
   {/if}

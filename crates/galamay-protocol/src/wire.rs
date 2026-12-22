@@ -2487,6 +2487,10 @@ pub enum EngineMessage {
         /// The user's saved prompts; absent when there are none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         prompts: Vec<SavedPrompt>,
+        /// The language the app's window shows, as a BCP 47 tag, so the
+        /// extension's pages show the same; absent when the app named none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        language: Option<String>,
     },
     /// Type this into the composer of `tab` and send it, as a message the
     /// user wrote themselves: it carries no `[galamay` marker. Sent only

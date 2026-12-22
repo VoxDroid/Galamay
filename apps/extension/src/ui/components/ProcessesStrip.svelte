@@ -8,6 +8,7 @@
   import { durationText } from '../lib/text.ts';
   import Glyph from './Glyph.svelte';
   import SafeText from './SafeText.svelte';
+  import { tr } from '../../generated/i18n/tr.ts';
 
   let { processes }: { processes: { list: ProcessEntry[]; at: number } } = $props();
 
@@ -22,8 +23,8 @@
 </script>
 
 {#if processes.list.length > 0}
-  <section class="procs" data-testid="processes" aria-label="Commands in this chat">
-    <p class="sm strong">Commands in this chat</p>
+  <section class="procs" data-testid="processes" aria-label={tr('Commands in this chat')}>
+    <p class="sm strong">{tr('Commands in this chat')}</p>
     <ul class="plain list">
       {#each processes.list as p (p.id)}
         <li class="item sm" data-testid="process" data-id={p.id} data-running={p.running ? 'true' : 'false'}>
@@ -35,7 +36,7 @@
         </li>
       {/each}
     </ul>
-    <p class="sm muted">Stop a command in the Galamay app.</p>
+    <p class="sm muted">{tr('Stop a command in the Galamay app.')}</p>
   </section>
 {/if}
 

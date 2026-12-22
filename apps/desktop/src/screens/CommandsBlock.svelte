@@ -8,6 +8,7 @@
   import Alert from '../lib/components/Alert.svelte';
   import { COMMAND_WORDS, commandLine, commandValues } from '../lib/text.ts';
   import { onMount, tick } from 'svelte';
+  import { tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -91,13 +92,13 @@
       {#each commands as c (c.name)}
         <li class="card prompt" data-testid="my-command-row" data-name={c.name}>
           <div class="words">
-            <span class="mono strong">my.{c.name}</span>
+            <span class="mono strong">{tr('my.{name}', { name: c.name })}</span>
             <span class="sm text"><SafeText value={c.description} max={200} /></span>
             <code class="mono sm text" data-testid="my-command-line"><SafeText value={commandLine(c)} max={260} /></code>
             <span class="sm muted text">in <SafeText value={c.cwd} max={160} /></span>
           </div>
           <div class="actions">
-            <button type="button" class="text-btn sm" data-testid="my-command-edit" aria-label="Edit {c.name}" disabled={busy} onclick={() => void edit(c)}>Edit</button>
+            <button type="button" class="text-btn sm" data-testid="my-command-edit" aria-label="Edit {c.name}" disabled={busy} onclick={() => void edit(c)}>{tr('Edit')}</button>
             <button type="button" class="text-btn sm" data-testid="my-command-delete" aria-label="{deleting === c.name ? COMMAND_WORDS.sure : 'Delete'} {c.name}" disabled={busy} onclick={() => void remove(c)}
               >{deleting === c.name ? COMMAND_WORDS.sure : 'Delete'}</button
             >
@@ -108,37 +109,37 @@
   {/if}
 
   {#if editing === undefined}
-    <div><button type="button" class="btn btn-outline" data-testid="my-command-add" disabled={app.myCommands === null || busy} onclick={() => void edit(null)}>Add a command</button></div>
+    <div><button type="button" class="btn btn-outline" data-testid="my-command-add" disabled={app.myCommands === null || busy} onclick={() => void edit(null)}>{tr('Add a command')}</button></div>
   {:else}
     <form class="card form" novalidate onsubmit={(e) => void save(e)} data-testid="my-command-form">
       <label>
-        <span class="strong">Name</span>
+        <span class="strong">{tr('Name')}</span>
         <input type="text" maxlength="35" autocomplete="off" spellcheck="false" bind:this={nameField} bind:value={form.name} data-testid="my-command-name" />
         <span class="sm muted">{COMMAND_WORDS.nameHelp}</span>
       </label>
       <label>
-        <span class="strong">What it does, for the AI</span>
+        <span class="strong">{tr('What it does, for the AI')}</span>
         <input class="wide" type="text" maxlength="160" autocomplete="off" bind:value={form.description} data-testid="my-command-description" />
       </label>
       <label>
-        <span class="strong">Program</span>
+        <span class="strong">{tr('Program')}</span>
         <input class="wide" type="text" autocomplete="off" spellcheck="false" bind:value={form.program} data-testid="my-command-program" />
       </label>
       <label>
-        <span class="strong">Arguments, one per line</span>
+        <span class="strong">{tr('Arguments, one per line')}</span>
         <textarea rows="4" spellcheck="false" bind:value={form.args} data-testid="my-command-args"></textarea>
         <span class="sm muted">{COMMAND_WORDS.argsHelp}</span>
         {#if values.length > 0}<span class="sm" data-testid="my-command-values">The AI fills in: {values.join(', ')}.</span>{/if}
       </label>
       <label>
-        <span class="strong">Folder it runs in</span>
+        <span class="strong">{tr('Folder it runs in')}</span>
         <input class="wide" type="text" autocomplete="off" spellcheck="false" list="my-command-folders" bind:value={form.cwd} data-testid="my-command-cwd" />
         <span class="sm muted">{COMMAND_WORDS.folderHelp}</span>
       </label>
       <datalist id="my-command-folders">{#each folders as f (f)}<option value={f}></option>{/each}</datalist>
       <div class="actions">
-        <button type="submit" class="btn btn-ink" data-testid="my-command-save" disabled={busy || !ready}>Save</button>
-        <button type="button" class="btn btn-outline" data-testid="my-command-cancel" onclick={() => (editing = undefined)}>Cancel</button>
+        <button type="submit" class="btn btn-ink" data-testid="my-command-save" disabled={busy || !ready}>{tr('Save')}</button>
+        <button type="button" class="btn btn-outline" data-testid="my-command-cancel" onclick={() => (editing = undefined)}>{tr('Cancel')}</button>
       </div>
     </form>
   {/if}

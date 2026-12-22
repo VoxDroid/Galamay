@@ -43,6 +43,7 @@
   import Pieces from './Pieces.svelte';
   import SafeText from './SafeText.svelte';
   import { ArmedCalls, seen } from '../lib/seen.ts';
+  import { tr } from '../../generated/i18n/tr.ts';
 
   let {
     approval,
@@ -102,7 +103,7 @@
   }
 </script>
 
-<section class="approval" class:checking data-testid="approval" data-checking={checking} aria-label="Waiting for your answer" aria-busy={checking}>
+<section class="approval" class:checking data-testid="approval" data-checking={checking} aria-label={tr('Waiting for your answer')} aria-busy={checking}>
   <p class="sm muted">
     {plural(approval.calls.length, 'change asks', 'changes ask')} for your answer. Read what each one will change first.
   </p>
@@ -111,8 +112,7 @@
     <div class="offline sm" data-testid="approval-parts">
       <Glyph name="waiting" size={16} />
       <span
-        >More changes of this step are still coming from the app: {approval.parts.got.length} of {approval.parts.of} parts have arrived. You can
-        answer the ones shown; nothing runs until every change of the step is answered.</span
+        >{tr('More changes of this step are still coming from the app: {length} of {of} parts have arrived. You can answer the ones shown; nothing runs until every change of the step is answered.', { length: approval.parts.got.length, of: approval.parts.of })}</span
       >
     </div>
   {/if}
@@ -120,12 +120,12 @@
   {#if !connected}
     <div class="offline sm" data-testid="approval-offline">
       <Glyph name="disconnected" size={16} />
-      <span>The Galamay app is not connected. You can answer once it is back and has confirmed that this request is still open.</span>
+      <span>{tr('The Galamay app is not connected. You can answer once it is back and has confirmed that this request is still open.')}</span>
     </div>
   {:else if checking}
     <div class="offline sm" data-testid="approval-checking" role="status">
       <Glyph name="waiting" size={16} />
-      <span>Checking with the Galamay app whether this request is still open. You can answer once the app confirms it.</span>
+      <span>{tr('Checking with the Galamay app whether this request is still open. You can answer once the app confirms it.')}</span>
     </div>
   {/if}
 
@@ -186,17 +186,17 @@
                 <li class="effect" data-testid="approval-effect" data-op={effect.op}>
                   <span class="op sm strong">{OP_WORDS[effect.op]}</span>
                   {#if 'from' in effect}
-                    <PathText value={effect.from} testid="effect-from" copy="Copy the path it comes from" />
-                    <span class="muted sm">to</span>
-                    <PathText value={effect.to} testid="effect-to" copy="Copy the path it goes to" />
+                    <PathText value={effect.from} testid="effect-from" copy={tr('Copy the path it comes from')} />
+                    <span class="muted sm">{tr('to')}</span>
+                    <PathText value={effect.to} testid="effect-to" copy={tr('Copy the path it goes to')} />
                   {:else}
-                    <PathText value={effect.path} testid="effect-path" copy="Copy the path" />
+                    <PathText value={effect.path} testid="effect-path" copy={tr('Copy the path')} />
                   {/if}
                   {#if holds && call.contents}<FolderContents contents={call.contents} />{/if}
                   {#if call.content && i === 0 && call.effects.length === 1}<FileContent content={call.content} />{/if}
                 </li>
               {:else}
-                <li class="muted sm">The app did not list the paths for this request.</li>
+                <li class="muted sm">{tr('The app did not list the paths for this request.')}</li>
               {/each}
               {#if call.contents && contentsAt(call) < 0}
                 <li class="effect"><FolderContents contents={call.contents} /></li>
@@ -211,16 +211,16 @@
           {#if !row}
           <dl class="facts sm">
             <div>
-              <dt class="muted">Kind of change</dt>
+              <dt class="muted">{tr('Kind of change')}</dt>
               <dd class="strong">{RISK_WORDS[call.risk]}</dd>
             </div>
             <div>
-              <dt class="muted">Undo</dt>
+              <dt class="muted">{tr('Undo')}</dt>
               <dd>{call.reversible ? 'Can be undone: here while this panel lists the task, and from History in the Galamay app' : 'Cannot be undone'}</dd>
             </div>
             {#if call.reason}
               <div>
-                <dt class="muted">Why it asks</dt>
+                <dt class="muted">{tr('Why it asks')}</dt>
                 <dd><SafeText value={nativePathsIn(call.reason, effectPaths(call.effects))} max={400} /></dd>
               </div>
             {/if}
@@ -258,10 +258,10 @@
                 class="btn btn-outline"
                 disabled={!canAnswer || !armed(call)}
                 data-testid="deny-call"
-                onclick={() => decide([call], false, 'once')}><Glyph name="deny" size={16} /> Deny</button
+                onclick={() => decide([call], false, 'once')}><Glyph name="deny" size={16} /> {tr('Deny')}</button
               >
               {#if canAnswer && !armed(call)}
-                <span class="muted sm" data-testid="locked-hint">Read what will change first.</span>
+                <span class="muted sm" data-testid="locked-hint">{tr('Read what will change first.')}</span>
               {/if}
             </div>
             {#if after > 0}
@@ -289,7 +289,7 @@
         ><Glyph name="deny" size={16} /> {denyLabel}</button
       >
       {#if canAnswer && !allArmed}
-        <span class="muted sm" data-testid="locked-hint-all">Scroll through every change to unlock these buttons.</span>
+        <span class="muted sm" data-testid="locked-hint-all">{tr('Scroll through every change to unlock these buttons.')}</span>
       {/if}
 
     </div>

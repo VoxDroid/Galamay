@@ -20,6 +20,7 @@
   import StepCard from './StepCard.svelte';
   import UndoReportView from './UndoReportView.svelte';
   import { FROM_PROGRAM, TASK_STATE_SENTENCE, plural, reversibleStep, visibleProse, when } from '../lib/text.ts';
+  import { tr } from '../generated/i18n/tr.ts';
 
   let { app, row }: { app: AppState; row: HistoryRow } = $props();
 
@@ -66,7 +67,7 @@
   {#if row.reason && !reasonInLiveLine}
     <p class="sm muted">
       <SafeText value={row.reason} max={600} />
-      <CopyButton text={visibleProse(row.reason)} what="Copy the reason" testid="reason-copy" />
+      <CopyButton text={visibleProse(row.reason)} what={tr('Copy the reason')} testid="reason-copy" />
     </p>
   {/if}
   {#if row.tainted}
@@ -77,7 +78,7 @@
       <p class="sm" data-testid="task-chat"><ChatName {chat} tab={row.tab ?? null} max={120} /></p>
       <p class="sm muted" data-testid="task-from-program">{FROM_PROGRAM}</p>
     {:else}
-      <p class="sm" data-testid="task-chat"><span class="muted">From the chat</span> <ChatName {chat} tab={row.tab ?? null} max={120} />{#if chat?.model}<span class="muted" data-testid="task-model">, model {chat.model}</span>{/if}</p>
+      <p class="sm" data-testid="task-chat"><span class="muted">{tr('From the chat')}</span> <ChatName {chat} tab={row.tab ?? null} max={120} />{#if chat?.model}<span class="muted" data-testid="task-model">{tr(', model {model}', { model: chat.model })}</span>{/if}</p>
     {/if}
   {/if}
   <SiteCheck {app} tab={row.tab ?? null} place="detail" />
@@ -96,10 +97,10 @@
     {/if}
     {#if row.live}
       <button type="button" class="btn btn-outline" disabled={app.busy.has(`stop:${row.task}`)} onclick={stop}
-        ><Glyph name="stop" size={16} /> Stop this task</button
+        ><Glyph name="stop" size={16} /> {tr('Stop this task')}</button
       >
     {/if}
-    {#if undoBusy}<span class="muted sm" role="status">Undoing</span>{/if}
+    {#if undoBusy}<span class="muted sm" role="status">{tr('Undoing')}</span>{/if}
   </div>
   {#if asking}
     <Confirm
@@ -119,13 +120,13 @@
     </Confirm>
   {/if}
 
-  <h3 class="strong steps-title">Steps</h3>
+  <h3 class="strong steps-title">{tr('Steps')}</h3>
   {#if loadError}
     <Alert kind="failed" text={loadError} />
   {:else if !journal}
-    <p class="muted sm">Loading the steps.</p>
+    <p class="muted sm">{tr('Loading the steps.')}</p>
   {:else if journal.length === 0}
-    <p class="muted sm" data-testid="no-steps">This task did not change any files.</p>
+    <p class="muted sm" data-testid="no-steps">{tr('This task did not change any files.')}</p>
   {:else}
     <ol class="steps">
       {#each journal as entry (entry.step)}

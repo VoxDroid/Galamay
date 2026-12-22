@@ -734,6 +734,8 @@ export interface SettingsMsg extends Base<'settings'> {
   ai_attachments: boolean;
   /** Absent when the user has none. */
   prompts?: SavedPrompt[];
+  /** The language the app's window shows, as a BCP 47 tag; absent when the app named none. */
+  language?: string;
 }
 /** The processes of a chat, newest first, running ones first; the newest message replaces what is shown. */
 export interface ProcessesMsg extends Base<'processes'> {

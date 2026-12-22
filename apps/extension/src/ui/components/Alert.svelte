@@ -10,6 +10,7 @@
   import SafeText from './SafeText.svelte';
   import { ALERT_LOOK, type AlertKind } from '../lib/text.ts';
   import { piecesText, proseParts } from '../lib/visible.ts';
+  import { tr } from '../../generated/i18n/tr.ts';
 
   let {
     kind,
@@ -35,7 +36,7 @@
     {#if look.lead}<span class="strong">{`${look.lead} `}</span>{/if}<SafeText value={text} max={800} />
     {#if look.urgent}<CopyButton
         text={`${look.lead ? `${look.lead} ` : ''}${piecesText(proseParts(text))}`}
-        what="Copy the message"
+        what={tr('Copy the message')}
         testid={testid ? `${testid}-copy` : undefined}
       />{/if}
   </p>

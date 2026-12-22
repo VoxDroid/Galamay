@@ -11,6 +11,7 @@
   import Mark from '../components/Mark.svelte';
   import Pieces from '../components/Pieces.svelte';
   import InfoView from '../components/InfoView.svelte';
+  import { tr } from '../../generated/i18n/tr.ts';
 
   /** About or Help, shown in place of the pairing form until Back. */
   let info = $state<'about' | 'help' | null>(null);
@@ -67,24 +68,24 @@
     <Mark size={32} />
     <span class="display d1">Galamay</span>
     <span class="spacer"></span>
-    <button type="button" class="text-btn sm" data-testid="open-help" onclick={() => (info = 'help')}>Help</button>
-    <button type="button" class="text-btn sm" data-testid="open-about" onclick={() => (info = 'about')}>About</button>
+    <button type="button" class="text-btn sm" data-testid="open-help" onclick={() => (info = 'help')}>{tr('Help')}</button>
+    <button type="button" class="text-btn sm" data-testid="open-about" onclick={() => (info = 'about')}>{tr('About')}</button>
   </header>
 
   {#if info !== null}
     <InfoView view={info} onback={() => (info = null)} />
   {:else}
-  <h1 class="display d2">Pair with the Galamay app</h1>
+  <h1 class="display d2">{tr('Pair with the Galamay app')}</h1>
 
   {#if snapshot}
     <LinkStatusLine status={snapshot.link} onRetry={() => bg?.post({ k: 'reconnect' })} />
   {/if}
 
   <section class="step">
-    <p>In the Galamay app on this computer, open Settings, then Pairing, and start it. The app shows a six-digit code. Type it here.</p>
+    <p>{tr('In the Galamay app on this computer, open Settings, then Pairing, and start it. The app shows a six-digit code. Type it here.')}</p>
 
     <form onsubmit={submit} class="form">
-      <label for="code" class="sm strong">Code from the app</label>
+      <label for="code" class="sm strong">{tr('Code from the app')}</label>
       <div class="row">
         <input
           id="code"
@@ -103,7 +104,7 @@
           ><Glyph name="pair" size={16} /> {busy ? 'Pairing' : 'Pair'}</button
         >
       </div>
-      <p class="sm muted">The code works once, for two minutes.</p>
+      <p class="sm muted">{tr('The code works once, for two minutes.')}</p>
     </form>
 
     {#if keptAfterCut}
@@ -114,12 +115,12 @@
     {:else if result}
       {#if result.ok}
         <p class="result ok" role="status" data-testid="pair-result" data-ok="true">
-          <Glyph name="done" size={16} /><span>Paired. Galamay is connected to the app.</span>
+          <Glyph name="done" size={16} /><span>{tr('Paired. Galamay is connected to the app.')}</span>
         </p>
       {:else}
         <p class="result failed" role="alert" data-testid="pair-result" data-ok="false" data-reason={result.reason} data-cause={result.cause}>
           <Glyph name="failed" size={16} /><span class="untrusted"
-            ><span class="strong">Pairing failed:</span> <Pieces pieces={proseParts(pairFailureText(result.reason, result.message, result.cause))} /></span
+            ><span class="strong">{tr('Pairing failed:')}</span> <Pieces pieces={proseParts(pairFailureText(result.reason, result.message, result.cause))} /></span
           >
         </p>
       {/if}
@@ -129,15 +130,15 @@
   {#if snapshot && snapshot.link.kind !== 'not_paired' && snapshot.link.kind !== 'old_pairing'}
     <section class="forget">
       <hr class="hair" />
-      <p class="sm muted">Forgetting the pairing disconnects this browser from the app. You can pair again later.</p>
+      <p class="sm muted">{tr('Forgetting the pairing disconnects this browser from the app. You can pair again later.')}</p>
       <p>
-        <button type="button" class="btn btn-outline" data-testid="unpair" onclick={() => bg?.post({ k: 'unpair' })}>Forget this pairing</button>
+        <button type="button" class="btn btn-outline" data-testid="unpair" onclick={() => bg?.post({ k: 'unpair' })}>{tr('Forget this pairing')}</button>
       </p>
     </section>
   {/if}
 
   {#if snapshot && snapshot.providers.length === 0}
-    <p class="sm muted" data-testid="no-providers">This build of Galamay supports no chat site.</p>
+    <p class="sm muted" data-testid="no-providers">{tr('This build of Galamay supports no chat site.')}</p>
   {/if}
   {/if}
 </main>

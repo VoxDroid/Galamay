@@ -11,6 +11,7 @@
   import Alert from '../lib/components/Alert.svelte';
   import { visibleProse } from '../lib/text.ts';
   import { untrack } from 'svelte';
+  import { tr } from '../generated/i18n/tr.ts';
 
   /** Most lines kept on screen. */
   const KEEP = 2000;
@@ -96,20 +97,20 @@
   <div class="bar sm">
     <label class="follow">
       <input type="checkbox" bind:checked={follow} data-testid="output-follow" />
-      <span>Follow the end</span>
+      <span>{tr('Follow the end')}</span>
     </label>
-    <CopyButton text={lines.map((l) => visibleProse(l.text)).join('\n')} what="Copy the output shown" testid="output-copy" />
+    <CopyButton text={lines.map((l) => visibleProse(l.text)).join('\n')} what={tr('Copy the output shown')} testid="output-copy" />
   </div>
   {#if gap}<p class="muted sm" data-testid="output-gap"><SafeText value={gap} max={300} /></p>{/if}
   {#if dropped}<p class="muted sm">Only the newest {KEEP.toLocaleString('en')} lines are shown here; the log holds all of it.</p>{/if}
   {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="output-error" />{/if}
   {#if lines.length === 0}
-    <p class="muted sm" data-testid="output-none">No output yet.</p>
+    <p class="muted sm" data-testid="output-none">{tr('No output yet.')}</p>
   {:else}
-    <ol class="lines mono sm" bind:this={box} {onscroll} aria-label="Output" aria-live="off" data-testid="output-lines">
+    <ol class="lines mono sm" bind:this={box} {onscroll} aria-label={tr('Output')} aria-live="off" data-testid="output-lines">
       {#each lines as l, i (i)}
         <li data-err={l.err}>
-          {#if l.err}<span class="stream faint">err</span><span class="visually-hidden">{ERR_WORD}</span>{/if}<SafeText value={l.text} max={4000} />
+          {#if l.err}<span class="stream faint">{tr('err')}</span><span class="visually-hidden">{ERR_WORD}</span>{/if}<SafeText value={l.text} max={4000} />
         </li>
       {/each}
     </ol>

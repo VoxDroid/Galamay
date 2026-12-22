@@ -7,6 +7,7 @@
   import SafeText from './SafeText.svelte';
   import type { Snippet } from 'svelte';
   import { NOTICE_LOOK, type NoticeKind } from '../text.ts';
+  import { tr } from '../../generated/i18n/tr.ts';
 
   let {
     text,
@@ -32,7 +33,7 @@
     {#if look.word}<span class="strong">{`${look.word} `}</span>{/if}{#if children}{@render children()}{:else}<SafeText value={text ?? ''} max={800} />{/if}
   </p>
   {#if ondismiss}
-    <button type="button" class="text-btn sm" onclick={ondismiss}>Dismiss</button>
+    <button type="button" class="text-btn sm" onclick={ondismiss}>{tr('Dismiss')}</button>
   {/if}
 </div>
 

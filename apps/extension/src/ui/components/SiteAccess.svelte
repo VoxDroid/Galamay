@@ -7,6 +7,7 @@
   import { browserApi } from '../../shared/browser.ts';
   import { siteName, watchSiteAccess, type SiteAccessState } from '../lib/site-access.ts';
   import Alert from './Alert.svelte';
+  import { tr } from '../../generated/i18n/tr.ts';
 
   let { initial = { missing: [], answer: 'none' } }: { initial?: SiteAccessState } = $props();
 
@@ -24,21 +25,21 @@
 
 {#if access.missing.length > 0}
   <section class="access" data-testid="site-access">
-    <p class="sm"><span class="strong">Galamay is not allowed on the chat sites yet.</span></p>
+    <p class="sm"><span class="strong">{tr('Galamay is not allowed on the chat sites yet.')}</span></p>
     <p class="sm muted" data-testid="site-access-sites">
-      Firefox lets you choose which sites an add-on may use. Until you allow them, Galamay does nothing on: {names}.
+      {tr('Firefox lets you choose which sites an add-on may use. Until you allow them, Galamay does nothing on: {names}.', { names })}
     </p>
-    <button type="button" class="btn btn-accent" data-testid="site-access-allow" onclick={() => watch?.allow()}>Allow the chat sites</button>
+    <button type="button" class="btn btn-accent" data-testid="site-access-allow" onclick={() => watch?.allow()}>{tr('Allow the chat sites')}</button>
     {#if access.answer === 'refused'}
       <Alert
         kind="note"
-        text="Not allowed. Galamay does nothing on these sites until you allow them here, or in the Permissions of Galamay on the browser's add-ons page."
+        text={tr("Not allowed. Galamay does nothing on these sites until you allow them here, or in the Permissions of Galamay on the browser's add-ons page.")}
         testid="site-access-refused"
       />
     {/if}
   </section>
 {:else if access.answer === 'granted'}
-  <p class="sm" data-testid="site-access-granted">Allowed. Reload the chat page for Galamay to start there.</p>
+  <p class="sm" data-testid="site-access-granted">{tr('Allowed. Reload the chat page for Galamay to start there.')}</p>
 {/if}
 
 <style>

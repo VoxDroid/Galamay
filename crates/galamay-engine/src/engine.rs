@@ -1004,6 +1004,15 @@ impl Engine {
         Ok(settings)
     }
 
+    /// Tells the extension the language the app's window shows. It is not
+    /// kept: the app says it after every start.
+    pub async fn set_language(&self, language: Option<String>) -> Result<(), EngineError> {
+        self.core_tx
+            .send(CoreMsg::Api(Api::SetLanguage { language }))
+            .await
+            .map_err(|_| EngineError::Stopped)
+    }
+
     /// The user's roles (section 7, "Roles"), in their order.
     pub fn roles(&self) -> Vec<crate::Role> {
         self.roles.list()

@@ -7,6 +7,7 @@
   import Confirm from '../lib/components/Confirm.svelte';
   import SafeText from '../lib/components/SafeText.svelte';
   import { plural } from '../lib/text.ts';
+  import { tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -74,19 +75,19 @@
 </script>
 
 <section class="updates" aria-labelledby="updates-title" data-testid="updates" data-state={u.state}>
-  <h2 id="updates-title" class="display d1">Updates</h2>
+  <h2 id="updates-title" class="display d1">{tr('Updates')}</h2>
   {#if line}<p role="status" data-testid="update-line">{line}</p>{/if}
 
   {#if u.state === 'available'}
     <p class="lg strong" data-testid="update-line">Galamay <SafeText value={u.version} max={40} oneLine /> is out.</p>
     {#if u.notes}<div class="notes" data-testid="update-notes"><SafeText value={u.notes} max={1200} /></div>{/if}
     {#if u.by_hand}
-      <p data-testid="update-by-hand">This copy is portable, so you replace it yourself: download the portable zip, quit Galamay from its tray icon, and unpack the zip over this copy's folder. Your folders, history and pairing stay.</p>
-      <div><button type="button" class="btn btn-ink" data-testid="update-page" onclick={() => void openRelease()}>Open the download page</button></div>
+      <p data-testid="update-by-hand">{tr("This copy is portable, so you replace it yourself: download the portable zip, quit Galamay from its tray icon, and unpack the zip over this copy's folder. Your folders, history and pairing stay.")}</p>
+      <div><button type="button" class="btn btn-ink" data-testid="update-page" onclick={() => void openRelease()}>{tr('Open the download page')}</button></div>
     {:else if asking === u.version}
       <Confirm
-        question="Update Galamay now?"
-        confirmLabel="Update and reopen"
+        question={tr('Update Galamay now?')}
+        confirmLabel={tr('Update and reopen')}
         {busy}
         onconfirm={() => void install(u.version)}
         oncancel={() => (asking = null)}
@@ -96,7 +97,7 @@
         {#if stops}<span class="strong" data-testid="update-stops">{stops} still running. Closing Galamay does what quitting does: the settings under Commands say what happens to programs.</span>{/if}
       </Confirm>
     {:else}
-      <div><button type="button" class="btn btn-ink" disabled={busy} data-testid="update-install" onclick={() => (asking = u.version)}>Update to {u.version}</button></div>
+      <div><button type="button" class="btn btn-ink" disabled={busy} data-testid="update-install" onclick={() => (asking = u.version)}>{tr('Update to {version}', { version: u.version })}</button></div>
     {/if}
   {:else if u.state === 'failed'}
     <Alert kind="failed" text={u.message} testid="update-failed" />
@@ -104,7 +105,7 @@
   {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="update-error" />{/if}
 
   {#if u.state === 'not_looked' || u.state === 'newest' || u.state === 'failed'}
-    <div><button type="button" class="btn btn-outline" disabled={busy} data-testid="update-look" onclick={() => void look()}>Look for updates</button></div>
+    <div><button type="button" class="btn btn-outline" disabled={busy} data-testid="update-look" onclick={() => void look()}>{tr('Look for updates')}</button></div>
   {/if}
   {#if u.state !== 'not_set_up'}
     <label class="auto">

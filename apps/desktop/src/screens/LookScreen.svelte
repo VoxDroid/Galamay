@@ -5,17 +5,27 @@
   import type { Look } from '../lib/types.ts';
   import { SPACINGS, STYLES, TEXT_SIZES, THEMES } from '../lib/look.ts';
   import Alert from '../lib/components/Alert.svelte';
+  import { LANGUAGES } from '../generated/i18n/languages.ts';
+  import { tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
   let error = $state<string | null>(null);
 
   const GROUPS = [
-    { key: 'style', title: 'Movement', choices: STYLES },
-    { key: 'text', title: 'Text size', choices: TEXT_SIZES },
-    { key: 'theme', title: 'Colours', choices: THEMES },
-    { key: 'spacing', title: 'Spacing', choices: SPACINGS },
+    { key: 'style', title: tr('Movement'), choices: STYLES },
+    { key: 'text', title: tr('Text size'), choices: TEXT_SIZES },
+    { key: 'theme', title: tr('Colours'), choices: THEMES },
+    { key: 'spacing', title: tr('Spacing'), choices: SPACINGS },
   ] as const;
+
+  async function speak(e: Event & { currentTarget: HTMLSelectElement }): Promise<void> {
+    const box = e.currentTarget;
+    const r = await app.setLanguage(box.value === '' ? null : box.value);
+    if (r.ok) return;
+    box.value = app.language ?? '';
+    error = r.error.code === 'busy' ? null : r.error.message;
+  }
 
   async function pick(change: Partial<Look>): Promise<void> {
     const r = await app.setLook(change);
@@ -24,8 +34,23 @@
 </script>
 
 <section aria-labelledby="look-title" class="screen" data-testid="look">
-  <h1 id="look-title" class="display d2">Look</h1>
+  <h1 id="look-title" class="display d2">{tr('Look')}</h1>
   {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="look-error" />{/if}
+  <section class="language" aria-labelledby="language-title">
+    <h2 id="language-title" class="display d1">{tr('Language')}</h2>
+    <span class="select"
+      ><select data-testid="language" aria-labelledby="language-title" disabled={app.busy.has('language')} onchange={speak}>
+        <option value="" selected={app.language === null}>{tr('Same as your system')}</option>
+        {#each LANGUAGES as l (l.code)}
+          <option value={l.code} lang={l.code} selected={app.language === l.code}>{l.name}</option>
+        {/each}
+      </select></span
+    >
+    <p class="muted sm">
+      {tr('The window opens again in the language you pick, and the browser side panel follows. The AI always gets its instructions in English, so nothing changes in how it works.')}
+    </p>
+    <p class="muted sm">{tr('The translations were made by a computer. If something reads wrong, the English text is the one that counts.')}</p>
+  </section>
   {#each GROUPS as g (g.key)}
     <fieldset>
       <legend class="display d1">{g.title}</legend>
@@ -49,13 +74,19 @@
       </div>
     </fieldset>
   {/each}
-  <p class="muted sm">When your system is set to show no animations, nothing moves here either.</p>
+  <p class="muted sm">{tr('When your system is set to show no animations, nothing moves here either.')}</p>
 </section>
 
 <style>
   .screen {
     display: grid;
     gap: var(--gm-space-6);
+  }
+
+  .language {
+    display: grid;
+    justify-items: start;
+    gap: var(--gm-space-3);
   }
 
   fieldset {
