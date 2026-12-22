@@ -1573,6 +1573,29 @@ describe('say: a message sent as the user', () => {
     expect(r.owns).toEqual(['stuck']);
   });
 
+  it('knows its text again when the send button never came and the box would not be emptied', async () => {
+    const { a, r } = makeAdapter(mockProvider, { trusted: true });
+    adapter = a;
+    const button = sendEl();
+    button.disabled = true;
+    // The site puts the text back when the box is emptied.
+    const back = (): void => {
+      if (composerEl().value === '') composerEl().value = 'stuck';
+    };
+    composerEl().addEventListener('input', back);
+    const res = a.say('stuck');
+    await flush();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect(res).resolves.toEqual({ ok: false, error: 'send_button_unavailable' });
+    expect(composerEl().value).toBe('stuck');
+    composerEl().removeEventListener('input', back);
+    button.disabled = false;
+    userEnter('stuck');
+    await flush();
+    expect(r.users.map(([t]) => t)).toEqual(['stuck']);
+    expect(r.owns).toEqual(['stuck']);
+  });
+
   it('answers chat_busy while a message of the user\'s is on its way', async () => {
     const { a } = makeAdapter(mockProvider, { trusted: true });
     adapter = a;

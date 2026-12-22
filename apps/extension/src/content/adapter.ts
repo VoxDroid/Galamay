@@ -2793,13 +2793,14 @@ export class ChatAdapter {
       return (await this.waitTaken(sent)) ? { ok: true } : notSent();
     }
     if (to !== undefined && !this.shows(to)) {
-      await this.clearComposer();
+      if (!(await this.clearComposer())) this.keepUnsentSay(text);
       dropIntent();
       return { ok: false, error: 'chat_changed' };
     }
     const btn = this.sendEl();
     if (!canSend || !this.enabled(btn)) {
-      await this.clearComposer();
+      // Still in the box, it could go out later by the user's own press: it is known as Galamay's then.
+      if (!(await this.clearComposer())) this.keepUnsentSay(text);
       dropIntent();
       return { ok: false, error: 'send_button_unavailable' };
     }
