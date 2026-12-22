@@ -1,0 +1,22 @@
+<!doctype html>
+<!-- Galamay test fixture: Z.ai (chat.z.ai), a message the site did not answer: no capacity.
+     Built 2026-12-22 from the page structure recorded on that day in a signed-in browser (free plan).
+     Only the elements Galamay reads keep the recorded names and attributes; the outer layout is
+     reduced. Sanitized: no account name or conversation id. Every id is made up, the texts are the
+     test's own, icon paths are left out.
+     Recorded: the red box in the reply row, its actions, and a dialog with Cancel and Upgrade.
+     Unconfirmed: the dialog's structure and that it has role="dialog".
+-->
+<html lang="en"><head><meta charset="utf-8"><title>New Chat | Z.ai - Advanced AI Chatbot &amp; Agent powered by GLM-5.3-Flash</title></head><body>
+<header><button type="button" class="modelSelectorButton" id="model-selector-input-glm-5-3-flash-button"><div><div>GLM-5.3-Flash</div><div>Low</div></div></button></header>
+<main><div id="messages-container">
+<div class="user-message" id="message-aaaaaaaa-0000-4000-8000-000000000001"><div id="message-aaaaaaaa-0000-4000-8000-000000000001-start"></div>
+<div><div class="chat-user"><div><div data-expanded="false" style="max-height: 360px;"><div data-user-bubble="true">List my Downloads folder</div></div></div></div></div></div>
+<div id="message-aaaaaaaa-0000-4000-8000-000000000002"><div id="message-aaaaaaaa-0000-4000-8000-000000000002-start"></div>
+<div><div class="chat-assistant"><div><div id="response-content-container"><div class="markdown-prose"></div><div class="border-red-600/10 bg-red-600/10">Model is currently at capacity. Please try again later, switch to another model, or upgrade your plan for more stable access.</div></div></div></div>
+<div><button type="button" aria-label="Copy"><svg></svg></button><button type="button" aria-label="Regenerate"><svg></svg></button></div>
+</div></div>
+</div></main>
+<form><textarea id="chat-input" rows="1"></textarea><div><button type="button" id="upload-file-button"><svg></svg></button><input type="file" hidden=""><button type="submit" id="send-message-button" disabled=""><svg></svg></button></div></form>
+<div role="dialog"><h2>Currently in peak hours</h2><button type="button">Cancel</button><button type="button">Upgrade</button></div>
+</body></html>

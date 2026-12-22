@@ -14,6 +14,7 @@ import { mistralProvider } from './mistral.ts';
 import { openRouterProvider } from './openrouter.ts';
 import { mockNoIdProvider, mockProvider } from './mock.ts';
 import { t3ChatProvider } from './t3chat.ts';
+import { zaiProvider } from './zai.ts';
 import type { ProviderSpec } from './spec.ts';
 
 export const PROVIDERS: readonly ProviderSpec[] = Object.freeze([
@@ -29,5 +30,6 @@ export const PROVIDERS: readonly ProviderSpec[] = Object.freeze([
   kimiProvider,
   openRouterProvider,
   t3ChatProvider,
+  zaiProvider,
 ]);
 export const BUILD_KIND: 'production' | 'development' = 'development';

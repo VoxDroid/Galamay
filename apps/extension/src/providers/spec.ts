@@ -66,6 +66,12 @@ export interface ProviderSpec {
    */
   noTitlePattern?: string;
   /**
+   * A regular expression (case does not matter) for what the site puts after
+   * a conversation's name in the page's title, where that is more than its
+   * name: cut off the end before the title is judged.
+   */
+  titleTail?: string;
+  /**
    * CSS pixels from the top of the window to the status chip, for a site whose
    * own header would sit under it. Absent: the usual place.
    */
@@ -339,6 +345,8 @@ export interface ProviderSpec {
    * the model. Absent where no saved page shows it.
    */
   model?: string;
+  /** The `model` element says more under the name (an effort, a price): the name is its first line of text. */
+  modelFirstLine?: boolean;
   /**
    * The site's own switch between its modes, on the start page of a new
    * chat: the buttons that choose each mode (`chat`, `task`), and the

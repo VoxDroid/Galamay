@@ -41,7 +41,7 @@ import type { AdapterState, SavedPrompt } from '../shared/protocol.ts';
 import { expandPrompt, fillPrompt } from '../shared/prompts.ts';
 import { cleanModelName } from '../shared/model-name.ts';
 import { specForVariant, specRegExp, type Insertion, type ProviderSpec, type SiteMode, type SpecVariant } from '../providers/spec.ts';
-import { codeLost, keepWholeCode, readCodeBox, readEditable, readReply, toPlainText } from './extract.ts';
+import { codeLost, firstTextLine, keepWholeCode, readCodeBox, readEditable, readReply, toPlainText } from './extract.ts';
 import { Fold } from './fold.ts';
 import { Trace, shortId, type TraceEntry } from './trace.ts';
 import type { MarkUrls } from './mark.ts';
@@ -1484,7 +1484,8 @@ export class ChatAdapter {
     const sel = this.spec.model;
     if (sel === undefined || !this.started || !this.onRoute()) return '';
     const el = this.anywhere(sel).find((e) => this.visible(e));
-    return el ? cleanModelName(el.textContent) : '';
+    if (!el) return '';
+    return cleanModelName(this.spec.modelFirstLine === true ? firstTextLine(el) : el.textContent);
   }
 
   /** The mode the page is in now (see `readMode`), for the app; null for a site without modes. */

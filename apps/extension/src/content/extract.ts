@@ -489,6 +489,17 @@ function several(el: Element, sel: string | undefined): Element[] {
   }
 }
 
+/** The first line with anything on it in `el`: of its first text that is not blank. */
+export function firstTextLine(el: Element): string {
+  for (const node of Array.from(el.childNodes)) {
+    let line = '';
+    if (node.nodeType === 1) line = firstTextLine(node as Element);
+    else if (node.nodeType === 3) line = (node.nodeValue ?? '').split('\n').map((l) => l.trim()).find((l) => l !== '') ?? '';
+    if (line !== '') return line;
+  }
+  return '';
+}
+
 export function toPlainText(root: Element, ignore?: string): string {
   if (!ignore) return root.textContent.trim();
   const out: string[] = [];

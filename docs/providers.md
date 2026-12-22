@@ -23,6 +23,7 @@ known not to work, and how to check a site by hand.
 | Kimi | `https://www.kimi.ai` | `/`, `/chat/<id>` | Fixtures and browser tests; observed by hand on 2026-12-09; run live on 2026-12-15 until the site's own limit for free use | Generic (not yet confirmed live) |
 | OpenRouter | `https://openrouter.ai` | `/chat`, `/chat?room=<id>` | Fixtures and browser tests; observed by hand on 2026-12-09; run live on 2026-12-15 until the site's own limit for free use | Recorded (paste; not yet confirmed live), then generic |
 | T3 Chat | `https://t3.chat` | `/`, `/chat/<id>` | Fixtures and browser tests; observed by hand on 2026-12-09; the long live test passed on 2026-12-15 | Refused by the site for non-subscribers (its own page says so); the generic chain tries and reports the refusal |
+| Z.ai | `https://chat.z.ai` | `/`, `/c/<id>` | Fixtures and unit tests from a recording of 2026-12-22; Galamay not yet run on the site | Generic (not tried) |
 
 **New-chat addresses.** Each site's spec names one address that starts a new
 chat, `newChatUrl`, taken only from the paths in the table above. The
@@ -44,6 +45,7 @@ address that is not `https` on one of the site's own origins.
 | Kimi | `https://www.kimi.ai/` |
 | OpenRouter | `https://openrouter.ai/chat` |
 | T3 Chat | `https://t3.chat/` |
+| Z.ai | `https://chat.z.ai/` |
 
 Opening the address signs nothing in and chooses no model: the site does
 what it does for a visitor, and the user signs in and picks a model there.
@@ -52,8 +54,7 @@ Attaching files (files a connected server returns, an image or file the AI asks 
 
 Recorded, not yet in the build: Perplexity.
 Recorded and left out: Qwen (its code blocks cannot be read reliably, see
-"Qwen: left out" below). Recorded in part and left out: Z.ai (the free model
-was at capacity and gave no reply). Not recorded: Microsoft Copilot.
+"Qwen: left out" below). Not recorded: Microsoft Copilot.
 
 ### What "level of testing" means
 
@@ -545,6 +546,37 @@ privacy policy.
 | Signed out, other limits | Not mapped | **Unconfirmed** |
 | Brave | Brave's content blocker brings a banner asking to allow the site; the chat worked without that | Recorded; other browsers not tried |
 
+## Z.ai
+
+Recorded on 2026-12-22 at `chat.z.ai`, signed in on a free account (one new
+chat) and as a guest. Galamay has not been run on the site itself: the spec
+(`apps/extension/src/providers/zai.ts`) is tested against fixtures rebuilt
+from that recording.
+
+**Terms and data.** Read Z.ai's terms of use and privacy policy before using
+Galamay there. Everything Galamay types into the chat (the instructions, and
+results with the file names and file content the AI asked for) goes to Z.ai
+like any message you write. Where the site stores and processes what you
+send, and whether it is used to train models, was not checked for this
+document.
+
+| Point | Value | Backed by |
+| --- | --- | --- |
+| Pages | `/` (a new chat) and `/c/<uuid>`, about 0.4 s after the first send; elsewhere Galamay reads nothing | Recorded; other pages **unconfirmed**: not visited |
+| Signed out | A guest can chat (a "Sign in" button, name "Guest"), so no state is told for it | Recorded |
+| Composer | `textarea#chat-input`; Galamay sets its value and clicks the send button. Enter right after such a value was not taken once | Recorded, line breaks included |
+| Send and stop | Send is `button#send-message-button`. While a reply is written its place holds a button without that id, labelled "Stop", and only the English label tells it: how the row of controls is built was not recorded. In another language the page would not be seen as writing (the end of a reply is still seen by its row of actions) | Recorded; other languages **unconfirmed** |
+| Rows | Every message has `id="message-<uuid>"`; a user's row has the class `user-message`, a reply's holds `.chat-assistant`. The empty `message-<uuid>-start` inside a row is not one | Recorded |
+| User text | `[data-user-bubble="true"]`: one text node, exactly as typed, whole although the box is cut off on screen | Recorded |
+| Reply | `.chat-markdown`. The thinking before it (seen to take 3 to 60 s) is behind a "Thought Process" button and its text is not in the page. Inline code is `code` | Recorded |
+| End of a reply | The row gets the actions "Copy" and "Regenerate" at the moment the send button is back | Recorded; the labels in other languages **unconfirmed** |
+| Code blocks | `pre.app-code-pre > code` with whole lines; the tag from `data-lang` or the `language-` class, none for a plain box (its label reads "text") | Recorded; checked byte for byte in the fixtures |
+| No capacity | The reply row holds a red box ("Model is currently at capacity...") in the place of a reply, has Copy and Regenerate all the same, and a dialog "Currently in peak hours" comes. Galamay never takes such a row for a reply and presses nothing (`neverPress: '[role="dialog"]'`). The box in the last row is told as the site's message limit, by its colour class, so that it does not depend on the language; any other error written in such a box would be told the same way. Choose another model or wait, then send again yourself. Sending again in that chat after a change of model went to `/` with the text still in the box and nothing sent | Recorded, seen twice; the dialog's structure and `role="dialog"` **unconfirmed** |
+| Page title | "New Chat \| Z.ai - Advanced AI Chatbot ..." for a chat, the part from "Z.ai" on for the start page. Both are no title; for a named chat the same tail is cut off | Recorded for those two; a named chat's title **unconfirmed** |
+| Model | The model button's first line (for example "GLM-5.3-Flash"); the effort on its second line is left out | Recorded; how the two lines are built **unconfirmed** |
+| Attaching | A file input and an upload button are there | Recorded; attaching **unconfirmed**: not tried |
+| Bot check, quota, questions | Not seen | **Unconfirmed** |
+
 ## Qwen: left out
 
 Qwen (`chat.qwen.ai`) was recorded on 2026-12-09 with four messages, and is
@@ -744,6 +776,7 @@ several lines, inside a copy of a recorded user message.
 | Kimi | `.user-content__text`, one text | Not collapsed, as ChatGPT | One text recorded; **unconfirmed live** |
 | OpenRouter | The bubble's collapse region, one text | Not collapsed, as ChatGPT | One text recorded; **unconfirmed live** |
 | T3 Chat | The message's `.prose`, drawn as markdown (2026-12-15; before, one paragraph with `<br>`) | The block's lines (the children of `.prose`) are collapsed; the user's paragraph stays. A results message is collapsed whole | Seen in a saved page; the chip itself **unconfirmed live** |
+| Z.ai | `[data-user-bubble="true"]`, one text | Not collapsed, as ChatGPT | One text recorded; **unconfirmed live** |
 
 A results message is collapsed whole on every site.
 
@@ -765,6 +798,7 @@ a live page.
 | Kimi | `.segment-code`, with its label and Copy | Recorded (finished-galamay); **unconfirmed live** |
 | OpenRouter | `[class~="group/codeblock"]`, with its header | Recorded (finished-galamay); **unconfirmed live** |
 | T3 Chat | The block around the label and `div.shiki`, with Download, wrap and Copy | Recorded (finished-galamay); **unconfirmed live** |
+| Z.ai | The box with its label and Copy button | Recorded; **unconfirmed live** |
 
 ## Pacing
 

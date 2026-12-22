@@ -18,9 +18,15 @@ export const UNTAGGED = '```\nalpha\n[galamay results]\nomega\n```';
 /** A made-up conversation id in the form these sites use. */
 export const UUID = '11111111-2222-4333-8444-555555555555';
 
-/** Puts a fixture page into the test document at `path`. */
-export function load(site: string, state: string, path: string): void {
-  const html = readFileSync(join(FIXTURES, site, `2026-12-09-${state}.html`), 'utf8');
+/** A request with one long line, as a site must give it back: backslashes, markup and an entity as literal text. */
+export const LONG_CALL =
+  String.raw`{"id":"x1","tool":"fs.write","args":{"path":"C:\\test\\a.txt","content":"line 1\nline 2\t<b>&amp;</b> ` +
+  Array.from({ length: 300 }, (_, i) => String(i + 1)).join(' ') +
+  '"}}';
+
+/** Puts a fixture page into the test document at `path`. `date` is the day the site's page was recorded. */
+export function load(site: string, state: string, path: string, date = '2026-12-09'): void {
+  const html = readFileSync(join(FIXTURES, site, `${date}-${state}.html`), 'utf8');
   const parsed = new DOMParser().parseFromString(html, 'text/html');
   document.body.replaceChildren(...Array.from(parsed.body.childNodes).map((n) => document.importNode(n, true)));
   history.replaceState(null, '', path);
