@@ -333,6 +333,13 @@ export interface ProviderSpec {
    */
   mode?: SiteMode;
   /**
+   * Where the page shows the name of the chosen model: the element whose
+   * text is that name (the picker's label, not its menu). Read only, to show
+   * the name with the chat and to say when it changes; Galamay never changes
+   * the model. Absent where no saved page shows it.
+   */
+  model?: string;
+  /**
    * The site's own switch between its modes, on the start page of a new
    * chat: the buttons that choose each mode (`chat`, `task`), and the
    * attribute that reads "true" on the one chosen now (`pressed`, for

@@ -168,6 +168,14 @@
     </p>
   </section>
 
+  <section aria-labelledby="help-model">
+    <h2 id="help-model" class="display d1">The chosen model</h2>
+    <p>
+      Where Galamay can read it from the page (now Mistral Le Chat), Status, History and the extension show which model a chat uses,
+      and say when it changes while a task runs. Settings, Safety can pause the task then. Galamay never changes the model.
+    </p>
+  </section>
+
   <section aria-labelledby="help-sites">
     <h2 id="help-sites" class="display d1">When a chat site changed</h2>
     <p>

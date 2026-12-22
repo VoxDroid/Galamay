@@ -506,6 +506,12 @@ selectors, a spec can say:
   picks the design again; it answers `ok`, `already`, `not_available` or
   `not_start_page`. The app calls it when an agent asks through the control
   server; with the setting for it on, also in a chat that has messages.
+- **The chosen model** (`model`): a selector for the element whose text is the
+  model's name (the picker's label). Read only. A name counts once the page
+  has settled and it holds (`src/content/model.ts`), and is told as
+  `chat_page.model`; the side panel and the app show it and say when it
+  changes while a task runs. Only Mistral Le Chat has it so far: no saved
+  page of another site shows the name of the chosen model.
 - **What is never pressed** (`neverPress`): a selector for the site's own
   permission card, or any other part of the site that is the user's to answer
   (Kimi's crowded-site dialog, T3 Chat's bot check). Every press the adapter makes goes through one place that

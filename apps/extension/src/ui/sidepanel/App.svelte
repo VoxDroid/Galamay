@@ -184,6 +184,7 @@
       <p class="chat sm" data-testid="chat-state" data-state={tabInfo.state}>
         <span class="strong">{tabInfo.providerName}</span>
         <span class="muted">{tabInfo.live ? adapterStateText(tabInfo.state) : 'Page closed or reloading'}</span>
+        {#if tabInfo.model !== undefined}<span class="muted" data-testid="chat-model">Model: {tabInfo.model}</span>{/if}
       </p>
       {#if tabInfo.live && pageProblemText(tabInfo.problems) !== null}
         <p class="sm" data-testid="page-problem">{pageProblemText(tabInfo.problems)}</p>

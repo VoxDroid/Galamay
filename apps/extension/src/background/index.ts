@@ -62,6 +62,7 @@ import { PATHS } from '../manifest.ts';
 import { browserApi } from '../shared/browser.ts';
 import {
   addNotice,
+  noteModel,
   applyApproval,
   applyCards,
   applyTaskState,
@@ -520,6 +521,7 @@ function snapshot(): Snapshot {
       providerName: providerName(t.provider),
       state: t.state,
       live: t.live,
+      ...(t.live && t.model !== undefined ? { model: t.model } : {}),
       problems: t.live ? (t.problems ?? []) : [],
       notes: t.live ? (t.notes ?? []) : [],
       ...(t.live && t.probeFailed === true ? { probeFailed: true } : {}),
@@ -1165,6 +1167,7 @@ function follow(t: TabRecord, c: Conv): string {
   if (changedChat) {
     // The title read was the old conversation's; the page tells the new one's once it holds.
     delete t.title;
+    delete t.model;
     // The page opened another conversation: it learns the turns already used there.
     const used = state.turns[chat];
     if (used !== undefined) toTab(t.tab, { k: 'turns', turns: { [chatKey(c)]: used } });
@@ -1359,6 +1362,7 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       t.hidden = m.hidden;
       if (m.mode === null) delete t.mode;
       else t.mode = m.mode;
+      if (m.model !== null) noteModel(state, t, m.model, Date.now());
       if (t.live) announce(t);
       break;
     case 'mode_result': {

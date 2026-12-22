@@ -39,6 +39,7 @@ const UPLOAD_WAIT_MS = 60_000;
 import { ATTACHMENTS_MAX } from '../shared/protocol.ts';
 import type { AdapterState, SavedPrompt } from '../shared/protocol.ts';
 import { expandPrompt, fillPrompt } from '../shared/prompts.ts';
+import { cleanModelName } from '../shared/model-name.ts';
 import { specForVariant, specRegExp, type Insertion, type ProviderSpec, type SiteMode, type SpecVariant } from '../providers/spec.ts';
 import { readCodeBox, readEditable, readReply, toPlainText } from './extract.ts';
 import { Fold } from './fold.ts';
@@ -1452,6 +1453,14 @@ export class ChatAdapter {
     const result = await this.setModeNow(mode, anyChat);
     this.trace.add(`mode set ${mode} result=${result}${anyChat ? ' any_chat=1' : ''}`);
     return result;
+  }
+
+  /** The chosen model's name as the page shows it (`spec.model`), '' when it shows none. Read only. */
+  modelName(): string {
+    const sel = this.spec.model;
+    if (sel === undefined || !this.started || !this.onRoute()) return '';
+    const el = this.anywhere(sel).find((e) => this.visible(e));
+    return el ? cleanModelName(el.textContent) : '';
   }
 
   /** The mode the page is in now (see `readMode`), for the app; null for a site without modes. */

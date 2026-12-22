@@ -12,6 +12,7 @@ import {
   ATTACHMENT_BYTES_MAX,
   ATTACHMENT_MIME_CHARS,
   ATTACHMENT_NAME_CHARS,
+  CHAT_MODEL_CHARS,
   PROBE_CHECK_NAMES,
   PROBE_COMPOSER_CHARS_MAX,
   PROBE_FOUND_MAX,
@@ -210,8 +211,8 @@ export type ContentToBg =
   | { k: 'insert_failed' }
   /** The conversation's title as the page shows it now (debounced); empty means none. */
   | { k: 'title'; title: string }
-  /** Whether the tab is in the background, and the site's mode (null: the site has none); sent when either changes. */
-  | { k: 'page'; hidden: boolean; mode: SiteMode | null }
+  /** Whether the tab is in the background, the site's mode (null: the site has none) and the chosen model's name (null: none read); sent when one changes. */
+  | { k: 'page'; hidden: boolean; mode: SiteMode | null; model: string | null }
   /** The outcome of a `set_mode` (see `BgToContent`), with the mode the page shows after it. */
   | { k: 'mode_result'; rid: string; result: PageModeResult; mode: SiteMode | null }
   /** A send of Galamay's waits until the chat is free (the AI replying, or text in the message box): `on`, or typing it now. */
@@ -499,7 +500,7 @@ export function unconfirmed(t: TaskView, session: string | null): boolean {
  * was too large, a message that could not be passed on. Shown in the panel
  * of its tab (or every panel when `tab` is null) until dismissed.
  */
-export type NoticeKind = 'oversize' | 'lost' | 'unreadable' | 'cut' | 'replaced' | 'not_sent';
+export type NoticeKind = 'oversize' | 'lost' | 'unreadable' | 'cut' | 'replaced' | 'not_sent' | 'model';
 export interface Notice {
   id: number;
   at: number;
@@ -516,6 +517,8 @@ export interface TabView {
   providerName: string;
   state: AdapterState;
   live: boolean;
+  /** The chosen model's name as the page shows it, where the adapter reads one. */
+  model?: string;
   /** What keeps Galamay from working on the page, when anything does. */
   problems: PageProblem[];
   /** What the user should know about the page while Galamay works on it. */
@@ -790,7 +793,9 @@ export function parseContentMessage(x: unknown): ContentToBg | null {
       const mode = x['mode'];
       if (typeof x['hidden'] !== 'boolean') return null;
       if (mode !== null && !(typeof mode === 'string' && (SITE_MODES as readonly string[]).includes(mode))) return null;
-      return { k: 'page', hidden: x['hidden'], mode: mode as SiteMode | null };
+      const model = x['model'];
+      if (model !== null && !isStr(model, 4 * CHAT_MODEL_CHARS)) return null;
+      return { k: 'page', hidden: x['hidden'], mode: mode as SiteMode | null, model };
     }
     case 'mode_result': {
       const { result, mode } = x;

@@ -65,6 +65,8 @@ export function noticeAlertKind(kind: NoticeKind): AlertKind {
       return 'note';
     case 'not_sent':
       return 'not_done';
+    case 'model':
+      return 'note';
   }
 }
 

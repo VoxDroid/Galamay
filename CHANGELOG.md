@@ -23,6 +23,9 @@ All notable changes to Galamay. The format follows
   does, and no result page is opened. By default it reads DuckDuckGo's public
   results page, which can change or refuse a search; under Settings, Privacy
   and web you can name your own SearXNG instance instead.
+- The chosen model is shown with the chat, in History and in the side panel,
+  and a change while a task runs is said; Settings, Safety can pause the task
+  then. Read only, on Mistral Le Chat only so far; not tried on the real site.
 
 ## [0.3.0] - 2026-12-17
 

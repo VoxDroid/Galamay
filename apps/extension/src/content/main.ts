@@ -13,6 +13,7 @@ import { ChatAdapter } from './adapter.ts';
 import { Engagement } from './engage.ts';
 import { CONTENT_PORT, NOT_IN_USE, SWITCHED_OFF, notTyped, parseBgToContent, type BgToContent, type ContentToBg } from '../shared/internal.ts';
 import { StatusChip } from './chip.ts';
+import { ModelWatch } from './model.ts';
 import { TITLE_LOOK_MS, TitleWatch } from './title.ts';
 import { CHIP_FONT_PATH, CHIP_MARK_PATHS } from '../shared/assets.ts';
 import { REPLY_MAX_CHARS, type AdapterState, type SiteMode } from '../shared/protocol.ts';
@@ -64,6 +65,7 @@ function run(spec: ProviderSpec): void {
   const titleNames = [spec.name, ...(spec.titleNames ?? [])];
   const titleRules = { noTitle: spec.noTitle, noTitlePattern: spec.noTitlePattern };
   const titles = new TitleWatch();
+  const models = new ModelWatch(Date.now());
   const chip = new StatusChip(window, { fontUrl: chrome.runtime.getURL(CHIP_FONT_PATH), markUrls, top: spec.chipTop });
   /**
    * What the page reported before the background said whether Galamay is
@@ -135,6 +137,8 @@ function run(spec: ProviderSpec): void {
       routeChecked();
       // The title on the page is the new chat's: told again once it holds.
       titles.reset();
+      // A new chat that only got its id keeps its model.
+      if (!carried) models.reset(Date.now());
       engage.chatChanged(previous, next, carried);
     },
     onUserMessage: (text, turn) => {
@@ -206,13 +210,13 @@ function run(spec: ProviderSpec): void {
     if (title !== null) post({ k: 'title', title });
   }, TITLE_LOOK_MS);
 
-  // Whether the tab is in the background, and the site's mode, told to the background when either changes.
-  let pageSent: { hidden: boolean; mode: SiteMode | null } | null = null;
+  // Whether the tab is in the background, the site's mode and the model's name (src/content/model.ts), told to the background when one changes.
+  let pageSent: { hidden: boolean; mode: SiteMode | null; model: string | null } | null = null;
   function lookPage(): void {
-    const now = { hidden: adapter.isHidden(), mode: adapter.pageMode() };
-    if (pageSent !== null && pageSent.hidden === now.hidden && pageSent.mode === now.mode) return;
+    const now = { hidden: adapter.isHidden(), mode: adapter.pageMode(), model: models.look(adapter.modelName(), Date.now()) };
+    if (pageSent !== null && pageSent.hidden === now.hidden && pageSent.mode === now.mode && pageSent.model === now.model) return;
     pageSent = now;
-    post({ k: 'page', hidden: now.hidden, mode: now.mode });
+    post({ k: 'page', ...now });
   }
   setInterval(lookPage, PAGE_LOOK_MS);
   document.addEventListener('visibilitychange', lookPage);
