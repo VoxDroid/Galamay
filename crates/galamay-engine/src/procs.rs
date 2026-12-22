@@ -1213,6 +1213,8 @@ struct State {
     output_event: Option<Instant>,
     /// How many state files of terminals were named.
     states: u64,
+    /// Galamay is quitting: nothing more is started.
+    closed: bool,
 }
 
 struct Inner {
@@ -1281,6 +1283,7 @@ impl Procs {
                     settings,
                     output_event: None,
                     states: 0,
+                    closed: false,
                 }),
                 cv: Condvar::new(),
                 shared,
@@ -1428,6 +1431,9 @@ impl Procs {
                 }
                 why
             };
+            if st.closed {
+                return Err(refuse(&mut st, old, "Galamay is quitting.".into()));
+            }
             let running = st.procs.values().filter(|p| p.running()).count();
             if running >= MAX_RUNNING {
                 return Err(refuse(
@@ -2944,6 +2950,7 @@ impl Procs {
         r.context = Some(galamay_node::CallContext::Input {
             instance: p.n,
             program: p.program.clone(),
+            args: p.args.clone(),
             cwd: p.cwd.clone(),
             pending: p.unended.clone(),
         });
@@ -3102,6 +3109,17 @@ impl Procs {
         }
         drop(st);
         self.inner.cv.notify_all();
+    }
+
+    /// Stops the run `n` as the user's Stop of its task does.
+    pub(crate) fn stop_run(&self, n: u64) {
+        let mut st = self.lock();
+        if let Some(p) = st.procs.get_mut(&n).filter(|p| p.running()) {
+            p.stop_by.get_or_insert(StopBy::User);
+            if let Some(c) = &p.control {
+                let _ = c.send(Control::Kill);
+            }
+        }
     }
 
     /// Stops every process a task started (the user's Stop, or undo).
@@ -3496,6 +3514,7 @@ impl Procs {
         let mut left = Vec::new();
         {
             let mut st = self.lock();
+            st.closed = true;
             let now = Instant::now();
             for p in st.procs.values_mut().filter(|p| p.running()) {
                 if p.detached {

@@ -934,8 +934,9 @@ impl Node {
                             // must still be as it was: a hook, or the user,
                             // may have changed a file or a grant meanwhile.
                             let (before, _) = policy::stamps_and_contents(&go.action);
+                            let place = place_of(r, &go.action);
                             drop(inner);
-                            let said = h.before(task, r);
+                            let said = h.before(task, r, &place);
                             inner = self.lock()?;
                             for note in &said.notes {
                                 let _ = inner.write_note(task, "hook.before", note);
@@ -966,12 +967,15 @@ impl Node {
                 };
                 match gated {
                     Err(o) => o,
-                    Ok(go) => {
-                        if let Some(h) = &hooks {
-                            h.ran(task, r);
+                    Ok(go) => match hooks.as_ref().and_then(|h| h.halted(task, r)) {
+                        Some(why) => outcome(r, Status::Blocked, why, None),
+                        None => {
+                            if let Some(h) = &hooks {
+                                h.ran(task, r, &place_of(r, &go.action));
+                            }
+                            inner.run_gated(task, r, go, &mut written)
                         }
-                        inner.run_gated(task, r, go, &mut written)
-                    }
+                    },
                 }
             } else {
                 outcome(r, Status::Blocked, duplicate_reason(&r.id), None)
@@ -2032,6 +2036,36 @@ impl Inner {
         self.db.update(id, StepStatus::Done, &rec, None, None)?;
         Ok(step)
     }
+}
+
+/// Where `action`, the plan of `r`, is about to act, for the user's hooks.
+fn place_of(r: &Request, action: &policy::Action) -> crate::hooks::CallPlace {
+    let run = match (action, &r.context) {
+        (
+            policy::Action::Run {
+                program, cwd, args, ..
+            },
+            _,
+        ) => Some(crate::hooks::CommandPlace {
+            program: program.clone(),
+            args: args.args.clone(),
+            cwd: cwd.clone(),
+        }),
+        (
+            _,
+            Some(crate::types::CallContext::Input {
+                program, args, cwd, ..
+            }),
+        ) => Some(crate::hooks::CommandPlace {
+            program: program.clone(),
+            args: args.clone(),
+            cwd: cwd.clone(),
+        }),
+        _ => None,
+    };
+    let mut paths = policy::effect_paths(action);
+    paths.extend(run.iter().map(|c| c.cwd.clone()));
+    crate::hooks::CallPlace { paths, run }
 }
 
 /// A call that passed every check and may run.

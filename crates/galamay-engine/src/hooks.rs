@@ -15,6 +15,10 @@
 //!   answer, right before the tool runs. It can only make things stricter: a
 //!   hook that does not end with exit code 0 in its time refuses the call.
 //!   It cannot approve, skip an approval, change the call or grant anything.
+//!   It is told the arguments whole, as the AI sent them: nothing is cut or
+//!   masked, so a guard can never be got round by a call it saw only part of.
+//! - While the list cannot be read, every call a hook may be for is refused:
+//!   a guard that is lost does not let things through.
 //! - An `after` hook runs when the call has ended. Its exit code never
 //!   changes the result; what it writes is added to the result as a note.
 //! - Hooks run in every approval mode, Bypass too.
@@ -28,7 +32,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use galamay_node::{BeforeAnswer, CallHooks, Node, Outcome, Request, Scope, Status};
+use galamay_node::{BeforeAnswer, CallHooks, CallPlace, Node, Outcome, Request, Scope, Status};
 use galamay_protocol::parse::Call;
 use galamay_protocol::tools::{SERVER_TOOL_PREFIX, builtin_tools, tool_def};
 use serde::{Deserialize, Serialize};
@@ -55,12 +59,6 @@ const MAX_ARG: usize = 2_000;
 /// What the hooks of one call may take together before the next one is not
 /// started any more, so a chain of slow ones does not hold a chat for ever.
 const CHAIN_SECS: u64 = 120;
-/// Longest text of one string the hook is given in the call's arguments.
-const STRING_MAX: usize = 8_000;
-/// Most items of a list the hook is given in the call's arguments.
-const ITEMS_MAX: usize = 200;
-/// Most bytes of the arguments the hook is given.
-const ARGS_MAX_BYTES: usize = 100_000;
 /// Most characters of the result the hook is given.
 const RESULT_TO_HOOK: usize = 8_000;
 /// Bytes kept of each of a hook's outputs; the rest is read and dropped.
@@ -68,8 +66,10 @@ const KEEP_BYTES: usize = 32 * 1024;
 /// What a refusal says of the hook's error output.
 const REFUSAL_LINES: usize = 5;
 const REFUSAL_CHARS: usize = 600;
-/// What an after hook's output adds to a result, at most.
+/// What one after hook's output adds to a result, at most.
 const NOTE_CHARS: usize = 3_000;
+/// What all the after hooks of one call add, at most.
+const NOTES_CHARS: usize = 6_000;
 /// The time a hook's output is waited for after the hook ended.
 const DRAIN: Duration = Duration::from_secs(2);
 /// How often a running hook is looked at for a stop.
@@ -77,6 +77,10 @@ const STOP_LOOK: Duration = Duration::from_millis(50);
 /// The line the instructions for the AI get while a before hook is on.
 pub(crate) const INSTRUCTION_LINE: &str =
     "A call may be refused by a hook the user set up; then do not try another way around it.\n";
+/// What the AI is told while the list of hooks cannot be read.
+const LOST: &str = "The user's list of hooks could not be read, so nothing is run until the user looks at Settings, Skills in Galamay.";
+/// What the AI is told when its call was stopped before it could run.
+pub(crate) const STOPPED: &str = "Stopped by the user before it could run. Nothing was run.";
 
 /// When a hook runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,7 +116,7 @@ pub struct SavedHook {
     /// The tools it is for: exact names (`fs.write`) or a prefix with a
     /// star at the end (`fs.*`, `*`).
     pub tools: Vec<String>,
-    /// Only for calls inside this granted folder; `None` for all.
+    /// Only for calls that touch this folder; `None` for all.
     #[serde(default)]
     pub folder: Option<String>,
     /// The program, by its full path.
@@ -129,14 +133,20 @@ pub struct SavedHook {
 }
 
 impl SavedHook {
-    /// Whether the hook is for a call known by one of `names`, which touches
-    /// the granted folders `folders`.
-    fn matches(&self, names: &[&str], folders: &[String]) -> bool {
+    /// Whether the hook is for a call known by one of `names`, which names
+    /// the paths `paths`. A hook with a folder is for a call that names a
+    /// place in it, or a folder that holds it: what is done to a folder is
+    /// done to what lies in it.
+    fn matches(&self, names: &[&str], paths: &[String]) -> bool {
         self.is_for(names)
-            && self
-                .folder
-                .as_deref()
-                .is_none_or(|want| folders.iter().any(|got| norm(want) == norm(got)))
+            && self.folder.as_deref().is_none_or(|folder| {
+                let folder = norm(folder);
+                paths
+                    .iter()
+                    .map(|p| norm(p))
+                    .filter(|p| rooted(p))
+                    .any(|p| inside(&p, &folder) || inside(&folder, &p))
+            })
     }
 
     /// Whether one of the hook's patterns names one of `names`.
@@ -147,12 +157,12 @@ impl SavedHook {
     }
 }
 
-/// The names a call of `tool` goes by: its own, and for a restart or a line
-/// in a terminal also `proc.run`, as they start a program as it does. So a
-/// hook on `proc.run` sees every program that is started.
+/// The names a call of `tool` goes by: its own, and for a restart, a line in
+/// a terminal or text typed into a program also `proc.run`, as they make a
+/// program run or act as it does. So a hook on `proc.run` sees all of them.
 fn names_of(tool: &str) -> Vec<&str> {
     match tool {
-        "proc.restart" | "proc.shell" => vec![tool, "proc.run"],
+        "proc.restart" | "proc.shell" | "proc.write" => vec![tool, "proc.run"],
         _ => vec![tool],
     }
 }
@@ -268,31 +278,139 @@ fn check(list: &[SavedHook]) -> Result<(), String> {
     Ok(())
 }
 
-/// The user's hooks, shared by the engine's API and the runner.
-pub(crate) type Hooks = ListStore<SavedHook>;
-
 /// The kind of list they are.
 pub(crate) static HOOKS: Kind<SavedHook> = Kind {
     what: "hooks",
     file: HOOKS_FILE,
-    damaged: "hooks.damaged.json",
+    damaged: DAMAGED,
     check,
     starters: Vec::new,
 };
 
+const DAMAGED: &str = "hooks.damaged.json";
+
+/// The user's hooks, shared by the engine's API and the runner: the list, and
+/// whether it was lost.
+#[derive(Clone)]
+pub(crate) struct Hooks {
+    store: ListStore<SavedHook>,
+    /// The file that holds the hooks that could not be read; `None` when
+    /// nothing is lost. Saving any list ends it.
+    lost: Arc<Mutex<Option<String>>>,
+}
+
+impl Hooks {
+    /// No hooks and no file.
+    pub(crate) fn none() -> Self {
+        Self {
+            store: ListStore::none(&HOOKS),
+            lost: Arc::default(),
+        }
+    }
+
+    /// Reads the file. The list is lost when it cannot be read, and when
+    /// there is no list but one that was put aside as damaged is still there.
+    pub(crate) fn open(dir: &Path) -> (Self, Option<String>) {
+        let (store, mut warning) = ListStore::open(&HOOKS, dir);
+        let file = dir.join(HOOKS_FILE);
+        let lost = if warning.is_some() {
+            Some(file)
+        } else if file.exists() {
+            None
+        } else {
+            let aside = put_aside(dir);
+            if let Some(a) = &aside {
+                warning = Some(format!(
+                    "Your hooks could not be read: there is no {HOOKS_FILE}, only the damaged file {}.",
+                    a.file_name().unwrap_or_default().to_string_lossy()
+                ));
+            }
+            aside
+        };
+        let warning = warning.map(|w| {
+            format!("{w} Nothing the AI asks for is run until you look at Settings, Skills.")
+        });
+        let lost = lost.map(|p| galamay_node::shown_path(&p));
+        (
+            Self {
+                store,
+                lost: Arc::new(Mutex::new(lost)),
+            },
+            warning,
+        )
+    }
+
+    pub(crate) fn list(&self) -> Vec<SavedHook> {
+        self.store.list()
+    }
+
+    /// The file of the hooks that could not be read, if any.
+    pub(crate) fn lost(&self) -> Option<String> {
+        self.lost
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) fn set(&self, list: Vec<SavedHook>) -> Result<(), String> {
+        self.store.set(list)?;
+        *self.lost.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        Ok(())
+    }
+}
+
+/// The newest list that was put aside as damaged. A data folder that cannot
+/// be listed counts as holding one.
+fn put_aside(dir: &Path) -> Option<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Some(dir.join(DAMAGED));
+    };
+    let stem = DAMAGED.trim_end_matches(".json");
+    entries
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().to_lowercase();
+            name.starts_with(stem) && name.ends_with(".json")
+        })
+        .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())
+        .map(|e| e.path())
+}
+
 // ---- paths -------------------------------------------------------------------
 
-/// A path as it is compared: with `/`, without the `\\?\` prefix, without a
-/// last `/`, and in lower case where file names are.
+/// A path as it is compared: with `/`, without the `\\?\` prefix (a share is
+/// `//server/share` either way), without `.`, `..` and a last `/`, and in
+/// lower case where the system's file names ignore case.
 fn norm(p: &str) -> String {
     let mut s = p.replace('\\', "/");
     if let Some(rest) = s.strip_prefix("//?/") {
-        s = rest.to_owned();
+        s = match rest.get(..4) {
+            Some(unc) if unc.eq_ignore_ascii_case("UNC/") => format!("//{}", &rest[4..]),
+            _ => rest.to_owned(),
+        };
     }
-    while s.len() > 1 && s.ends_with('/') {
-        s.pop();
+    let lead = s.len() - s.trim_start_matches('/').len();
+    let mut parts: Vec<&str> = Vec::new();
+    for part in s.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
     }
-    if cfg!(windows) { s.to_lowercase() } else { s }
+    let out = format!("{}{}", &s[..lead.min(2)], parts.join("/"));
+    if cfg!(any(windows, target_os = "macos")) {
+        out.to_lowercase()
+    } else {
+        out
+    }
+}
+
+/// Whether a normalized path starts at a root or a drive.
+fn rooted(p: &str) -> bool {
+    p.starts_with('/') || p.as_bytes().get(1) == Some(&b':')
 }
 
 fn inside(path: &str, root: &str) -> bool {
@@ -321,12 +439,23 @@ fn granted(scopes: &[Scope]) -> Vec<Granted> {
         .collect()
 }
 
-/// Whether the file `path` (or what a link there leads to) lies inside a
-/// folder the AI may write to: it could then change the file, and what the
-/// user made a hook of would be what the AI wrote.
+/// Where `path` really is, as far as it exists: the part that does is
+/// followed through links, the rest is kept as written.
+fn real_of(path: &Path) -> PathBuf {
+    path.ancestors()
+        .find_map(|a| {
+            let real = std::fs::canonicalize(a).ok()?;
+            path.strip_prefix(a).ok().map(|rest| real.join(rest))
+        })
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
+/// Whether `path` (or what a link there leads to) lies inside a folder the AI
+/// may write to: it could then change or make what is there, and what the user
+/// made a hook of would be what the AI wrote.
 fn in_writable_grant(grants: &[Granted], path: &Path) -> bool {
-    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let (a, b) = (norm(&path.to_string_lossy()), norm(&real.to_string_lossy()));
+    let a = norm(&path.to_string_lossy());
+    let b = norm(&real_of(path).to_string_lossy());
     grants
         .iter()
         .filter(|g| g.writable)
@@ -339,8 +468,9 @@ fn home_of(h: &SavedHook) -> Option<PathBuf> {
 }
 
 /// Why a hook may not be saved or run now, from what lies on disk: the
-/// program must be a file, and neither it nor a file named in its arguments
-/// may lie where the AI can write. This looks at the files the hook names,
+/// program must be a file, and neither it nor a path in its arguments may lie
+/// where the AI can write. A full path counts whether or not anything is
+/// there yet, a relative one when it is. This looks at what the hook names,
 /// not at what the program loads by itself.
 fn program_problem(h: &SavedHook, grants: &[Granted]) -> Option<String> {
     let program = Path::new(&h.program);
@@ -359,25 +489,21 @@ fn program_problem(h: &SavedHook, grants: &[Granted]) -> Option<String> {
     }
     let home = home_of(h);
     for a in &h.args {
-        // An option may carry a file behind a `=`.
-        let named = if a.starts_with('-') {
-            a.split_once('=').map(|(_, v)| v)
-        } else {
-            Some(a.as_str())
-        };
-        let Some(named) = named.filter(|n| !n.is_empty()) else {
-            continue;
-        };
-        let p = Path::new(named);
-        let full = match &home {
-            Some(c) if !p.is_absolute() => c.join(p),
-            _ => p.to_path_buf(),
-        };
-        if full.is_file() && in_writable_grant(grants, &full) {
-            return Some(format!(
-                "a file in its arguments ({}) lies in a folder the AI may write to, so the AI could change it",
-                named.chars().take(80).collect::<String>()
-            ));
+        // An option may carry a path behind a `=`.
+        let named =
+            std::iter::once(a.as_str()).chain(a.match_indices('=').map(|(i, _)| &a[i + 1..]));
+        for named in named.map(|n| n.trim_matches('"')).filter(|n| !n.is_empty()) {
+            let p = Path::new(named);
+            let full = match &home {
+                Some(c) if !p.is_absolute() => c.join(p),
+                _ => p.to_path_buf(),
+            };
+            if (p.has_root() || full.exists()) && in_writable_grant(grants, &full) {
+                return Some(format!(
+                    "a path in its arguments ({}) lies in a folder the AI may write to, so the AI could change what is there",
+                    named.chars().take(80).collect::<String>()
+                ));
+            }
         }
     }
     None
@@ -525,13 +651,14 @@ pub(crate) fn changes(old: &[SavedHook], new: &[SavedHook]) -> (Vec<String>, boo
 // ---- what a hook is given ----------------------------------------------------
 
 /// What the runner knows of one call, set by the engine before the batch
-/// runs: the AI's own tool name and arguments, and the granted folders the
-/// call touches, the first one it names first.
+/// runs: the AI's own tool name and arguments, the paths the call names and
+/// the granted folder of the first of them.
 #[derive(Debug, Clone)]
 pub(crate) struct CallFacts {
     pub tool: String,
     pub args: Map<String, Value>,
-    pub folders: Vec<String>,
+    pub paths: Vec<String>,
+    pub folder: Option<String>,
 }
 
 /// The arguments that name a place.
@@ -539,107 +666,70 @@ const PLACES: [&str; 10] = [
     "cwd", "path", "from", "to", "other", "zip", "file", "dir", "folder", "paths",
 ];
 
-/// The granted folders a call touches: those that hold a place it names, in
-/// what the plan found (the real places) or in the arguments. A folder that
-/// holds another granted one counts too.
-pub(crate) fn folders_of(
-    scopes: &[Scope],
-    plan: Option<&galamay_node::Planned>,
-    call: &Call,
-) -> Vec<String> {
-    let mut named: Vec<&str> = Vec::new();
+/// The paths a call names: what the plan found (the real places, a command's
+/// working folder included) and what the arguments say.
+pub(crate) fn paths_of(plan: Option<&galamay_node::Planned>, call: &Call) -> Vec<String> {
+    let mut named: Vec<String> = Vec::new();
     if let Some(p) = plan {
         for e in &p.effects {
-            named.extend(e.from.iter().chain(&e.to).map(String::as_str));
+            named.extend(e.from.iter().chain(&e.to).cloned());
         }
     }
     for key in PLACES {
         match call.args.get(key) {
-            Some(Value::String(s)) => named.push(s),
-            Some(Value::Array(a)) => named.extend(a.iter().filter_map(Value::as_str)),
+            Some(Value::String(s)) => named.push(s.clone()),
+            Some(Value::Array(a)) => {
+                named.extend(a.iter().filter_map(Value::as_str).map(str::to_owned));
+            }
             _ => {}
         }
     }
+    named
+}
+
+/// The granted folder that holds the first of `paths` that lies in one; the
+/// innermost, where grants lie inside each other.
+pub(crate) fn folder_of(scopes: &[Scope], paths: &[String]) -> Option<String> {
     let grants = granted(scopes);
-    let mut out: Vec<String> = Vec::new();
-    for place in named {
-        let p = norm(place);
-        let mut holds: Vec<&Granted> = grants.iter().filter(|g| inside(&p, &g.norm)).collect();
-        holds.sort_by_key(|g| std::cmp::Reverse(g.norm.len()));
-        for g in holds {
-            if !out.contains(&g.shown) {
-                out.push(g.shown.clone());
-            }
-        }
-    }
-    out
+    paths.iter().find_map(|path| {
+        let p = norm(path);
+        grants
+            .iter()
+            .filter(|g| inside(&p, &g.norm))
+            .max_by_key(|g| g.norm.len())
+            .map(|g| g.shown.clone())
+    })
 }
 
-/// The arguments of a call as a hook gets them: masked, long texts and
-/// lists cut. `cut` is set when anything was left out.
-fn shrink(v: &Value, cut: &mut bool, depth: usize) -> Value {
-    match v {
-        Value::String(s) => {
-            let (masked, _) = crate::mask::mask(s);
-            if masked.chars().count() > STRING_MAX {
-                *cut = true;
-                Value::String(masked.chars().take(STRING_MAX).collect())
-            } else {
-                Value::String(masked)
-            }
-        }
-        Value::Array(items) if depth < 8 => {
-            if items.len() > ITEMS_MAX {
-                *cut = true;
-            }
-            Value::Array(
-                items
-                    .iter()
-                    .take(ITEMS_MAX)
-                    .map(|i| shrink(i, cut, depth + 1))
-                    .collect(),
-            )
-        }
-        Value::Object(map) if depth < 8 => {
-            if map.len() > ITEMS_MAX {
-                *cut = true;
-            }
-            Value::Object(
-                map.iter()
-                    .take(ITEMS_MAX)
-                    .map(|(k, v)| (k.clone(), shrink(v, cut, depth + 1)))
-                    .collect(),
-            )
-        }
-        Value::Array(_) | Value::Object(_) => {
-            *cut = true;
-            Value::Null
-        }
-        other => other.clone(),
-    }
-}
-
-/// The one JSON document a hook is given on its standard input.
-fn document(h: &SavedHook, call: &CallFacts, site: &str, ended: Option<&Outcome>) -> Vec<u8> {
-    let mut cut = false;
-    let mut args = shrink(&Value::Object(call.args.clone()), &mut cut, 0);
-    if serde_json::to_vec(&args).map_or(true, |b| b.len() > ARGS_MAX_BYTES) {
-        cut = true;
-        args = Value::Null;
-    }
+/// The one JSON document a hook is given on its standard input. The arguments
+/// are whole: a call is bounded by the size of a reply. Only the result an
+/// after hook is told is masked and cut.
+fn document(
+    h: &SavedHook,
+    call: &CallFacts,
+    place: Option<&CallPlace>,
+    site: &str,
+    ended: Option<&Outcome>,
+) -> Vec<u8> {
     let mut doc = Map::new();
     doc.insert("event".into(), h.when.word().into());
     doc.insert("hook".into(), h.name.clone().into());
     doc.insert("tool".into(), call.tool.clone().into());
-    doc.insert("args".into(), args);
-    doc.insert("args_cut".into(), cut.into());
+    doc.insert("args".into(), Value::Object(call.args.clone()));
+    if let Some(run) = place.and_then(|p| p.run.as_ref()) {
+        doc.insert(
+            "run".into(),
+            serde_json::json!({
+                "program": galamay_node::shown_path(&run.program),
+                "args": run.args,
+                "cwd": galamay_node::shown_path(&run.cwd),
+            }),
+        );
+    }
     doc.insert("site".into(), site.into());
     doc.insert(
         "folder".into(),
-        call.folders
-            .first()
-            .cloned()
-            .map_or(Value::Null, Value::String),
+        call.folder.clone().map_or(Value::Null, Value::String),
     );
     if let Some(o) = ended {
         let (masked, _) = crate::mask::mask(&o.body);
@@ -753,6 +843,12 @@ async fn run_one(h: &SavedHook, input: Vec<u8>, grants: &[Granted], stops: &Stop
 
     if let Some(why) = program_problem(h, grants) {
         return Ran::not_run(why);
+    }
+    if stops.is_set() {
+        return Ran {
+            ended: Ended::Stopped,
+            ..Ran::not_run(String::new())
+        };
     }
     let started = Instant::now();
     let mut cmd = TokioCommandWrap::with_new(&h.program, |c| {
@@ -941,21 +1037,23 @@ pub(crate) type StillAllowed = Box<dyn Fn(&str, &Value) -> Option<String> + Send
 pub(crate) struct Batch {
     /// The chat site's name.
     pub site: String,
-    pub scopes: Vec<Scope>,
+    /// The granted folders; `None` when they could not be read, and then no
+    /// hook can be run.
+    pub scopes: Option<Vec<Scope>>,
     /// What is known of each call, by its id.
     pub calls: HashMap<String, CallFacts>,
     /// Set when the task is stopped.
     pub stop: Arc<AtomicBool>,
     /// Set when one call is stopped, by its id.
     pub call_stops: HashMap<String, Arc<AtomicBool>>,
-    /// The chat's limit, looked at again after a before hook.
+    /// The chat's limit, looked at again right before a call runs.
     pub still_allowed: StillAllowed,
 }
 
 struct Running {
     batch: Arc<Batch>,
-    /// The calls the node let run.
-    ran: HashSet<String>,
+    /// The calls the node let run, with where each acted.
+    ran: HashMap<String, CallPlace>,
 }
 
 /// Runs the user's hooks for the batches of the engine. One for the engine;
@@ -975,19 +1073,22 @@ impl HookRunner {
 
     /// A runner with no hooks and no file.
     pub(crate) fn none() -> Self {
-        Self::new(Hooks::none(&HOOKS))
+        Self::new(Hooks::none())
     }
 
     fn batches(&self) -> std::sync::MutexGuard<'_, HashMap<String, Running>> {
         self.batches.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Whether a before hook is on, so that a call may be refused.
+    /// Whether a call may be refused: a before hook is on, or the list is
+    /// lost.
     pub(crate) fn may_refuse(&self) -> bool {
-        self.list
-            .list()
-            .iter()
-            .any(|h| h.enabled && h.when == HookWhen::Before)
+        self.list.lost().is_some()
+            || self
+                .list
+                .list()
+                .iter()
+                .any(|h| h.enabled && h.when == HookWhen::Before)
     }
 
     /// The hooks that are on for a `when` of a call known by `names`, in
@@ -1006,7 +1107,7 @@ impl HookRunner {
             task.to_owned(),
             Running {
                 batch: Arc::new(batch),
-                ran: HashSet::new(),
+                ran: HashMap::new(),
             },
         );
     }
@@ -1020,21 +1121,29 @@ impl HookRunner {
         self.batches().get(task).map(|r| r.batch.clone())
     }
 
+    /// What is known of a call: what the engine said of the batch, or else
+    /// the request itself.
+    fn facts(batch: Option<&Batch>, request: &Request) -> CallFacts {
+        batch
+            .and_then(|b| b.calls.get(&request.id))
+            .cloned()
+            .unwrap_or_else(|| CallFacts {
+                tool: request.tool.clone(),
+                args: request.args.as_object().cloned().unwrap_or_default(),
+                paths: Vec::new(),
+                folder: None,
+            })
+    }
+
     /// The hooks that run for a call, with what they are told of it.
     fn hooks_for(
         &self,
         when: HookWhen,
         batch: Option<&Batch>,
         request: &Request,
+        place: Option<&CallPlace>,
     ) -> (Vec<SavedHook>, CallFacts) {
-        let call = batch
-            .and_then(|b| b.calls.get(&request.id))
-            .cloned()
-            .unwrap_or_else(|| CallFacts {
-                tool: request.tool.clone(),
-                args: request.args.as_object().cloned().unwrap_or_default(),
-                folders: Vec::new(),
-            });
+        let call = Self::facts(batch, request);
         if is_bookkeeping(&call.tool) {
             return (Vec::new(), call);
         }
@@ -1042,11 +1151,15 @@ impl HookRunner {
         // `proc.run` it is.
         let mut names = names_of(&call.tool);
         names.push(&request.tool);
+        let mut paths = call.paths.clone();
+        if let Some(place) = place {
+            paths.extend(place.paths.iter().map(|p| p.to_string_lossy().into_owned()));
+        }
         let hooks = self
             .list
             .list()
             .into_iter()
-            .filter(|h| h.enabled && h.when == when && h.matches(&names, &call.folders))
+            .filter(|h| h.enabled && h.when == when && h.matches(&names, &paths))
             .collect();
         (hooks, call)
     }
@@ -1056,22 +1169,27 @@ impl HookRunner {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return Ran::not_run("Galamay's engine is not running".into());
         };
-        let grants = batch.map(|b| granted(&b.scopes)).unwrap_or_default();
-        handle.block_on(run_one(h, input, &grants, stops))
+        let Some(scopes) = batch.and_then(|b| b.scopes.as_deref()) else {
+            return Ran::not_run("the granted folders could not be read".into());
+        };
+        handle.block_on(run_one(h, input, &granted(scopes), stops))
     }
 
     /// The after hooks for a call that ended with `out`: the outcome with
     /// what they wrote added as a note. The result's status never changes.
     pub(crate) fn after(&self, node: &Node, task: &str, out: Outcome) -> Outcome {
-        let (batch, ran_tool) = match self.batches().get(task) {
-            Some(r) => (r.batch.clone(), r.ran.contains(&out.call_id)),
+        let (batch, place) = match self.batches().get(task) {
+            Some(r) => (r.batch.clone(), r.ran.get(&out.call_id).cloned()),
             None => return out,
         };
-        if !ran_tool || matches!(out.status, Status::Blocked | Status::Denied) {
+        let Some(place) = place else {
+            return out;
+        };
+        if matches!(out.status, Status::Blocked | Status::Denied) {
             return out;
         }
         let request = Request::new(out.call_id.clone(), &out.tool, Value::Null);
-        let (hooks, call) = self.hooks_for(HookWhen::After, Some(&batch), &request);
+        let (hooks, call) = self.hooks_for(HookWhen::After, Some(&batch), &request, Some(&place));
         let stops = stops_of(Some(&batch), &out.call_id);
         let started = Instant::now();
         let mut notes: Vec<String> = Vec::new();
@@ -1084,7 +1202,7 @@ impl HookRunner {
                 notes.push("The rest of your hooks were not run: they had taken too long.".into());
                 break;
             }
-            let input = document(&h, &call, &batch.site, Some(&out));
+            let input = document(&h, &call, Some(&place), &batch.site, Some(&out));
             let ran = self.run(&h, input, Some(&batch), &stops);
             let _ = node.record_note(task, "hook.after", &journal_line(&h, &call.tool, &ran));
             if let Some((note, own)) = after_note(&h, &ran) {
@@ -1100,18 +1218,23 @@ impl HookRunner {
         if words {
             let _ = node.set_tainted(task);
         }
-        let note = notes.join("\n\n");
+        // After the result, never before it: a message that is too long is
+        // cut at its end, where the notes are and the result is not.
         let mut out = out;
-        // At the end of the result; when that would make it too long to be
-        // shown whole, at its start, where a cut does not reach.
-        let room = galamay_node::result_body_limit();
-        if out.body.chars().count() + note.chars().count() + 2 <= room {
-            out.body = format!("{}\n\n{note}", out.body.trim_end());
-        } else {
-            out.body = format!("{note}\n\n{}", out.body);
-        }
+        out.body = format!("{}\n\n{}", out.body.trim_end(), all_notes(&notes));
         out
     }
+}
+
+/// The notes of all the after hooks of one call, at most [`NOTES_CHARS`]
+/// characters together.
+fn all_notes(notes: &[String]) -> String {
+    let mut all = notes.join("\n\n");
+    if all.chars().count() > NOTES_CHARS {
+        all = all.chars().take(NOTES_CHARS - 1).collect();
+        all.push('…');
+    }
+    all
 }
 
 fn stops_of(batch: Option<&Batch>, id: &str) -> Stops {
@@ -1138,24 +1261,43 @@ impl CallHooks for HookRunner {
         }
         let mut names = names_of(tool);
         names.push(&request.tool);
-        !self.wanted(&names, HookWhen::Before).is_empty()
+        self.list.lost().is_some() || !self.wanted(&names, HookWhen::Before).is_empty()
     }
 
-    fn before(&self, task: &str, request: &Request) -> BeforeAnswer {
+    fn before(&self, task: &str, request: &Request, place: &CallPlace) -> BeforeAnswer {
         let batch = self.batch(task);
-        let (hooks, call) = self.hooks_for(HookWhen::Before, batch.as_deref(), request);
         let mut answer = BeforeAnswer::default();
+        let (hooks, call) =
+            self.hooks_for(HookWhen::Before, batch.as_deref(), request, Some(place));
+        if is_bookkeeping(&call.tool) {
+            return answer;
+        }
+        if self.list.lost().is_some() {
+            answer
+                .notes
+                .push("Your list of hooks could not be read; the call was not run.".into());
+            answer.refusal = Some(LOST.to_owned());
+            return answer;
+        }
         if hooks.is_empty() {
+            return answer;
+        }
+        if batch.as_ref().is_none_or(|b| b.scopes.is_none()) {
+            answer.notes.push(
+                "Your hooks could not look at the call, as the granted folders could not be read; the call was not run."
+                    .into(),
+            );
+            answer.refusal = Some(format!(
+                "The granted folders could not be read, so the user's own hooks could not look at this call. Nothing was run.{ASK_THE_USER}"
+            ));
             return answer;
         }
         let stops = stops_of(batch.as_deref(), &request.id);
         let site = batch.as_ref().map_or("", |b| b.site.as_str());
-        let stopped =
-            "The call was stopped before the user's own hooks had passed it. Nothing was run.";
         let started = Instant::now();
         for h in hooks {
             if stops.is_set() {
-                answer.refusal = Some(stopped.to_owned());
+                answer.refusal = Some(STOPPED.to_owned());
                 return answer;
             }
             if started.elapsed() > Duration::from_secs(CHAIN_SECS) {
@@ -1168,7 +1310,7 @@ impl CallHooks for HookRunner {
                 ));
                 return answer;
             }
-            let input = document(&h, &call, site, None);
+            let input = document(&h, &call, Some(place), site, None);
             let ran = self.run(&h, input, batch.as_deref(), &stops);
             answer.notes.push(journal_line(&h, &call.tool, &ran));
             if !ran.ok() {
@@ -1177,19 +1319,21 @@ impl CallHooks for HookRunner {
                 return answer;
             }
         }
-        // The user may have stopped the task or lowered the chat's level
-        // while the hooks ran.
-        answer.refusal = if stops.is_set() {
-            Some(stopped.to_owned())
-        } else {
-            batch.and_then(|b| (b.still_allowed)(&call.tool, &Value::Object(call.args.clone())))
-        };
         answer
     }
 
-    fn ran(&self, task: &str, request: &Request) {
+    fn halted(&self, task: &str, request: &Request) -> Option<String> {
+        let batch = self.batch(task)?;
+        if stops_of(Some(&batch), &request.id).is_set() {
+            return Some(STOPPED.to_owned());
+        }
+        let call = Self::facts(Some(&batch), request);
+        (batch.still_allowed)(&call.tool, &Value::Object(call.args))
+    }
+
+    fn ran(&self, task: &str, request: &Request, place: &CallPlace) {
         if let Some(r) = self.batches().get_mut(task) {
-            r.ran.insert(request.id.clone());
+            r.ran.insert(request.id.clone(), place.clone());
         }
     }
 }

@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use common::*;
-use galamay_engine::{Access, ApprovalMode, HOOKS_FILE, HookWhen, SavedHook, StepStatus};
+use galamay_engine::{
+    Access, AccessLevel, ApprovalMode, HOOKS_FILE, HookWhen, SavedHook, StepStatus,
+};
 use serde_json::{Value, json};
 
 /// A folder of the user's own scripts, outside every grant.
@@ -236,7 +238,8 @@ async fn a_hook_is_told_of_the_call_and_nothing_of_it_reaches_the_arguments() {
     assert_eq!(doc["hook"], "tell");
     assert_eq!(doc["tool"], "fs.write");
     assert_eq!(doc["args"]["path"], env.at("a.txt"));
-    assert!(!doc["args"]["content"].as_str().unwrap().contains("AKIA"));
+    // Whole, as the AI sent them: a guard must see what is written.
+    assert_eq!(doc["args"]["content"], "key AKIAIOSFODNN7EXAMPLE & echo");
     assert_eq!(doc["site"], "chatgpt");
     assert!(doc["folder"].is_string(), "{doc}");
     assert_eq!(s.read("got.json.args").trim(), "{path}");
@@ -606,5 +609,445 @@ async fn saving_says_why_not_and_what_was_saved_is_there_after_a_restart() {
     c.close().await;
     env.restart().await;
     assert_eq!(env.engine().hooks(), [good]);
+    env.stop().await;
+}
+
+/// A script that leaves `started` behind, takes a few seconds and passes.
+fn holds(s: &Scripts, seconds: u8) -> (SavedHook, PathBuf) {
+    let started = s.path("started");
+    let at = native_path(&started);
+    let pings = seconds + 1;
+    let mut hook = s.hook(
+        "holds",
+        HookWhen::Before,
+        &["fs.mkdir"],
+        &format!("echo 1 > \"{at}\"\nping -n {pings} 127.0.0.1 >nul\nexit /b 0"),
+        &format!("echo 1 > '{at}'\nsleep {seconds}\nexit 0"),
+    );
+    hook.timeout_secs = 60;
+    (hook, started)
+}
+
+async fn until_there(path: &Path) {
+    tokio::time::timeout(WAIT, async {
+        while !path.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+/// A command that leaves the file `name` in the granted folder.
+fn leaves(env: &Env, id: &str, name: &str) -> Value {
+    let line = format!("echo ran> {name}");
+    let (program, args) = if cfg!(windows) {
+        ("cmd", json!(["/c", line]))
+    } else {
+        ("sh", json!(["-c", line]))
+    };
+    json!({"id": id, "tool": "proc.run", "args": {"program": program, "args": args, "cwd": env.dir()}})
+}
+
+/// The task of the card that shows `call` running.
+async fn task_running(c: &mut Client, call: &str) -> String {
+    let v = c
+        .expect("a running card", |v| {
+            v["type"] == "cards"
+                && v["cards"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|x| x["call_id"] == call && x["status"] == "running")
+        })
+        .await;
+    v["task"].as_str().unwrap().to_owned()
+}
+
+enum Meanwhile {
+    Stop,
+    Undo,
+    ReadOnly,
+}
+
+/// Chat 1's call is held by a slow hook. Chat 2 sends a write and a command,
+/// which wait behind it, and the user acts while they wait: neither runs.
+async fn while_waiting(meanwhile: Meanwhile, command_first: bool) {
+    let (env, mut c, s) = set_up(ApprovalMode::Bypass).await;
+    env.engine().set_commands(&env.dir(), true).await.unwrap();
+    c.chat_ready(2).await;
+    let (hook, started) = holds(&s, 5);
+    env.engine().set_hooks(vec![hook]).await.unwrap();
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.mkdir", "args": {"path": env.at("A")}}]),
+    )
+    .await;
+    until_there(&started).await;
+    let file = write(&env, "w1", "late.txt", "x");
+    let command = leaves(&env, "r1", "ran.txt");
+    let (first, calls) = if command_first {
+        ("r1", json!([command, file]))
+    } else {
+        ("w1", json!([file, command]))
+    };
+    c.calls(2, 1, calls).await;
+    let task = task_running(&mut c, first).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    match meanwhile {
+        Meanwhile::Stop => env.engine().stop_task(&task).await.unwrap(),
+        Meanwhile::Undo => {
+            env.engine().undo(&task, None).await.unwrap();
+        }
+        Meanwhile::ReadOnly => {
+            let chat = c.chat(2);
+            env.engine()
+                .set_chat_access(&chat, AccessLevel::ReadOnly)
+                .await
+                .unwrap();
+        }
+    }
+    let st = c.send_text(1).await;
+    assert_eq!(status_of(&text_of(&st), "c1"), "ok", "{}", text_of(&st));
+    if matches!(meanwhile, Meanwhile::ReadOnly) {
+        let st = c.send_text(2).await;
+        let text = text_of(&st);
+        assert_eq!(status_of(&text, first), "blocked", "{text}");
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(env.path("A").exists());
+    assert!(!env.path("late.txt").exists(), "the file was written");
+    assert!(!env.path("ran.txt").exists(), "the command ran");
+    assert!(env.engine().processes().await.unwrap().is_empty());
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_stop_holds_for_calls_that_wait_behind_another_chats_hook() {
+    while_waiting(Meanwhile::Stop, false).await;
+    while_waiting(Meanwhile::Stop, true).await;
+}
+
+#[tokio::test]
+async fn an_undo_holds_for_calls_that_wait_behind_another_chats_hook() {
+    while_waiting(Meanwhile::Undo, false).await;
+    while_waiting(Meanwhile::Undo, true).await;
+}
+
+#[tokio::test]
+async fn a_lowered_level_holds_for_calls_that_wait_behind_another_chats_hook() {
+    while_waiting(Meanwhile::ReadOnly, false).await;
+    while_waiting(Meanwhile::ReadOnly, true).await;
+}
+
+/// A before hook that keeps what it is told in `file` and ends with `code`.
+fn keeps(s: &Scripts, tools: &[&str], file: &str, code: u8) -> SavedHook {
+    let got = native_path(&s.path(file));
+    let (program, args) = if cfg!(windows) {
+        (
+            format!(
+                "{}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+                std::env::var("SystemRoot").unwrap()
+            ),
+            vec![
+                "-NoProfile".to_owned(),
+                "-Command".to_owned(),
+                format!(
+                    "$f = [IO.File]::Create('{got}'); [Console]::OpenStandardInput().CopyTo($f); $f.Close(); exit {code}"
+                ),
+            ],
+        )
+    } else {
+        (
+            "/bin/sh".to_owned(),
+            vec!["-c".to_owned(), format!("cat > '{got}'; exit {code}")],
+        )
+    };
+    SavedHook {
+        name: "keeps".into(),
+        when: HookWhen::Before,
+        tools: tools.iter().map(|t| (*t).to_owned()).collect(),
+        folder: None,
+        program,
+        args,
+        timeout_secs: 60,
+        enabled: true,
+    }
+}
+
+fn kept(s: &Scripts, file: &str) -> Value {
+    serde_json::from_str(s.read(file).trim_start_matches('\u{feff}').trim()).unwrap()
+}
+
+#[tokio::test]
+async fn a_large_call_reaches_the_hook_whole() {
+    let (env, mut c, s) = set_up(ApprovalMode::Bypass).await;
+    let words: String = (0..20).map(|i| format!("<mark{i}>\n")).collect();
+    env.put("a.txt", &words);
+    env.engine()
+        .set_hooks(vec![keeps(&s, &["fs.edit"], "got.json", 0)])
+        .await
+        .unwrap();
+    let long = "y".repeat(8_100);
+    let edits: Vec<Value> = (0..20)
+        .map(|i| json!({"old": format!("<mark{i}>"), "new": format!("{i}:{long}")}))
+        .collect();
+    let args = json!({"path": env.at("a.txt"), "edits": edits});
+    let st = c
+        .step(1, 1, json!([{"id": "c1", "tool": "fs.edit", "args": args}]))
+        .await;
+    assert_eq!(status_of(&text_of(&st), "c1"), "ok", "{}", text_of(&st));
+    let doc = kept(&s, "got.json");
+    assert_eq!(doc["args"], args);
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_hook_for_proc_run_sees_terminals_restarts_and_typed_text() {
+    let (env, mut c, s) = set_up(ApprovalMode::Bypass).await;
+    env.engine().set_commands(&env.dir(), true).await.unwrap();
+    let (program, args) = if cfg!(windows) {
+        (
+            "powershell",
+            json!([
+                "-NoProfile",
+                "-Command",
+                "'ready'; while ($null -ne ($l = [Console]::In.ReadLine())) { 'got ' + $l }"
+            ]),
+        )
+    } else {
+        (
+            "sh",
+            json!([
+                "-c",
+                "echo ready; while read -r l; do echo \"got $l\"; done"
+            ]),
+        )
+    };
+    let st = c
+        .step(
+            1,
+            1,
+            json!([{"id": "r", "tool": "proc.run", "args": {
+                "program": program, "args": args, "cwd": env.dir(),
+                "background": true, "input": true, "wait_secs": 30, "until": "ready"
+            }}]),
+        )
+        .await;
+    assert_eq!(status_of(&text_of(&st), "r"), "ok", "{}", text_of(&st));
+    let calls = [
+        (
+            "proc.shell",
+            json!({"command": "echo hi", "cwd": env.dir(), "terminal": "t"}),
+        ),
+        ("proc.restart", json!({"id": "p1"})),
+        ("proc.write", json!({"id": "p1", "text": "typed"})),
+    ];
+    for (turn, (tool, args)) in calls.into_iter().enumerate() {
+        // By its name and by a start that covers proc.run.
+        let pattern = if turn % 2 == 0 {
+            "proc.run"
+        } else {
+            "proc.ru*"
+        };
+        let file = format!("{turn}.json");
+        env.engine()
+            .set_hooks(vec![keeps(&s, &[pattern], &file, 1)])
+            .await
+            .unwrap();
+        let st = c
+            .step(
+                1,
+                turn as u64 + 2,
+                json!([{"id": "x", "tool": tool, "args": args}]),
+            )
+            .await;
+        let text = text_of(&st);
+        assert_eq!(status_of(&text, "x"), "blocked", "{tool}: {text}");
+        let doc = kept(&s, &file);
+        assert_eq!(doc["tool"], tool, "{doc}");
+        assert_eq!(doc["args"], args, "{doc}");
+        let run = &doc["run"];
+        assert!(
+            Path::new(run["program"].as_str().unwrap()).is_absolute(),
+            "{tool}: {doc}"
+        );
+        let line = run["args"].to_string();
+        match tool {
+            "proc.shell" => assert!(line.contains("echo hi"), "{doc}"),
+            _ => assert!(line.contains("ready"), "{doc}"),
+        }
+        assert!(
+            run["cwd"]
+                .as_str()
+                .unwrap()
+                .eq_ignore_ascii_case(&env.dir()),
+            "{tool}: {doc}"
+        );
+    }
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_hook_on_a_folder_is_for_what_is_done_to_it_from_above() {
+    let (env, mut c, s) = set_up(ApprovalMode::Bypass).await;
+    env.put("top/private/secret.txt", "word");
+    env.put("other/open.txt", "word");
+    let private = env
+        .engine()
+        .add_scope(&env.at("top/private"), Access::ReadWrite)
+        .await
+        .unwrap()
+        .path;
+    let mut guard = s.logs("guard", HookWhen::Before, &["fs.*"], 1);
+    guard.folder = Some(private.clone());
+    env.engine().set_hooks(vec![guard]).await.unwrap();
+    let refused = async |c: &mut Client, turn: u64, tool: &str, args: Value| {
+        let st = c
+            .step(1, turn, json!([{"id": "x", "tool": tool, "args": args}]))
+            .await;
+        let text = text_of(&st);
+        text.contains("hook guard refused this call")
+    };
+    let work = env.at("top");
+    for (turn, (tool, args)) in [
+        ("fs.zip", json!({"paths": [work], "to": env.at("a.zip")})),
+        ("fs.search", json!({"path": work, "text": "word"})),
+        (
+            "fs.replace",
+            json!({"path": work, "old": "word", "new": "x"}),
+        ),
+        (
+            "fs.copy",
+            json!({"from": env.at("top/private/secret.txt"), "to": env.at("other/copy.txt")}),
+        ),
+        ("fs.tree", json!({"path": work})),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(
+            refused(&mut c, turn as u64 + 1, tool, args).await,
+            "{tool} was not refused"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(env.path("top/private/secret.txt")).unwrap(),
+        "word"
+    );
+    let beside = json!({"path": env.at("other"), "text": "word"});
+    assert!(!refused(&mut c, 10, "fs.search", beside).await);
+    // The grant goes: the folder is still guarded, through the one above.
+    env.engine().remove_scope(&private).await.unwrap();
+    let read = json!({"path": env.at("top/private/secret.txt")});
+    assert!(refused(&mut c, 11, "fs.read", read.clone()).await);
+    // Given again in another case, where the system takes it for the same.
+    if cfg!(windows) {
+        env.engine()
+            .add_scope(&env.at("top/private").to_uppercase(), Access::ReadWrite)
+            .await
+            .unwrap();
+        assert!(refused(&mut c, 12, "fs.read", read).await);
+    }
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn while_the_list_cannot_be_read_nothing_a_hook_may_be_for_runs() {
+    let unknown = r#"[{"name":"a","when":"before","tools":["*"],"program":"/x","shell":true}]"#;
+    for damaged in ["{ not a list", unknown] {
+        let (mut env, c, _s) = set_up(ApprovalMode::Bypass).await;
+        env.put("kept.txt", "old");
+        c.close().await;
+        std::fs::write(env.data.path().join(HOOKS_FILE), damaged).unwrap();
+        env.restart().await;
+        env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+        let lost = env.engine().hooks_lost().unwrap();
+        assert!(lost.ends_with(HOOKS_FILE), "{lost}");
+        let mut c = env.ready(1).await;
+        let calls = json!([
+            {"id": "r", "tool": "fs.read", "args": {"path": env.at("kept.txt")}},
+            write(&env, "w", "new.txt", "x"),
+            {"id": "t", "tool": "todo.read", "args": {}},
+            {"id": "h", "tool": "galamay.help", "args": {}}
+        ]);
+        let st = c.step(1, 1, calls).await;
+        let text = text_of(&st);
+        assert_eq!(status_of(&text, "r"), "blocked", "{text}");
+        assert!(
+            result_of(&text, "r").contains("list of hooks could not be read"),
+            "{text}"
+        );
+        assert_ne!(status_of(&text, "w"), "ok", "{text}");
+        assert_eq!(status_of(&text, "t"), "ok", "{text}");
+        assert_eq!(status_of(&text, "h"), "ok", "{text}");
+        assert!(!env.path("new.txt").exists());
+        // Only the file put aside is left.
+        c.close().await;
+        std::fs::rename(
+            env.data.path().join(HOOKS_FILE),
+            env.data.path().join("hooks.damaged.json"),
+        )
+        .unwrap();
+        env.restart().await;
+        env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+        let lost = env.engine().hooks_lost().unwrap();
+        assert!(lost.ends_with("hooks.damaged.json"), "{lost}");
+        let mut c = env.ready(1).await;
+        let st = c
+            .step(1, 2, json!([write(&env, "w", "new.txt", "x")]))
+            .await;
+        assert_eq!(status_of(&text_of(&st), "w"), "blocked");
+        // "Go on without the old hooks".
+        env.engine().set_hooks(Vec::new()).await.unwrap();
+        assert!(env.engine().hooks_lost().is_none());
+        let st = c
+            .step(1, 3, json!([write(&env, "w2", "new.txt", "x")]))
+            .await;
+        assert_eq!(status_of(&text_of(&st), "w2"), "ok", "{}", text_of(&st));
+        c.close().await;
+        env.restart().await;
+        assert!(env.engine().hooks_lost().is_none());
+        env.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn the_notes_of_after_hooks_are_bounded_and_stand_after_the_result() {
+    let (env, mut c, s) = set_up(ApprovalMode::Bypass).await;
+    env.put("a.txt", "the content of the file\n");
+    let line = "z".repeat(100);
+    let talks = |name: &str| {
+        s.hook(
+            name,
+            HookWhen::After,
+            &["fs.read"],
+            &format!("for /l %%i in (1,1,80) do @echo {line}"),
+            &format!("i=0; while [ $i -lt 80 ]; do echo {line}; i=$((i+1)); done"),
+        )
+    };
+    env.engine()
+        .set_hooks(vec![talks("one"), talks("two"), talks("three")])
+        .await
+        .unwrap();
+    let st = c
+        .step(
+            1,
+            1,
+            json!([{"id": "r", "tool": "fs.read", "args": {"path": env.at("a.txt")}}]),
+        )
+        .await;
+    let text = text_of(&st);
+    let r = result_of(&text, "r");
+    let at = r.find("From your hook one:").unwrap();
+    assert!(r[..at].contains("the content of the file"), "{r}");
+    let notes = r[at..].trim_end();
+    assert!(
+        notes.chars().count() <= 6_000,
+        "{}: {r}",
+        notes.chars().count()
+    );
+    assert!(!r.contains("From your hook three:"), "{r}");
     env.stop().await;
 }

@@ -204,7 +204,7 @@ impl Engine {
         let (roles, roles_warning) = crate::roles::Roles::open(&crate::roles::ROLES, &dir);
         let (my_commands, commands_warning) =
             crate::mycommands::MyCommands::open(&crate::mycommands::COMMANDS, &dir);
-        let (hooks, hooks_warning) = crate::hooks::Hooks::open(&crate::hooks::HOOKS, &dir);
+        let (hooks, hooks_warning) = crate::hooks::Hooks::open(&dir);
         let hook_runner = Arc::new(crate::hooks::HookRunner::new(hooks.clone()));
         node.set_call_hooks(hook_runner.clone());
         let safety_settings = SafetySettings::load(&dir);
@@ -924,6 +924,13 @@ impl Engine {
         self.hooks.list()
     }
 
+    /// The file of hooks that could not be read, if any. While there is one,
+    /// every call a hook may be for is refused; [`Engine::set_hooks`] with
+    /// any list ends that.
+    pub fn hooks_lost(&self) -> Option<String> {
+        self.hooks.lost()
+    }
+
     /// Replaces the user's hooks. This is the only way to make, change,
     /// switch on, order or remove one: no message from the extension, no
     /// tool, no control tool and no tool server can. A hook that is new,
@@ -940,7 +947,16 @@ impl Engine {
         if let Some(why) = crate::hooks::save_problem(&old, &list, &scopes) {
             return Err(refuse(why));
         }
-        let (lines, loosens) = crate::hooks::changes(&old, &list);
+        let (mut lines, mut loosens) = crate::hooks::changes(&old, &list);
+        // Going on without a lost list lets calls run again.
+        if self.hooks.lost().is_some() {
+            lines.insert(
+                0,
+                "The hooks were saved anew; the list that could not be read no longer stops calls."
+                    .into(),
+            );
+            loosens = true;
+        }
         if let Err(e) = crate::settings_log::append(&self.dir, crate::taskstore::now_ms(), &lines) {
             if loosens {
                 return Err(EngineError::Io(e));

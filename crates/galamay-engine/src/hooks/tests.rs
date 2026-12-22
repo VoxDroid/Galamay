@@ -4,7 +4,7 @@
 
 use std::fs;
 
-use galamay_node::{Access, Planned};
+use galamay_node::Access;
 use galamay_protocol::CallId;
 use serde_json::json;
 
@@ -79,44 +79,75 @@ fn a_pattern_is_a_name_or_a_start_with_a_star() {
 }
 
 #[test]
-fn a_restart_and_a_line_in_a_terminal_are_runs_too() {
-    let h = SavedHook {
-        tools: vec!["proc.run".into()],
-        ..hook("a", "/x")
-    };
-    for tool in ["proc.run", "proc.restart", "proc.shell"] {
-        assert!(h.is_for(&names_of(tool)), "{tool}");
+fn a_restart_a_line_in_a_terminal_and_typed_text_count_as_runs() {
+    for pattern in ["proc.run", "proc.ru*", "proc.*"] {
+        let h = SavedHook {
+            tools: vec![pattern.into()],
+            ..hook("a", "/x")
+        };
+        for tool in ["proc.run", "proc.restart", "proc.shell", "proc.write"] {
+            assert!(h.is_for(&names_of(tool)), "{pattern} {tool}");
+        }
+        assert!(!h.is_for(&names_of("fs.write")), "{pattern}");
     }
-    assert!(!h.is_for(&names_of("proc.write")));
+}
+
+fn file_call(args: serde_json::Value) -> Call {
+    Call {
+        id: CallId::new("c").unwrap(),
+        tool: "fs.write".into(),
+        args: args.as_object().unwrap().clone(),
+    }
 }
 
 #[test]
 fn a_folder_limits_a_hook_to_calls_that_touch_it() {
     let h = SavedHook {
-        folder: Some("/work/a".into()),
+        folder: Some("/work/private".into()),
         ..hook("a", "/x")
     };
-    let call = |args: serde_json::Value| Call {
-        id: CallId::new("c").unwrap(),
-        tool: "fs.write".into(),
-        args: args.as_object().unwrap().clone(),
-    };
+    let hit = |args: serde_json::Value| h.matches(&["fs.write"], &paths_of(None, &file_call(args)));
+    for inside in [
+        json!({"path": "/work/private/x.txt"}),
+        json!({"path": "/work/private"}),
+        // A folder that holds it: what is done there is done to it.
+        json!({"path": "/work"}),
+        json!({"path": "/"}),
+        json!({"from": "/other/x", "to": "/work/private/x"}),
+        json!({"paths": ["/other/x", "/work"], "to": "/other/a.zip"}),
+        json!({"path": "/work/other/../private/x"}),
+    ] {
+        assert!(hit(inside.clone()), "{inside}");
+    }
+    for out in [
+        json!({"path": "/work/privateer/x"}),
+        json!({"path": "/work/other"}),
+        json!({"path": "server/tool"}),
+        json!({"path": ""}),
+        json!({"text": "/work/private"}),
+    ] {
+        assert!(!hit(out.clone()), "{out}");
+    }
+    // The folder of the document: the innermost grant of the first place.
     let scopes = [
         scope(Path::new("/work"), Access::ReadWrite),
-        scope(Path::new("/work/a"), Access::ReadWrite),
-        scope(Path::new("/other"), Access::ReadWrite),
+        scope(Path::new("/work/private"), Access::ReadWrite),
     ];
-    let folders = |args, plan: Option<&Planned>| folders_of(&scopes, plan, &call(args));
-    let inside = folders(json!({"path": "/work/a/x.txt"}), None);
-    assert_eq!(inside, ["/work/a", "/work"]);
-    assert!(h.matches(&["fs.write"], &inside));
-    // A move into the folder from elsewhere touches it too.
-    let across = folders(json!({"from": "/other/x", "to": "/work/a/x"}), None);
-    assert!(h.matches(&["fs.write"], &across));
-    let many = folders(json!({"paths": ["/other/x", "/work/a/y"]}), None);
-    assert!(h.matches(&["fs.write"], &many));
-    for out in ["/work/ab/x", "/other/x"] {
-        assert!(!h.matches(&["fs.write"], &folders(json!({"path": out}), None)));
+    let folder = folder_of(&scopes, &["/work/private/x".into()]);
+    assert_eq!(folder.as_deref(), Some("/work/private"));
+    assert_eq!(folder_of(&scopes, &["/other".into()]), None);
+}
+
+#[test]
+fn a_path_is_compared_in_one_form() {
+    assert_eq!(norm(r"\\?\UNC\srv\share\a"), norm(r"\\srv\share\a"));
+    assert_eq!(norm(r"\\?\unc\srv\share\"), norm("//srv/share"));
+    assert_ne!(norm(r"\\srv\share"), norm("/srv/share"));
+    assert_eq!(norm(r"\\?\C:\a\.\b\..\c\"), norm("C:/a/c"));
+    if cfg!(any(windows, target_os = "macos")) {
+        assert_eq!(norm("C:/Work/Private"), norm("c:/work/private"));
+    } else {
+        assert_ne!(norm("/Work"), norm("/work"));
     }
 }
 
@@ -217,7 +248,30 @@ fn a_hook_is_saved_only_when_it_can_run_out_of_the_ais_reach() {
     let folder = tools.path().to_string_lossy().into_owned();
     assert!(save(hook("a", &folder)).unwrap().contains("not a file"));
     // A script the AI could rewrite, also behind an option's `=`.
-    for arg in [inside.clone(), format!("--require={inside}")] {
+    let folder_in = granted_dir.path().to_string_lossy().into_owned();
+    let not_there = granted_dir
+        .path()
+        .join("later")
+        .to_string_lossy()
+        .into_owned();
+    let deeper = tools
+        .path()
+        .join("..")
+        .join(granted_dir.path().file_name().unwrap())
+        .join("new")
+        .join("x")
+        .to_string_lossy()
+        .into_owned();
+    for arg in [
+        inside.clone(),
+        format!("--require={inside}"),
+        // A folder, a name without an ending, and what is not there yet.
+        folder_in.clone(),
+        not_there.clone(),
+        format!("--out={not_there}"),
+        format!("-Dlib.path={folder_in}"),
+        deeper,
+    ] {
         let h = SavedHook {
             args: vec![arg],
             ..hook("a", &outside)
@@ -307,8 +361,8 @@ fn what_lets_more_run_is_told_from_what_does_not() {
 #[test]
 fn the_list_is_kept_and_read_again() {
     let dir = tempfile::tempdir().unwrap();
-    let (store, warning) = Hooks::open(&HOOKS, dir.path());
-    assert!(warning.is_none() && store.list().is_empty());
+    let (store, warning) = Hooks::open(dir.path());
+    assert!(warning.is_none() && store.list().is_empty() && store.lost().is_none());
     let list = vec![
         hook("b", &shell()),
         SavedHook {
@@ -320,62 +374,143 @@ fn the_list_is_kept_and_read_again() {
         },
     ];
     store.set(list.clone()).unwrap();
-    assert_eq!(Hooks::open(&HOOKS, dir.path()).0.list(), list);
-    // Left out, a hook is off; a word nobody knows makes the file damaged.
+    assert_eq!(Hooks::open(dir.path()).0.list(), list);
+    // Left out, a hook is off.
     fs::write(
         dir.path().join(HOOKS_FILE),
         json!([{"name": "a", "when": "before", "tools": ["*"], "program": shell()}]).to_string(),
     )
     .unwrap();
-    let read = Hooks::open(&HOOKS, dir.path()).0.list();
+    let read = Hooks::open(dir.path()).0.list();
     assert!(!read[0].enabled);
     assert_eq!(read[0].timeout_secs, DEFAULT_TIMEOUT_SECS);
-    fs::write(
-        dir.path().join(HOOKS_FILE),
-        json!([{"name": "a", "when": "before", "tools": ["*"], "program": shell(), "shell": true}])
-            .to_string(),
-    )
-    .unwrap();
-    let (store, warning) = Hooks::open(&HOOKS, dir.path());
-    assert!(warning.is_some() && store.list().is_empty());
 }
 
 #[test]
-fn what_a_hook_is_given_is_masked_and_cut() {
-    let call = CallFacts {
-        tool: "fs.write".into(),
-        args: json!({"path": "/w/a", "content": format!("key {SECRET}"), "big": "x".repeat(STRING_MAX + 1)})
-            .as_object()
+fn a_list_that_cannot_be_read_is_lost_until_one_is_saved() {
+    let unknown =
+        json!([{"name": "a", "when": "before", "tools": ["*"], "program": shell(), "new": 1}]);
+    for damaged in ["not a list".to_owned(), unknown.to_string()] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(HOOKS_FILE);
+        fs::write(&file, &damaged).unwrap();
+        let (store, warning) = Hooks::open(dir.path());
+        assert!(warning.unwrap().contains("Nothing the AI asks for is run"));
+        assert!(store.list().is_empty());
+        assert!(store.lost().unwrap().ends_with(HOOKS_FILE));
+        let runner = HookRunner::new(store.clone());
+        assert!(runner.may_refuse());
+        store.set(Vec::new()).unwrap();
+        assert!(store.lost().is_none() && !runner.may_refuse());
+        assert!(Hooks::open(dir.path()).0.lost().is_none());
+        // Only the file put aside is left: lost again, also after a restart.
+        fs::remove_file(&file).unwrap();
+        let (store, warning) = Hooks::open(dir.path());
+        assert!(warning.unwrap().contains("hooks.damaged.json"));
+        assert!(store.lost().unwrap().ends_with("hooks.damaged.json"));
+        store.set(Vec::new()).unwrap();
+        assert!(Hooks::open(dir.path()).0.lost().is_none());
+    }
+}
+
+fn batch(scopes: Option<Vec<Scope>>) -> Batch {
+    Batch {
+        site: "Gemini".into(),
+        scopes,
+        calls: HashMap::new(),
+        stop: Arc::default(),
+        call_stops: HashMap::new(),
+        still_allowed: Box::new(|_, _| None),
+    }
+}
+
+#[test]
+fn a_call_is_refused_when_the_hooks_cannot_look_at_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = Hooks::open(dir.path());
+    store.set(vec![hook("guard", &shell())]).unwrap();
+    let runner = HookRunner::new(store);
+    let request = Request::new("c", "fs.write", json!({"path": "/work/a"}));
+    // The granted folders could not be read.
+    runner.begin("t", batch(None));
+    assert!(runner.wants("t", &request));
+    let answer = runner.before("t", &request, &CallPlace::default());
+    assert!(
+        answer
+            .refusal
             .unwrap()
-            .clone(),
-        folders: vec!["/w".into()],
+            .contains("granted folders could not be read"),
+        "{:?}",
+        answer.notes
+    );
+    // A call no hook is for goes on.
+    let other = Request::new("c", "fs.read", json!({"path": "/work/a"}));
+    assert!(!runner.wants("t", &other));
+    assert_eq!(
+        runner.before("t", &other, &CallPlace::default()),
+        BeforeAnswer::default()
+    );
+    // And a call that was stopped is halted.
+    let stopped = batch(Some(Vec::new()));
+    stopped.stop.store(true, Ordering::SeqCst);
+    runner.begin("t", stopped);
+    assert_eq!(runner.halted("t", &request).as_deref(), Some(STOPPED));
+}
+
+#[test]
+fn a_hook_is_given_the_arguments_whole_and_a_capped_masked_result() {
+    let text = format!("key {SECRET} {}", "x".repeat(200_000));
+    let edits: Vec<_> = (0..20)
+        .map(|i| json!({"old": format!("{i}-{text}"), "new": format!("new {i}")}))
+        .collect();
+    let args = json!({"path": "/w/a", "edits": edits});
+    let call = CallFacts {
+        tool: "fs.edit".into(),
+        args: args.as_object().unwrap().clone(),
+        paths: vec!["/w/a".into()],
+        folder: Some("/w".into()),
     };
     let h = hook("a", "/x");
-    let text = String::from_utf8(document(&h, &call, "Gemini", None)).unwrap();
-    assert!(!text.contains(SECRET));
-    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let v: serde_json::Value =
+        serde_json::from_slice(&document(&h, &call, None, "Gemini", None)).unwrap();
     assert_eq!(v["event"], "before");
-    assert_eq!(v["tool"], "fs.write");
+    assert_eq!(v["tool"], "fs.edit");
     assert_eq!(v["site"], "Gemini");
     assert_eq!(v["folder"], "/w");
-    assert_eq!(v["args"]["path"], "/w/a");
-    assert_eq!(v["args_cut"], true);
-    assert_eq!(v["args"]["big"].as_str().unwrap().len(), STRING_MAX);
-    assert!(v.get("succeeded").is_none());
+    assert_eq!(v["args"], args);
+    assert!(v.get("run").is_none() && v.get("succeeded").is_none());
 
+    let place = CallPlace {
+        paths: Vec::new(),
+        run: Some(galamay_node::CommandPlace {
+            program: PathBuf::from("/bin/sh"),
+            args: vec!["-c".into(), "ls".into()],
+            cwd: PathBuf::from("/w"),
+        }),
+    };
     let out = Outcome {
         call_id: "c".into(),
-        tool: "fs.write".into(),
+        tool: "proc.run".into(),
         status: Status::Error,
         body: format!("{SECRET} {}", "y".repeat(RESULT_TO_HOOK)),
         step: None,
         skipped_after: None,
     };
-    let text = String::from_utf8(document(&h, &call, "Gemini", Some(&out))).unwrap();
-    assert!(!text.contains(SECRET));
+    let text = String::from_utf8(document(&h, &call, Some(&place), "Gemini", Some(&out))).unwrap();
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["run"]["program"], "/bin/sh");
+    assert_eq!(v["run"]["args"], json!(["-c", "ls"]));
+    assert_eq!(v["run"]["cwd"], "/w");
     assert_eq!(v["succeeded"], false);
     assert_eq!(v["result_cut"], true);
+    assert!(!v["result"].as_str().unwrap().contains(SECRET));
+}
+
+#[test]
+fn the_notes_of_one_call_are_bounded_together() {
+    let notes: Vec<String> = (0..5).map(|_| "n".repeat(NOTE_CHARS)).collect();
+    assert_eq!(all_notes(&notes).chars().count(), NOTES_CHARS);
+    assert_eq!(all_notes(&["a".into(), "b".into()]), "a\n\nb");
 }
 
 #[test]

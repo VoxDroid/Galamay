@@ -3866,6 +3866,8 @@ impl Core {
                 TaskState::Stopped,
                 Some("Stopped by the user.".into()),
             );
+            // Once more: the batch may have started one before it was told.
+            self.procs.stop_task(task_id);
         }
         Ok(())
     }
@@ -3882,6 +3884,8 @@ impl Core {
                 Some("Stopped, because the user asked to undo it.".into()),
             );
         }
+        // Once more: the batch may have started one before it was told.
+        self.procs.stop_task(&task_id);
         let node = self.node.clone();
         let gate = self.gate.clone();
         let tx = self.job_tx.clone();
@@ -5200,19 +5204,23 @@ fn hook_batch(
     told: Vec<(Call, Option<Planned>, Arc<AtomicBool>)>,
     stop: Arc<AtomicBool>,
 ) -> crate::hooks::Batch {
-    let scopes = node.scopes().unwrap_or_default();
+    let scopes = node.scopes().ok();
     let mut calls = HashMap::new();
     let mut call_stops = HashMap::new();
     for (call, plan, call_stop) in told {
         let id = call.id.as_str().to_owned();
         call_stops.insert(id.clone(), call_stop);
-        let folders = crate::hooks::folders_of(&scopes, plan.as_ref(), &call);
+        let paths = crate::hooks::paths_of(plan.as_ref(), &call);
+        let folder = scopes
+            .as_deref()
+            .and_then(|s| crate::hooks::folder_of(s, &paths));
         calls.insert(
             id,
             crate::hooks::CallFacts {
                 tool: call.tool,
                 args: call.args,
-                folders,
+                paths,
+                folder,
             },
         );
     }
@@ -5333,6 +5341,113 @@ fn error_outcome(req: &Request, body: String) -> Outcome {
         step: None,
         skipped_after: None,
     }
+}
+
+/// Why a call may not run now: its task or itself was stopped, or the chat's
+/// level no longer allows it.
+fn halted(ctx: &ProcCtx, stop: &AtomicBool, index: usize, req: &Request) -> Option<String> {
+    let call_stopped = ctx
+        .call_stops
+        .get(index)
+        .is_some_and(|s| s.load(Ordering::SeqCst));
+    if stop.load(Ordering::SeqCst) || call_stopped {
+        return Some(crate::hooks::STOPPED.into());
+    }
+    let live = ctx.chats.ceiling_of(&ctx.chat);
+    (!live.allows(&req.tool, &req.args)).then(|| live.refusal(&req.tool))
+}
+
+/// The outcome of a call that [`halted`] does not let run.
+fn halted_outcome(req: &Request, why: String, step: Option<u32>) -> Outcome {
+    Outcome {
+        call_id: req.id.clone(),
+        tool: req.tool.clone(),
+        status: Status::Blocked,
+        body: why,
+        step,
+        skipped_after: None,
+    }
+}
+
+fn hold(gate: &Mutex<()>) -> std::sync::MutexGuard<'_, ()> {
+    gate.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Takes the gate for one call. The wait for it can be long, as the hooks of
+/// another chat's call may hold it, so what stops a call is looked at once the
+/// gate is held. Every call that runs goes through this or through the same
+/// look at each call of a group.
+fn take_gate<'a>(
+    gate: &'a Mutex<()>,
+    ctx: &ProcCtx,
+    stop: &AtomicBool,
+    index: usize,
+    req: &Request,
+) -> Result<std::sync::MutexGuard<'a, ()>, Box<Outcome>> {
+    let guard = hold(gate);
+    match halted(ctx, stop, index, req) {
+        None => Ok(guard),
+        Some(why) => Err(Box::new(halted_outcome(req, why, None))),
+    }
+}
+
+/// Runs the calls of one group in the node, under the gate. A call that may
+/// not run any more is left out, with the changes after it; they come back as
+/// outcomes of their own or, with none, as skipped.
+#[allow(clippy::too_many_arguments)]
+fn run_group(
+    node: &Node,
+    gate: &Mutex<()>,
+    ctx: &ProcCtx,
+    task: &str,
+    runs: &[usize],
+    requests: &[Request],
+    approvals: &[Approval],
+    stop: &AtomicBool,
+) -> Vec<(usize, Outcome)> {
+    // The gate is held for one group, so a command that runs long does not
+    // hold up the other tasks.
+    let _gate = hold(gate);
+    let mut out: Vec<(usize, Outcome)> = Vec::new();
+    let mut may: Vec<(usize, Request)> = Vec::new();
+    let mut refused_change = false;
+    for (&index, req) in runs.iter().zip(requests) {
+        let change = !reads_only(&req.tool);
+        if change && refused_change {
+            continue;
+        }
+        match halted(ctx, stop, index, req) {
+            Some(why) => {
+                refused_change |= change;
+                out.push((index, halted_outcome(req, why, None)));
+            }
+            None => may.push((index, req.clone())),
+        }
+    }
+    if may.is_empty() {
+        return out;
+    }
+    let (indexes, requests): (Vec<usize>, Vec<Request>) = may.into_iter().unzip();
+    let outcomes = match node.execute(task, &requests, approvals) {
+        Ok(v) if v.len() == requests.len() => v,
+        Ok(_) => requests
+            .iter()
+            .map(|r| {
+                error_outcome(
+                    r,
+                    "Nothing was run: the node gave no result for this call.".into(),
+                )
+            })
+            .collect(),
+        Err(e) => requests
+            .iter()
+            .map(|r| error_outcome(r, format!("Nothing was run: {e}")))
+            .collect(),
+    };
+    out.extend(indexes.into_iter().zip(outcomes));
+    out.sort_by_key(|(i, _)| *i);
+    out
 }
 
 /// Runs a batch on a blocking thread, one group of calls at a time (see
@@ -5476,42 +5591,25 @@ fn run_batch(
             && server_call.is_none()
             && proc_call.is_none()
             && extra_call.is_none();
-        let outcomes: Vec<Outcome> = if requests.is_empty() {
+        let single = |o: Outcome| vec![(runs[0], o)];
+        let outcomes: Vec<(usize, Outcome)> = if requests.is_empty() {
             Vec::new()
         } else if let Some(r) = extra_call {
-            vec![run_extra_call(node, gate, ctx, task, runs[0], r, approvals)]
+            single(run_extra_call(
+                node, gate, ctx, task, runs[0], r, approvals, stop,
+            ))
         } else if let Some(r) = server_call {
-            vec![run_server_call(
+            single(run_server_call(
                 node, gate, ctx, task, runs[0], r, approvals, stop,
-            )]
+            ))
         } else if let Some(r) = proc_call {
-            vec![run_proc_call(
+            single(run_proc_call(
                 node, gate, ctx, task, runs[0], r, approvals, stop,
-            )]
+            ))
         } else {
-            // The gate is held for one group, so a command that runs long
-            // does not hold up the other tasks.
-            let _gate = gate
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            match node.execute(task, &requests, approvals) {
-                Ok(v) if v.len() == requests.len() => v,
-                Ok(_) => requests
-                    .iter()
-                    .map(|r| {
-                        error_outcome(
-                            r,
-                            "Nothing was run: the node gave no result for this call.".into(),
-                        )
-                    })
-                    .collect(),
-                Err(e) => requests
-                    .iter()
-                    .map(|r| error_outcome(r, format!("Nothing was run: {e}")))
-                    .collect(),
-            }
+            run_group(node, gate, ctx, task, &runs, &requests, approvals, stop)
         };
-        let mut ran = runs.iter().copied().zip(outcomes).peekable();
+        let mut ran = outcomes.into_iter().peekable();
         for index in group.clone() {
             if late.contains(&index) {
                 continue;
@@ -5604,6 +5702,14 @@ fn attach_node_files(
     o
 }
 
+/// A command that started as its task was being stopped is stopped with it,
+/// one that runs in the background too.
+fn stop_if_told(ctx: &ProcCtx, stop: &AtomicBool, n: u64) {
+    if stop.load(Ordering::SeqCst) {
+        ctx.procs.stop_run(n);
+    }
+}
+
 /// What a batch needs to run the process tools: the table, and where the
 /// calls come from.
 pub(crate) struct ProcCtx {
@@ -5693,6 +5799,7 @@ fn extra_preview(
 /// clipboard, the screen): through the node (the switch, approval, the check
 /// against its preview, the journal), then the work, which gives back what
 /// the user was shown. A picture is attached to the chat.
+#[allow(clippy::too_many_arguments)]
 fn run_extra_call(
     node: &Node,
     gate: &Mutex<()>,
@@ -5701,12 +5808,11 @@ fn run_extra_call(
     index: usize,
     req: &Request,
     approvals: &[Approval],
+    stop: &AtomicBool,
 ) -> Outcome {
-    let started = {
-        let _gate = gate
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        node.execute_extra(task, req, approvals)
+    let started = match take_gate(gate, ctx, stop, index, req) {
+        Ok(_gate) => node.execute_extra(task, req, approvals),
+        Err(o) => return *o,
     };
     let (outcome, start) = match started {
         Ok(v) => v,
@@ -5723,6 +5829,10 @@ fn run_extra_call(
         .into_iter()
         .map(|s| std::path::PathBuf::from(s.path))
         .collect();
+    if let Some(why) = halted(ctx, stop, index, req) {
+        let _ = node.external_ended(task, start.step, false, &why);
+        return halted_outcome(req, why, outcome.step);
+    }
     let out = ctx.extras.run(&card, &start.tool, &start.arguments, &skip);
     let mut body = out.body;
     let mut ok = out.ok;
@@ -5762,11 +5872,9 @@ fn run_server_call(
     approvals: &[Approval],
     stop: &AtomicBool,
 ) -> Outcome {
-    let started = {
-        let _gate = gate
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        node.execute_external(task, req, approvals)
+    let started = match take_gate(gate, ctx, stop, index, req) {
+        Ok(_gate) => node.execute_external(task, req, approvals),
+        Err(o) => return *o,
     };
     let (outcome, start) = match started {
         Ok(v) => v,
@@ -5775,6 +5883,10 @@ fn run_server_call(
     let Some(start) = start else {
         return outcome;
     };
+    if let Some(why) = halted(ctx, stop, index, req) {
+        let _ = node.external_ended(task, start.step, false, &why);
+        return halted_outcome(req, why, outcome.step);
+    }
     let never = AtomicBool::new(false);
     let call_stop = ctx.call_stops.get(index).map_or(&never, |s| s.as_ref());
     let report = |limit_secs: Option<u64>, progress: Option<CardProgress>| {
@@ -6011,11 +6123,9 @@ fn restart_call(
         Ok(r) => r,
         Err(why) => return done(Status::Blocked, format!("Nothing was run: {why}"), None),
     };
-    let started = {
-        let _gate = gate
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        node.execute_run(task, &run, approvals)
+    let started = match take_gate(gate, ctx, stop, index, req) {
+        Ok(_gate) => node.execute_run(task, &run, approvals),
+        Err(o) => return *o,
     };
     let (outcome, start) = match started {
         Ok(v) => v,
@@ -6034,6 +6144,11 @@ fn restart_call(
         card_id: ctx.cards.get(index).cloned().unwrap_or_default(),
         shell: None,
     };
+    // Stopping the old process is a change too.
+    if let Some(why) = halted(ctx, stop, index, req) {
+        let _ = node.run_not_started(task, start.step, &why);
+        return done(Status::Blocked, why, outcome.step);
+    }
     let n = match ctx
         .procs
         .stop_for_restart(&id, false)
@@ -6049,6 +6164,7 @@ fn restart_call(
             );
         }
     };
+    stop_if_told(ctx, stop, n);
     let waited = ctx
         .procs
         .wait_run(n, start.until.as_deref(), start.wait_secs, false, stop);
@@ -6093,11 +6209,9 @@ fn shell_call(
         Ok(r) => r,
         Err(why) => return done(Status::Blocked, format!("Nothing was run: {why}"), None),
     };
-    let started = {
-        let _gate = gate
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        node.execute_run(task, &run, approvals)
+    let started = match take_gate(gate, ctx, stop, index, req) {
+        Ok(_gate) => node.execute_run(task, &run, approvals),
+        Err(o) => return *o,
     };
     let (outcome, start) = match started {
         Ok(v) => v,
@@ -6109,6 +6223,10 @@ fn shell_call(
             ..outcome
         };
     };
+    if let Some(why) = halted(ctx, stop, index, req) {
+        let _ = node.run_not_started(task, start.step, &why);
+        return done(Status::Blocked, why, outcome.step);
+    }
     let shell = run
         .args
         .get("program")
@@ -6135,6 +6253,7 @@ fn shell_call(
             );
         }
     };
+    stop_if_told(ctx, stop, n);
     let waited = ctx.procs.wait_run(n, None, None, start.stop_at_limit, stop);
     let (ok, body) = ctx.procs.run_result(n, None);
     let status = match waited {
@@ -6148,11 +6267,13 @@ fn shell_call(
 
 /// Runs one call of `proc.write`: the node checks and journals it, then the
 /// text goes to the process and its answer comes back.
+#[allow(clippy::too_many_arguments)]
 fn write_call(
     node: &Node,
     gate: &Mutex<()>,
     ctx: &ProcCtx,
     task: &str,
+    index: usize,
     req: &Request,
     approvals: &[Approval],
     stop: &AtomicBool,
@@ -6183,11 +6304,9 @@ fn write_call(
     let Some(galamay_node::CallContext::Input { instance, .. }) = full.context else {
         return done(Status::Error, "Nothing was typed.".into(), None);
     };
-    let started = {
-        let _gate = gate
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        node.execute_input(task, &full, approvals)
+    let started = match take_gate(gate, ctx, stop, index, req) {
+        Ok(_gate) => node.execute_input(task, &full, approvals),
+        Err(o) => return *o,
     };
     let (outcome, start) = match started {
         Ok(v) => v,
@@ -6196,6 +6315,10 @@ fn write_call(
     let Some(start) = start else {
         return outcome;
     };
+    if let Some(why) = halted(ctx, stop, index, req) {
+        let _ = node.external_ended(task, start.step, false, &why);
+        return done(Status::Blocked, why, outcome.step);
+    }
     let typed = ctx.procs.type_text(
         instance,
         &text,
@@ -6233,11 +6356,12 @@ fn write_call(
 /// node plans it (a read of the path, so the grants apply); the engine keeps
 /// the watch and checks the path again when it starts.
 fn run_watch_call(
-    node: &Node,
     gate: &Mutex<()>,
     ctx: &ProcCtx,
     task: &str,
+    index: usize,
     req: &Request,
+    stop: &AtomicBool,
     done: impl Fn(Status, String, Option<u32>) -> Outcome,
 ) -> Outcome {
     use galamay_node::WatchCall;
@@ -6247,12 +6371,17 @@ fn run_watch_call(
     };
     let result = match call {
         WatchCall::Start { path, recursive } => {
-            let _gate = gate
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _ = node;
-            ctx.watches
-                .start(ctx.now, &ctx.chat, &ctx.label, task, &path, recursive)
+            let _gate = match take_gate(gate, ctx, stop, index, req) {
+                Ok(g) => g,
+                Err(o) => return *o,
+            };
+            let started = ctx
+                .watches
+                .start(ctx.now, &ctx.chat, &ctx.label, task, &path, recursive);
+            if stop.load(Ordering::SeqCst) {
+                ctx.watches.stop_task(task);
+            }
+            started
         }
         WatchCall::Read { id } => ctx.watches.read(ctx.now, &ctx.chat, &id),
         WatchCall::Stop { id } => ctx.watches.stop(&ctx.chat, &id),
@@ -6292,17 +6421,15 @@ fn run_proc_call(
         return shell_call(node, gate, ctx, task, index, req, approvals, stop);
     }
     if req.tool == "proc.write" {
-        return write_call(node, gate, ctx, task, req, approvals, stop);
+        return write_call(node, gate, ctx, task, index, req, approvals, stop);
     }
     if req.tool.starts_with("fs.watch") {
-        return run_watch_call(node, gate, ctx, task, req, done);
+        return run_watch_call(gate, ctx, task, index, req, stop, done);
     }
     if req.tool == "proc.run" {
-        let started = {
-            let _gate = gate
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            node.execute_run(task, req, approvals)
+        let started = match take_gate(gate, ctx, stop, index, req) {
+            Ok(_gate) => node.execute_run(task, req, approvals),
+            Err(o) => return *o,
         };
         let (outcome, start) = match started {
             Ok(v) => v,
@@ -6318,6 +6445,10 @@ fn run_proc_call(
             card_id: ctx.cards.get(index).cloned().unwrap_or_default(),
             shell: None,
         };
+        if let Some(why) = halted(ctx, stop, index, req) {
+            let _ = node.run_not_started(task, start.step, &why);
+            return done(Status::Blocked, why, outcome.step);
+        }
         let n = match ctx.procs.start(&start, &rc) {
             Ok(n) => n,
             Err(why) => {
@@ -6328,6 +6459,7 @@ fn run_proc_call(
                 );
             }
         };
+        stop_if_told(ctx, stop, n);
         let first_wait = if start.background {
             start.wait_secs
         } else {
