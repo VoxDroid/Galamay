@@ -485,7 +485,7 @@ describe('session exchange', () => {
     expect(types(s)).toEqual(['hello', 'prove', 'client_info']);
     // hello carries a fresh nonce and the version, nothing else: nothing about the browser.
     const hello = JSON.parse(s?.raw[0] ?? '{}') as Record<string, unknown>;
-    expect(Object.keys(hello).sort()).toEqual(['ext_version', 'id', 'nonce', 'type', 'v']);
+    expect(Object.keys(hello).sort()).toEqual(['ext_version', 'id', 'nonce', 'say_now', 'type', 'v']);
     expect(hello).toMatchObject({ v: 3, type: 'hello', ext_version: '0.1.0' });
     expect(t.statuses.at(-1)).toEqual({ kind: 'connected', port: 47618, appVersion: '9.9', pathStyle: 'windows' });
     t.link.dispose();

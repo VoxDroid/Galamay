@@ -454,7 +454,7 @@ async fn an_engine_without_the_key_gets_nothing_but_a_nonce() {
     let hello = seen[0].as_object().unwrap();
     let mut keys: Vec<&str> = hello.keys().map(String::as_str).collect();
     keys.sort_unstable();
-    assert_eq!(keys, ["ext_version", "id", "nonce", "type", "v"]);
+    assert_eq!(keys, ["ext_version", "id", "nonce", "say_now", "type", "v"]);
     assert!(!seen[0].to_string().contains(&b64(&key)));
 }
 
@@ -2064,7 +2064,7 @@ async fn every_wire_fixture_passes_the_server_decode_path() {
         assert!(c.closed.is_none(), "{t} closed the connection");
     }
     assert_eq!(seen, 33);
-    assert_eq!(engine_side, 40);
+    assert_eq!(engine_side, 41);
     still_serves(&mut env).await;
     env.stop().await;
 }

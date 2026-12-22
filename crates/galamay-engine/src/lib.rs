@@ -56,6 +56,7 @@ mod prompts;
 mod roles;
 mod rules;
 mod safety;
+mod schedule;
 mod secure;
 mod settings_log;
 mod shared;
@@ -65,6 +66,7 @@ mod taskstore;
 mod terminal;
 mod todo;
 mod toolserver;
+mod unattended;
 mod watch;
 mod web;
 mod workstyle;
@@ -83,8 +85,8 @@ pub use control::{
     SEND_WINDOW, SENDS_PER_HOUR,
 };
 pub use core::{
-    ChatView, EngineStatus, LiveTask, NOT_INSERTED, NOT_RECORDED, PAGE_LEFT_DURING_SEND,
-    PASTED_AS_ATTACHMENT, PendingApproval, TAKEN_TAB_HIDDEN,
+    AwayChat, ChatView, EngineStatus, LiveTask, NOT_INSERTED, NOT_RECORDED, PAGE_LEFT_DURING_SEND,
+    PASTED_AS_ATTACHMENT, PendingApproval, TAKEN_TAB_HIDDEN, Unattended,
 };
 pub use engine::{Engine, PairingCode};
 pub use error::EngineError;
@@ -128,6 +130,10 @@ pub use prompts::{PROMPTS_FILE, SavedPrompt};
 pub use roles::{MAX_ROLES, ROLES_FILE, Role};
 pub use rules::COMMAND_RULES_FILE;
 pub use safety::{SAFETY_SETTINGS_FILE, SafetySettings};
+pub use schedule::{
+    LastRun, MAX_SCHEDULE_NAME_CHARS, MAX_SCHEDULE_TEXT_CHARS, MAX_SCHEDULES, RunResult,
+    ScheduleDraft, ScheduleInfo, When,
+};
 pub use settings_log::SETTINGS_LOG_FILE;
 pub use sites::{
     MAX_RESULT_CHARS, MIN_RESULT_CHARS, SITE_SETTINGS_FILE, SITES, SiteSettings, SiteSize,
@@ -142,6 +148,7 @@ pub use toolserver::{
     ProgramInfo, TOOL_SERVER_CALLS, TOOL_SERVER_IDLE, TOOL_SERVER_REQUESTS, TOOL_SERVER_SESSIONS,
     TOOL_SERVER_SETTINGS_FILE, TOOL_SERVER_TOKEN_FILE, TOOL_SERVER_WAIT, ToolServerStatus,
 };
+pub use unattended::UNATTENDED_FILE;
 pub use watch::{
     WATCH_IDLE_STOP, WATCH_LIFETIME, WATCH_PENDING_MAX, WATCH_POLL_EVERY, WATCH_READ_MAX,
     WATCHES_PER_CHAT, WATCHES_TOTAL, WatchInfo,

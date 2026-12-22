@@ -45,12 +45,14 @@ const tick = async (ms: number): Promise<void> => {
 };
 
 /** The page: Send empties the box and shows the stop control; the address gets its id at once or not; the row is drawn only on `drawRow`. */
-function lateRowPage(opts: { idAtOnce: boolean }): { drawRow: () => void; text: () => string } {
+function lateRowPage(opts: { idAtOnce: boolean; holds?: boolean }): { drawRow: () => void; text: () => string } {
   let sent = '';
   const round = $(ROUND);
   box().addEventListener('input', () => round.classList.toggle('ds-button--disabled', box().value.trim() === ''));
   round.addEventListener('click', () => {
     sent = box().value;
+    // The press changes nothing until the tab is shown (Z.ai).
+    if (opts.holds === true) return;
     box().value = '';
     round.replaceChildren(...frag('<div class="ds-loading"><svg></svg></div>'));
     round.classList.add('ds-button--disabled');
@@ -59,6 +61,7 @@ function lateRowPage(opts: { idAtOnce: boolean }): { drawRow: () => void; text: 
   return {
     text: () => sent,
     drawRow: () => {
+      box().value = '';
       const outer = document.createElement('div');
       outer.className = 'ds-virtual-list';
       outer.replaceChildren(...frag('<div class="ds-virtual-list-items"><div class="ds-virtual-list-visible-items"></div></div>'));
@@ -158,5 +161,23 @@ describe('a say the site took while the tab is in the background', () => {
     expect(result).toEqual({ ok: false, error: TAKEN_TAB_HIDDEN });
     expect(run.trace().some((x) => x.startsWith('send taken'))).toBe(false);
     expect(run.trace().filter((x) => x.startsWith('send pressed')).length).toBe(1);
+  });
+
+  it('such a message is still known as the one sent when the tab is shown an hour later', async () => {
+    const run = begin();
+    setVisibility('hidden');
+    const page = lateRowPage({ idAtOnce: false, holds: true });
+    let result: unknown = null;
+    void run.a.say('List my files').then((r) => (result = r));
+    await flush();
+    await tick(SEND_TAKEN_WAIT_MS + 1500);
+    expect(result).toEqual({ ok: false, error: TAKEN_TAB_HIDDEN });
+    await tick(60 * 60_000);
+    expect(run.users).toEqual([]);
+    setVisibility('visible');
+    page.drawRow();
+    await flush();
+    await tick(500);
+    expect(run.users).toEqual([['List my files', 1]]);
   });
 });

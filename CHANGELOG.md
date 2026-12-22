@@ -61,6 +61,15 @@ All notable changes to Galamay. The format follows
   an editor, a desktop chat app or an agent in a terminal that speaks MCP can
   use Galamay's file, git, command and web tools, with your folders, approvals,
   History and undo. A program starts read only.
+- Scheduled messages, under Settings, Scheduled messages: once, on chosen days
+  or every few hours, into a chat that is open. Never in Bypass, with daily
+  limits. Chat sites count them like your own messages, and some do not allow
+  automatic use. Not yet tried with a real chat site.
+- A switch per chat, off by default, that tells the AI when a command it left
+  running ends while you are away. Not yet tried with a real chat site.
+- After a message Galamay sent by itself, until you write in that chat, what
+  the AI asks for there is judged as after it has read a file: Auto asks
+  before a delete, a folder move or a change to what runs by itself.
 - Duck.ai as a chat site. Built from a recording of its page and tested with
   stand-ins; not yet run on the real site.
 

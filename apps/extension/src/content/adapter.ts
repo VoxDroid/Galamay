@@ -48,6 +48,7 @@ import { Trace, shortId, type TraceEntry } from './trace.ts';
 import type { MarkUrls } from './mark.ts';
 import { orderedChecks, PROBE_MESSAGES_MIN_CHARS, type PageReading } from '../shared/probe.ts';
 import { looksLikeSent } from '../shared/own-text.ts';
+import { isAutomatic } from '../shared/automatic.ts';
 import {
   InstructionGate,
   composeWithInstructions,
@@ -74,7 +75,8 @@ export interface Reply {
 export interface AdapterHooks {
   onState?(state: AdapterState): void;
   /** The user sent a message. `turn` is the assistant turn that will answer it. */
-  onUserMessage?(text: string, turn: number): void;
+  /** `own` when it is a message the app sent by itself (a `say` with `now`), which is not the user's act. */
+  onUserMessage?(text: string, turn: number, own?: true): void;
   /** Text sent by `send()` went out; a reply for `turn` is expected. */
   onExpect?(turn: number): void;
   onStream?(turn: number, text: string): void;
@@ -177,7 +179,7 @@ export const SHOWN_RECHECK_MS = 300;
 export const SEND_TAKEN_WAIT_MS = 28_000;
 /** The `say` error for a message the page took but did not show in the time given, because the tab is in the background: it is in the chat and is not typed again. */
 export const TAKEN_TAB_HIDDEN = 'taken_tab_hidden';
-/** How long such a message is still taken as the one sent when its row is drawn, counted from the press. */
+/** How long such a message is still taken as the one sent when its row is drawn: from the press, or from when the tab is shown. */
 const SEND_TAKEN_KEEP_MS = 60_000;
 /**
  * A reply is reported only once its text has been the same this long (a page
@@ -299,6 +301,8 @@ interface Intent {
   text: string;
   sent: string;
   block: string | null;
+  /** Typed for a message the app sent by itself: not the user's act. */
+  own?: true;
   /** A send the site has taken but not drawn yet: the intent is not dropped as old before this time. */
   keepUntil?: number;
 }
@@ -843,6 +847,7 @@ export class ChatAdapter {
     this.trace.add(`tab shown aside=${this.setAsideHidden}`);
     this.setAsideHidden = false;
     this.stalled = false;
+    for (const i of this.intents) if (i.keepUntil === Number.POSITIVE_INFINITY) i.keepUntil = Date.now() + SEND_TAKEN_KEEP_MS;
     if (!this.attached) return;
     if (this.expect !== null) this.armStall();
     // Now, not at the timer: a reading from before (while hidden) that is the same now counts as the first of the two.
@@ -1144,9 +1149,9 @@ export class ChatAdapter {
   /**
    * A page file the user attached may still be in the message box: Galamay
    * sends nothing of its own, in whatever chat the page shows. It ends when a
-   * new message of the user is seen on the page, when the user says the file
-   * is gone, with a new page, or when the attach surely added nothing
-   * (src/content/page-hold.ts).
+   * new message of the user is seen on the page (not one the app sent by
+   * itself), when the user says the file is gone, with a new page, or when
+   * the attach surely added nothing (src/content/page-hold.ts).
    */
   pageFileWaiting(): boolean {
     this.lookAtHold();
@@ -1209,6 +1214,7 @@ export class ChatAdapter {
     if (earlier.some((i) => (text === '' ? this.intents.includes(i) : this.sentBy(i, text, this.isCut(el)) !== null))) return true;
     // Galamay's own messages start with its marker; one with the instruction block in front is the user's.
     if (/^\s*\[galamay(?! instructions\])/i.test(text)) return true;
+    if (isAutomatic(text)) return true;
     // Not filled in yet while a text of Galamay's is on its way: it may be that one.
     if (text === '') return this.ownTexts.some((o) => !o.sent && o.until >= Date.now());
     return this.ownDrawn(text, this.isCut(el)) !== null;
@@ -2646,8 +2652,8 @@ export class ChatAdapter {
    * With `to`, only into that conversation: looked at before typing and again
    * right before the press, else `chat_changed` and nothing is sent.
    */
-  async say(text: string, to?: Conv): Promise<SendResult> {
-    return this.sendResult(await this.sayNow(text, to));
+  async say(text: string, to?: Conv, atOnce = false): Promise<SendResult> {
+    return this.sendResult(await this.sayNow(text, to, atOnce));
   }
 
   /** Whether the page shows conversation `to`; a chat without an id yet goes by its session. */
@@ -2656,11 +2662,11 @@ export class ChatAdapter {
     return id === to.chatId && (id !== null || this.sessionToken === to.session);
   }
 
-  private async sayNow(text: string, to?: Conv): Promise<SendResult> {
+  private async sayNow(text: string, to?: Conv, atOnce = false): Promise<SendResult> {
     if (!this.started) return { ok: false, error: 'adapter_stopped' };
     this.evaluate();
     if (to !== undefined && !this.shows(to)) return { ok: false, error: 'chat_changed' };
-    if (this.pageFileWaiting()) return { ok: false, error: PAGE_FILE_HELD };
+    if (this.pageFileWaiting()) return { ok: false, error: atOnce ? 'chat_busy' : PAGE_FILE_HELD };
     if (this.typing > 0) return { ok: false, error: 'chat_busy' };
     const state = this.state();
     if (state === 'busy') return { ok: false, error: 'chat_busy' };
@@ -2675,7 +2681,7 @@ export class ChatAdapter {
     this.typing++;
     this.unmatched = new Set();
     try {
-      return this.sendEnded(await this.saySend(composer, text, to));
+      return this.sendEnded(await this.saySend(composer, text, to, atOnce));
     } finally {
       this.unmatched = null;
       this.sendWatch = null;
@@ -2684,11 +2690,12 @@ export class ChatAdapter {
     }
   }
 
-  private async saySend(composer: Element, text: string, to?: Conv): Promise<SendResult> {
+  private async saySend(composer: Element, text: string, to?: Conv, own = false): Promise<SendResult> {
     // In use: the same plan as the user's own send. Not in use: nothing is observed, nothing planned.
     const planned = this.on ? this.planUserSend(text, 'say') : null;
     this.trace.add(`send start kind=say chars=${text.length} first=${planned !== null && planned.composed !== null}`);
     const intent = planned?.intent ?? null;
+    if (own && intent !== null) intent.own = true;
     const typed = planned?.composed ?? text;
     const dropIntent = (): void => {
       if (intent !== null) this.intents = this.intents.filter((i) => i !== intent);
@@ -2710,7 +2717,11 @@ export class ChatAdapter {
      */
     const notSent = (): SendResult => {
       const drawn = this.unmatched !== null && [...this.unmatched].some((el) => el.isConnected);
-      if (!drawn && this.isHidden()) return { ok: false, error: TAKEN_TAB_HIDDEN };
+      if (!drawn && this.isHidden()) {
+        // It may be drawn as late as the tab is shown: known until a while after that (`onVisibility`) as this message.
+        if (intent !== null) intent.keepUntil = Number.POSITIVE_INFINITY;
+        return { ok: false, error: TAKEN_TAB_HIDDEN };
+      }
       return { ok: false, error: 'not_sent' };
     };
 
@@ -3312,7 +3323,7 @@ export class ChatAdapter {
     this.seenSent(el);
     this.intents = this.intents.filter((i) => i !== intent);
     if (this.hold !== null) {
-      if (this.hold.sent(intent)) this.endHold();
+      if (intent.own !== true && this.hold.sent(intent)) this.endHold();
       else this.notNewRows.add(el);
     }
     if (intent.block !== null) {
@@ -3326,7 +3337,8 @@ export class ChatAdapter {
     this.startExpecting(turn, el, intent.via, intent.sent);
     // What the user typed, as typed: the page may draw it otherwise (and the block with it).
     this.trace.add(`user_reported turn=${turn}`);
-    this.hooks.onUserMessage?.(intent.text, turn);
+    if (intent.own === true) this.hooks.onUserMessage?.(intent.text, turn, true);
+    else this.hooks.onUserMessage?.(intent.text, turn);
     return true;
   }
 

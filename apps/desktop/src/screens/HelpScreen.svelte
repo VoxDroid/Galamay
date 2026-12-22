@@ -141,6 +141,19 @@
     </p>
   </section>
 
+  <section aria-labelledby="help-away">
+    <h2 id="help-away" class="display d1">While you are away</h2>
+    <p data-testid="help-schedules">
+      Under Settings, Scheduled messages, Galamay can send a message into an open chat at a set time: once, on chosen days, or every few
+      hours. On Home, each chat also has a switch that tells the AI when a command it left running has ended. Both are yours to set, only
+      here; both need Galamay running and the chat open and free, send nothing in Bypass, and keep to a daily limit. Some sites work slowly in
+      a background tab, so a chat left in front is surer. After such a message, until you write in that chat, Galamay is as careful there as
+      after the AI has read a file: Auto then asks before it deletes, moves a folder or changes what runs by itself. The chat site counts
+      these messages like your own, and some sites do not allow automatic use.
+    </p>
+    <button type="button" class="btn btn-outline" onclick={() => go('schedules')}>See scheduled messages</button>
+  </section>
+
   <section aria-labelledby="help-servers">
     <h2 id="help-servers" class="display d1">Tool servers</h2>
     <p>

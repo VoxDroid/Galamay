@@ -7,7 +7,7 @@
   import { ACCESS_LEVELS, ACCESS_WORDS, TOOL_GROUPS, toolsLine } from '../lib/access.ts';
   import ChatName from '../lib/components/ChatName.svelte';
   import Alert from '../lib/components/Alert.svelte';
-  import { PROGRAM_ACCESS_WORDS, ROLE_WORDS } from '../lib/text.ts';
+  import { AWAY_WORDS, PROGRAM_ACCESS_WORDS, ROLE_WORDS, UPDATE_EXTENSION } from '../lib/text.ts';
   import { onMount } from 'svelte';
 
   let { app }: { app: AppState } = $props();
@@ -16,7 +16,17 @@
 
   onMount(() => {
     void app.loadRoles();
+    void app.loadUnattended();
   });
+
+  const awayOf = (chat: string) => app.unattended?.away.find((a) => a.chat === chat);
+
+  async function away(e: Event, chat: string): Promise<void> {
+    const box = e.currentTarget as HTMLInputElement;
+    const r = await app.setAwayUpdates(chat, box.checked);
+    error = r.ok ? null : r.error.message;
+    box.checked = awayOf(chat) !== undefined;
+  }
 
   /** The roles to pick from, with the one the chat has when it was renamed or deleted since. */
   const names = (has: string | null): string[] => {
@@ -93,8 +103,15 @@
               <input type="checkbox" data-testid="chat-plan" checked={c.plan} disabled={busy || id === ''} onchange={(e) => void plan(e, id)} />
               <span>{ACCESS_WORDS.planLabel}</span>
             </label>
+            <label class="plan sm">
+              <input type="checkbox" data-testid="chat-away" checked={awayOf(id) !== undefined} disabled={app.unattended === null || app.busy.has(`away:${id}`) || id === ''} onchange={(e) => void away(e, id)} />
+              <span>{AWAY_WORDS.label}</span>
+            </label>
           {/if}
         </div>
+        {#if awayOf(id)}
+          <p class="muted sm" data-testid="chat-away-note">{app.unattended?.update_extension ? UPDATE_EXTENSION : awayOf(id)?.resting ? AWAY_WORDS.resting : AWAY_WORDS.on}</p>
+        {/if}
         <p class="muted sm" data-testid="chat-access-note">
           {#if program}{c.own ? PROGRAM_ACCESS_WORDS.own : PROGRAM_ACCESS_WORDS.starts}{:else if c.plan}{ACCESS_WORDS.planOn}{:else if c.own}Set by you for this chat.{:else}Follows the level of new chats.{/if}
         </p>

@@ -410,6 +410,8 @@ export const CLIENT_PLATFORM_CHARS = 16;
 export interface HelloMsg extends Base<'hello'> {
   nonce: string;
   ext_version: string;
+  /** This build knows `now` on a `say`; without it the app sends it no message of its own (section 12). */
+  say_now?: boolean;
 }
 /** The browser's details, the first message of a session after `welcome` (see `ClientInfo`). */
 export interface ClientInfoMsg extends Base<'client_info'>, ClientInfo {}
@@ -483,6 +485,8 @@ export interface ChatClosedMsg extends Base<'chat_closed'> {
 export interface UserMessageMsg extends Base<'user_message'> {
   tab: number;
   text: string;
+  /** Typed for a `say` with `now`: a message the app sent by itself, so not the user's act. */
+  own?: true;
 }
 /** Section 3, "Reply size": a reply over the limit is sent without its text. */
 export interface Oversize {
@@ -748,6 +752,8 @@ export interface SayMsg extends Base<'say'> {
   text: string;
   /** The conversation the tab must still show, as `chat_ready` named it; absent for any. */
   chat?: string;
+  /** Type it at once or answer `chat_busy` at once, never later. Set on the messages the app sends by itself (section 12). */
+  now?: boolean;
 }
 /** Asks the page of `tab` to press the site's mode switch; answered with `page_mode_result`. Without `any_chat`, only an empty new chat is switched. */
 export interface SetPageModeMsg extends Base<'set_page_mode'> {

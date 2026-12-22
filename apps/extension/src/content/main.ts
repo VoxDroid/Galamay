@@ -144,10 +144,11 @@ function run(spec: ProviderSpec): void {
       if (!carried) models.reset(Date.now());
       engage.chatChanged(previous, next, carried);
     },
-    onUserMessage: (text, turn) => {
+    onUserMessage: (text, turn, own) => {
       // The user spoke: what Galamay sent last is no longer the last word in the chat.
-      cap.forget();
-      report({ k: 'user_message', ...adapter.conv(), text, turn });
+      // A message the app sent by itself is not the user speaking.
+      if (own !== true) cap.forget();
+      report({ k: 'user_message', ...adapter.conv(), text, turn, ...(own === true ? { own } : {}) });
     },
     onExpect: (turn) => report({ k: 'expect', ...adapter.conv(), turn }),
     // A reply over the limit is not carried further than this page: only its length is.
@@ -399,7 +400,7 @@ function run(spec: ProviderSpec): void {
       case 'say': {
         // The app's message as the user: never held, never a result, no record of a send of Galamay's.
         const { rid } = m;
-        void adapter.say(m.text, m.conv).then((r) => {
+        void adapter.say(m.text, m.conv, m.now === true).then((r) => {
           post(r.ok ? { k: 'say_result', rid, ok: true } : { k: 'say_result', rid, ok: false, error: r.error.slice(0, 500) });
           // A message that failed for a reason on the page, not because Galamay is off or the chat is busy.
           if (!r.ok && r.error !== 'chat_changed' && r.error !== SWITCHED_OFF && r.error !== NOT_IN_USE && r.error !== 'chat_busy' && r.error !== PAGE_FILE_HELD) probeSelf();

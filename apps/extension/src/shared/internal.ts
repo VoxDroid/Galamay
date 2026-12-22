@@ -211,7 +211,8 @@ export type ContentToBg =
   /** `lost`: messages this page could not keep for the worker since its last hello. */
   | ({ k: 'hello'; state: AdapterState; inflight: string[]; lost: number; problems?: PageProblem[]; notes?: PageNote[] } & Conv)
   | ({ k: 'state'; state: AdapterState; problems?: PageProblem[]; notes?: PageNote[] } & Conv)
-  | ({ k: 'user_message'; text: string; turn: number } & Conv)
+  /** `own`: typed for a message the app sent by itself, so not the user's act. */
+  | ({ k: 'user_message'; text: string; turn: number; own?: true } & Conv)
   | ({ k: 'expect'; turn: number } & Conv)
   | ({ k: 'assistant_done' } & ReplyReport & Conv)
   /** The reply for `turn` finished with a code block that could not be read whole: it is not passed on, and the side panel says so. */
@@ -329,7 +330,7 @@ export type BgToContent =
   /** Look at the page and answer with `probe_result` and the same `rid`; with `trace`, the page's trace too. Reads only: nothing on the page changes. */
   | { k: 'probe'; rid: string; trace?: true }
   /** Type `text` into the message box and send it as the user's own message (the app's `say`); answered with `say_result`. */
-  | { k: 'say'; rid: string; text: string; conv?: Conv }
+  | { k: 'say'; rid: string; text: string; conv?: Conv; now?: true }
   /** Press the site's own mode switch (the app's `set_page_mode`); answered with `mode_result`. `anyChat`: also in a chat that holds messages. */
   | { k: 'set_mode'; rid: string; mode: SiteMode; anyChat: boolean };
 
@@ -681,7 +682,7 @@ const isObj = (x: unknown): x is Obj => typeof x === 'object' && x !== null && !
 const isAttachName = (x: unknown): x is string => typeof x === 'string' && x.length <= 80 && /^[A-Za-z0-9.-]+\.txt$/.test(x);
 
 /** A `say` for one conversation; null when the conversation is not one. */
-const sayIn = (rid: string, text: string, c: Conv | null): BgToContent | null => (c ? { k: 'say', rid, text, conv: c } : null);
+const sayIn = (rid: string, text: string, c: Conv | null, now: boolean): BgToContent | null => (c ? { k: 'say', rid, text, conv: c, ...(now ? { now: true } : {}) } : null);
 const isStr = (x: unknown, max = MAX_TEXT): x is string => typeof x === 'string' && x.length <= max;
 const isChatId = (x: unknown): x is string | null => x === null || (typeof x === 'string' && x.length > 0 && x.length <= 256);
 const isTurn = (x: unknown): x is number => typeof x === 'number' && Number.isSafeInteger(x) && x >= 1;
@@ -764,7 +765,8 @@ export function parseContentMessage(x: unknown): ContentToBg | null {
     }
     case 'user_message': {
       const c = conv(x);
-      return c && isStr(x['text']) && isTurn(x['turn']) ? { k: 'user_message', ...c, text: x['text'], turn: x['turn'] } : null;
+      if (x['own'] !== undefined && x['own'] !== true) return null;
+      return c && isStr(x['text']) && isTurn(x['turn']) ? { k: 'user_message', ...c, text: x['text'], turn: x['turn'], ...(x['own'] === true ? { own: true } : {}) } : null;
     }
     case 'expect': {
       const c = conv(x);
@@ -1056,8 +1058,9 @@ export function parseBgToContent(x: unknown): BgToContent | null {
     case 'say':
       // At most 8,000 characters, 16,000 UTF-16 units: the app's own limit.
       if (!isStr(x['rid'], 128) || x['rid'] === '' || !isStr(x['text'], 16_000) || x['text'] === '') return null;
-      if (x['conv'] === undefined) return { k: 'say', rid: x['rid'], text: x['text'] };
-      return isObj(x['conv']) ? sayIn(x['rid'], x['text'], conv(x['conv'])) : null;
+      if (x['now'] !== undefined && x['now'] !== true) return null;
+      if (x['conv'] === undefined) return { k: 'say', rid: x['rid'], text: x['text'], ...(x['now'] === true ? { now: true } : {}) };
+      return isObj(x['conv']) ? sayIn(x['rid'], x['text'], conv(x['conv']), x['now'] === true) : null;
     case 'set_mode': {
       const mode = x['mode'];
       if (!isStr(x['rid'], 128) || x['rid'] === '' || typeof x['anyChat'] !== 'boolean') return null;

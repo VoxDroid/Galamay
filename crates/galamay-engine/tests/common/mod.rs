@@ -226,6 +226,17 @@ impl Env {
         c
     }
 
+    /// A session of an extension that does not know `now` on a `say`.
+    pub async fn session_without_say_now(&mut self) -> Client {
+        let token = match self.token {
+            Some(t) => t,
+            None => self.pair().await,
+        };
+        let mut c = Client::connect(self.port(), Some(ORIGIN)).await.unwrap();
+        c.hello_as(self.port(), &token, false).await.unwrap();
+        c
+    }
+
     /// A session with tab `tab` reported ready and its instructions read.
     pub async fn ready(&mut self, tab: i64) -> Client {
         let mut c = self.session().await;
@@ -444,10 +455,22 @@ impl Client {
     /// The session exchange as the extension runs it (section 2): `hello`
     /// with a nonce, then `prove` only after the engine's proof checked out.
     pub async fn hello(&mut self, port: u16, k: &[u8; 32]) -> Result<Value, ExchangeEnd> {
+        self.hello_as(port, k, true).await
+    }
+
+    /// `hello`, saying whether the extension knows `now` on a `say`.
+    pub async fn hello_as(
+        &mut self,
+        port: u16,
+        k: &[u8; 32],
+        say_now: bool,
+    ) -> Result<Value, ExchangeEnd> {
         let ne = nonce();
-        let id = self
-            .send(json!({"type": "hello", "nonce": b64(&ne), "ext_version": "1.2.3"}))
-            .await;
+        let mut hello = json!({"type": "hello", "nonce": b64(&ne), "ext_version": "1.2.3"});
+        if say_now {
+            hello["say_now"] = json!(true);
+        }
+        let id = self.send(hello).await;
         let ch = self.answer_to(&id).await?;
         if ch["type"] != "challenge" {
             return Err(Self::as_error(&ch));

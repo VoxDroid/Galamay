@@ -29,7 +29,7 @@ test.describe('pairing', () => {
     expect(engine.pairLog).toEqual(['share: taken', 'confirm: right']);
     const hello = await engine.waitFor('hello');
     // Nothing about the browser until the engine has proven that it holds the key (`client_info`, below).
-    expect(Object.keys(hello).sort()).toEqual(['ext_version', 'id', 'nonce', 'type', 'v']);
+    expect(Object.keys(hello).sort()).toEqual(['ext_version', 'id', 'nonce', 'say_now', 'type', 'v']);
     expect(hello.ext_version).toBe(VERSION);
     await engine.waitSession();
     // The browser's details come once the session is open, before anything else the extension sends in it.

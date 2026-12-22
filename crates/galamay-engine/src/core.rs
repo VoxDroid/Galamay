@@ -52,6 +52,10 @@ use crate::sites::SiteSettings;
 use galamay_protocol::access::AccessLevel;
 pub(crate) use programs::{Answer, Opened, ProgramRequest, Started};
 
+mod automatic;
+pub(crate) use automatic::{Auto, Request as AutoRequest};
+pub use automatic::{AwayChat, Unattended};
+
 /// The delivery error after which the engine never sends again (section 9).
 pub const PAGE_LEFT_DURING_SEND: &str = "page_left_during_send";
 /// Delivery error: the site turned the text into an attachment, which the
@@ -275,6 +279,8 @@ pub(crate) enum Api {
     Chats {
         reply: oneshot::Sender<Vec<ChatInfo>>,
     },
+    /// The desktop app's calls about scheduled messages and process updates.
+    Auto(AutoRequest),
     /// Type a message into a chat as the user's own (the control server,
     /// and "Tell the AI" in the desktop app).
     Say {
@@ -335,6 +341,7 @@ pub(crate) enum CoreMsg {
         conn: u64,
         tx: mpsc::Sender<Outbound>,
         ext_version: String,
+        say_now: bool,
     },
     ConnClosed {
         conn: u64,
@@ -682,8 +689,13 @@ struct Session {
     conn: u64,
     tx: mpsc::Sender<Outbound>,
     ext_version: String,
+    /// The extension types a `say` with `now` at once or not at all; one
+    /// that does not gets no message Galamay sends by itself.
+    say_now: bool,
 }
 
+/// Who a `say` of the control server is from, in the log.
+const BY_CONTROL: &str = "a control client";
 const STEP_LIMIT_REASON: &str = "The task reached 40 steps. Send a message in the chat to let it go on; the count starts again.";
 const FORMAT_LIMIT_REASON: &str = "The AI sent two replies in a row that Galamay could not read (malformed tool calls, or replies too large). Send a message in the chat to let it go on.";
 const PAGE_LEFT_REASON: &str = "The page reloaded or closed while Galamay was typing, so its message may or may not be in the chat. Check the chat, then send a message to let the task go on.";
@@ -773,6 +785,8 @@ pub(crate) struct Core {
     says: HashMap<String, PendingSay>,
     /// `set_page_mode` messages sent and not yet answered, by id.
     mode_asks: HashMap<String, PendingMode>,
+    /// The messages Galamay sends by itself (section 12).
+    auto: Auto,
 }
 
 /// A `say` waiting for its `delivery`.
@@ -866,6 +880,7 @@ impl Core {
             probes: HashMap::new(),
             says: HashMap::new(),
             mode_asks: HashMap::new(),
+            auto: Auto::default(),
         }
     }
 
@@ -874,6 +889,12 @@ impl Core {
     pub(crate) fn with_controls(mut self, chats: ChatControls, sites: SiteSettings) -> Self {
         self.chats = chats;
         self.sites = sites;
+        self
+    }
+
+    /// What is kept for the messages Galamay sends by itself.
+    pub(crate) fn with_automatic(mut self, auto: Auto) -> Self {
+        self.auto = auto;
         self
     }
 
@@ -1437,6 +1458,9 @@ impl Core {
 
     fn on_delivery(&mut self, re: &MessageId, ok: bool, error: Option<String>) {
         if let Some(say) = self.says.remove(re.as_str()) {
+            if !ok {
+                self.page_refused(re.as_str(), error.as_deref());
+            }
             self.say_answered(say, ok, error);
             return;
         }
@@ -1584,10 +1608,11 @@ impl Core {
                 return None;
             }
         };
-        let goal = self
-            .tabs
-            .get(&tab_id)
-            .and_then(|t| t.last_user_message.as_deref())
+        // Named for Galamay's own message when the reply answers one.
+        let own = self.alone(tab_id).map(str::to_owned);
+        let goal = own
+            .as_deref()
+            .or_else(|| self.tabs.get(&tab_id)?.last_user_message.as_deref())
             .map(|m| clip_plain(m, MAX_GOAL_CHARS))
             .unwrap_or_default();
         let chat = self.label_of(tab_id);
@@ -1623,6 +1648,9 @@ impl Core {
         );
         if let Some(t) = self.tabs.get_mut(&tab_id) {
             t.open_task = Some(id.clone());
+        }
+        if own.is_some() {
+            let _ = self.node.set_tainted(&id);
         }
         self.record_task(&id, tab_id, &goal, TaskState::Running, None, Some(&chat));
         self.shared.emit(EngineEvent::Task {
@@ -1787,6 +1815,13 @@ impl Core {
         // user's message, not the results: it never ends, pauses or
         // refuses the task (section 9, "The user speaks").
         let busy = self.busy_task(tab_id);
+        // Nobody may have read what this answers; calls queued behind a
+        // running step count too.
+        if self.alone(tab_id).is_some()
+            && let Some(id) = self.tabs.get(&tab_id).and_then(|t| t.open_task.as_deref())
+        {
+            let _ = self.node.set_tainted(id);
+        }
 
         let text = match reply {
             Ok(text) => text,
@@ -2462,6 +2497,7 @@ impl Core {
             }
         }
         self.after_decisions(task_id, &ids);
+        self.user_answered(tab_no);
         Ok(())
     }
 
@@ -3356,8 +3392,9 @@ impl Core {
         (out, names)
     }
 
-    fn on_user_message(&mut self, re: &MessageId, tab_id: TabId, text: String) {
+    fn on_user_message(&mut self, re: &MessageId, tab_id: TabId, text: String, own: bool) {
         let now = self.now();
+        let by_galamay = self.heard_user_message(tab_id, &text, own);
         let Some(tab) = self.tabs.get_mut(&tab_id).filter(|t| !t.closed) else {
             self.reply_error(
                 re,
@@ -3368,14 +3405,27 @@ impl Core {
         };
         tab.touched = now;
         tab.lost_since = None;
-        tab.last_user_message = Some(text);
-        tab.last_user_at = Some(crate::taskstore::now_ms());
+        // Galamay's own words are not the user's last message.
+        if !by_galamay {
+            tab.last_user_message = Some(text);
+            tab.last_user_at = Some(crate::taskstore::now_ms());
+        }
         let Some(task_id) = tab.open_task.clone() else {
             return;
         };
         let Some(task) = self.tasks.get_mut(&task_id) else {
             return;
         };
+        // A message Galamay sent by itself is not the user's act in any
+        // phase: it closes no approval, moves no command and lets no task go
+        // on. Results on their way are not taken for answered by the reply to
+        // it.
+        if by_galamay {
+            if task.phase == Phase::Delivering {
+                task.spoke_since_send = true;
+            }
+            return;
+        }
         if task.state == TaskState::Paused {
             task.steps = 0;
             task.format_errors = 0;
@@ -4067,6 +4117,7 @@ impl Core {
         if self.session.take().is_none() {
             return;
         }
+        self.changed();
         self.shared
             .note("link", None, None, "the extension disconnected");
         self.expire_probes(
@@ -4108,6 +4159,7 @@ impl Core {
                 conn,
                 tx,
                 ext_version,
+                say_now,
             } => {
                 if let Some(old) = self.session.as_ref().map(|s| s.conn) {
                     if old != conn {
@@ -4119,7 +4171,10 @@ impl Core {
                     conn,
                     tx,
                     ext_version: ext_version.clone(),
+                    say_now,
                 });
+                // The app says when the extension must be updated.
+                self.changed();
                 self.shared.note(
                     "link",
                     None,
@@ -4199,7 +4254,9 @@ impl Core {
                 error,
             } => self.on_page_mode_result(&target, ok, mode, error),
             ExtensionMessage::ChatClosed { tab } => self.on_chat_closed(&re, tab),
-            ExtensionMessage::UserMessage { tab, text } => self.on_user_message(&re, tab, text),
+            ExtensionMessage::UserMessage { tab, text, own } => {
+                self.on_user_message(&re, tab, text, own);
+            }
             ExtensionMessage::AssistantDone {
                 tab,
                 chat,
@@ -4541,36 +4598,38 @@ impl Core {
     /// Types a message into a chat as the user's own, for the control
     /// server. Nothing is sent when the chat is busy, not ready or typing
     /// results.
+    /// Sends a `say` and returns its id; none when it was refused here, so
+    /// nothing left the app.
     fn start_say(
         &mut self,
         tab: TabId,
         text: String,
         chat: Option<&str>,
-        by_user: bool,
+        who: &'static str,
+        now: bool,
         reply: oneshot::Sender<Result<SayOutcome, EngineError>>,
-    ) {
+    ) -> Option<String> {
         if let Some(e) = self.control_blocked(tab, "nothing was sent", "message") {
             let _ = reply.send(Err(e));
-            return;
+            return None;
         }
         if chat.is_some_and(|c| self.tabs.get(&tab).is_none_or(|t| t.chat != c)) {
             let _ = reply.send(Err(EngineError::Refused(
                 "The browser tab shows another chat now, so nothing was sent. Open the chat it belongs to and try again."
                     .into(),
             )));
-            return;
+            return None;
         }
-        let who = if by_user {
-            "the user"
-        } else {
-            "a control client"
-        };
+        if who == BY_CONTROL {
+            self.auto.sent_for_another(&text);
+        }
         let chars = text.chars().count();
         let sent = self.now();
         match self.send(EngineMessage::Say {
             tab,
             text,
             chat: chat.map(str::to_owned),
+            now,
         }) {
             Some(id) => {
                 self.shared.note(
@@ -4580,7 +4639,7 @@ impl Core {
                     &format!("{who} sent {chars} characters into the chat of tab {tab}"),
                 );
                 self.says.insert(
-                    id,
+                    id.clone(),
                     PendingSay {
                         tab,
                         who,
@@ -4588,12 +4647,14 @@ impl Core {
                         reply,
                     },
                 );
+                Some(id)
             }
             None => {
                 let _ = reply.send(Err(EngineError::Refused(
                     "Galamay could not queue the message for the extension, so nothing was sent."
                         .into(),
                 )));
+                None
             }
         }
     }
@@ -5016,7 +5077,11 @@ impl Core {
                 chat,
                 by_user,
                 reply,
-            } => self.start_say(tab, text, chat.as_deref(), by_user, reply),
+            } => {
+                let who = if by_user { "the user" } else { BY_CONTROL };
+                self.start_say(tab, text, chat.as_deref(), who, false, reply);
+            }
+            Api::Auto(request) => self.on_auto(request),
             Api::SetPageMode {
                 tab,
                 mode,
@@ -5053,9 +5118,11 @@ impl Core {
                         task: t.id.clone(),
                         tab: t.tab,
                         calls: Self::undecided_previews(t),
+                        // After a message of Galamay's own, nobody asked.
                         asked: self
                             .tabs
                             .get(&t.tab)
+                            .filter(|_| self.alone(t.tab).is_none())
                             .and_then(|tab| tab.last_user_message.as_deref())
                             .map(|m| clip_plain(m, MAX_GOAL_CHARS))
                             .filter(|m| !m.trim().is_empty() && *m != t.goal),
@@ -5249,6 +5316,7 @@ impl Core {
         }
         self.expire_says(false);
         self.expire_mode_asks(false);
+        self.automatic_tick();
     }
 }
 

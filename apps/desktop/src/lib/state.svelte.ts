@@ -56,7 +56,7 @@ import type {
   StatusView,
   TodoList,
   ChatInstructions,
-  Role, SavedCommand, SavedHook, SavedPrompt,
+  Role, SavedCommand, SavedHook, SavedPrompt, ScheduleDraft, Unattended,
   SkillInfo,
   WorkStyleSettings,
   WatchInfo,
@@ -73,6 +73,7 @@ export type Screen =
   | 'processes'
   | 'servers'
   | 'skills'
+  | 'schedules'
   | 'sites'
   | 'settings'
   | 'look'
@@ -140,6 +141,9 @@ export class AppState {
   /** The user's saved prompts; null until the Skills screen first loads them. */
   prompts = $state<SavedPrompt[] | null>(null);
   promptsError = $state<string | null>(null);
+  /** The scheduled messages and process updates; null until a page first loads them. */
+  unattended = $state<Unattended | null>(null);
+  unattendedError = $state<string | null>(null);
   /** The AI's running watches on files and folders, the newest first. */
   watches = $state<WatchInfo[]>([]);
   /** The process settings, while the engine runs. */
@@ -506,6 +510,9 @@ export class AppState {
       case 'show_processes':
         if (!this.closeAsked) this.screen = 'processes';
         return;
+      case 'show_schedules':
+        if (!this.closeAsked) this.screen = 'schedules';
+        return;
       case 'update':
         this.update = e.update;
         return;
@@ -601,6 +608,12 @@ export class AppState {
         return;
       case 'warning':
         this.notice(e.message);
+        return;
+      case 'unattended_changed':
+        if (this.unattended !== null) void this.loadUnattended();
+        return;
+      case 'unattended_notice':
+        this.notice(e.what);
         return;
       case 'process_started':
       case 'process_changed': {
@@ -1389,6 +1402,46 @@ export class AppState {
       await this.backend.setPrompts(list);
       this.prompts = list;
     });
+  }
+
+  /** Reads the scheduled messages and process updates again. */
+  async loadUnattended(): Promise<void> {
+    try {
+      this.unattended = await this.backend.unattended();
+      this.unattendedError = null;
+    } catch (e) {
+      this.unattendedError = AppFailure.from(e).message;
+    }
+  }
+
+  private unattendedChange(key: string, f: () => Promise<unknown>): Promise<Result> {
+    return this.guarded(key, async () => {
+      try {
+        await f();
+      } finally {
+        await this.loadUnattended();
+      }
+    });
+  }
+
+  saveSchedule(draft: ScheduleDraft): Promise<Result> {
+    return this.unattendedChange('schedules', () => this.backend.saveSchedule(draft));
+  }
+
+  removeSchedule(id: string): Promise<Result> {
+    return this.unattendedChange(`schedule:${id}`, () => this.backend.removeSchedule(id));
+  }
+
+  pauseSchedule(id: string, paused: boolean): Promise<Result> {
+    return this.unattendedChange(`schedule:${id}`, () => this.backend.pauseSchedule(id, paused));
+  }
+
+  runScheduleNow(id: string): Promise<Result> {
+    return this.unattendedChange(`schedule:${id}`, () => this.backend.runScheduleNow(id));
+  }
+
+  setAwayUpdates(chat: string, on: boolean): Promise<Result> {
+    return this.unattendedChange(`away:${chat}`, () => this.backend.setAwayUpdates(chat, on));
   }
 
   openSkillsFolder(): Promise<Result> {

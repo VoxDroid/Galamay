@@ -380,6 +380,8 @@ enum Stage {
     HelloChallenged {
         ex: Exchange,
         ext_version: String,
+        /// The extension knows `now` on a `say`.
+        say_now: bool,
         pending: bool,
     },
     /// `welcome` sent: the session is open.
@@ -630,18 +632,22 @@ impl Conn {
                 // details are taken only from `client_info`, after the
                 // session is proven.
                 ExtensionMessage::Hello {
-                    nonce, ext_version, ..
+                    nonce,
+                    ext_version,
+                    say_now,
+                    ..
                 },
-            ) if !self.hello_used => self.on_hello(id, *nonce.bytes(), &ext_version),
+            ) if !self.hello_used => self.on_hello(id, *nonce.bytes(), &ext_version, say_now),
             (
                 Stage::HelloChallenged {
                     ex,
                     ext_version,
+                    say_now,
                     pending,
                 },
                 ExtensionMessage::Prove { proof },
             ) => {
-                self.on_prove(id, &ex, proof.bytes(), &ext_version, pending)
+                self.on_prove(id, &ex, proof.bytes(), (&ext_version, say_now), pending)
                     .await
             }
             (Stage::Authed, m) => {
@@ -874,7 +880,7 @@ impl Conn {
     /// `hello`: answer with the engine's nonce and its proof of `K`, or
     /// `not_paired`. A connection whose pending pairing is gone by now is
     /// told how its code ended.
-    fn on_hello(&mut self, id: MessageId, ne: [u8; 32], ext_version: &str) -> Flow {
+    fn on_hello(&mut self, id: MessageId, ne: [u8; 32], ext_version: &str, say_now: bool) -> Flow {
         self.hello_used = true;
         if let Some(why) = self.pending_gone() {
             let _ = self.closed(id, why);
@@ -924,6 +930,7 @@ impl Conn {
         self.stage = Stage::HelloChallenged {
             ex,
             ext_version: clip(ext_version, 64),
+            say_now,
             pending,
         };
         self.set_phase(Phase::Exchange { since: now });
@@ -942,7 +949,7 @@ impl Conn {
         id: MessageId,
         ex: &Exchange,
         proof: &[u8; 32],
-        ext_version: &str,
+        (ext_version, say_now): (&str, bool),
         pending: bool,
     ) -> Flow {
         // A pending pairing gone by now is told how its code ended.
@@ -1018,6 +1025,7 @@ impl Conn {
             conn: self.id,
             tx: self.out.clone(),
             ext_version: ext_version.to_owned(),
+            say_now,
         };
         if self.core_tx.send(msg).await.is_err() {
             return Flow::Close(KILL_SHUTDOWN);
