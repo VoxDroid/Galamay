@@ -9,6 +9,17 @@ use galamay_node::{RecoveryReport, UndoFailure};
 use galamay_protocol::wire::{ApprovalMode, CallPreview, Card, TabId, TaskState};
 use serde::Serialize;
 
+/// The kind of browser an extension's origin belongs to. Chrome, Edge, Brave
+/// and the others built on Chromium cannot be told apart by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserFamily {
+    /// `chrome-extension://`.
+    Chromium,
+    /// `moz-extension://`.
+    Firefox,
+}
+
 /// Something the UI may want to show. Serialized with an `event` tag, as
 /// `galamayd` prints it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -76,6 +87,13 @@ pub enum EngineEvent {
         /// The extension's version, when connected.
         #[serde(skip_serializing_if = "Option::is_none")]
         ext_version: Option<String>,
+    },
+    /// An extension of another browser than the paired one asked to connect
+    /// and was refused. Sent when the first of a row of tries comes, not for
+    /// each; [`crate::EngineStatus::other_browser`] has it for a while.
+    OtherBrowser {
+        /// Which kind of browser.
+        browser: BrowserFamily,
     },
     /// Pairing started; the code was returned to the caller.
     PairingOpened {

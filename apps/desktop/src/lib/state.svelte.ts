@@ -531,6 +531,7 @@ export class AppState {
     switch (e.event) {
       case 'listening':
       case 'connection':
+      case 'other_browser':
       case 'pairing_opened':
       case 'pairing_locked':
       case 'pairing_unlocked':

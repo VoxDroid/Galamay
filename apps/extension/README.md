@@ -16,17 +16,18 @@ Supported chat sites: **Google AI Studio** (`aistudio.google.com`),
 (`grok.com`), **claude.ai** (`claude.ai`), **DeepSeek**
 (`chat.deepseek.com`), **Mistral Le Chat** (`chat.mistral.ai`), **Kimi**
 (`www.kimi.ai`), **OpenRouter** (`openrouter.ai/chat`), **T3 Chat**
-(`t3.chat`), **Z.ai** (`chat.z.ai`), **Perplexity** (`www.perplexity.ai`)
-and **Qwen** (`chat.qwen.ai`). Each was recorded by hand in a signed-in
-browser (the first ten on 2026-12-09, the last three on 2026-12-22), and each
-is tested against sanitized copies of those pages
+(`t3.chat`), **Z.ai** (`chat.z.ai`), **Perplexity** (`www.perplexity.ai`),
+**Qwen** (`chat.qwen.ai`) and **Duck.ai** (`duck.ai`). Each was recorded by
+hand in a browser, signed in except on Duck.ai, which needs no account (the
+first ten on 2026-12-09, the last four on 2026-12-22), and each is tested
+against sanitized copies of those pages
 (`test/fixtures/providers/`) by unit tests in jsdom; the first ten also by
 browser tests that serve the copies at the site's real address. Galamay has
 been run on the first ten live sites: on 2026-12-15 Gemini, Google AI Studio,
 claude.ai and T3 Chat passed the long test in full, and DeepSeek, Kimi,
 Mistral Le Chat and OpenRouter ran until the site's own limit for free use;
 ChatGPT and Grok were run by hand on 2026-12-09. It has not been run on
-Z.ai, Perplexity or Qwen yet. The tools added after those runs have been
+Z.ai, Perplexity, Qwen or Duck.ai yet. The tools added after those runs have been
 tested with the mock chat only. On DeepSeek and Perplexity the side panel
 says while the site's own web search is on. The sites can change at any
 time. What each site does, what is not confirmed yet, the sites' terms and a checklist for
@@ -63,12 +64,12 @@ optional permissions, asked for only by "Attach a page" (below). The
 extension pages may connect only to `ws://127.0.0.1:47615` to `47624`.
 
 - **Production** (`dist/production`): the providers of the supported chat
-  sites, the content script for exactly the thirteen sites named above (a
+  sites, the content script for exactly the fourteen sites named above (a
   build test checks the list), minified, no source maps.
 - **Development** (`dist/development`): the same providers, plus the mock
   chat on `http://127.0.0.1:47690` and `http://127.0.0.1:47691` (the second
   one without chat ids in its addresses), the content script for those
-  fifteen origins, source maps, and counters the browser tests read to
+  sixteen origins, source maps, and counters the browser tests read to
   measure how the panel keeps up with a long task.
 
 When a build is loaded, the browser's extensions page lists a line under
@@ -542,6 +543,10 @@ selectors, a spec can say:
   without a `code` element is named by `inlineCode`. List items are found
   also where the site wraps each in an element of its own, and their
   markers are written by Galamay, as some sites draw them only by CSS.
+- **One element per line** (`codeBlock.linePerElement`, Duck.ai): where the
+  `code` element holds one element per line with no line break between them,
+  the lines are joined with line breaks, and a line break a line ends with is
+  not doubled.
 - **A code box the site draws again** (`codeBlock.redrawn`, Qwen): where a
   finished box is replaced by a code editor, which draws only the lines in
   view, the text is kept from the plain `code` element while the site still
@@ -603,8 +608,8 @@ selectors, a spec can say:
   model's name (the picker's label). Read only. A name counts once the page
   has settled and it holds (`src/content/model.ts`), and is told as
   `chat_page.model`; the side panel and the app show it and say when it
-  changes while a task runs. Mistral Le Chat, Qwen and Z.ai have it; no
-  saved page of another site shows the name of the chosen model. Where the
+  changes while a task runs. Mistral Le Chat, Qwen, Z.ai and Duck.ai have
+  it; no saved page of another site shows the name of the chosen model. Where the
   element says more under the name, `modelFirstLine` keeps the first line.
 - **What is never pressed** (`neverPress`): a selector for the site's own
   permission card, or any other part of the site that is the user's to answer

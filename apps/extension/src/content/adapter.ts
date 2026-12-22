@@ -99,6 +99,12 @@ export interface AdapterHooks {
    * out.
    */
   onUserSendFailed?(reason: UserSendFailure): void;
+  /**
+   * A send of Galamay's was pressed in a background tab and the site has not
+   * drawn it (`on`): whether it took it shows when the tab is looked at. Off
+   * once that is known, right before `send()` answers.
+   */
+  onSendParked?(key: string, on: boolean): void;
   /** Whether a page file the user attached may be in the message box of the chat shown now (see `pageFileWaiting`). */
   onPageFile?(waiting: boolean): void;
 }
@@ -123,6 +129,8 @@ const OWN_KEEP_MS = 30 * 60_000;
 /** A press of the send button the page did not act on is repeated after this long, up to `SEND_PRESSES` presses. */
 const SEND_REPRESS_MS = 2500;
 const SEND_PRESSES = 3;
+/** How long one wait for a background tab to be shown lasts before the page is looked at anyway. */
+const PARKED_LOOK_MS = 60_000;
 /** Message ids remembered as seen, per page. */
 const SEEN_IDS_MAX = 5000;
 /** How long a new user message that matched nothing is looked at again when its text changes (see `watchLate`). */
@@ -171,7 +179,7 @@ export const SHOWN_RECHECK_MS = 300;
 export const SEND_TAKEN_WAIT_MS = 28_000;
 /** The `say` error for a message the page took but did not show in the time given, because the tab is in the background: it is in the chat and is not typed again. */
 export const TAKEN_TAB_HIDDEN = 'taken_tab_hidden';
-/** How long such a message is still taken as the one sent when its row is drawn, counted from the press. */
+/** How long such a message is still taken as the one sent when its row is drawn: from the press, or from when the tab is shown. */
 const SEND_TAKEN_KEEP_MS = 60_000;
 /**
  * A reply is reported only once its text has been the same this long (a page
@@ -839,6 +847,7 @@ export class ChatAdapter {
     this.trace.add(`tab shown aside=${this.setAsideHidden}`);
     this.setAsideHidden = false;
     this.stalled = false;
+    for (const i of this.intents) if (i.keepUntil === Number.POSITIVE_INFINITY) i.keepUntil = Date.now() + SEND_TAKEN_KEEP_MS;
     if (!this.attached) return;
     if (this.expect !== null) this.armStall();
     // Now, not at the timer: a reading from before (while hidden) that is the same now counts as the first of the two.
@@ -2219,7 +2228,36 @@ export class ChatAdapter {
     this.trace.add('send pressed n=1');
     this.watchSend(started, null);
     this.press(btn);
-    return (await this.pressUntilSent(own)) ? { ok: true } : notSent();
+    if (await this.pressUntilSent(own)) return { ok: true };
+    return (await this.sentWhenShown(own)) ? { ok: true } : notSent();
+  }
+
+  /**
+   * A site may do nothing with a press while its tab is in the background, not
+   * even empty the message box, and send the message the moment the tab is
+   * shown (seen on Z.ai). So a send that was pressed and not seen sent there is
+   * not judged until the tab is shown: then it is seen, or the text still in
+   * the box is pressed again. Not when the page drew a message it could not
+   * match, nor once Galamay is switched off or lets the page go.
+   */
+  private async sentWhenShown(own: OwnText): Promise<boolean> {
+    const parked = (): boolean =>
+      this.isHidden() && !own.sent && this.started && this.on && !(this.unmatched !== null && [...this.unmatched].some((el) => el.isConnected));
+    if (!parked()) return false;
+    this.setAside('unconfirmed_send');
+    if (own.key !== null) this.hooks.onSendParked?.(own.key, true);
+    try {
+      while (parked()) {
+        await this.waitFor(() => !parked(), PARKED_LOOK_MS);
+        if (own.sent) return true;
+        if (this.isHidden()) continue;
+        this.trace.add('send looked at again, tab shown');
+        if (await this.pressLoop(own)) return true;
+      }
+      return own.sent;
+    } finally {
+      if (own.key !== null) this.hooks.onSendParked?.(own.key, false);
+    }
   }
 
   /**
@@ -2277,7 +2315,8 @@ export class ChatAdapter {
       if (await this.waitFor(() => own.sent, Math.max(0, wait))) return true;
       if (Date.now() >= end) return own.sent;
       const btn = this.sendEl();
-      if (press >= SEND_PRESSES || !this.composerHolds(own.text) || this.generating() || !this.enabled(btn)) {
+      // In a background tab a press may be waiting in the page for the tab to be shown: a second one could send twice.
+      if (this.isHidden() || press >= SEND_PRESSES || !this.composerHolds(own.text) || this.generating() || !this.enabled(btn)) {
         return this.waitFor(() => own.sent, Math.max(0, end - Date.now()));
       }
       this.trace.add(`send pressed n=${press + 1}`);
@@ -2671,13 +2710,18 @@ export class ChatAdapter {
       return users.length > usersBefore && last !== undefined && this.showsText(last, text);
     };
     /**
-     * Typed but not seen sent: final. When the site took it and the tab is in the
-     * background, the site may draw nothing until the tab is shown: that is told
-     * apart (`taken_tab_hidden`), and the message is not typed again.
+     * Typed and pressed but not seen sent: final. In a background tab the site
+     * may draw nothing, or not even empty the message box, until the tab is
+     * shown: that is told apart (`taken_tab_hidden`), and the message is not
+     * typed again.
      */
     const notSent = (): SendResult => {
       const drawn = this.unmatched !== null && [...this.unmatched].some((el) => el.isConnected);
-      if (!drawn && this.isHidden() && this.sendTaken(false)) return { ok: false, error: TAKEN_TAB_HIDDEN };
+      if (!drawn && this.isHidden()) {
+        // It may be drawn as late as the tab is shown: known until a while after that (`onVisibility`) as this message.
+        if (intent !== null) intent.keepUntil = Number.POSITIVE_INFINITY;
+        return { ok: false, error: TAKEN_TAB_HIDDEN };
+      }
       return { ok: false, error: 'not_sent' };
     };
 

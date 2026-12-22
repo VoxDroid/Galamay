@@ -154,6 +154,10 @@ pub struct EngineStatus {
     /// when it paired and when it last connected.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pairing: Option<crate::pairing::PairingDetails>,
+    /// The kind of browser whose extension was refused a moment ago because
+    /// this one is paired.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub other_browser: Option<crate::events::BrowserFamily>,
     /// Whether a pairing code is active.
     pub pairing_open: bool,
     /// The lock after several wrong codes, while there is one.
@@ -5158,6 +5162,7 @@ impl Core {
                     ext_version: self.session.as_ref().map(|s| s.ext_version.clone()),
                     paired_origin,
                     pairing,
+                    other_browser: self.shared.other_browser(),
                     pairing_open,
                     pairing_lock,
                     open_tasks: self.tasks.values().filter(|t| !t.ended()).count(),

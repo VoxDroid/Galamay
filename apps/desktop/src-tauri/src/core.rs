@@ -399,6 +399,7 @@ impl AppCore {
             ext_version: s.ext_version,
             paired_origin: s.paired_origin,
             paired: s.pairing,
+            other_browser: s.other_browser,
             pairing,
             pairing_lock: s.pairing_lock,
             open_tasks: s.open_tasks,

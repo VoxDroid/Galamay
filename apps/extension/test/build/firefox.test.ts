@@ -49,6 +49,9 @@ const readManifest = async (dir: string): Promise<Record<string, unknown>> =>
   JSON.parse(await readFile(path.join(dir, 'manifest.json'), 'utf8')) as Record<string, unknown>;
 
 /** The supported chat sites, exactly (docs/providers.md). */
+/** The one script in the page's own world, on Qwen only: it answers with the text of a code box (src/shared/page-code.ts). */
+const PAGE_CODE = { matches: ['https://chat.qwen.ai/*'], js: ['page-code.js'], run_at: 'document_start', all_frames: false, world: 'MAIN' };
+
 const SITE_MATCHES = [
   'https://aistudio.google.com/*',
   'https://gemini.google.com/*',
@@ -63,6 +66,7 @@ const SITE_MATCHES = [
   'https://chat.z.ai/*',
   'https://www.perplexity.ai/*',
   'https://chat.qwen.ai/*',
+  'https://duck.ai/*',
 ];
 
 const MOCK_TRACES = [String(MOCK_CHAT_PORT), String(MOCK_CHAT_NOID_PORT), 'mock-noid', 'Mock chat', 'mock-chat', 'msg-actions', 'signin-required', 'captcha-challenge', 'mockProvider'];
@@ -109,7 +113,7 @@ describe('firefox build: the manifest', () => {
 
   it('asks for exactly the supported chat sites, as content script and as host permissions', async () => {
     const m = await readManifest(ffDir);
-    expect(m['content_scripts']).toEqual([{ matches: SITE_MATCHES, js: ['content.js'], run_at: 'document_start', all_frames: false }]);
+    expect(m['content_scripts']).toEqual([{ matches: SITE_MATCHES, js: ['content.js'], run_at: 'document_start', all_frames: false }, PAGE_CODE]);
     expect(m['host_permissions']).toEqual(SITE_MATCHES);
     expect(m['web_accessible_resources']).toEqual([{ resources: [CHIP_FONT_PATH, CHIP_MARK_PATHS.x1, CHIP_MARK_PATHS.x2], matches: SITE_MATCHES }]);
   });

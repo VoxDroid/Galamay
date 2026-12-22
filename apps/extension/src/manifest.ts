@@ -22,6 +22,8 @@ import type { ProviderSpec } from './providers/spec.ts';
 export const PATHS = Object.freeze({
   background: 'background.js',
   content: 'content.js',
+  /** The script for the page's own world, on the sites that need it (src/page/code.ts). */
+  pageCode: 'page-code.js',
   sidePanel: 'sidepanel/index.html',
   pairing: 'pair/index.html',
 });
@@ -83,6 +85,10 @@ export function buildManifest(providers: readonly ProviderSpec[], version: strin
     manifest['content_scripts'] = [
       { matches, js: [PATHS.content], run_at: 'document_start', all_frames: false },
     ];
+    const inPage = [...new Set(providers.filter((p) => p.codeBlock?.redrawn?.fromPage === true).flatMap((p) => p.matches))];
+    if (inPage.length > 0) {
+      (manifest['content_scripts'] as unknown[]).push({ matches: inPage, js: [PATHS.pageCode], run_at: 'document_start', all_frames: false, world: 'MAIN' });
+    }
     // The chip's font, and nothing else, for the provider origins only. A
     // dynamic URL changes every browser session, so a page cannot use a
     // fixed address to find out that Galamay is installed.

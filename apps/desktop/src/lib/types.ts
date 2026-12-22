@@ -644,6 +644,9 @@ export interface PairingLock {
   remaining_secs: number;
 }
 
+/** Chrome, Edge, Brave and the like cannot be told apart by their extension's origin. */
+export type BrowserFamily = 'chromium' | 'firefox';
+
 export interface StatusView {
   port: number;
   connected: boolean;
@@ -651,6 +654,8 @@ export interface StatusView {
   paired_origin: string | null;
   /** What is known of the paired extension, when paired. */
   paired?: PairingDetails | null;
+  /** The kind of browser whose extension was refused a moment ago because another one is paired. */
+  other_browser?: BrowserFamily | null;
   pairing: PairingView | null;
   /** The pairing lock after several wrong codes, while there is one. */
   pairing_lock?: PairingLock | null;
@@ -1047,6 +1052,7 @@ export type EngineEvent =
   | { event: 'listening'; port: number }
   | { event: 'recovered'; report: RecoveryReport }
   | { event: 'connection'; connected: boolean; ext_version?: string }
+  | { event: 'other_browser'; browser: BrowserFamily }
   | { event: 'pairing_opened'; expires_in_secs: number }
   | { event: 'pairing_closed'; reason: string; cause: PairingClosedCause }
   | { event: 'pairing_locked'; remaining_secs: number }

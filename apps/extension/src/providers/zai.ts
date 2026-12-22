@@ -1,8 +1,8 @@
 /**
  * Z.ai (https://chat.z.ai), from the page as recorded on 2026-12-22 (one new
- * chat, signed in on a free account, and as a guest). Galamay has not been
- * run on the site itself yet. What the recording did not show is marked
- * "unconfirmed" here and in docs/providers.md.
+ * chat, signed in on a free account, and as a guest), and from a first run of
+ * Galamay on it the same day (instructions, calls, approvals, results). What
+ * neither showed is marked "unconfirmed" here and in docs/providers.md.
  *
  * - Chat pages are `/` (a new chat) and `/c/<uuid>`; the address becomes the
  *   chat's own about 0.4 s after the first send. Other pages of the site were
@@ -18,7 +18,10 @@
  * - Every message row has `id="message-<uuid>"`; the empty element
  *   `message-<uuid>-start` inside a row is not one. A user row has the class
  *   `user-message` and its text, exactly as typed, is one text node in
- *   `[data-user-bubble]`, whole although the box is cut off on screen.
+ *   `[data-user-bubble]`, whole although the box is cut off on screen. Then a
+ *   button ("Show full message") follows the text inside the same element.
+ * - In a background tab a press of the send button does nothing visible: the
+ *   text stays in the box, and the message goes out when the tab is shown.
  * - A reply is `.chat-markdown`; the thinking before it is behind a button
  *   ("Thought Process") and its text is not in the page. The reply is
  *   finished when its row gets the actions Copy and Regenerate, at the moment
@@ -74,7 +77,8 @@ export const zaiProvider: ProviderSpec = {
   messageList: '#messages-container',
   userMessage: 'div.user-message[id^="message-"]',
   assistantMessage: 'div[id^="message-"]:not(.user-message):has(.chat-assistant)',
-  userText: { selector: '[data-user-bubble="true"]' },
+  // A long message has the site's "Show full message" button inside the bubble, after the whole text.
+  userText: { selector: '[data-user-bubble="true"]', ignore: 'button' },
   fold: { body: '[data-user-bubble="true"]', request: BOX },
   assistantContent: '.chat-markdown',
   // Not in a row the site refused: that one has the same actions.

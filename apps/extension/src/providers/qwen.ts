@@ -1,8 +1,8 @@
 /**
  * Qwen (https://chat.qwen.ai), from the page as recorded on 2026-12-22 (one
- * new chat, signed in on a free account). Galamay has not been run on the
- * site itself yet. What the recording did not show is marked "unconfirmed"
- * here and in docs/providers.md.
+ * new chat, signed in on a free account), and from first runs of Galamay on
+ * it the same day. What neither showed is marked "unconfirmed" here and in
+ * docs/providers.md.
  *
  * - Chat pages are `/` (a new chat) and `/c/<uuid>`; between the two the
  *   address is `/c/new-chat` for a second or two, which is no chat id. Other
@@ -22,10 +22,12 @@
  * - A code box holds a plain `code` element with the exact text while it is
  *   written and at the end of the reply. Some seconds later (about 7 were
  *   seen) the site draws it again as a Monaco editor, which has no `code`
- *   element, draws only the lines in view and cuts very long lines. The
- *   editor's lines are never read: the text is kept from `code`
- *   (`codeBlock.redrawn`), and a reply with a box for which no whole text was
- *   kept is not passed on. Opening an earlier chat shows editors only for the
+ *   element, draws only the lines in view and cuts very long lines. With a
+ *   quick model the editor comes while the code is still written, and the
+ *   `code` element never gets all of it (seen in the first runs). So the
+ *   editor's lines are never read as code: the text comes from `code` while
+ *   no editor is there, else from the page's own data (`fromPage`), and a
+ *   reply with a box for which neither has a whole text is not passed on. Opening an earlier chat shows editors only for the
  *   boxes near the screen; those replies are not read again anyway.
  * - Signed-out pages, limits, bot checks and questions of the site were not
  *   recorded, and attaching files was not tried (unconfirmed).
@@ -66,7 +68,12 @@ export const qwenProvider: ProviderSpec = {
     block: BOX,
     code: '.qwen-markdown-code-body code',
     language: [{ text: '.qwen-markdown-code-header-wrapper' }],
-    redrawn: { editor: '.qwen-markdown-code-editor-viewport, .monaco-editor', writing: '.qwen-markdown-code-body-streaming' },
+    redrawn: {
+      editor: '.qwen-markdown-code-editor-viewport, .monaco-editor',
+      writing: '.qwen-markdown-code-body-streaming',
+      lines: '.view-line',
+      fromPage: true,
+    },
   },
   states: {},
   neverPress: '.qwen-chat-thinking-tool-status-card-wraper',

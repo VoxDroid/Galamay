@@ -46,6 +46,8 @@ function run(spec: ProviderSpec): void {
   let lost = 0;
   /** Send keys being typed now. */
   const typing = new Set<string>();
+  /** Those of them that were pressed in a background tab and wait for it to be shown. */
+  const parked = new Set<string>();
   /** Files of a send, by its key, until its send_text comes. */
   const pendingFiles = new Map<string, Array<File | undefined>>();
   const fileOf = (name: string, mime: string, b64: string): File | undefined => {
@@ -174,6 +176,11 @@ function run(spec: ProviderSpec): void {
     onInstructionsDelivered: (record) => report({ k: 'instructions_delivered', chatId: record.chatId, hash: record.hash }),
     // The chat judged to be another one: the record that the block went into it is taken back.
     onInstructionsUndone: (chatId) => report({ k: 'instructions_again', chatId }),
+    onSendParked: (key, on) => {
+      if (on) parked.add(key);
+      else parked.delete(key);
+      post({ k: 'parked', key, on });
+    },
     onUserSendFailed: (reason) => {
       report({ k: 'send_blocked', reason });
       probeSelf();
@@ -457,6 +464,8 @@ function run(spec: ProviderSpec): void {
       };
       greet(p, hello, adapter.pageFileWaiting());
       lost = 0;
+      // A background worker that was started again knows nothing of a send that waits for the tab to be shown.
+      for (const key of parked) p.postMessage({ k: 'parked', key, on: true } satisfies ContentToBg);
       while (outbox.length > 0 && port === p) {
         const m = outbox.shift();
         if (m) p.postMessage(m);

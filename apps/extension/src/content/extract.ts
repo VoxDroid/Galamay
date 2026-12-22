@@ -6,6 +6,7 @@
  * element names; nothing from the page is ever parsed as HTML.
  */
 
+import { agrees, askPageForCode } from '../shared/page-code.ts';
 import type { CodeBlockRule, LanguageSource, ProviderSpec } from '../providers/spec.ts';
 
 const BLOCKS = new Set([
@@ -60,6 +61,22 @@ function languageFrom(block: Element, src: LanguageSource): string {
   return cleanLanguage(re ? v.replace(re, '') : v);
 }
 
+/**
+ * The code of an element that holds one element per line with no line break
+ * between them (`CodeBlockRule.linePerElement`). Each element is a line, and
+ * so is any text beside them that is more than line breaks, so nothing is
+ * left out. A line break at the end of an element is not doubled.
+ */
+function elementLines(code: Element): string {
+  const lines: string[] = [];
+  for (const node of Array.from(code.childNodes)) {
+    const text = node.textContent ?? '';
+    if (node.nodeType === 1) lines.push(text.replace(/\r?\n$/, ''));
+    else if (node.nodeType === 3 && /[^\r\n]/.test(text)) lines.push(text);
+  }
+  return lines.join('\n');
+}
+
 /** The `top` of a line drawn by a code editor, from its inline style; lines without one keep their order. */
 function lineTop(el: Element): number {
   const top = (el as HTMLElement).style.top;
@@ -94,12 +111,31 @@ export interface CodeRead {
  */
 const kept = new WeakMap<Element, { code: string; language: string; whole: boolean; owner: string }>();
 
+/** The texts of the elements under `el` that `selector` names. */
+function textsOf(el: Element, selector: string): string[] {
+  try {
+    return [...el.querySelectorAll(selector)].map((x) => x.textContent);
+  } catch {
+    return [];
+  }
+}
+
 /** A block with `redrawn`: its code element where the site still has it, else the whole text kept from it. Never its drawn lines. */
 function readRedrawn(block: Element, rule: CodeBlockRule, redrawn: NonNullable<CodeBlockRule['redrawn']>): CodeRead {
   const language = languageOf(block, rule);
   const owner = block.closest('[id]')?.id ?? '';
   const was = kept.get(block);
   const before = was?.owner === owner ? was : undefined;
+  const edited = inside(block, redrawn.editor) !== null;
+  const sameLanguage = before === undefined || language === '' || before.language === '' || language === before.language;
+  if (edited) {
+    // A `code` element beside the editor has only the start of the code: it is not read.
+    const drawn = redrawn.lines === undefined ? [] : textsOf(block, redrawn.lines);
+    const code = redrawn.fromPage === true ? askPageForCode(block) : null;
+    if (code !== null && agrees(code, drawn)) return { code, language };
+    if (before?.whole === true && sameLanguage && agrees(before.code, drawn)) return { code: before.code, language: before.language || language };
+    return { code: '', language, unread: true };
+  }
   const el = inside(block, rule.code ?? 'code');
   if (el !== null) {
     let code = el.textContent;
@@ -111,7 +147,6 @@ function readRedrawn(block: Element, rule: CodeBlockRule, redrawn: NonNullable<C
     kept.set(block, { code, language, whole, owner });
     return { code, language };
   }
-  const sameLanguage = before === undefined || language === '' || before.language === '' || language === before.language;
   if (before?.whole === true && sameLanguage) return { code: before.code, language: before.language || language };
   return { code: '', language, unread: true };
 }
@@ -129,7 +164,7 @@ export function keepWholeCode(reply: Element, rule: CodeBlockRule | undefined): 
     return;
   }
   for (const block of blocks) {
-    if (inside(block, rule.code ?? 'code') === null) continue;
+    if (inside(block, rule.code ?? 'code') === null || inside(block, rule.redrawn.editor) !== null) continue;
     const read = readCodeBlock(block, rule);
     const entry = kept.get(block);
     if (entry !== undefined && read?.unread !== true) entry.whole = true;
@@ -154,15 +189,16 @@ export function readCodeBlock(block: Element, rule: CodeBlockRule): CodeRead | n
     if (v !== null && v !== undefined) code = v;
   }
   if (code === null) {
+    const text = (el: Element): string => (rule.linePerElement === true ? elementLines(el) : el.textContent);
     const sels = rule.code !== undefined ? [rule.code] : ['pre > code', 'pre', 'code'];
     for (const sel of sels) {
       const el = inside(block, sel);
       if (el && el !== block) {
-        code = el.textContent;
+        code = text(el);
         break;
       }
       if (el === block && rule.code !== undefined) {
-        code = el.textContent;
+        code = text(el);
         break;
       }
     }

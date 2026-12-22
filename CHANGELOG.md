@@ -44,18 +44,19 @@ All notable changes to Galamay. The format follows
   and filters do not run, so a repository with Git LFS files is refused.
 - The chosen model is shown with the chat, in History and in the side panel,
   and a change while a task runs is said; Settings, Safety can pause the task
-  then. Read only, on the nine sites that show it; not tried in a real chat.
+  then. Read only, on the ten sites that show it; not tried in a real chat.
 - "Attach a page" in the side panel puts the visible text of tabs you choose,
   as far as Galamay can tell, into the chat as a text file, without sending
   it. The browser is asked for the permissions at the click, and they are
   given back after. Until you send your message or say the file is gone,
   Galamay sends nothing of its own on that page, and the chip says "file
   waiting". Text only, not masked; not tried on real sites.
-- Three more chat sites: Z.ai, Perplexity and Qwen. Built from recordings of
-  their pages and tested with stand-ins; not yet run on the real sites.
-- On Qwen, which draws finished code again in an editor, the code is kept from
-  the page before that. A reply with a code block that could not be read whole
-  is not passed on, and the side panel says so.
+- Three more chat sites: Z.ai, Perplexity and Qwen. A first task (list, write,
+  read back) went through on the real Z.ai and Perplexity; the long test has
+  not been run on them.
+- On Qwen, which draws code again in an editor, the code is kept from before
+  that or read from the page's own data. A reply with a code block that could
+  not be read whole is not passed on, and the side panel says so.
 - A tool server for other programs, under Settings in the app, off by default:
   an editor, a desktop chat app or an agent in a terminal that speaks MCP can
   use Galamay's file, git, command and web tools, with your folders, approvals,
@@ -69,9 +70,27 @@ All notable changes to Galamay. The format follows
 - After a message Galamay sent by itself, until you write in that chat, what
   the AI asks for there is judged as after it has read a file: Auto asks
   before a delete, a folder move or a change to what runs by itself.
+- Duck.ai as a chat site. Built from a recording of its page and tested with
+  stand-ins; not yet run on the real site.
+
+### Changed
+
+- While the app is paired with one browser and another one tries to connect,
+  Home says so and names both. When the paired browser is away, Home names it.
 
 ### Fixed
 
+- Pairing and finding the app again are quicker and no longer fail at random.
+  Browsers hold back a program that tries many closed ports, so a search could
+  take half a minute and then give up on the right one. The extension now tries
+  the last port first, waits longer for it, and pairing no longer waits for a
+  search that is running.
+- A message Galamay sends while the chat's tab is in the background is pressed
+  once and then waits until the tab is shown. Before, some sites (seen on Z.ai)
+  did nothing until then, and Galamay paused the task as not sent.
+- The preview of a file in an approval shows the spaces at the start of a line.
+- The mark on the chat page no longer stays away when a tab goes straight from
+  one chat site to another.
 - The git tools also turn off hooks set in git's settings, which newer versions
   of git have, and run nothing in a repository that names a filter with `=`,
   which could not be turned off.

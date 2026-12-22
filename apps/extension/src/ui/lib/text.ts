@@ -73,6 +73,12 @@ export function noticeAlertKind(kind: NoticeKind): AlertKind {
 const retry = (ms: number): string => `Trying again in ${Math.ceil(ms / 1000)} s.`;
 
 /** What else the last search found, when the paired app was not among it. */
+/**
+ * An app that is paired with another browser refuses the connection before
+ * any message, which looks the same from here as no app at all.
+ */
+const OTHER_BROWSER = ' If it is, it may be paired with another browser since: its Home screen says so. Then unpair there and pair this browser again.';
+
 function foundText(found: Found): string {
   switch (found) {
     case 'nothing':
@@ -115,7 +121,7 @@ export function linkStatusText(s: LinkStatus): string {
     case 'app_not_found':
       return s.unconfirmed
         ? `${NOT_CONFIRMED} The Galamay app was not found. Is it running?${foundText(s.found)} ${retry(s.retryInMs)}`
-        : `The paired Galamay app was not found. Is it running?${foundText(s.found)} ${retry(s.retryInMs)}`;
+        : `The paired Galamay app was not found. Is it running?${s.found === 'nothing' ? OTHER_BROWSER : foundText(s.found)} ${retry(s.retryInMs)}`;
     case 'disconnected':
       return `${s.unconfirmed ? `${NOT_CONFIRMED} ` : ''}Lost the connection to the Galamay app.${foundText(s.found)} ${retry(s.retryInMs)}`;
     case 'pairing_failed':

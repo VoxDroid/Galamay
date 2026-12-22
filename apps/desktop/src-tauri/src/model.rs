@@ -73,6 +73,8 @@ pub struct StatusView {
     /// What is known of the paired extension: the name the user gave it, its
     /// browser, its version, when it paired and when it last connected.
     pub paired: Option<PairingDetails>,
+    /// The kind of browser whose extension was refused a moment ago because another one is paired.
+    pub other_browser: Option<galamay_engine::BrowserFamily>,
     /// The code on screen, while pairing.
     pub pairing: Option<PairingView>,
     /// The pairing lock after several wrong codes, while there is one.

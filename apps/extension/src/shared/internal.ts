@@ -235,6 +235,8 @@ export type ContentToBg =
   | { k: 'mode_result'; rid: string; result: PageModeResult; mode: SiteMode | null }
   /** A send of Galamay's waits until the chat is free (the AI replying, or text in the message box): `on`, or typing it now. */
   | { k: 'held'; key: string; on: boolean }
+  /** The send `key` was pressed in a background tab and waits for the tab to be shown. */
+  | { k: 'parked'; key: string; on: boolean }
   /**
    * The page waits to type Galamay's last message again after a short speed limit of the site (`states.messageCapText.retry`):
    * `at` is when (ms since 1970) it tries, `attempt` is which try of `of` this is; `at: null` means it waits no more.
@@ -851,7 +853,8 @@ export function parseContentMessage(x: unknown): ContentToBg | null {
       return { k: 'mode_result', rid: x['rid'], result: result as PageModeResult, mode: mode as SiteMode | null };
     }
     case 'held':
-      return isStr(x['key'], MAX_KEY) && typeof x['on'] === 'boolean' ? { k: 'held', key: x['key'], on: x['on'] } : null;
+    case 'parked':
+      return isStr(x['key'], MAX_KEY) && typeof x['on'] === 'boolean' ? { k: x['k'], key: x['key'], on: x['on'] } : null;
     case 'resend': {
       const { at, attempt, of } = x;
       const timeOk = at === null || (typeof at === 'number' && Number.isFinite(at) && at >= 0);
