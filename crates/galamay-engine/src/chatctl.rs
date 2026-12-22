@@ -58,11 +58,33 @@ struct Record {
     /// The chat as people read it, when it was last set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     label: Option<ChatLabel>,
+    /// Set from a question of another chat until the user writes in this one
+    /// (section 13). Not a setting of the user's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lent: Option<Lent>,
+}
+
+/// The most a chat may do once it was asked by another one (section 13): no
+/// more than the asking chat could when it asked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Lent {
+    access: AccessLevel,
+    #[serde(default)]
+    plan: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    off: Vec<ToolGroup>,
+    /// The short name of the chat that asked.
+    pub(crate) from: String,
 }
 
 impl Record {
     /// Whether nothing is set for the chat any more.
     fn is_empty(&self) -> bool {
+        self.unset() && self.lent.is_none()
+    }
+
+    /// Whether the user set nothing for the chat.
+    fn unset(&self) -> bool {
         self.level.is_none() && !self.plan && self.off.is_empty() && self.role.is_none()
     }
 }
@@ -164,6 +186,9 @@ pub struct ChatAccess {
     pub role: Option<String>,
     /// Whether a chat tab shows this chat now.
     pub open: bool,
+    /// Set from a question of another chat until the user writes in this one
+    /// (section 13): the level that holds meanwhile.
+    pub asked: Option<AccessLevel>,
 }
 
 /// The level of the chat that is in force and why.
@@ -176,20 +201,35 @@ pub struct Ceiling {
     /// The groups of tools that are off in the chat.
     #[serde(skip)]
     pub off: GroupsOff,
+    /// Whether a question of another chat lowered it (section 13).
+    #[serde(skip)]
+    pub lent: bool,
 }
 
 impl Ceiling {
     /// Whether the call of `tool` with `args` may run under this limit.
     pub fn allows(self, tool: &str, args: &serde_json::Value) -> bool {
-        !self.off.covers(tool) && galamay_protocol::access::allows(self.access, tool, args)
+        // A question sends text to another service, so plan mode, in which
+        // only reads run, does not let it go (section 13).
+        !(self.plan && tool == "chat.ask")
+            && !self.off.covers(tool)
+            && galamay_protocol::access::allows(self.access, tool, args)
     }
 
     /// What the AI is told when `tool` is refused.
     pub fn refusal(self, tool: &str) -> String {
-        if let Some(g) = ToolGroup::of(tool).filter(|g| self.off.has(*g)) {
-            return group_refusal(tool, g);
+        let mut why = match ToolGroup::of(tool).filter(|g| self.off.has(*g)) {
+            Some(g) => group_refusal(tool, g),
+            None if self.plan && tool == "chat.ask" => {
+                "Nothing was sent: plan mode is on in this chat, so no question goes to another chat."
+                    .to_owned()
+            }
+            None => galamay_protocol::access::refusal(tool, self.access, self.plan),
+        };
+        if self.lent {
+            why.push_str(" This chat was asked by another chat, so it may do no more than that chat could, until the user writes here.");
         }
-        galamay_protocol::access::refusal(tool, self.access, self.plan)
+        why
     }
 }
 
@@ -261,11 +301,33 @@ fn off_in(s: &State, chat: &str) -> GroupsOff {
 fn ceiling_in(s: &State, chat: &str) -> Ceiling {
     let plan = s.saved.chats.get(chat).is_some_and(|r| r.plan);
     let level = level_in(s, chat);
-    Ceiling {
+    let own = Ceiling {
         access: if plan { AccessLevel::ReadOnly } else { level },
         plan,
         off: off_in(s, chat),
+        lent: false,
+    };
+    let Some(lent) = s.saved.chats.get(chat).and_then(|r| r.lent.as_ref()) else {
+        return own;
+    };
+    let mut c = own;
+    c.plan |= lent.plan;
+    c.access = if c.plan {
+        AccessLevel::ReadOnly
+    } else {
+        c.access.stricter(lent.access)
+    };
+    for g in &lent.off {
+        c.off.set(*g, false);
     }
+    c.lent = c != own;
+    c
+}
+
+/// The level of a chat that another chat asked, while that holds.
+fn asked_in(s: &State, chat: &str) -> Option<AccessLevel> {
+    s.saved.chats.get(chat)?.lent.as_ref()?;
+    Some(ceiling_in(s, chat).access)
 }
 
 impl Inner {
@@ -363,10 +425,94 @@ impl ChatControls {
         }))
     }
 
-    /// Whether something is set for `chat`, so it stays in the app's list
-    /// without a tab.
+    /// Whether the user set something for `chat`, so it stays in the app's
+    /// list without a tab.
     pub(crate) fn has_record(&self, chat: &str) -> bool {
-        lock(&self.0).saved.chats.contains_key(chat)
+        lock(&self.0)
+            .saved
+            .chats
+            .get(chat)
+            .is_some_and(|r| !r.unset())
+    }
+
+    /// What a question of another chat left on `chat` (section 13).
+    pub(crate) fn lent_to(&self, chat: &str) -> Option<Lent> {
+        lock(&self.0).saved.chats.get(chat)?.lent.clone()
+    }
+
+    /// Lowers `chat` to no more than `by`, what the asking chat `from` may do,
+    /// until the user writes there. Never raises what an earlier question
+    /// left. It takes hold only when it is on disk; else nothing changes.
+    /// Returns what was there before.
+    pub(crate) fn lend(
+        &self,
+        chat: &str,
+        label: Option<ChatLabel>,
+        by: Ceiling,
+        from: &str,
+    ) -> Result<Option<Lent>, String> {
+        check_chat(chat)?;
+        let mut s = lock(&self.0);
+        let mut next = s.saved.clone();
+        if !next.chats.contains_key(chat) && next.chats.len() >= CHATS_MAX {
+            return Err(format!("{CHATS_MAX} chats have settings of their own"));
+        }
+        let rec = next.chats.entry(chat.to_owned()).or_default();
+        let was = rec.lent.clone();
+        let mut off = by.off;
+        for g in was.iter().flat_map(|l| &l.off) {
+            off.set(*g, false);
+        }
+        rec.lent = Some(Lent {
+            access: was
+                .as_ref()
+                .map_or(by.access, |l| l.access.stricter(by.access)),
+            plan: by.plan || was.as_ref().is_some_and(|l| l.plan),
+            off: off.list(),
+            from: from.to_owned(),
+        });
+        if rec.label.is_none() {
+            rec.label = label;
+        }
+        self.0.save(&next)?;
+        s.saved = next;
+        let c = ceiling_in(&s, chat);
+        drop(s);
+        self.0.announce(chat, c);
+        Ok(was)
+    }
+
+    /// Puts back what was there before a question that was never typed.
+    pub(crate) fn take_back(&self, chat: &str, was: Option<Lent>) {
+        self.set_lent(chat, was);
+    }
+
+    /// The user wrote in `chat`: it is theirs again. Says whether it was not.
+    pub(crate) fn give_back(&self, chat: &str) -> bool {
+        self.lent_to(chat).is_some() && {
+            self.set_lent(chat, None);
+            true
+        }
+    }
+
+    /// Changes what a question left. A record that cannot be written keeps
+    /// the old one, which a restart brings back: the stricter way.
+    fn set_lent(&self, chat: &str, lent: Option<Lent>) {
+        let mut s = lock(&self.0);
+        let mut next = s.saved.clone();
+        let Some(rec) = next.chats.get_mut(chat) else {
+            return;
+        };
+        rec.lent = lent;
+        if rec.is_empty() {
+            next.chats.remove(chat);
+        }
+        let _ = self.0.save(&next);
+        s.saved = next;
+        let c = ceiling_in(&s, chat);
+        drop(s);
+        self.0.announce(chat, c);
+        self.0.changed.notify_all();
     }
 
     /// How `chat` read when something was last set for it.
@@ -403,7 +549,7 @@ impl ChatControls {
         let s = lock(&self.0);
         let c = ceiling_in(&s, chat);
         ChatLimits {
-            access: level_in(&s, chat),
+            access: if c.lent { c.access } else { level_in(&s, chat) },
             plan: c.plan,
             off: c.off.list(),
         }
@@ -762,6 +908,7 @@ impl ChatControls {
                     off: off_in(&s, chat).list(),
                     role: rec.role.as_ref().map(|r| r.name.clone()),
                     open: false,
+                    asked: asked_in(&s, chat),
                 },
             );
         }
@@ -780,6 +927,7 @@ impl ChatControls {
                     off: off_in(&s, &label.chat).list(),
                     role: rec.and_then(|r| r.role.as_ref()).map(|r| r.name.clone()),
                     open: true,
+                    asked: asked_in(&s, &label.chat),
                 },
             );
         }

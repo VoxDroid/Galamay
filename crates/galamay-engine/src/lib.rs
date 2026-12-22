@@ -85,8 +85,8 @@ pub use control::{
     SEND_WINDOW, SENDS_PER_HOUR,
 };
 pub use core::{
-    AwayChat, ChatView, EngineStatus, LiveTask, NOT_INSERTED, NOT_RECORDED, PAGE_LEFT_DURING_SEND,
-    PASTED_AS_ATTACHMENT, PendingApproval, TAKEN_TAB_HIDDEN, Unattended,
+    AwayChat, ChatView, EngineStatus, HelpChat, LiveTask, NOT_INSERTED, NOT_RECORDED,
+    PAGE_LEFT_DURING_SEND, PASTED_AS_ATTACHMENT, PendingApproval, TAKEN_TAB_HIDDEN, Unattended,
 };
 pub use engine::{Engine, PairingCode};
 pub use error::EngineError;

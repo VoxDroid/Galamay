@@ -110,6 +110,14 @@ pub(crate) enum Request {
         on: bool,
         reply: oneshot::Sender<Result<(), EngineError>>,
     },
+    /// One of the two switches of section 13: `takes` for taking work, else
+    /// for asking.
+    SetHelp {
+        chat: String,
+        takes: bool,
+        on: bool,
+        reply: oneshot::Sender<Result<(), EngineError>>,
+    },
 }
 
 /// The schedules and the chats with process updates, as the desktop app
@@ -126,6 +134,25 @@ pub struct Unattended {
     /// The extension connected cannot take messages Galamay sends by itself:
     /// it must be updated.
     pub update_extension: bool,
+    /// The chats that may ask other chats or take work from them (section
+    /// 13).
+    pub helpers: Vec<HelpChat>,
+    /// A chat has been let take work before, so the app need not say again
+    /// where the text goes.
+    pub takes_told: bool,
+}
+
+/// A chat with one of the switches of section 13 on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HelpChat {
+    /// The chat.
+    pub chat: String,
+    /// The short name Galamay made for it.
+    pub name: String,
+    /// It may ask other chats.
+    pub may_ask: bool,
+    /// It takes work from other chats.
+    pub takes: bool,
 }
 
 /// A chat whose ended processes the AI is told of.
@@ -139,7 +166,7 @@ pub struct AwayChat {
 
 #[derive(Default)]
 pub(crate) struct Auto {
-    store: Store,
+    pub(super) store: Store,
     /// Messages sent whose answer from the page is not in yet.
     flights: Vec<Flight>,
     /// Why each schedule that is due has not gone yet.
@@ -178,7 +205,7 @@ impl Auto {
 
 /// An ended process that waits to be told.
 #[derive(Debug, Clone)]
-struct Noticed {
+pub(super) struct Noticed {
     end: EndedProc,
     /// When it was first seen here: the engine's clock and the time of day.
     /// A sleep may move only the second.
@@ -211,7 +238,7 @@ struct Flight {
     answer: oneshot::Receiver<Result<SayOutcome, EngineError>>,
 }
 
-enum What {
+pub(super) enum What {
     /// A schedule's own time; `before` is how far it had got, and
     /// `revision` how often it had been changed then.
     Schedule {
@@ -226,6 +253,13 @@ enum What {
     },
     /// Ended processes.
     Ended { told: Vec<Noticed> },
+    /// A question of another chat (section 13): its id, the asking chat's
+    /// short name, and what an earlier question had left on the chat.
+    Ask {
+        id: String,
+        from: String,
+        was: Option<crate::chatctl::Lent>,
+    },
 }
 
 fn squeeze(text: &str) -> String {
@@ -254,7 +288,7 @@ fn chat_name(label: &ChatLabel) -> String {
 }
 
 impl Core {
-    fn wall(&self) -> i64 {
+    pub(super) fn wall(&self) -> i64 {
         self.shared.clock.wall_ms()
     }
 
@@ -268,14 +302,14 @@ impl Core {
         self.shared.emit(EngineEvent::UnattendedNotice { what });
     }
 
-    fn keep(&mut self) {
+    pub(super) fn keep(&mut self) {
         if let Err(why) = self.auto.store.save() {
             self.shared.emit(EngineEvent::Warning { message: why });
         }
     }
 
     /// Changes the record for the user, or leaves it as it was.
-    fn change<T>(
+    pub(super) fn change<T>(
         &mut self,
         f: impl FnOnce(&mut crate::unattended::Saved) -> Result<T, EngineError>,
     ) -> Result<T, EngineError> {
@@ -319,7 +353,7 @@ impl Core {
     }
 
     /// The tabs that show the chat now.
-    fn tabs_of<'a>(&'a self, chat: &'a str) -> impl Iterator<Item = (TabId, &'a Tab)> {
+    pub(super) fn tabs_of<'a>(&'a self, chat: &'a str) -> impl Iterator<Item = (TabId, &'a Tab)> {
         self.tabs
             .iter()
             .filter(move |(_, t)| !t.closed && t.chat == chat)
@@ -334,11 +368,13 @@ impl Core {
     /// is the user writing.
     pub(super) fn heard_user_message(&mut self, tab: TabId, text: &str, own: bool) -> bool {
         if own {
+            self.question_heard(tab);
             return true;
         }
         let words = squeeze(text);
         if let Some(i) = self.auto.others.iter().position(|t| *t == words) {
             self.auto.others.remove(i);
+            self.question_interrupted(tab, false);
             return false;
         }
         let chat = self.chat_id_of(tab);
@@ -346,6 +382,7 @@ impl Core {
             self.keep();
         }
         self.user_answered(tab);
+        self.question_interrupted(tab, true);
         false
     }
 
@@ -407,6 +444,15 @@ impl Core {
                 let r = self.set_away(chat, on);
                 let _ = reply.send(r);
             }
+            Request::SetHelp {
+                chat,
+                takes,
+                on,
+                reply,
+            } => {
+                let r = self.set_chat_switch(chat, takes, on);
+                let _ = reply.send(r);
+            }
         }
     }
 
@@ -453,6 +499,17 @@ impl Core {
                 .collect(),
             told: data.told,
             update_extension: self.session.as_ref().is_some_and(|s| !s.say_now),
+            helpers: data
+                .names
+                .iter()
+                .map(|(chat, n)| HelpChat {
+                    chat: chat.clone(),
+                    name: format!("chat-{n}"),
+                    may_ask: data.may_ask.contains(chat),
+                    takes: data.takes.contains(chat),
+                })
+                .collect(),
+            takes_told: data.takes_told,
         }
     }
 
@@ -606,7 +663,12 @@ impl Core {
     // ---- sending -------------------------------------------------------------
 
     /// The tab of the chat that a message may go into now, or why none.
-    fn free_tab(&self, site: Option<&str>, chat: &str, wall: i64) -> Result<TabId, String> {
+    pub(super) fn free_tab(
+        &self,
+        site: Option<&str>,
+        chat: &str,
+        wall: i64,
+    ) -> Result<TabId, String> {
         match &self.session {
             None => return Err("the extension is not connected".into()),
             Some(s) if !s.say_now => return Err(OLD_EXTENSION.into()),
@@ -645,6 +707,9 @@ impl Core {
         if self.auto.flights.iter().any(|f| f.chat == chat) {
             return Err("a message is on its way into the chat".into());
         }
+        if self.helpers.busy_for_another(chat) {
+            return Err("the chat is working for another chat".into());
+        }
         if self.auto.held.get(chat).is_some_and(|u| *u > self.now()) {
             return Err("the chat was busy, or its message box held a draft".into());
         }
@@ -681,7 +746,7 @@ impl Core {
 
     /// Counts a message and types it. The record is written first, so that a
     /// restart cannot send it again; when it cannot be written, nothing goes.
-    fn dispatch(
+    pub(super) fn dispatch(
         &mut self,
         tab: TabId,
         text: String,
@@ -698,6 +763,7 @@ impl Core {
                 self.schedule(id).map_or("", |s| s.name.as_str())
             ),
             What::Ended { .. } => "Update after a process ended".to_owned(),
+            What::Ask { from, .. } => format!("Question from {from}"),
         };
         let before = self.auto.store.data.clone();
         keep_first(&mut self.auto.store.data);
@@ -768,6 +834,7 @@ impl Core {
 
     pub(super) fn automatic_tick(&mut self) {
         self.take_answers();
+        self.helper_tick();
         self.tick_ended();
         self.tick_schedules();
         self.auto.ticks += 1;
@@ -974,6 +1041,11 @@ impl Core {
                     "schedule.say",
                     "Sent with Run now; not known whether it went",
                 ),
+                (What::Ask { .. }, false) => ("chat.say", "A question of another chat was typed"),
+                (What::Ask { .. }, true) => (
+                    "chat.say",
+                    "A question of another chat; not known whether it went",
+                ),
             };
             self.journal_row(task, tool, summary);
         }
@@ -1024,6 +1096,11 @@ impl Core {
                     self.keep();
                 }
                 let _ = reply.send(answer.map(|_| ()));
+            }
+            What::Ask { id, was, .. } => {
+                self.keep();
+                let failed = answer.is_err().then(|| why.unwrap_or_default());
+                self.question_typed(&id, &chat, was, untyped && !unknown, busy, failed);
             }
             What::Ended { told } => {
                 if busy {

@@ -54,7 +54,10 @@ pub(crate) use programs::{Answer, Opened, ProgramRequest, Started};
 
 mod automatic;
 pub(crate) use automatic::{Auto, Request as AutoRequest};
-pub use automatic::{AwayChat, Unattended};
+pub use automatic::{AwayChat, HelpChat, Unattended};
+
+mod helper;
+pub(crate) use helper::{ChatCall, Helpers};
 
 /// The delivery error after which the engine never sends again (section 9).
 pub const PAGE_LEFT_DURING_SEND: &str = "page_left_during_send";
@@ -135,6 +138,8 @@ pub struct PendingApproval {
     /// that is not a command, a dangerous command, or a program the AI
     /// could replace.
     pub offers: Vec<galamay_node::allow::Offers>,
+    /// The other chat whose question these calls answer (section 13).
+    pub asked_by: Option<String>,
 }
 
 /// The engine's state, as the UI sees it.
@@ -386,6 +391,8 @@ pub(crate) enum JobMsg {
         result: Result<(UndoReport, Vec<JournalEntry>), NodeError>,
         reply: UndoReply,
     },
+    /// A batch's `chat.*` call (section 13).
+    Chat(Box<ChatCall>),
     /// The AI turned plan mode on in this chat.
     PlanEntered {
         chat: String,
@@ -787,6 +794,8 @@ pub(crate) struct Core {
     mode_asks: HashMap<String, PendingMode>,
     /// The messages Galamay sends by itself (section 12).
     auto: Auto,
+    /// The work handed from one chat to another (section 13).
+    helpers: Helpers,
 }
 
 /// A `say` waiting for its `delivery`.
@@ -881,6 +890,7 @@ impl Core {
             says: HashMap::new(),
             mode_asks: HashMap::new(),
             auto: Auto::default(),
+            helpers: Helpers::default(),
         }
     }
 
@@ -1502,6 +1512,7 @@ impl Core {
     // Task lifecycle
 
     fn pause(&mut self, task_id: &str, reason: String) {
+        self.question_task_over(task_id, "was paused");
         self.drop_send(task_id);
         if let Some(task) = self.tasks.get_mut(task_id) {
             if task.ended() {
@@ -1545,6 +1556,15 @@ impl Core {
         if task.ended() {
             return;
         }
+        let how = match state {
+            TaskState::Stopped => "was stopped",
+            TaskState::Failed => "failed",
+            _ => "ended",
+        };
+        self.question_task_over(task_id, how);
+        let Some(task) = self.tasks.get_mut(task_id) else {
+            return;
+        };
         let phase = task.phase;
         if let Some(b) = &task.batch {
             b.stop.store(true, Ordering::SeqCst);
@@ -1608,8 +1628,13 @@ impl Core {
                 return None;
             }
         };
-        // Named for Galamay's own message when the reply answers one.
-        let own = self.alone(tab_id).map(str::to_owned);
+        // Named for Galamay's own message when the reply answers one, or
+        // for the question of another chat this one works on.
+        let lent = self
+            .chats
+            .lent_to(&self.chat_id_of(tab_id))
+            .map(|l| format!("Question from {}", l.from));
+        let own = self.alone(tab_id).map(str::to_owned).or(lent);
         let goal = own
             .as_deref()
             .or_else(|| self.tabs.get(&tab_id)?.last_user_message.as_deref())
@@ -1817,7 +1842,7 @@ impl Core {
         let busy = self.busy_task(tab_id);
         // Nobody may have read what this answers; calls queued behind a
         // running step count too.
-        if self.alone(tab_id).is_some()
+        if (self.alone(tab_id).is_some() || self.chats.lent_to(&chat).is_some())
             && let Some(id) = self.tabs.get(&tab_id).and_then(|t| t.open_task.as_deref())
         {
             let _ = self.node.set_tainted(id);
@@ -1842,6 +1867,8 @@ impl Core {
                 if busy.is_some() {
                     return;
                 }
+                // What ends the work on a question is its answer.
+                self.question_reply(tab_id, text, complete);
                 let open = self.tabs.get(&tab_id).and_then(|t| t.open_task.clone());
                 if let Some(task_id) = open {
                     self.end_task(&task_id, TaskState::Done, None);
@@ -2096,7 +2123,28 @@ impl Core {
                 access: AccessLevel::ReadOnly,
                 plan: false,
                 off: Default::default(),
+                lent: false,
             });
+        // Section 13: the approval of a question names the chat it goes to,
+        // and that of a call asked for by another chat says so.
+        let mut result = result;
+        if pictures.is_none()
+            && let Ok(plans) = &mut result
+            && let Some(t) = self.tasks.get(task_id)
+            && let Some(batch) = t.batch.as_ref().filter(|b| b.no == no)
+        {
+            let lent = self.chats.lent_to(&self.chat_id_of(t.tab));
+            for (p, c) in plans.iter_mut().zip(&batch.calls) {
+                if p.verdict == Verdict::NeedsApproval && c.call.tool == "chat.ask" {
+                    self.show_question(t.tab, p, &c.call);
+                }
+                if p.verdict == Verdict::NeedsApproval
+                    && let Some(lent) = &lent
+                {
+                    p.reason = format!("Asked by {}. {}", lent.from, p.reason);
+                }
+            }
+        }
         let Some(task) = self.tasks.get_mut(task_id) else {
             self.extras.forget_task(task_id);
             return;
@@ -2768,6 +2816,7 @@ impl Core {
                 access: AccessLevel::ReadOnly,
                 plan: false,
                 off: Default::default(),
+                lent: false,
             };
         }
         self.chats.ceiling_of(&self.chat_id_of(tab))
@@ -2888,6 +2937,9 @@ impl Core {
         if let Some(t) = self.tabs.get(&tab) {
             text = crate::roles::with_words(&text, &self.chats.words_of(&t.chat));
         }
+        if !limit.plan && self.may_hand_out_work(tab) {
+            text = galamay_protocol::text::with_chat_tools(&text);
+        }
         if limit.plan {
             galamay_protocol::text::with_plan_mode_line(&text)
         } else {
@@ -2902,14 +2954,7 @@ impl Core {
         self.approving_tasks()
             .iter()
             .filter_map(|id| self.tasks.get(id))
-            .filter_map(|t| {
-                let mode = if t.tab < 0 && mode == ApprovalMode::Bypass {
-                    ApprovalMode::Auto
-                } else {
-                    mode
-                };
-                Some((mode, t.batch.as_ref()?))
-            })
+            .filter_map(|t| Some((self.mode_in(t.tab, mode), t.batch.as_ref()?)))
             .map(|(mode, b)| {
                 b.calls
                     .iter()
@@ -3450,6 +3495,7 @@ impl Core {
                     b.user_spoke_running = true;
                 }
                 self.procs.to_background_task(&task_id);
+                self.stop_waiting(&task_id);
             }
             Phase::Delivering => task.spoke_since_send = true,
             Phase::Idle => {}
@@ -3476,7 +3522,9 @@ impl Core {
             tab.hidden = false;
             tab.last_assistant = None;
             tab.last_assistant_at = None;
-            if let Some(task_id) = tab.open_task.clone() {
+            let open = tab.open_task.clone();
+            self.question_chat_changed(tab_id, &left);
+            if let Some(task_id) = open {
                 self.end_task(&task_id, TaskState::Stopped, Some(NEW_CHAT_REASON.into()));
             }
             self.release_chat(&left);
@@ -3767,7 +3815,9 @@ impl Core {
         tab.present = false;
         tab.hidden = false;
         tab.lost_since = None;
-        if let Some(task_id) = tab.open_task.clone() {
+        let open = tab.open_task.clone();
+        self.question_tab_gone(tab_id);
+        if let Some(task_id) = open {
             self.end_task(
                 &task_id,
                 TaskState::Stopped,
@@ -5122,11 +5172,14 @@ impl Core {
                         asked: self
                             .tabs
                             .get(&t.tab)
-                            .filter(|_| self.alone(t.tab).is_none())
+                            .filter(|_| {
+                                self.alone(t.tab).is_none() && self.asked_by(t.tab).is_none()
+                            })
                             .and_then(|tab| tab.last_user_message.as_deref())
                             .map(|m| clip_plain(m, MAX_GOAL_CHARS))
                             .filter(|m| !m.trim().is_empty() && *m != t.goal),
                         offers: Self::undecided_offers(t),
+                        asked_by: self.asked_by(t.tab),
                         chat: t.chat.clone(),
                         access: self.ceiling_of_tab(t.tab).access,
                         plan: self.ceiling_of_tab(t.tab).plan,
@@ -5193,6 +5246,7 @@ impl Core {
 
     fn on_job(&mut self, job: JobMsg) {
         match job {
+            JobMsg::Chat(call) => self.on_chat_call(*call),
             JobMsg::PlanEntered { chat } => {
                 self.send_instructions_to_chat(&chat);
                 self.enforce_access();
@@ -5830,13 +5884,22 @@ fn run_batch(
             [r] if galamay_protocol::extras::runs_in_engine(&r.tool) => Some(r),
             _ => None,
         };
+        let chat_call = match requests.as_slice() {
+            [r] if r.tool.starts_with("chat.") => Some(r),
+            _ => None,
+        };
         let from_node = !requests.is_empty()
+            && chat_call.is_none()
             && server_call.is_none()
             && proc_call.is_none()
             && extra_call.is_none();
         let single = |o: Outcome| vec![(runs[0], o)];
         let outcomes: Vec<(usize, Outcome)> = if requests.is_empty() {
             Vec::new()
+        } else if let Some(r) = chat_call {
+            single(run_chat_call(
+                node, gate, ctx, task, runs[0], r, approvals, stop,
+            ))
         } else if let Some(r) = extra_call {
             single(run_extra_call(
                 node, gate, ctx, task, runs[0], r, approvals, stop,
@@ -6638,6 +6701,141 @@ fn run_watch_call(
     match result {
         Ok(body) => done(Status::Ok, body, None),
         Err(why) => done(Status::Error, why, None),
+    }
+}
+
+/// Waits for the engine's answer to a `chat.*` call; `None` when the task
+/// was stopped or the engine is closing. A stopped call still gets a moment
+/// for the engine to say what became of it.
+fn hear<T>(mut reply: oneshot::Receiver<T>, stop: &AtomicBool) -> Option<T> {
+    let mut after_stop = 0;
+    loop {
+        match reply.try_recv() {
+            Ok(v) => return Some(v),
+            Err(oneshot::error::TryRecvError::Closed) => return None,
+            Err(oneshot::error::TryRecvError::Empty) => {}
+        }
+        if stop.load(Ordering::SeqCst) {
+            after_stop += 1;
+            if after_stop > 20 {
+                return None;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Runs one `chat.*` call (section 13). The engine holds what they need; the
+/// node keeps the approval and the journal row of `chat.ask`.
+#[allow(clippy::too_many_arguments)]
+fn run_chat_call(
+    node: &Node,
+    gate: &Mutex<()>,
+    ctx: &ProcCtx,
+    task: &str,
+    index: usize,
+    req: &Request,
+    approvals: &[Approval],
+    stop: &AtomicBool,
+) -> Outcome {
+    let done = |status: Status, body: String, step: Option<u32>| Outcome {
+        call_id: req.id.clone(),
+        tool: req.tool.clone(),
+        status,
+        body,
+        step,
+        skipped_after: None,
+    };
+    let text = |name: &str| {
+        req.args
+            .get(name)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let send = |call: ChatCall| {
+        let _ = ctx.tx.send(JobMsg::Chat(Box::new(call)));
+    };
+    const LOST: &str = "Galamay did not get an answer; it may be closing.";
+    if req.tool == "chat.ask" {
+        let started = match take_gate(gate, ctx, stop, index, req) {
+            Ok(_gate) => node.execute_extra(task, req, approvals),
+            Err(o) => return *o,
+        };
+        let (outcome, start) = match started {
+            Ok(v) => v,
+            Err(e) => return error_outcome(req, format!("Nothing was sent: {e}")),
+        };
+        let Some(start) = start else {
+            return outcome;
+        };
+        if let Some(why) = halted(ctx, stop, index, req) {
+            let _ = node.external_ended(task, start.step, false, &why);
+            return done(Status::Blocked, why, outcome.step);
+        }
+        let (reply, answer) = oneshot::channel();
+        send(ChatCall::Ask {
+            task: task.to_owned(),
+            chat: ctx.chat.clone(),
+            to: text("to"),
+            text: text("text"),
+            reply,
+        });
+        let sent = hear(answer, stop)
+            .unwrap_or_else(|| Err("It is not known whether the question was sent.".into()));
+        let note = match &sent {
+            Ok(_) => "the question was sent",
+            Err(why) => why,
+        };
+        let _ = node.external_ended(task, start.step, sent.is_ok(), note);
+        return match sent {
+            Ok(body) => done(Status::Ok, body, outcome.step),
+            Err(why) => done(Status::Error, why, outcome.step),
+        };
+    }
+    if let Some(why) = halted(ctx, stop, index, req) {
+        return halted_outcome(req, why, None);
+    }
+    if req.tool == "chat.list" {
+        let (reply, answer) = oneshot::channel();
+        send(ChatCall::List {
+            chat: ctx.chat.clone(),
+            reply,
+        });
+        return match hear(answer, stop) {
+            Some(Ok(body)) => {
+                // Page titles are content from outside.
+                let _ = node.set_tainted(task);
+                done(Status::Ok, body, None)
+            }
+            Some(Err(why)) => done(Status::Error, why, None),
+            None => done(Status::Error, LOST.into(), None),
+        };
+    }
+    let (reply, answer) = oneshot::channel();
+    send(ChatCall::Answer {
+        task: task.to_owned(),
+        chat: ctx.chat.clone(),
+        id: text("id"),
+        wait_secs: req
+            .args
+            .get("wait_secs")
+            .and_then(serde_json::Value::as_u64),
+        reply,
+    });
+    match hear(answer, stop) {
+        Some(Ok(told)) => {
+            if told.answer && node.set_tainted(task).is_err() {
+                return done(
+                    Status::Error,
+                    "Galamay could not record that another AI's words were read, so it does not give them.".into(),
+                    None,
+                );
+            }
+            done(Status::Ok, told.body, None)
+        }
+        Some(Err(why)) => done(Status::Error, why, None),
+        None => done(Status::Error, LOST.into(), None),
     }
 }
 

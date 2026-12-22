@@ -228,12 +228,20 @@ fn refused(text: &str) -> Answer {
 
 impl Core {
     /// The mode that holds for a tab's task. Bypass is never in force for a
-    /// program: it counts as Auto there.
+    /// program, nor for a chat that works on a question of another chat
+    /// (section 13): it counts as Auto there.
     pub(super) fn mode_for(&self, tab: TabId) -> ApprovalMode {
-        if tab < 0 && self.mode == ApprovalMode::Bypass {
+        self.mode_in(tab, self.mode)
+    }
+
+    /// [`Core::mode_for`] as it would be with the mode `mode`.
+    pub(super) fn mode_in(&self, tab: TabId, mode: ApprovalMode) -> ApprovalMode {
+        if mode == ApprovalMode::Bypass
+            && (tab < 0 || self.chats.lent_to(&self.chat_id_of(tab)).is_some())
+        {
             ApprovalMode::Auto
         } else {
-            self.mode
+            mode
         }
     }
 
