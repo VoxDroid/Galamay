@@ -361,6 +361,19 @@ describe('whatever moves the buttons locks them for a moment', () => {
     expect(decisions(b)).toEqual([answer([call('a')], true)]);
   });
 
+  it('but not a small button beside a text that got wider', async () => {
+    const b = await panel([request([call('a')])]);
+    read();
+    vi.spyOn(HTMLElement.prototype, 'offsetLeft', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.dataset['testid']?.endsWith('-copy') === true ? 9 : 0;
+    });
+    expect(one('effect-path-copy')).not.toBeNull();
+    sizeChange();
+    expect(locked('allow-call')).toEqual([false]);
+    click('allow-call');
+    expect(decisions(b)).toEqual([answer([call('a')], true)]);
+  });
+
   it('but not a shift of a hair, and not a change of size that moves none of them', async () => {
     const b = await panel([request([call('a')])]);
     read();

@@ -81,9 +81,10 @@ export class Stillness {
     return !this.moved;
   }
 
+  /** The large buttons are the ones that answer; a small one, such as "Copy the path", may shift with the text beside it. */
   private look(): void {
     // eslint-disable-next-line svelte/prefer-svelte-reactivity -- compared at a press, never drawn
-    const places = new Map([...(this.box?.querySelectorAll('button') ?? [])].map((b) => [b, place(b)] as const));
+    const places = new Map([...(this.box?.querySelectorAll<HTMLElement>('.btn') ?? [])].map((b) => [b, place(b)] as const));
     const shifted = [...places].some(([b, [x, y]]) => {
       const before = this.places.get(b);
       return before !== undefined && (Math.abs(before[0] - x) > SHIFT_PX || Math.abs(before[1] - y) > SHIFT_PX);
