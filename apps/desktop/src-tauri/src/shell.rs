@@ -11,7 +11,7 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::NewWindowResponse;
 use tauri::{
-    AppHandle, Manager as _, RunEvent, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+    AppHandle, Manager as _, RunEvent, Runtime, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
 use tokio::sync::broadcast;
 
@@ -200,14 +200,14 @@ pub struct StartHidden(AtomicBool);
 /// The page has loaded and asks to be shown. It is, unless Galamay started
 /// in the tray; then it stays hidden until the tray icon or a second start
 /// opens it.
-pub fn page_ready(app: &AppHandle) {
+pub fn page_ready<R: Runtime>(app: &AppHandle<R>) {
     if !app.state::<StartHidden>().0.swap(false, Ordering::SeqCst) {
         show_main(app);
     }
 }
 
 /// Shows, unminimizes and focuses the main window.
-pub fn show_main(app: &AppHandle) {
+pub fn show_main<R: Runtime>(app: &AppHandle<R>) {
     if let Some(w) = app.get_webview_window(MAIN) {
         let _ = w.show();
         let _ = w.unminimize();
@@ -219,7 +219,7 @@ pub fn show_main(app: &AppHandle) {
 }
 
 /// Hides the main window; the engine keeps running.
-pub fn hide_main(app: &AppHandle) {
+pub fn hide_main<R: Runtime>(app: &AppHandle<R>) {
     if let Some(w) = app.get_webview_window(MAIN) {
         let _ = w.hide();
     }
@@ -227,7 +227,7 @@ pub fn hide_main(app: &AppHandle) {
 
 /// Quits: hides the window at once, stops the engine (letting a running
 /// call finish and releasing the data folder), then exits.
-pub fn quit(app: &AppHandle) {
+pub fn quit<R: Runtime>(app: &AppHandle<R>) {
     let core = app.state::<Arc<AppCore>>().inner().clone();
     if core.is_quitting() {
         return;
@@ -245,7 +245,7 @@ pub fn quit(app: &AppHandle) {
 
 /// Quits, unless the AI's processes run and the window can ask first: then
 /// the window is shown and asks (it quits with `quit_app(confirmed)`).
-pub fn request_quit(app: &AppHandle) {
+pub fn request_quit<R: Runtime>(app: &AppHandle<R>) {
     let core = app.state::<Arc<AppCore>>().inner().clone();
     if core.is_quitting() {
         return;
@@ -324,7 +324,10 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-fn tray_menu(app: &AppHandle, words: Option<&NativeWords>) -> tauri::Result<Menu<tauri::Wry>> {
+fn tray_menu<R: Runtime>(
+    app: &AppHandle<R>,
+    words: Option<&NativeWords>,
+) -> tauri::Result<Menu<R>> {
     let (open, quit) = words.map_or(("Open Galamay", "Quit Galamay"), |w| (&w.open, &w.quit));
     let open = MenuItem::with_id(app, "open", open, true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", quit, true, None::<&str>)?;
@@ -333,7 +336,7 @@ fn tray_menu(app: &AppHandle, words: Option<&NativeWords>) -> tauri::Result<Menu
 }
 
 /// Puts the tray's menu and tooltip into the language the window shows.
-pub async fn tray_words(app: &AppHandle) {
+pub async fn tray_words<R: Runtime>(app: &AppHandle<R>) {
     let core = app.state::<Arc<AppCore>>().inner().clone();
     if let Some(tray) = app.tray_by_id(TRAY) {
         if let Ok(menu) = tray_menu(app, core.native_words().as_ref()) {
@@ -343,7 +346,7 @@ pub async fn tray_words(app: &AppHandle) {
     }
 }
 
-async fn tray_tip(tray: &tauri::tray::TrayIcon, core: &AppCore) {
+async fn tray_tip<R: Runtime>(tray: &tauri::tray::TrayIcon<R>, core: &AppCore) {
     let waiting = core.waiting().await;
     let running = core.running_processes().await;
     let mode = core.mode().await.ok();
@@ -383,78 +386,209 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// What an event asks of the app besides being told to the window.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Follow {
+    /// Something waits for the user's answer now, or no longer does.
+    approvals: bool,
+    /// The tray's tooltip may say something else now.
+    tip: bool,
+    /// The start failed, which needs the user, even when Galamay started in
+    /// the tray.
+    failed: bool,
+}
+
+fn follow(e: &UiEvent) -> Follow {
+    use galamay_engine::EngineEvent as E;
+    let approvals = matches!(
+        e,
+        UiEvent::Engine {
+            event: E::ApprovalPending { .. }
+                | E::ApprovalClosed { .. }
+                | E::PlanSubmitted { .. }
+                | E::PlanClosed { .. }
+        }
+    );
+    let tip = matches!(
+        e,
+        UiEvent::EngineState {
+            engine: EngineView::Running
+        } | UiEvent::Engine {
+            event: E::ModeChanged { .. } | E::ProcessStarted { .. } | E::ProcessChanged { .. }
+        }
+    );
+    let failed = matches!(
+        e,
+        UiEvent::EngineState {
+            engine: EngineView::Failed { .. }
+        }
+    );
+    Follow {
+        approvals,
+        tip: approvals || tip,
+        failed,
+    }
+}
+
+/// The notification an event brings while the window is hidden, and what a
+/// click on it opens.
+fn notice(e: &UiEvent, words: Option<&NativeWords>) -> Option<(String, UiEvent)> {
+    match e {
+        UiEvent::Engine {
+            event: galamay_engine::EngineEvent::ProcessNotice { what, .. },
+        } => Some((notify::process_text(what, words), UiEvent::ShowProcesses)),
+        UiEvent::Engine {
+            event: galamay_engine::EngineEvent::UnattendedNotice { what },
+        } => Some((
+            words.map_or_else(|| what.clone(), |w| w.schedule.clone()),
+            UiEvent::ShowSchedules,
+        )),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod follow_tests {
+    use super::*;
+    use galamay_engine::EngineEvent as E;
+    use serde_json::json;
+
+    fn event(event: E) -> UiEvent {
+        UiEvent::Engine { event }
+    }
+
+    fn closed() -> UiEvent {
+        event(E::ApprovalClosed { task: "t".into() })
+    }
+
+    fn mode() -> UiEvent {
+        let (mode, by) = (
+            galamay_engine::ApprovalMode::AcceptEdits,
+            galamay_engine::ModeSource::App,
+        );
+        let previous = galamay_engine::ApprovalMode::Manual;
+        event(E::ModeChanged { mode, previous, by })
+    }
+
+    #[test]
+    fn what_waits_for_the_user_is_counted_again_and_the_tooltip_follows() {
+        let (chat, seq) = ("c".to_owned(), 1);
+        for e in [
+            closed(),
+            event(E::PlanClosed {
+                chat,
+                seq,
+                approved: true,
+            }),
+        ] {
+            let want = Follow {
+                approvals: true,
+                tip: true,
+                failed: false,
+            };
+            assert_eq!(follow(&e), want, "{e:?}");
+        }
+        let running = UiEvent::EngineState {
+            engine: EngineView::Running,
+        };
+        for e in [mode(), running] {
+            let want = Follow {
+                tip: true,
+                ..Follow::default()
+            };
+            assert_eq!(follow(&e), want, "{e:?}");
+        }
+    }
+
+    #[test]
+    fn a_failed_start_asks_for_the_window_and_the_rest_for_nothing() {
+        let failed: UiEvent = UiEvent::EngineState {
+            engine: EngineView::Failed {
+                kind: crate::model::FailureKind::DataFolder,
+                message: "no".into(),
+                detail: String::new(),
+            },
+        };
+        assert!(follow(&failed).failed);
+        let stopped = UiEvent::EngineState {
+            engine: EngineView::Stopped,
+        };
+        for e in [stopped, UiEvent::Resync, event(E::ServersChanged {})] {
+            assert_eq!(follow(&e), Follow::default(), "{e:?}");
+            assert_eq!(notice(&e, None).map(|n| n.0), None);
+        }
+    }
+
+    #[test]
+    fn a_notice_opens_the_screen_it_is_about_and_speaks_the_windows_language() {
+        let words = crate::notify::tests::words();
+        let what = "It ended.".to_owned();
+        let process = event(E::ProcessNotice {
+            id: "p1".into(),
+            what: what.clone(),
+        });
+        let schedule = event(E::UnattendedNotice { what });
+        for (e, english, german, opens) in [
+            (
+                process,
+                "A process started by the AI: It ended.",
+                "Neues",
+                "show_processes",
+            ),
+            (schedule, "It ended.", "Plan", "show_schedules"),
+        ] {
+            let (text, open) = notice(&e, None).unwrap();
+            assert_eq!(text, english);
+            assert_eq!(json!(open)["kind"], opens);
+            assert_eq!(notice(&e, Some(&words)).unwrap().0, german);
+        }
+    }
+
+    #[test]
+    fn closing_the_window_does_what_settings_says_while_the_engine_runs() {
+        use CloseWindow::{Ask, Quit, Tray};
+        for setting in [Ask, Quit, Tray] {
+            for listener in [true, false] {
+                assert_eq!(on_close(false, setting, listener), OnClose::Quit);
+            }
+        }
+        for listener in [true, false] {
+            assert_eq!(on_close(true, Quit, listener), OnClose::RequestQuit);
+            assert_eq!(on_close(true, Tray, listener), OnClose::Hide);
+        }
+        assert_eq!(on_close(true, Ask, true), OnClose::Ask);
+        // No page that could ask.
+        assert_eq!(on_close(true, Ask, false), OnClose::Hide);
+    }
+}
+
 /// Forwards the core's events to the window and keeps the tray tooltip
 /// saying whether anything waits for the user.
-async fn pump(app: AppHandle, core: Arc<AppCore>, mut rx: broadcast::Receiver<UiEvent>) {
+pub(crate) async fn pump<R: Runtime>(
+    app: AppHandle<R>,
+    core: Arc<AppCore>,
+    mut rx: broadcast::Receiver<UiEvent>,
+) {
     loop {
         let e = match rx.recv().await {
             Ok(e) => e,
             Err(broadcast::error::RecvError::Lagged(_)) => UiEvent::Resync,
             Err(broadcast::error::RecvError::Closed) => return,
         };
-        let approvals_changed = matches!(
-            &e,
-            UiEvent::Engine { event } if matches!(
-                event,
-                galamay_engine::EngineEvent::ApprovalPending { .. }
-                    | galamay_engine::EngineEvent::ApprovalClosed { .. }
-                    | galamay_engine::EngineEvent::PlanSubmitted { .. }
-                    | galamay_engine::EngineEvent::PlanClosed { .. }
-            )
-        );
-        let mode_changed = if let UiEvent::Engine {
+        if let UiEvent::Engine {
             event: galamay_engine::EngineEvent::ModeChanged { mode, .. },
         } = &e
         {
             core.note_mode(*mode);
-            true
-        } else {
-            false
-        };
-        let running = matches!(
-            &e,
-            UiEvent::EngineState {
-                engine: EngineView::Running
-            }
-        );
-        let processes_changed = matches!(
-            &e,
-            UiEvent::Engine { event } if matches!(
-                event,
-                galamay_engine::EngineEvent::ProcessStarted { .. }
-                    | galamay_engine::EngineEvent::ProcessChanged { .. }
-            )
-        );
-        let notice = match &e {
-            UiEvent::Engine {
-                event: galamay_engine::EngineEvent::ProcessNotice { what, .. },
-            } => Some((
-                notify::process_text(what, core.native_words().as_ref()),
-                UiEvent::ShowProcesses,
-            )),
-            UiEvent::Engine {
-                event: galamay_engine::EngineEvent::UnattendedNotice { what },
-            } => Some((
-                core.native_words()
-                    .map_or_else(|| what.clone(), |w| w.schedule),
-                UiEvent::ShowSchedules,
-            )),
-            _ => None,
-        };
-        // A start that failed needs the user, even when Galamay started in
-        // the tray.
-        let failed = matches!(
-            &e,
-            UiEvent::EngineState {
-                engine: EngineView::Failed { .. }
-            }
-        );
+        }
+        let follow = follow(&e);
+        let notice = notice(&e, core.native_words().as_ref());
         app.state::<Hub>().send(e);
-        if failed {
+        if follow.failed {
             app.state::<StartHidden>().0.store(false, Ordering::SeqCst);
             show_main(&app);
         }
-        if (approvals_changed || mode_changed || running || processes_changed)
+        if follow.tip
             && let Some(tray) = app.tray_by_id(TRAY)
         {
             tray_tip(&tray, &core).await;
@@ -471,7 +605,7 @@ async fn pump(app: AppHandle, core: Arc<AppCore>, mut rx: broadcast::Receiver<Ui
                 });
             }
         }
-        if approvals_changed {
+        if follow.approvals {
             let waiting = core.waiting().await;
             let hidden = app
                 .get_webview_window(MAIN)
@@ -500,6 +634,45 @@ async fn pump(app: AppHandle, core: Arc<AppCore>, mut rx: broadcast::Receiver<Ui
     }
 }
 
+/// What closing the window does.
+#[derive(Debug, PartialEq, Eq)]
+enum OnClose {
+    /// Quit at once.
+    Quit,
+    /// Quit, or ask first when the AI's processes run.
+    RequestQuit,
+    /// Ask the user in the window.
+    Ask,
+    /// Hide the window; the engine keeps running.
+    Hide,
+}
+
+/// `engine`: the engine may be running. `listener`: the page is there.
+fn on_close(engine: bool, setting: CloseWindow, listener: bool) -> OnClose {
+    match setting {
+        // Nothing runs in the background, so closing the window quits.
+        _ if !engine => OnClose::Quit,
+        CloseWindow::Quit => OnClose::RequestQuit,
+        // The question needs the page; without it the window is hidden.
+        CloseWindow::Ask if listener => OnClose::Ask,
+        CloseWindow::Ask | CloseWindow::Tray => OnClose::Hide,
+    }
+}
+
+/// The user closed the window.
+pub(crate) fn close_main<R: Runtime>(app: &AppHandle<R>, core: &AppCore) {
+    let listener = app.state::<Hub>().has_listener();
+    match on_close(core.engine_may_be_running(), core.close_window(), listener) {
+        OnClose::Quit => quit(app),
+        OnClose::RequestQuit => request_quit(app),
+        OnClose::Ask => {
+            show_main(app);
+            core.ask_about_close();
+        }
+        OnClose::Hide => hide_main(app),
+    }
+}
+
 fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
     let WindowEvent::CloseRequested { api, .. } = event else {
         return;
@@ -513,20 +686,7 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
         return;
     }
     api.prevent_close();
-    if !core.engine_may_be_running() {
-        // Nothing runs in the background, so closing the window quits.
-        quit(app);
-        return;
-    }
-    match core.close_window() {
-        CloseWindow::Quit => request_quit(app),
-        // The question needs the page; without it the window is hidden.
-        CloseWindow::Ask if app.state::<Hub>().has_listener() => {
-            show_main(app);
-            core.ask_about_close();
-        }
-        CloseWindow::Ask | CloseWindow::Tray => hide_main(app),
-    }
+    close_main(app, &core);
 }
 
 /// Starts the app. Returns when the app exits.

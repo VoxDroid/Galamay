@@ -215,10 +215,10 @@ pub fn show_text(identifier: &str, body: String, opened: impl Fn() + Send + 'sta
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn words() -> NativeWords {
+    pub(crate) fn words() -> NativeWords {
         let list = |s: &str| (1..=COUNTED).map(|n| format!("{n} {s}")).collect();
         NativeWords {
             open: "auf".into(),

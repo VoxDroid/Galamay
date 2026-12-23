@@ -15,7 +15,7 @@ use galamay_engine::{AccessLevel, ChatAccess, PendingPlan, SiteSize, ToolGroup};
 use galamay_engine::{ChatInstructions, SkillInfo, WorkStyleSettings};
 use serde::Deserialize;
 use tauri::ipc::Channel;
-use tauri::{AppHandle, Manager as _, State};
+use tauri::{AppHandle, Manager as _, Runtime, State};
 use tauri_plugin_dialog::DialogExt as _;
 use tokio::sync::oneshot;
 
@@ -75,7 +75,7 @@ fn path_len_ok(path: &str) -> Result<(), AppError> {
 /// Opens the event stream for the window and shows the window, which stays
 /// hidden until its page has loaded so it never flashes blank.
 #[tauri::command(rename_all = "snake_case")]
-pub fn subscribe(app: AppHandle, hub: State<'_, Hub>, on_event: Channel<UiEvent>) {
+pub fn subscribe<R: Runtime>(app: AppHandle<R>, hub: State<'_, Hub>, on_event: Channel<UiEvent>) {
     *hub.channel.lock().unwrap_or_else(PoisonError::into_inner) = Some(on_event);
     shell::page_ready(&app);
 }
@@ -291,7 +291,12 @@ pub enum CloseChoice {
 /// answer becomes what closing the window does from now on; if it cannot be
 /// saved, the window is still hidden or Galamay still quits.
 #[tauri::command(rename_all = "snake_case")]
-pub fn answer_close(app: AppHandle, core: Core<'_>, choice: CloseChoice, remember: bool) {
+pub fn answer_close<R: Runtime>(
+    app: AppHandle<R>,
+    core: Core<'_>,
+    choice: CloseChoice,
+    remember: bool,
+) {
     if remember {
         let _ = core.set_close_window(match choice {
             CloseChoice::Hide => CloseWindow::Tray,
@@ -346,8 +351,8 @@ pub fn set_language(core: Core<'_>, value: Option<String>) -> Result<(), AppErro
 /// The language the window shows now, with its words for the tray and the
 /// notifications; without words they are English.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn use_language(
-    app: AppHandle,
+pub async fn use_language<R: Runtime>(
+    app: AppHandle<R>,
     core: Core<'_>,
     code: String,
     words: Option<NativeWords>,
@@ -402,8 +407,8 @@ pub enum WindowAction {
 /// The buttons and the empty part of the window's own title bar. Returns
 /// whether the window now fills the screen.
 #[tauri::command(rename_all = "snake_case")]
-pub fn window_control(
-    window: tauri::WebviewWindow,
+pub fn window_control<R: Runtime>(
+    window: tauri::WebviewWindow<R>,
     action: WindowAction,
 ) -> Result<bool, AppError> {
     let failed = |e: tauri::Error| AppError::Failed(format!("The system refused: {e}"));
@@ -446,7 +451,7 @@ pub fn set_notify_when_hidden(core: Core<'_>, value: bool) -> Result<(), AppErro
 /// Quits. Unless `confirmed`, the window is asked first when the AI's
 /// processes run.
 #[tauri::command(rename_all = "snake_case")]
-pub fn quit_app(app: AppHandle, confirmed: Option<bool>) {
+pub fn quit_app<R: Runtime>(app: AppHandle<R>, confirmed: Option<bool>) {
     if confirmed == Some(true) {
         shell::quit(&app);
     } else {

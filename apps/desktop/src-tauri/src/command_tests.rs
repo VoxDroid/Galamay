@@ -7,9 +7,11 @@
 //! and that write the sign-in entry. Those that are listed here are only
 //! called where they stop before doing so.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use tauri::Manager as _;
 use tauri::test::{
     INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder, mock_context, noop_assets,
 };
@@ -19,6 +21,10 @@ use tempfile::TempDir;
 use crate::autostart::Autostart;
 use crate::commands::{self, Hub};
 use crate::core::{AppCore, CoreOptions};
+use crate::model::{EngineView, UiEvent};
+use crate::notify::Notified;
+use crate::shell::{self, StartHidden};
+use crate::store::CloseWindow;
 use crate::updates::Updates;
 
 struct Window {
@@ -36,8 +42,13 @@ impl Window {
     }
 
     fn at(data: TempDir) -> Window {
+        let folder = data.path().to_owned();
+        Window::over(data, &folder)
+    }
+
+    fn over(data: TempDir, folder: &std::path::Path) -> Window {
         let core = AppCore::new(
-            data.path(),
+            folder,
             CoreOptions {
                 port: Some(0),
                 elevated: Some(false),
@@ -48,6 +59,8 @@ impl Window {
             .manage(core.clone())
             .manage(Hub::default())
             .manage(Updates::new(false))
+            .manage(Notified::default())
+            .manage(StartHidden::default())
             // A name no sign-in entry has; it is only ever asked about.
             .manage(Autostart::new("Galamay (no entry has this name)", &[]))
             .invoke_handler(tauri::generate_handler![
@@ -740,4 +753,190 @@ fn try_again_starts_the_engine_and_says_where_it_stands() {
     assert_eq!(failed["kind"], "data_folder");
     std::fs::remove_file(&file).unwrap();
     assert_eq!(w.get("retry_start", json!({}))["state"], "running");
+}
+
+// ----------------------------------------------------------------------
+// Closing and quitting. The window in memory cannot be seen or hidden, so
+// these look at what the window is told and whether the engine stops.
+
+/// What the window was told, by the type of each event.
+type Told = Arc<Mutex<Vec<String>>>;
+
+impl Window {
+    /// Opens the event stream as the page does when it has loaded.
+    fn listen(&self) -> Told {
+        let told = Told::default();
+        let seen = told.clone();
+        let app = self.view.app_handle().clone();
+        let hub = app.state::<Hub>();
+        let channel = tauri::ipc::Channel::new(move |body| {
+            let tauri::ipc::InvokeResponseBody::Json(text) = body else {
+                panic!("an event is JSON");
+            };
+            let e: Value = serde_json::from_str(&text).unwrap();
+            seen.lock()
+                .unwrap()
+                .push(e["kind"].as_str().unwrap().to_owned());
+            Ok(())
+        });
+        commands::subscribe(app.clone(), hub, channel);
+        told
+    }
+
+    /// Forwards what the core says to the window, as the app does.
+    fn pump(&self) {
+        let app = self.view.app_handle().clone();
+        tauri::async_runtime::spawn(shell::pump(app, self.core.clone(), self.core.subscribe()));
+    }
+
+    fn quits(&self) -> bool {
+        until(|| self.core.is_quitting() && !self.core.engine_may_be_running())
+    }
+}
+
+fn until(done: impl Fn() -> bool) -> bool {
+    let end = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        if Instant::now() > end {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    true
+}
+
+fn has(told: &Told, what: &str) -> bool {
+    told.lock().unwrap().iter().any(|t| t == what)
+}
+
+#[test]
+fn closing_the_window_asks_and_the_answer_is_kept_when_the_user_says_so() {
+    let w = Window::open();
+    w.pump();
+    let told = w.listen();
+    shell::close_main(w.view.app_handle(), &w.core);
+    assert!(until(|| has(&told, "close_requested")));
+    assert!(!w.core.is_quitting());
+    let answer = |choice, remember| {
+        let app = w.view.app_handle();
+        commands::answer_close(app.clone(), app.state(), choice, remember);
+    };
+    answer(commands::CloseChoice::Hide, false);
+    assert_eq!(w.core.close_window(), CloseWindow::Ask);
+    answer(commands::CloseChoice::Hide, true);
+    assert_eq!(w.core.close_window(), CloseWindow::Tray);
+    // Now it is hidden without a question, and the engine goes on.
+    told.lock().unwrap().clear();
+    shell::close_main(w.view.app_handle(), &w.core);
+    assert!(!w.core.is_quitting());
+    answer(commands::CloseChoice::Quit, true);
+    assert_eq!(w.core.close_window(), CloseWindow::Quit);
+    assert!(w.quits());
+    assert!(!has(&told, "close_requested"));
+    // Asked again while it quits: nothing more happens.
+    shell::request_quit(w.view.app_handle());
+    shell::quit(w.view.app_handle());
+}
+
+#[test]
+fn closing_the_window_quits_when_nothing_runs_behind_it_or_settings_says_so() {
+    // The start failed: its data folder is a file.
+    let data = tempfile::tempdir().unwrap();
+    let file = data.path().join("data");
+    std::fs::write(&file, b"not a folder").unwrap();
+    let w = Window::over(data, &file);
+    assert!(tauri::async_runtime::block_on(w.core.start()).is_err());
+    shell::close_main(w.view.app_handle(), &w.core);
+    assert!(w.quits());
+    // It has not started yet: the window is only hidden.
+    let w = Window::without_engine();
+    shell::close_main(w.view.app_handle(), &w.core);
+    assert!(!w.core.is_quitting());
+    let w = Window::open();
+    w.core.set_close_window(CloseWindow::Quit).unwrap();
+    shell::close_main(w.view.app_handle(), &w.core);
+    assert!(w.quits());
+}
+
+#[test]
+fn quitting_from_the_window_stops_the_engine_with_and_without_a_question() {
+    for confirmed in [None, Some(false), Some(true)] {
+        let w = Window::open();
+        let told = w.listen();
+        commands::quit_app(w.view.app_handle().clone(), confirmed);
+        // None of the AI's processes run, so nothing is asked.
+        assert!(w.quits(), "{confirmed:?}");
+        assert!(!has(&told, "quit_requested"));
+    }
+}
+
+#[test]
+fn events_reach_the_window_in_their_order_and_missed_ones_make_it_read_again() {
+    let w = Window::open();
+    let told = w.listen();
+    let run = |events: Vec<UiEvent>, room: usize| {
+        told.lock().unwrap().clear();
+        let (tx, rx) = tokio::sync::broadcast::channel(room);
+        for e in events {
+            tx.send(e).unwrap();
+        }
+        drop(tx);
+        let app = w.view.app_handle().clone();
+        tauri::async_runtime::block_on(shell::pump(app, w.core.clone(), rx));
+        told.lock().unwrap().clone()
+    };
+    let failed = UiEvent::EngineState {
+        engine: EngineView::Failed {
+            kind: crate::model::FailureKind::DataFolder,
+            message: "no".into(),
+            detail: String::new(),
+        },
+    };
+    let closed = UiEvent::Engine {
+        event: galamay_engine::EngineEvent::ApprovalClosed { task: "t".into() },
+    };
+    let notice = UiEvent::Engine {
+        event: galamay_engine::EngineEvent::ProcessNotice {
+            id: "p".into(),
+            what: "ended".into(),
+        },
+    };
+    let all = run(vec![failed, closed, notice, UiEvent::ShowApprovals], 8);
+    assert_eq!(all, ["engine_state", "engine", "engine", "show_approvals"]);
+    let lost = run(vec![UiEvent::ShowApprovals; 3], 1);
+    assert_eq!(lost, ["resync", "show_approvals"]);
+}
+
+#[test]
+fn the_window_says_which_language_it_shows() {
+    let w = Window::open();
+    let app = w.view.app_handle();
+    let choose = |code: &str, words| {
+        tauri::async_runtime::block_on(commands::use_language(
+            app.clone(),
+            app.state(),
+            code.to_owned(),
+            words,
+        ))
+    };
+    let words = crate::notify::tests::words();
+    choose("de", Some(words.clone())).unwrap();
+    assert_eq!(w.core.native_words().unwrap().open, words.open);
+    let mut empty = words;
+    empty.open.clear();
+    assert!(choose("fr", Some(empty)).is_err());
+    assert!(choose("not a language", None).is_err());
+    assert_eq!(w.core.native_words().unwrap().open, "auf");
+    choose("en", None).unwrap();
+    assert!(w.core.native_words().is_none());
+}
+
+#[test]
+fn the_title_bars_buttons_say_whether_the_window_fills_the_screen() {
+    let w = Window::without_engine();
+    let press = |a| commands::window_control(w.view.clone(), a).unwrap();
+    // The window in memory never fills the screen.
+    assert!(!press(commands::WindowAction::Minimize));
+    assert!(press(commands::WindowAction::Maximize));
+    assert!(!press(commands::WindowAction::Drag));
 }
