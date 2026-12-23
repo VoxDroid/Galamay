@@ -553,3 +553,37 @@ fn an_extracted_folder_with_no_fingerprint_in_the_journal_is_kept() {
     refused(&e, step, "changed, added or removed");
     assert!(e.sp("out/in/a.txt").exists());
 }
+
+/// A field that only a worktree has does not make another step one.
+#[test]
+fn a_step_with_a_stray_field_is_still_read_as_what_it_is() {
+    let (e, _) = env();
+    let step = step_of(&e, "fs.mkdir", json!({"path": e.p("d")}));
+    let e = damage(e, step, "worktree", json!({"path": "x"}));
+    works(&e, step);
+    assert!(!e.sp("d").exists());
+}
+
+/// A saved copy is looked for only under a name a saved copy can have.
+#[test]
+fn a_saved_copy_with_a_name_that_is_no_hash_is_not_looked_for() {
+    let (e, _) = env();
+    fs::write(e.sp("f"), "one").unwrap();
+    let step = step_of(
+        &e,
+        "fs.write",
+        json!({"path": e.p("f"), "content": "two", "overwrite": true}),
+    );
+    let e = damage(e, step, "old_blob", Value::from("g".repeat(64)));
+    refused(&e, step, "missing or damaged");
+    assert_eq!(fs::read_to_string(e.sp("f")).unwrap(), "two");
+}
+
+/// The same word deeper in a note does not make a worktree of it either.
+#[test]
+fn a_note_that_only_mentions_a_worktree_is_still_a_note() {
+    let (e, _) = env();
+    let step = e.node.record_note("t", "note", "n").unwrap();
+    let e = damage(e, step, "extra", json!({"worktree": {}}));
+    assert!(e.node.journal("t").unwrap().iter().any(|r| r.step == step));
+}

@@ -175,8 +175,7 @@ pub(crate) fn programs_off(
         }
         let settings: &[&str] = match section {
             "filter" => &["clean=", "smudge=", "process=", "required=false"],
-            "hook" => &["event=", "enabled=false"],
-            _ => continue,
+            _ => &["event=", "enabled=false"],
         };
         for setting in settings {
             off.push("-c".into());

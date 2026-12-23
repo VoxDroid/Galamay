@@ -1103,9 +1103,11 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
             from: a.string("from")?.to_string(),
             to: a.string("to")?.to_string(),
         },
-        _ => ToolCall::Delete {
+        "fs.delete" => ToolCall::Delete {
             path: a.string("path")?.to_string(),
         },
+        // Never one of the tools above by accident.
+        _ => return Err(unknown_tool_reason(tool, TOOLS)),
     })
 }
 
@@ -1559,10 +1561,9 @@ fn shell_call(a: &Args<'_>) -> Result<ShellCall, String> {
     let terminal = a
         .opt_text("terminal", TERMINAL_NAME_MAX)?
         .unwrap_or_else(|| "main".into());
-    if terminal.is_empty()
-        || !terminal
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    if !terminal
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
     {
         return Err(
             "Argument `terminal` of proc.shell may hold only letters, digits, _ and -.".into(),
@@ -1840,6 +1841,16 @@ pub(crate) fn check_task_id(task: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tool_planned_elsewhere_is_never_read_as_another_one() {
+        for tool in ["chat.list", "chat.ask", "chat.answer"] {
+            let why = parse_call(tool, &json!({})).unwrap_err();
+            assert!(why.contains("no tool named"), "{why}");
+        }
+        let gone = parse_call("fs.delete", &json!({"path": "a"}));
+        assert!(matches!(gone, Ok(ToolCall::Delete { path }) if path == "a"));
+    }
 
     #[test]
     fn near_names_suggest_the_closest_tools() {

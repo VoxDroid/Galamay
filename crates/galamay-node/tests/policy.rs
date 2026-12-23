@@ -303,7 +303,12 @@ fn moving_a_file_onto_another_name_of_itself_replaces_nothing() {
     // The same file under another name, in the same folder and elsewhere.
     fs::hard_link(e.sp("one/a.txt"), e.sp("one/b.txt")).unwrap();
     fs::hard_link(e.sp("one/a.txt"), e.sp("two/a.txt")).unwrap();
-    for to in ["one/b.txt", "two/a.txt", "one/a.txt"] {
+    for (to, status) in [
+        ("one/b.txt", Status::Error),
+        ("two/a.txt", Status::Error),
+        // Its own place: the user is not even asked.
+        ("one/a.txt", Status::Blocked),
+    ] {
         let p = plan(
             &e,
             "fs.move",
@@ -315,7 +320,7 @@ fn moving_a_file_onto_another_name_of_itself_replaces_nothing() {
             "fs.move",
             json!({"from": e.p("one/a.txt"), "to": e.p(to)}),
         );
-        assert_eq!(o.status, Status::Error, "{to}: {}", o.body);
+        assert_eq!(o.status, status, "{to}: {}", o.body);
         assert!(o.body.contains("already exists"), "{to}: {}", o.body);
         for name in ["one/a.txt", "one/b.txt", "two/a.txt"] {
             assert_eq!(fs::read_to_string(e.sp(name)).unwrap(), "x", "{to}: {name}");

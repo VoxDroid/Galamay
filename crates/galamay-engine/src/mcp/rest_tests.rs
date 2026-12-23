@@ -20,9 +20,10 @@ fn server(name: &str, transport: Value, extra: Value) -> ServerConfig {
 }
 
 fn local(name: &str) -> ServerConfig {
+    let program = if cfg!(windows) { "C:/s.exe" } else { "/s" };
     server(
         name,
-        json!({"kind": "stdio", "program": "C:/s.exe"}),
+        json!({"kind": "stdio", "program": program}),
         json!({}),
     )
 }

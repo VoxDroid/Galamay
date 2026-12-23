@@ -2192,6 +2192,16 @@ impl Inner {
                         }
                     }
                 }
+                // The same place under another name, such as its short one.
+                if !case_rename && f.res.exists() && f.res.path == target {
+                    return Err((
+                        rough_move,
+                        format!(
+                            "{} already exists. fs.move never replaces anything. Nothing was changed.",
+                            display(&target)
+                        ),
+                    ));
+                }
                 let summary = if case_rename {
                     format!("Rename {} to {}", display(&f.res.path), display(&target))
                 } else {

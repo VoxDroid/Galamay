@@ -200,3 +200,20 @@ fn a_replace_in_a_folder_passes_over_a_file_too_large_to_write() {
     assert_eq!(fs::read_to_string(e.sp("d/small")).unwrap(), "new");
     assert_eq!(fs::read_to_string(e.sp("d/big")).unwrap(), big);
 }
+
+/// Refused before the user is asked: such a move can only fail.
+#[test]
+fn a_move_to_the_same_place_is_not_offered() {
+    let e = Env::new();
+    fs::write(e.sp("a.txt"), "x").unwrap();
+    fs::create_dir(e.sp("d")).unwrap();
+    for name in ["a.txt", "d"] {
+        let p = plan1(
+            &e,
+            "fs.move",
+            json!({"from": e.p(name), "to": e.p(&format!("d/../{name}"))}),
+        );
+        assert_eq!(p.verdict, Verdict::Blocked, "{}", p.reason);
+        assert!(p.reason.contains("already exists"), "{}", p.reason);
+    }
+}

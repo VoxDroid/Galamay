@@ -245,3 +245,15 @@ fn a_pdf_read_in_part_says_that_text_may_be_missing() {
     assert!(body.contains("Text may be missing"), "{body}");
     assert!(!body.contains("the end of the text"), "{body}");
 }
+
+/// Only a short, plain extension is carried over to an attached file.
+#[test]
+fn a_long_extension_is_not_given_to_the_attached_file() {
+    let e = Env::new();
+    for (name, ext) in [("a.abc", Some("abc")), ("a.muchtoolongtobeone", None)] {
+        fs::write(e.sp(name), "plain").unwrap();
+        e.ok1("t", "fs.attach", json!({"path": e.p(name)}));
+        let files = e.node.take_files("c1");
+        assert_eq!(files[0].ext.as_deref(), ext, "{name}");
+    }
+}

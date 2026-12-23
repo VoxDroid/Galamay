@@ -572,3 +572,29 @@ fn a_name_that_is_too_long_fails_and_leaves_nothing() {
         assert_eq!(names, ["f"], "{tool}: {}", o.body);
     }
 }
+
+/// A byte that belongs to no character is found where it is, also far into a
+/// file: the page is not shown as text.
+#[test]
+fn a_stray_byte_far_into_a_file_is_not_read_as_text() {
+    let e = Env::new();
+    let mut data = vec![b'a'; 9_000];
+    // Also one more than the character before it takes.
+    data.extend([0xc3, 0xa9, 0x80]);
+    data.extend(vec![b'a'; 9_000]);
+    std::fs::write(e.sp("f.txt"), data).unwrap();
+    for offset in [9_002, 8_000] {
+        let o = e.run1(
+            "t",
+            "fs.read",
+            json!({"path": e.p("f.txt"), "offset": offset}),
+        );
+        assert_eq!(o.status, Status::Error, "{offset}: {}", o.body);
+        assert!(
+            o.body.contains("is not a UTF-8 text file"),
+            "{offset}: {}",
+            o.body
+        );
+        assert!(!o.body.contains("aaaa"), "{offset}: {}", o.body);
+    }
+}

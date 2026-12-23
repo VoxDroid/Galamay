@@ -330,6 +330,8 @@ forgets the settings it does not know.
 - `fs.replace` with letter case ignored refused a long text, and found nothing
   over a line break in a file with Windows line breaks.
 - Coloured code on a web page was read without its line breaks.
+- `fs.move` of something to its own place under another name was offered to you,
+  though it could only fail.
 - When a picture of the screen could not be offered, a change after it in the
   same step was not offered either, and the AI was told you did not allow it.
 - After a move to another drive was cut off, a finished copy was not named when a

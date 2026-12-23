@@ -727,6 +727,11 @@ fn what_git_lists_is_read_with_care() {
     refused(&e, "git.worktree_remove", named(&e), "no longer sees");
     // A link the repository holds is no reason to keep the worktree.
     dir_link(&worktree(&e).join("way"), &e.outside);
+    if cfg!(unix) {
+        // Here git sees the link, so it is made one of the repository.
+        assert!(git_in(&worktree(&e), &["add", "way"]));
+        assert!(git_in(&worktree(&e), &["commit", "-q", "-m", "A link"]));
+    }
     let files = "120000 junk\x00120000 0000 0\tway\x00";
     rig.answer(
         "ls-files",
@@ -747,7 +752,13 @@ fn what_git_lists_is_read_with_care() {
 fn a_filter_that_changes_nothing_stops_no_worktree() {
     let Some((e, _)) = repository() else { return };
     assert!(git_in(&e.sp(""), &["config", "filter.same.smudge", "cat"]));
-    fs::write(e.sp(".gitattributes"), "a.txt filter=same\n").unwrap();
+    assert!(git_in(&e.sp(""), &["config", "filter.none.smudge", ""]));
+    fs::write(
+        e.sp(".gitattributes"),
+        "a.txt filter=same\nb.txt filter=none\n",
+    )
+    .unwrap();
+    fs::write(e.sp("b.txt"), "b").unwrap();
     commit(&e, "Attributes");
     e.ok1("t", "git.worktree_add", named(&e));
     assert!(worktree(&e).join("a.txt").exists());
