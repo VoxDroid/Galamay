@@ -104,6 +104,11 @@ forgets the settings it does not know.
   missing send button.
 - When a chat site waits because its page is not on screen, Galamay also names
   the other cause: another window that covers the browser.
+- A chat page opened while the app was closed is known to the app once it is
+  started. Before, a tab that had shown another chat site stayed unknown until
+  its chat changed.
+- The extension finds an app that was just started within half a minute, also
+  when the browser has put the extension to sleep. It took up to a minute.
 - The chip on chat pages no longer covers a notice of the site, such as
   Duck.ai's line on when its daily limit ends, or the plan button on Kimi's
   start page: it moves just below it.

@@ -1299,6 +1299,8 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       state.tabs[key] = t;
     }
     t.live = true;
+    // An end of the tab's last page that still waits for the app would go out after the tab's `chat_ready`: the app would then know no such tab.
+    link.takeBack((kept) => kept.type === 'chat_closed' && kept.tab === tab);
     t.state = m.state;
     t.problems = m.problems ?? [];
     t.notes = m.notes ?? [];
@@ -1805,7 +1807,8 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 
 browserApi.openPanelFromToolbar();
-void chrome.alarms.create(WAKE_ALARM, { periodInMinutes: 1 });
+// The shortest the browser allows (a minute before Chrome 120): an app that is started is found by then, also while the worker sleeps.
+void chrome.alarms.create(WAKE_ALARM, { periodInMinutes: 0.5 });
 void ready.then(() => {
   // Messages for the app kept from before the worker stopped.
   link.restoreOutbox(state.outbox);

@@ -618,6 +618,14 @@ export class LinkClient {
     this.flush();
   }
 
+  /** Takes back kept messages that are no longer true (`drop` names them) before they are sent. */
+  takeBack(drop: (msg: Outgoing) => boolean): void {
+    const kept = this.outbox.filter((m) => !drop(m));
+    if (kept.length === this.outbox.length) return;
+    this.outbox = kept;
+    this.outboxChanged();
+  }
+
   /** Stops the client for good (used by tests and on extension shutdown). */
   dispose(): void {
     this.stopped = true;

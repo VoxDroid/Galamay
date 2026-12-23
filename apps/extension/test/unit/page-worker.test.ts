@@ -236,4 +236,30 @@ describe('the worker', () => {
     }
     expect(waiting()).toHaveLength(1);
   });
+
+  it('no longer tells the app that a tab closed once a chat page is open in it again', async () => {
+    // Seen live on 2026-12-23: the app was closed, the tab went to another chat site, and when the app came back
+    // the kept `chat_closed` went out right after the tab's `chat_ready`: the app then knew no such tab.
+    const waiting = (tab: number): unknown[] =>
+      [...session.values()].flatMap((v) => (v as { outbox?: Array<{ type: string; tab?: number }> } | null)?.outbox ?? []).filter((m) => m.type === 'chat_closed' && m.tab === tab);
+    const hello = { k: 'hello', chatId: null, session: 'test-session-0031', state: 'ready', inflight: [], lost: 0 };
+    for (const tab of [31, 32]) {
+      const page = chat(tab);
+      await settle();
+      page.say(hello);
+      await settle(1000);
+      page.close();
+    }
+    await settle(6000);
+    expect(waiting(31)).toHaveLength(1);
+    expect(waiting(32)).toHaveLength(1);
+    const again = chat(31);
+    await settle();
+    again.say({ ...hello, session: 'test-session-0032' });
+    await settle(1000);
+    expect(waiting(31)).toEqual([]);
+    // The other tab did close, and the app is told so.
+    expect(waiting(32)).toHaveLength(1);
+    again.close();
+  });
 });
