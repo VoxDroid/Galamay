@@ -774,10 +774,11 @@ mod last_tests {
     #[test]
     fn what_only_looks_like_an_escape_is_cut_like_any_text() {
         // A whole escape is never split; `\u{zz}` is no escape.
-        let text = r"\u{zz}".repeat(100);
-        let out = cut_middle(&text, 120);
-        assert!(out.chars().count() <= 120, "{out}");
-        assert!(out.contains("characters left out"), "{out}");
+        for no_escape in [r"\u{zz}", r"\u{}"] {
+            let out = cut_middle(&no_escape.repeat(100), 120);
+            assert!(out.chars().count() <= 120, "{out}");
+            assert!(out.contains("characters left out"), "{out}");
+        }
         let text = r"\u{202e}".repeat(100);
         let out = cut_middle(&text, 120);
         let (head, rest) = out.split_once(" (").unwrap();

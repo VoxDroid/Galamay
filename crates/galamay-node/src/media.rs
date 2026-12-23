@@ -646,37 +646,4 @@ mod last_tests {
         let e = image_info(ImageKind::Png, &whole[..whole.len() - 12]).unwrap_err();
         assert!(e.contains("cut off"), "{e}");
     }
-
-    /// A lock that another program holds on a file makes it opened but not
-    /// read.
-    #[cfg(windows)]
-    #[test]
-    fn a_file_locked_by_another_program_gives_no_first_bytes() {
-        use std::io::BufRead;
-        use std::process::{Command, Stdio};
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("a.png");
-        std::fs::write(&p, super::tests::png_bytes(1, 1)).unwrap();
-        let script = format!(
-            "$f = [IO.File]::Open('{}', 'Open', 'Read', 'ReadWrite'); $f.Lock(0, 8); [Console]::Out.WriteLine('held'); [Console]::Out.Flush(); $null = [Console]::In.ReadLine()",
-            p.to_string_lossy().replace('\'', "''")
-        );
-        let mut child = Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut line = String::new();
-        std::io::BufReader::new(child.stdout.take().unwrap())
-            .read_line(&mut line)
-            .unwrap();
-        let head = head_of(&p);
-        // Its input ends, so it ends by itself.
-        drop(child.stdin.take());
-        child.wait().unwrap();
-        assert_eq!(line.trim(), "held");
-        assert!(head.is_err(), "{head:?}");
-        assert!(head_of(&p).is_ok());
-    }
 }

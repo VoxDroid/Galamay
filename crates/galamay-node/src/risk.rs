@@ -168,6 +168,9 @@ struct Scan {
     methods: Vec<String>,
     /// Something was cut short or could not be followed.
     unsure: bool,
+    /// A `#` stands where PowerShell may start a comment (`$x#`, `1#`), in
+    /// which a quote opens nothing, or a line end where a word may end.
+    comment: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -184,6 +187,8 @@ struct Scanner {
     cmd: Cmd,
     word: String,
     in_word: bool,
+    /// The word is one quoted text so far, which ends here (PowerShell).
+    whole: bool,
     dynamic: bool,
     next_pipe: bool,
     /// Blocks open in a cmd line: `if x ( ... )`.
@@ -213,6 +218,7 @@ impl Scanner {
             cmd: Cmd::default(),
             word: String::new(),
             in_word: false,
+            whole: false,
             dynamic: false,
             next_pipe: false,
             blocks: 0,
@@ -253,6 +259,7 @@ impl Scanner {
             }
         }
         self.in_word = false;
+        self.whole = false;
         self.dynamic = false;
     }
 
@@ -277,6 +284,7 @@ impl Scanner {
     fn push(&mut self, ch: char) {
         self.word.push(ch);
         self.in_word = true;
+        self.whole = false;
     }
 
     /// The text up to the `)` that closes a `(` already read, with nesting, and
@@ -322,9 +330,10 @@ impl Scanner {
         if !self.in_word && self.cmd.words.is_empty() {
             self.cmd.value = true;
         }
-        self.in_word = true;
         let posix = self.d == Dialect::Posix;
         let ps = self.d == Dialect::Ps;
+        self.whole = ps && (!self.in_word || self.whole);
+        self.in_word = true;
         loop {
             let Some(ch) = self.peek(0) else {
                 self.out.unsure = true;
@@ -609,6 +618,12 @@ impl Scanner {
             if self.i > start && ends {
                 return;
             }
+            if self.i == start && self.d == Dialect::Ps {
+                // The `&` calls what follows.
+                self.i -= 1;
+                self.out.unsure = true;
+                return;
+            }
         }
         while self.peek(0).is_some_and(|c| c == ' ' || c == '\t') {
             self.i += 1;
@@ -668,8 +683,8 @@ impl Scanner {
         while let Some(ch) = self.peek(0) {
             self.i += 1;
             match ch {
+                ' ' | '\t' if self.stops_parsing() => self.verbatim(),
                 ' ' | '\t' => self.end_word(),
-                '\r' if d == Dialect::Ps => self.end_cmd(Sep::Seq),
                 // A shell takes it as a part of the word.
                 '\r' if d == Dialect::Posix && self.peek(0) != Some('\n') => self.push(ch),
                 '\r' => {}
@@ -677,6 +692,7 @@ impl Scanner {
                     self.end_cmd(Sep::Seq);
                     self.read_documents();
                 }
+                '\'' | '"' if d == Dialect::Ps && self.word == "@" => self.here_string(ch),
                 '\'' if d != Dialect::Cmd => self.quoted('\''),
                 '"' => self.quoted('"'),
                 '\\' if d == Dialect::Posix => match self.peek(0) {
@@ -696,6 +712,13 @@ impl Scanner {
                     None => {}
                 },
                 '`' if d == Dialect::Ps => match self.peek(0) {
+                    Some('\n') if self.in_word => {
+                        // Some words end here, and a command may follow.
+                        self.out.comment = true;
+                        self.i += 1;
+                    }
+                    // Only a blank, when no word stands before it.
+                    Some(' ' | '\t') if !self.in_word => self.i += 1,
                     Some('\n') => self.i += 1,
                     Some(n) => {
                         self.i += 1;
@@ -744,13 +767,14 @@ impl Scanner {
                     self.dynamic = true;
                     self.word.push('%');
                 }
-                '#' if !self.in_word && d != Dialect::Cmd => {
-                    while self
-                        .peek(0)
-                        .is_some_and(|c| c != '\n' && (c != '\r' || d != Dialect::Ps))
-                    {
+                '#' if (!self.in_word || self.whole) && d != Dialect::Cmd => {
+                    while self.peek(0).is_some_and(|c| c != '\n') {
                         self.i += 1;
                     }
+                }
+                '#' if d == Dialect::Ps && !self.word.starts_with(char::is_alphabetic) => {
+                    self.out.comment = true;
+                    self.push(ch);
                 }
                 ';' if d != Dialect::Cmd => self.end_cmd(Sep::Seq),
                 ';' | ',' => self.end_word(),
@@ -812,6 +836,14 @@ impl Scanner {
                     self.push(ch);
                 }
                 '>' => self.redirect(),
+                // Inside a word it is only a character.
+                '<' if d == Dialect::Ps
+                    && self.peek(0) == Some('#')
+                    && self.in_word
+                    && !self.whole =>
+                {
+                    self.push(ch);
+                }
                 '<' if d == Dialect::Ps && self.peek(0) == Some('#') => {
                     // `<# ... #>`: a comment, after which the line goes on.
                     self.i += 1;
@@ -849,6 +881,80 @@ impl Scanner {
         }
         self.end_cmd(Sep::Seq);
         self.out
+    }
+
+    /// After `@'` or `@"` (PowerShell): a text that goes on to a line that
+    /// starts with `'@` or `"@`. No quote inside it ends it.
+    fn here_string(&mut self, q: char) {
+        let mut k = 0;
+        while matches!(self.peek(k), Some(' ' | '\t')) {
+            k += 1;
+        }
+        if self.peek(k) != Some('\n') {
+            // PowerShell refuses it.
+            self.out.unsure = true;
+            self.quoted(q);
+            return;
+        }
+        self.word.clear();
+        if self.cmd.words.is_empty() {
+            self.cmd.value = true;
+        }
+        self.i += k;
+        let mut text = String::new();
+        loop {
+            let Some(ch) = self.peek(0) else {
+                self.out.unsure = true;
+                break;
+            };
+            self.i += 1;
+            if ch == '\n' && self.peek(0) == Some(q) && self.peek(1) == Some('@') {
+                self.i += 2;
+                break;
+            }
+            text.push(ch);
+        }
+        if q == '"' {
+            self.dynamic |= text.contains('$');
+            self.subs_inside(&text);
+        }
+        self.word.push_str(text.trim_start_matches('\n'));
+        self.whole = true;
+    }
+
+    /// Whether the word just read is PowerShell's `--%`, written without a
+    /// quote, after a command.
+    fn stops_parsing(&self) -> bool {
+        self.d == Dialect::Ps
+            && self.word == "--%"
+            && (self.cmd.called || !self.cmd.words.is_empty())
+            && self.i >= 5
+            && self.c[self.i - 4..self.i - 1] == ['-', '-', '%']
+            && self.c[self.i - 5].is_whitespace()
+    }
+
+    /// After `--%`: the rest of the line goes to the program as it stands.
+    /// Only a `|` or `&&` outside double quotes ends it before.
+    fn verbatim(&mut self) {
+        self.word.clear();
+        self.in_word = false;
+        let mut quoted = false;
+        while let Some(ch) = self.peek(0) {
+            let ends = ch == '|' || ch == '&' && self.peek(1) == Some('&');
+            if ch == '\n' || ends && !quoted {
+                break;
+            }
+            self.i += 1;
+            match ch {
+                '"' => {
+                    quoted = !quoted;
+                    self.in_word = true;
+                }
+                ' ' | '\t' if !quoted => self.end_word(),
+                _ => self.push(ch),
+            }
+        }
+        self.end_word();
     }
 
     /// After `<<`: the word that ends the here-document.
@@ -1012,6 +1118,29 @@ fn unhidden(text: &str, depth: u8) -> Acc {
     acc
 }
 
+/// The same for PowerShell, also for a text with a here-string or `--%` in
+/// it: what a quote hides from Galamay there, PowerShell may still run.
+fn ps_unhidden(text: &str, depth: u8) -> Acc {
+    let mut acc = Acc::safe();
+    for holds_a_line in [false, true] {
+        let quote = if holds_a_line { ";" } else { "" };
+        let bare = text
+            .replace("--%", " ")
+            .replace(['\'', '"'], quote)
+            .replace(['`', '#', '@'], "")
+            .replace("${", " {");
+        // Taking a quote out may have made another one.
+        let bare = bare.replace("--%", " ");
+        if bare != text {
+            let one = script(&bare, Dialect::Ps, depth + 1);
+            if one.class == Dangerous {
+                acc.merge(one);
+            }
+        }
+    }
+    acc
+}
+
 // ---------------------------------------------------------------------------
 // Classifying a script
 
@@ -1025,7 +1154,7 @@ fn script(text: &str, d: Dialect, depth: u8) -> Acc {
     }
     if depth > MAX_DEPTH {
         return Acc::of(
-            Caution,
+            Dangerous,
             "commands inside commands, nested too deeply to read",
         );
     }
@@ -1041,9 +1170,11 @@ fn script(text: &str, d: Dialect, depth: u8) -> Acc {
     let mut acc = Acc::safe();
     if sc.unsure {
         acc.raise(Caution, UNREAD);
-        if d == Dialect::Posix {
-            acc.merge(unhidden(text, depth));
-        }
+        acc.merge(match d {
+            Dialect::Posix => unhidden(text, depth),
+            Dialect::Ps => ps_unhidden(text, depth),
+            Dialect::Cmd => Acc::safe(),
+        });
     }
     for sub in &sc.subs {
         // What a substitution produces runs as part of the line.
@@ -1055,6 +1186,9 @@ fn script(text: &str, d: Dialect, depth: u8) -> Acc {
     let lower = text.to_lowercase();
     if d == Dialect::Ps {
         acc.merge(ps_markers(&lower));
+        if sc.comment || ["@'", "@\"", "--%"].iter().any(|s| text.contains(s)) {
+            acc.merge(ps_unhidden(text, depth));
+        }
     }
     if shows_secret_variable(text, d) {
         acc.raise(Caution, SHOWS_ENV);
@@ -1126,6 +1260,12 @@ fn script(text: &str, d: Dialect, depth: u8) -> Acc {
             // `Start-Process cmd -ArgumentList @('/c','rd /s x')`
             let whole = [sc.cmds[i - 1].words.as_slice(), &cmd.words].concat();
             let one = simple(&whole, d, depth);
+            if one.class == Dangerous {
+                acc.merge(one);
+            }
+        }
+        if let Some(entry) = ps_entry(&cmd.words).filter(|_| d == Dialect::Ps) {
+            let one = simple(&entry, d, depth);
             if one.class == Dangerous {
                 acc.merge(one);
             }
@@ -1266,16 +1406,33 @@ fn shows_secret_variable(text: &str, d: Dialect) -> bool {
 }
 
 /// PowerShell text with the dashes and quotes it takes as `-`, `'` and `"`
-/// written as those.
+/// written as those, and every line end as `\n`.
 fn ps_plain(text: &str) -> String {
-    text.chars()
+    text.replace("\r\n", "\n")
+        .chars()
         .map(|c| match c {
             '\u{2013}' | '\u{2014}' | '\u{2015}' => '-',
             '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}' => '\'',
             '\u{201c}' | '\u{201d}' | '\u{201e}' => '"',
+            '\r' => '\n',
             c => c,
         })
         .collect()
+}
+
+/// The command that gives an entry of `@{name = command}` its value.
+fn ps_entry(words: &[String]) -> Option<Vec<String>> {
+    let (name, rest) = words.split_first()?;
+    let mut line = if let Some((_, value)) = name.split_once('=') {
+        [&[value.to_owned()], rest].concat()
+    } else {
+        let value = rest.first()?.strip_prefix('=')?;
+        [&[value.to_owned()], &rest[1..]].concat()
+    };
+    if line[0].is_empty() {
+        line.remove(0);
+    }
+    (!line.is_empty()).then_some(line)
 }
 
 /// What calling a method, or reading a property, of an object does, by its
@@ -1553,7 +1710,7 @@ fn simple(words: &[String], d: Dialect, depth: u8) -> Acc {
     }
     if depth > MAX_DEPTH {
         return Acc::of(
-            Caution,
+            Dangerous,
             "commands inside commands, nested too deeply to read",
         );
     }

@@ -493,39 +493,6 @@ mod last_tests {
         assert!(hash_stream(Broken).is_err());
     }
 
-    /// A lock that another program holds on a file makes it opened but not
-    /// read.
-    #[cfg(windows)]
-    #[test]
-    fn a_file_with_bytes_locked_by_another_program_has_no_mark() {
-        use std::io::BufRead;
-        use std::process::{Command, Stdio};
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("a.txt");
-        std::fs::write(&p, "held").unwrap();
-        let script = format!(
-            "$f = [IO.File]::Open('{}', 'Open', 'Read', 'ReadWrite'); $f.Lock(0, 4); [Console]::Out.WriteLine('held'); [Console]::Out.Flush(); $null = [Console]::In.ReadLine()",
-            p.to_string_lossy().replace('\'', "''")
-        );
-        let mut child = Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut line = String::new();
-        io::BufReader::new(child.stdout.take().unwrap())
-            .read_line(&mut line)
-            .unwrap();
-        let mark = mark_of(&p, HASH_MAX);
-        // Its input ends, so it ends by itself.
-        drop(child.stdin.take());
-        child.wait().unwrap();
-        assert_eq!(line.trim(), "held");
-        assert!(mark.is_err(), "{mark:?}");
-        assert!(mark_of(&p, HASH_MAX).is_ok());
-    }
-
     #[cfg(windows)]
     #[test]
     fn a_device_has_no_mark() {

@@ -1288,6 +1288,11 @@ impl Inner {
         rec: &OpRecord,
         progress: Option<&Progress>,
     ) -> Result<(i64, u32), Fail> {
+        self.record_reversed().map_err(|e| {
+            Fail::new(format!(
+                "Galamay could not record this change in its journal, so it did not make it. {e}"
+            ))
+        })?;
         let chat = self
             .chats
             .lock()
@@ -2308,6 +2313,36 @@ mod tests {
         // Continuation bytes with no start byte before them.
         assert_eq!(
             utf8_page(&[0x80, 0x80, 0x80], &[0x80], 3, false),
+            Err(PageError::Invalid)
+        );
+    }
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::*;
+
+    #[test]
+    fn a_page_is_cut_only_between_characters_and_bad_bytes_are_refused() {
+        for (lead, whole) in [(1, "a"), (2, "é"), (3, "€"), (4, "😀")] {
+            assert_eq!(utf8_len(whole.as_bytes()[0]), lead);
+        }
+        assert_eq!(utf8_len(0xff), 0);
+        // Bytes that continue a character which never began.
+        assert_eq!(utf8_page(b"a", &[0x80], 1, false), Err(PageError::Invalid));
+        assert_eq!(
+            utf8_page(&[0x80], &[0x80], 3, false),
+            Err(PageError::Invalid)
+        );
+        // The first of a character longer than the page.
+        let euro = "€".as_bytes();
+        assert_eq!(
+            utf8_page(b"", &euro[..2], 0, true),
+            Err(PageError::TooSmall { need: 3 })
+        );
+        // The file ends inside a character.
+        assert_eq!(
+            utf8_page(b"", &euro[..2], 0, false),
             Err(PageError::Invalid)
         );
     }

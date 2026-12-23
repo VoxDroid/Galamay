@@ -1,5 +1,6 @@
 //! `fs.zip` and `fs.unzip` (section 6, "Archives").
 
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -179,6 +180,7 @@ impl Inner {
             items.push(it);
             Ok(())
         };
+        let mut names: HashMap<String, String> = HashMap::new();
         for src in sources {
             let shown = display(src);
             let meta = fs::symlink_metadata(src)
@@ -188,6 +190,11 @@ impl Inner {
                 .and_then(|n| n.to_str())
                 .ok_or_else(|| Fail::new(format!("{shown} has a name an archive cannot hold.")))?
                 .to_string();
+            if let Some(other) = names.insert(base.clone(), shown.clone()) {
+                return Err(Fail::new(format!(
+                    "{other} and {shown} have the same name, and an archive cannot hold both. Nothing was changed."
+                )));
+            }
             if meta.file_type().is_symlink() {
                 return Err(Fail::new(format!(
                     "{shown} is a link; fs.zip does not follow links. Nothing was changed."

@@ -982,3 +982,240 @@ mod failure_tests {
         check_removable(&src).unwrap();
     }
 }
+
+/// What can go wrong between the steps of a copy or a removal: another
+/// program locks, holds, changes or takes away what is being worked on.
+#[cfg(test)]
+#[cfg(windows)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod last_tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    fn lock(p: &Path) -> File {
+        let f = OpenOptions::new().read(true).write(true).open(p).unwrap();
+        f.lock().unwrap();
+        f
+    }
+
+    /// Holds a folder so that it can be opened to be deleted, but not listed.
+    fn hold(dir: &Path) -> File {
+        OpenOptions::new()
+            .read(true)
+            .share_mode(0x4)
+            .custom_flags(0x0200_0000)
+            .open(dir)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_flushed_is_passed_over() {
+        let d = tempfile::tempdir().unwrap();
+        sync_dir(&d.path().join("gone"));
+        sync_parent(Path::new(""));
+    }
+
+    #[test]
+    fn a_copy_of_a_file_that_cannot_be_read_or_is_disturbed_is_not_left() {
+        let d = tempfile::tempdir().unwrap();
+        let (src, dst) = (d.path().join("src"), d.path().join("dst"));
+        fs::write(&src, "content").unwrap();
+        let left = |r: io::Result<String>| {
+            let e = r.unwrap_err();
+            assert!(fs::symlink_metadata(&dst).is_err(), "{e}");
+            e.to_string()
+        };
+
+        let held = lock(&src);
+        left(copy_file_verified(&src, &dst, false, &|| {}));
+        drop(held);
+
+        // The copy is locked before it is read back.
+        let held = RefCell::new(None);
+        left(copy_file_verified(&src, &dst, false, &|| {
+            *held.borrow_mut() = Some(lock(&dst));
+        }));
+        drop(held.take());
+        let _ = fs::remove_file(&dst);
+
+        let said = left(copy_file_verified(&src, &dst, false, &|| {
+            fs::write(&dst, "CONTENT").unwrap();
+        }));
+        assert!(said.contains("did not match"), "{said}");
+
+        left(copy_file_verified(&src, &dst, false, &|| {
+            fs::remove_file(&src).unwrap();
+        }));
+    }
+
+    #[test]
+    fn a_whole_copy_that_is_disturbed_is_not_taken_as_good() {
+        let d = tempfile::tempdir().unwrap();
+        let (src, dst) = (d.path().join("src"), d.path().join("dst"));
+        let start = || {
+            fs::write(&src, "content").unwrap();
+            let _ = fs::remove_file(&dst);
+        };
+
+        start();
+        let held = RefCell::new(None);
+        copy_file_verified(&src, &dst, true, &|| {
+            *held.borrow_mut() = Some(lock(&src));
+        })
+        .unwrap_err();
+        drop(held.take());
+
+        // The original changes and keeps its size and time.
+        start();
+        let said = copy_file_verified(&src, &dst, true, &|| {
+            let when = fs::metadata(&src).unwrap().modified().unwrap();
+            fs::write(&src, "CONTENT").unwrap();
+            let f = OpenOptions::new().write(true).open(&src).unwrap();
+            f.set_modified(when).unwrap();
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(said.contains("did not match"), "{said}");
+
+        // Another program lets the copy be read only, so it cannot be flushed.
+        start();
+        let held = RefCell::new(None);
+        copy_file_verified(&src, &dst, true, &|| {
+            *held.borrow_mut() = Some(
+                OpenOptions::new()
+                    .read(true)
+                    .share_mode(0x1)
+                    .open(&dst)
+                    .unwrap(),
+            );
+        })
+        .unwrap_err();
+        drop(held.take());
+
+        flush_file(&d.path().join("gone")).unwrap_err();
+        set_read_only(&d.path().join("gone"), true).unwrap_err();
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_listed_is_neither_checked_nor_removed() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("root");
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::write(root.join("sub/f"), "x").unwrap();
+        let held = hold(&root.join("sub"));
+        let (at, _) = check_removable(&root).unwrap_err();
+        assert_eq!(at, root.join("sub"));
+        remove_tree(&root).unwrap_err();
+        take_away(
+            &root,
+            &Made::from([(PathBuf::new(), None), ("sub".into(), None)]),
+        )
+        .unwrap_err();
+        drop(held);
+        assert!(root.join("sub/f").exists());
+        remove_tree(&d.path().join("a?b")).unwrap_err();
+    }
+
+    #[test]
+    fn what_cannot_be_put_back_is_an_error_and_the_copy_stays() {
+        let d = tempfile::tempdir().unwrap();
+        let copy = d.path().join("copy");
+        fs::create_dir(&copy).unwrap();
+        fs::write(copy.join("f"), "x").unwrap();
+        let made = Made::from([
+            (PathBuf::new(), None),
+            ("f".into(), Some(hash_file(&copy.join("f")).unwrap())),
+        ]);
+        let src = d.path().join("src");
+        assert!(untouched(&copy, &made));
+
+        // A name the system does not take.
+        restore_from_copy(&d.path().join("a?b"), &copy, true, &made).unwrap_err();
+        restore_from_copy(&d.path().join("a?b"), &copy.join("f"), false, &made).unwrap_err();
+        // A folder whose parent is gone, and a copy that is gone.
+        restore_from_copy(&d.path().join("no/src"), &copy, true, &made).unwrap_err();
+        restore_from_copy(&src, &d.path().join("gone"), true, &made).unwrap_err();
+        let held = lock(&copy.join("f"));
+        restore_from_copy(&src, &copy, true, &made).unwrap_err();
+        restore_from_copy(&d.path().join("one"), &copy.join("f"), false, &made).unwrap_err();
+        drop(held);
+        assert!(!src.join("f").exists());
+        assert!(!d.path().join("one").exists());
+        assert_eq!(fs::read_to_string(copy.join("f")).unwrap(), "x");
+
+        fs::write(copy.join("f"), "other").unwrap();
+        assert!(!untouched(&copy, &made));
+        copy_folder_meta(&d.path().join("gone"), &copy).unwrap_err();
+    }
+
+    /// A tree with a folder that is done first, a folder with a file and, at
+    /// the top, a read-only file and a folder whose copy comes later.
+    fn tree(d: &Path) -> PathBuf {
+        let src = d.join("src");
+        fs::create_dir_all(src.join("b")).unwrap();
+        fs::create_dir_all(src.join("c")).unwrap();
+        fs::write(src.join("a"), "read only").unwrap();
+        set_read_only(&src.join("a"), true).unwrap();
+        fs::write(src.join("b/file"), "in b").unwrap();
+        src
+    }
+
+    type Act = fn(&Path, &Path);
+
+    fn gone(p: &Path) {
+        let _ = set_read_only(p, false);
+        fs::remove_file(p).unwrap();
+    }
+
+    /// Copies the tree and does `act` once, at the file `name` of its copy.
+    fn disturbed(d: &Path, content: &str, act: &dyn Fn(&Path, &Path)) {
+        let src = tree(d);
+        let dst = d.join("dst");
+        let done = RefCell::new(false);
+        let result = copy_tree_verified(&src, &dst, &|| {
+            let in_b = dst.join("b/file").exists();
+            let wanted = if content == "a" { !in_b } else { in_b };
+            if wanted && !done.replace(true) {
+                act(&src, &dst);
+            }
+        });
+        assert!(result.is_err(), "{result:?}");
+    }
+
+    #[test]
+    fn a_folder_copy_that_is_disturbed_is_not_left() {
+        let cases: [(&str, Act); 3] = [
+            // A file takes the place of a folder still to be made.
+            ("a", |_, dst| fs::write(dst.join("b"), "x").unwrap()),
+            // The copy of the read-only file is taken away.
+            ("b", |_, dst| gone(&dst.join("a"))),
+            // A folder already copied leaves the original.
+            ("b", |src, _| fs::remove_dir(src.join("c")).unwrap()),
+        ];
+        for (at, act) in cases {
+            let d = tempfile::tempdir().unwrap();
+            disturbed(d.path(), at, &act);
+            assert!(!d.path().join("dst").exists(), "{at}");
+        }
+        for side in ["src", "dst"] {
+            let d = tempfile::tempdir().unwrap();
+            let held = RefCell::new(None);
+            let src = tree(d.path());
+            let dst = d.path().join("dst");
+            let result = copy_tree_verified(&src, &dst, &|| {
+                if dst.join("b/file").exists() {
+                    let c = d.path().join(side).join("c");
+                    held.borrow_mut().get_or_insert_with(|| hold(&c));
+                }
+            });
+            assert!(result.is_err(), "{side}");
+        }
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("file"), "x").unwrap();
+        let out = d.path().join("out");
+        copy_tree_verified(&d.path().join("file"), &out, &|| {}).unwrap_err();
+        fs::create_dir(&out).unwrap();
+        copy_tree_verified(&tree(d.path()), &out, &|| {}).unwrap_err();
+    }
+}

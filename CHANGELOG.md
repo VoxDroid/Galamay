@@ -148,6 +148,9 @@ forgets the settings it does not know.
   variable such as `$GITHUB_TOKEN` asks, and a line made to take very long to
   read can no longer stall or stop Galamay. Some common harmless lines, such as
   `git config user.name` and `Where-Object { … }`, no longer ask.
+- A PowerShell command of several lines, or one with a here-string, `--%` or a
+  block comment in it, could be called safe although it deletes files. Commands
+  nested too deeply to be read are now `dangerous` as well.
 - Opening a saved chat from a new chat that had no address yet: Galamay could
   take it for the same chat for a few seconds, or for good, and then type
   results of the first chat into it, take its last reply for the answer it
@@ -280,15 +283,20 @@ forgets the settings it does not know.
   than it ran with when an argument held a `+` or ended in a `\`.
 - A small PDF made to do harm could keep Galamay busy for minutes or fill the
   computer's memory, although reading was meant to stop after 8 seconds. The
-  limits now hold for every part of a PDF, and a page that was cut off by one
-  is no longer called whole.
+  limits now hold for every part of a PDF, and a PDF of which something was
+  left out, by a limit or because it is damaged or packed in a way Galamay does
+  not know, is no longer called whole.
 - The history a connected program reads left out new steps of an older task
   once newer tasks had enough of them.
 - In a folder too large to be watched whole, a file that was still there could
   be told as deleted, or an old one as new.
 - `proc.shell` refused every command of more than one line, or with a tab in it.
 - An undo that was made but could not be written to the journal was shown as not
-  made. It now says what happened, and the next start settles the step.
+  made. It now says what happened, writes it down before it changes anything
+  else, and the next start settles the step.
+- A file changed after an undo was cut off was said to be as Galamay left it.
+- `fs.zip` with two files or folders of the same name gave an error that did not
+  say which.
 - A patch that adds an empty file before the changes of another one left the
   empty file out without a word.
 - A patch that added a line to a file of one line without a line break gave the

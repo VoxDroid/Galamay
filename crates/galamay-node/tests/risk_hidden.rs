@@ -334,3 +334,68 @@ fn a_backslash_inside_a_substitution_ends_nothing_early() {
     // substitution runs nothing.
     lines(SH, Caution, &[r"a${x:-rm -rf y}", r"echo $(echo a\"]);
 }
+
+fn ps(text: &str) -> CommandClass {
+    let both = [
+        classify("powershell", &["-Command".to_owned(), text.to_owned()]).class,
+        classify(
+            "pwsh",
+            &["-c".to_owned(), text.replace('\n', "\r\n").to_owned()],
+        )
+        .class,
+    ];
+    assert_eq!(both[0], both[1], "line ends change the class of {text:?}");
+    both[0]
+}
+
+#[test]
+fn a_powershell_text_over_several_lines_hides_nothing_after_it() {
+    for text in [
+        "echo --% \"\nRemove-Item -Recurse -Force C:\\nope\necho \"",
+        "echo @'\n'\n'@\nRemove-Item -Recurse -Force C:\\nope\necho '",
+        "echo @'\n'\n'@; Remove-Item -Recurse -Force C:\\nope; echo '",
+        "echo @\"\n\"\n\"@\nRemove-Item -Recurse -Force C:\\nope\necho \"",
+        "echo @'  \nit's\n'@\nRemove-Item -Recurse -Force C:\\nope",
+        "echo @\"\n$(Remove-Item -Recurse -Force C:\\nope)\n\"@",
+        "echo $( @'\n'\n)\n'@; Remove-Item -Recurse -Force C:\\nope )",
+        "echo --% a | Remove-Item -Recurse -Force C:\\nope",
+        "echo '--%' ; Remove-Item -Recurse -Force C:\\nope",
+        "echo \"--%\" \"\"\"\"; Remove-Item -Recurse -Force C:\\nope",
+        "Remove-Item `\n  -Recurse -Force `\n  C:\\nope",
+        "Get-ChildItem\nRemove-Item -Recurse -Force C:\\nope",
+        "` Remove-Item -Recurse -Force C:\\nope",
+        "@{a = Remove-Item -Recurse -Force C:\\nope}",
+        "@{a= Remove-Item -Recurse -Force C:\\nope}",
+        "@{a=Remove-Item -Recurse -Force C:\\nope}",
+        "\\`\n Remove-Item -Recurse -Force C:\\nope",
+        "a#>& Remove-Item -Recurse -Force C:\\nope",
+        "echo $($($($($($($($(Remove-Item -Recurse -Force C:\\nope))))))))",
+        "a<#;Remove-Item -Recurse -Force C:\\nope",
+        "\"b\"#it's\n'a';Remove-Item -Recurse -Force C:\\nope",
+        "$x#it's\nRemove-Item -Recurse -Force C:\\nope",
+        "1#\"\nRemove-Item -Recurse -Force C:\\nope",
+        "@'\r@'#-${\n\n'@;Remove-Item -Recurse -Force C:\\nope",
+        "& --% ${a\nRemove-Item -Recurse -Force C:\\nope",
+        "git --% push --force origin main",
+        "git --% reset \"--hard\"",
+    ] {
+        assert_eq!(ps(text), CommandClass::Dangerous, "{text}");
+    }
+}
+
+#[test]
+fn a_powershell_text_over_several_lines_that_only_prints_is_safe() {
+    for text in [
+        "echo @'\nIt's \"fine\"\n'@",
+        "echo @\"\nIt's \"fine\"\n\"@",
+        "echo @'\n'@",
+        "Get-ChildItem\nGet-Date",
+        "git --% log \"--format=%H %s\"",
+    ] {
+        assert_eq!(ps(text), CommandClass::Safe, "{text}");
+    }
+    // Not closed, or not a here-string at all.
+    for text in ["echo @'\nabc", "echo @'abc\n'@"] {
+        assert_eq!(ps(text), CommandClass::Caution, "{text}");
+    }
+}

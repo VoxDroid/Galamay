@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 pub(crate) const PDF_MAX_BYTES: u64 = 32 * 1024 * 1024;
 /// Most objects indexed.
 const MAX_OBJECTS: usize = 400_000;
+/// The most objects read from one object stream.
+const IN_STREAM_MAX: usize = 100_000;
 /// Most nodes of the page tree visited.
 const MAX_PAGE_NODES: usize = 300_000;
 /// Most pages counted; more are said to be "at least" this many.
@@ -45,8 +47,12 @@ const CODE_TEXT_MAX: usize = 512;
 /// one code is counted as besides its characters.
 const MAPS_MAX: usize = 64 * 1024 * 1024;
 const CODE_COST: usize = 64;
+/// The last code of a range, counted from its first.
+const RANGE_MAX: u32 = 65_535;
 /// Most form XObjects entered from one page, and how deep.
 const FORMS_MAX: usize = 50;
+/// The most streams the content of one page is put together from.
+const PARTS_MAX: usize = 256;
 const FORM_DEPTH: usize = 2;
 
 /// Why a PDF gives no text.
@@ -75,6 +81,9 @@ pub(crate) struct PdfText {
     pub text: String,
     /// Every page was looked at (the reading was not stopped early).
     pub done: bool,
+    /// A part of what was read is over a limit, damaged or packed in a way
+    /// Galamay does not know, so text may be missing.
+    pub partial: bool,
     /// Why the reading stopped before the end, in plain words.
     pub stopped: Option<&'static str>,
     /// Some page has text.
@@ -127,6 +136,8 @@ struct Lex<'a> {
     budget: usize,
     /// Whether `N G R` is read as a reference.
     refs: bool,
+    /// A limit ended the reading, not the data.
+    short: bool,
 }
 
 impl<'a> Lex<'a> {
@@ -136,6 +147,7 @@ impl<'a> Lex<'a> {
             p,
             budget: VALUES_MAX,
             refs,
+            short: false,
         }
     }
 
@@ -166,6 +178,7 @@ impl<'a> Lex<'a> {
     fn value(&mut self, depth: usize) -> Option<Obj> {
         self.skip_ws();
         if depth > DEPTH_MAX || self.budget == 0 {
+            self.short |= self.p < self.d.len();
             return None;
         }
         self.budget -= 1;
@@ -558,8 +571,10 @@ struct Doc<'a> {
     deadline: Instant,
     /// Something was left out because the time ran out.
     cut: bool,
+    /// Something else was left out (see [`PdfText::partial`]).
+    partial: bool,
     /// What the character maps may still take.
-    maps_left: usize,
+    maps: Room,
     stm_cache: HashMap<u32, Rc<Vec<u8>>>,
     fonts: HashMap<u32, Rc<Font>>,
 }
@@ -601,7 +616,8 @@ impl<'a> Doc<'a> {
             full: false,
             deadline,
             cut: false,
-            maps_left: MAPS_MAX,
+            partial: false,
+            maps: Room::of(MAPS_MAX),
             stm_cache: HashMap::new(),
             fonts: HashMap::new(),
         };
@@ -611,14 +627,21 @@ impl<'a> Doc<'a> {
         let mut count = 0usize;
         while let Some(j) = find(d, i, b"obj") {
             i = j + 3;
-            if doc.late() || count >= MAX_OBJECTS {
+            if doc.late() {
+                break;
+            }
+            if count >= MAX_OBJECTS {
+                doc.partial = true;
                 break;
             }
             let Some(num) = header_before(d, j) else {
                 continue;
             };
             let mut lx = Lex::new(d, j + 3, true);
-            let Some(value) = lx.value(0) else { continue };
+            let Some(value) = lx.value(0) else {
+                doc.partial |= lx.short;
+                continue;
+            };
             let mut stream = None;
             if matches!(value, Obj::Dict(_)) && lx.peek_word(b"stream") {
                 let mut s = lx.p + 6;
@@ -698,7 +721,7 @@ impl<'a> Doc<'a> {
                 continue;
             };
             let n = match dget(&dict, "N") {
-                Some(Obj::Num(n)) if *n >= 0.0 => (*n as usize).min(100_000),
+                Some(Obj::Num(n)) if *n >= 0.0 => *n as usize,
                 _ => continue,
             };
             let first = match dget(&dict, "First") {
@@ -711,7 +734,8 @@ impl<'a> Doc<'a> {
             let data = Rc::new(data);
             let mut lx = Lex::new(&data, 0, false);
             let mut pairs = Vec::new();
-            for _ in 0..n {
+            self.partial |= n > IN_STREAM_MAX;
+            for _ in 0..n.min(IN_STREAM_MAX) {
                 let (Some(Obj::Num(a)), Some(Obj::Num(b))) = (lx.value(0), lx.value(0)) else {
                     break;
                 };
@@ -720,7 +744,10 @@ impl<'a> Doc<'a> {
             for (num, off) in pairs {
                 let keep = match self.objs.get(&num) {
                     Some(x) => x.pos < e.pos,
-                    None => self.objs.len() < MAX_OBJECTS,
+                    None => {
+                        self.partial |= self.objs.len() >= MAX_OBJECTS;
+                        self.objs.len() < MAX_OBJECTS
+                    }
                 };
                 if keep {
                     self.objs.insert(
@@ -749,12 +776,16 @@ impl<'a> Doc<'a> {
         match e.loc {
             Loc::File(off) => {
                 let mut lx = Lex::new(self.d, off, true);
-                Some((lx.value(0)?, e.stream))
+                let value = lx.value(0);
+                self.partial |= lx.short;
+                Some((value?, e.stream))
             }
             Loc::InStream { stream, at } => {
                 let data = self.stm_cache.get(&stream)?.clone();
                 let mut lx = Lex::new(&data, at, true);
-                Some((lx.value(0)?, None))
+                let value = lx.value(0);
+                self.partial |= lx.short;
+                Some((value?, None))
             }
         }
     }
@@ -787,17 +818,23 @@ impl<'a> Doc<'a> {
         if self.late() {
             return None;
         }
+        let data = self.unpack(dict, s, e);
+        self.partial |= data.as_ref().is_none_or(|d| d.len() > STREAM_MAX);
+        data
+    }
+
+    fn unpack(&mut self, dict: &Dict, s: usize, e: usize) -> Option<Vec<u8>> {
         let mut data = self.d.get(s..e)?.to_vec();
         let filters: Vec<String> = match dget(dict, "Filter").map(|f| self.resolve(f)) {
             None | Some(Obj::Null) => Vec::new(),
             Some(Obj::Name(n)) => vec![n],
+            Some(Obj::Arr(a)) if a.len() > 4 => return None,
             Some(Obj::Arr(a)) => a
                 .iter()
                 .filter_map(|x| match self.resolve(x) {
                     Obj::Name(n) => Some(n),
                     _ => None,
                 })
-                .take(4)
                 .collect(),
             _ => return None,
         };
@@ -879,6 +916,7 @@ impl<'a> Doc<'a> {
                     continue;
                 }
                 let Some((Obj::Dict(d), _)) = self.load(n) else {
+                    self.partial = true;
                     continue;
                 };
                 match dget(&d, "Kids").map(|k| self.resolve(k)) {
@@ -1171,15 +1209,30 @@ fn printable(c: &char) -> bool {
     matches!(c, '\n' | '\t') || !c.is_control()
 }
 
+/// What all character maps together may still take.
+struct Room {
+    left: usize,
+    /// Something of a map was left out.
+    short: bool,
+}
+
+impl Room {
+    fn of(left: usize) -> Room {
+        Room { left, short: false }
+    }
+}
+
 /// Adds the characters `units` for `code`, unless the map or all maps
-/// together (`left`) are full.
-fn map_code(map: &mut HashMap<u32, String>, left: &mut usize, code: u32, units: &[u8]) -> bool {
-    if map.len() >= MAP_MAX || *left == 0 {
+/// together are full.
+fn map_code(map: &mut HashMap<u32, String>, room: &mut Room, code: u32, units: &[u8]) -> bool {
+    if map.len() >= MAP_MAX || room.left == 0 {
+        room.short = true;
         return false;
     }
+    room.short |= units.len() > CODE_TEXT_MAX;
     let units = &units[..units.len().min(CODE_TEXT_MAX)];
     let text: String = utf16(units).chars().filter(printable).collect();
-    *left = left.saturating_sub(text.len() + CODE_COST);
+    room.left = room.left.saturating_sub(text.len() + CODE_COST);
     map.insert(code, text);
     true
 }
@@ -1192,7 +1245,7 @@ fn code_of(bytes: &[u8]) -> u32 {
 }
 
 /// Reads a `ToUnicode` map: the characters for the codes of a font.
-fn parse_cmap(data: &[u8], map: &mut HashMap<u32, String>, left: &mut usize) -> usize {
+fn parse_cmap(data: &[u8], map: &mut HashMap<u32, String>, room: &mut Room) -> usize {
     let mut lx = Lex::new(data, 0, false);
     let mut code_len = 0usize;
     while let Some(tok) = lx.value(0) {
@@ -1211,7 +1264,7 @@ fn parse_cmap(data: &[u8], map: &mut HashMap<u32, String>, left: &mut usize) -> 
                     let Some(Obj::Str(dst)) = lx.value(0) else {
                         break;
                     };
-                    map_code(map, left, code_of(&src), &dst);
+                    map_code(map, room, code_of(&src), &dst);
                 }
             }
             "beginbfrange" => {
@@ -1220,7 +1273,9 @@ fn parse_cmap(data: &[u8], map: &mut HashMap<u32, String>, left: &mut usize) -> 
                         break;
                     };
                     let (lo, hi) = (code_of(&lo), code_of(&hi));
-                    let span = hi.saturating_sub(lo).min(65_535);
+                    let span = hi.saturating_sub(lo);
+                    room.short |= span > RANGE_MAX;
+                    let span = span.min(RANGE_MAX);
                     match lx.value(0) {
                         Some(Obj::Str(mut dst)) => {
                             dst.truncate(CODE_TEXT_MAX);
@@ -1233,15 +1288,15 @@ fn parse_cmap(data: &[u8], map: &mut HashMap<u32, String>, left: &mut usize) -> 
                                     u[n - 2] = (v >> 8) as u8;
                                     u[n - 1] = (v & 0xFF) as u8;
                                 }
-                                if !map_code(map, left, lo.saturating_add(i), &u) {
+                                if !map_code(map, room, lo.saturating_add(i), &u) {
                                     break;
                                 }
                             }
                         }
                         Some(Obj::Arr(items)) => {
-                            for (i, it) in items.iter().enumerate().take(65_536) {
+                            for (i, it) in (0u32..).zip(&items) {
                                 if let Obj::Str(dst) = it {
-                                    map_code(map, left, lo.saturating_add(i as u32), dst);
+                                    map_code(map, room, lo.saturating_add(i), dst);
                                 }
                             }
                         }
@@ -1252,6 +1307,7 @@ fn parse_cmap(data: &[u8], map: &mut HashMap<u32, String>, left: &mut usize) -> 
             _ => {}
         }
     }
+    room.short |= lx.short;
     code_len
 }
 
@@ -1280,7 +1336,7 @@ impl Doc<'_> {
         let has_map = match dget(dict, "ToUnicode").cloned() {
             Some(tu) => match self.stream_of(&tu) {
                 Some(data) => {
-                    let code_len = parse_cmap(&data, &mut f.map, &mut self.maps_left);
+                    let code_len = parse_cmap(&data, &mut f.map, &mut self.maps);
                     if code_len == 1 {
                         f.wide = false;
                     }
@@ -1367,6 +1423,7 @@ impl Reader<'_, '_> {
         let room = PAGE_TEXT_MAX.saturating_sub(self.out.len());
         let text = font.decode(bytes, room, &mut self.unreadable);
         self.out.push_str(&text);
+        self.doc.partial |= self.out.len() >= PAGE_TEXT_MAX;
     }
 
     fn run(&mut self, content: &[u8], resources: &Dict, depth: usize) {
@@ -1453,7 +1510,7 @@ impl Reader<'_, '_> {
                     }
                 }
                 "BI" => skip_inline_image(&mut lx),
-                "Do" if depth < FORM_DEPTH && self.forms < FORMS_MAX => {
+                "Do" => {
                     if let Some(Obj::Name(n)) = args.first() {
                         self.form(n, resources, depth);
                     }
@@ -1462,6 +1519,7 @@ impl Reader<'_, '_> {
             }
             args.clear();
         }
+        self.doc.partial |= lx.short;
     }
 
     fn form(&mut self, name: &str, resources: &Dict, depth: usize) {
@@ -1481,6 +1539,10 @@ impl Reader<'_, '_> {
             return;
         };
         if !matches!(dget(&fd, "Subtype"), Some(Obj::Name(s)) if s == "Form") {
+            return;
+        }
+        if depth >= FORM_DEPTH || self.forms >= FORMS_MAX {
+            self.doc.partial = true;
             return;
         }
         self.forms += 1;
@@ -1565,6 +1627,7 @@ fn extract_until(data: &[u8], need: usize, deadline: Instant) -> Result<PdfText,
         pages_capped: capped || doc.cut,
         text: String::new(),
         done: true,
+        partial: false,
         stopped: None,
         any_text: false,
         unreadable: false,
@@ -1602,6 +1665,7 @@ fn extract_until(data: &[u8], need: usize, deadline: Instant) -> Result<PdfText,
         reader.last_y = None;
         reader.forms = 0;
         let Some((Obj::Dict(page), _)) = reader.doc.load(*num) else {
+            reader.doc.partial = true;
             continue;
         };
         let resources = match (dget(&page, "Resources"), inherited) {
@@ -1622,12 +1686,14 @@ fn extract_until(data: &[u8], need: usize, deadline: Instant) -> Result<PdfText,
             },
             None => Vec::new(),
         };
-        for part in parts.iter().take(256) {
+        reader.doc.partial |= parts.len() > PARTS_MAX;
+        for part in parts.iter().take(PARTS_MAX) {
             if let Some(mut bytes) = reader.doc.stream_of(part) {
                 content.append(&mut bytes);
                 content.push(b'\n');
             }
             if content.len() > STREAM_MAX {
+                reader.doc.partial = true;
                 break;
             }
         }
@@ -1653,6 +1719,12 @@ fn extract_until(data: &[u8], need: usize, deadline: Instant) -> Result<PdfText,
         }
     }
     result.unreadable = reader.unreadable;
+    result.partial = doc.partial || doc.maps.short;
+    if doc.cut && result.stopped.is_none() {
+        // The time ran out at the very last page.
+        result.done = false;
+        result.stopped = Some(STOPPED_LATE);
+    }
     Ok(result)
 }
 
@@ -2329,6 +2401,124 @@ mod feature_tests {
     }
 
     #[test]
+    fn what_a_limit_leaves_out_of_a_page_is_said() {
+        let after = |first: &str, times: usize| {
+            let mut c = first.repeat(times).into_bytes();
+            c.extend_from_slice(SHOW);
+            extract(&one_page(&c), usize::MAX).unwrap()
+        };
+        // Each is just within a limit and just over it.
+        for (name, first, within, over) in [
+            ("values", "1 2 m ", VALUES_MAX / 3 - 10, VALUES_MAX / 3 + 10),
+            (
+                "text",
+                "BT /F1 9 Tf (aaaaaaaaaaaaaaa) Tj ET ",
+                1_000,
+                PAGE_TEXT_MAX / 15,
+            ),
+            ("a deep list", "[", 0, DEPTH_MAX + 2),
+        ] {
+            let r = after(first, within);
+            assert!(r.done && !r.partial, "{name}");
+            assert!(r.text.contains("packed"), "{name}");
+            let r = after(first, over);
+            assert!(r.done && r.partial && r.stopped.is_none(), "{name}");
+            assert!(!r.text.contains("packed"), "{name}");
+        }
+    }
+
+    #[test]
+    fn what_is_missing_of_one_page_does_not_stop_the_next() {
+        let pages = |content: Vec<u8>, name: &str| {
+            let mut objects = vec![
+                o("<< /Type /Catalog /Pages 2 0 R >>"),
+                o("<< /Type /Pages /Kids [3 0 R 5 0 R] /Resources << /Font << /F1 7 0 R >> >> >>"),
+                o(&format!("<< /Type /Page /Contents {name} >>")),
+                content,
+                o("<< /Type /Page /Contents 6 0 R >>"),
+                stream("", SHOW),
+                o(PLAIN),
+            ];
+            let mut list = String::from("[");
+            for i in 0..PARTS_MAX + 1 {
+                list.push_str(&format!("{} 0 R ", 9 + i));
+            }
+            objects.push(o(&format!("{list}]")));
+            objects.extend((0..=PARTS_MAX).map(|_| stream("", b"q Q")));
+            extract(&pdf(&objects, ""), usize::MAX).unwrap()
+        };
+        let whole = pages(stream("", SHOW), "4 0 R");
+        assert!(whole.done && !whole.partial);
+        assert_eq!(whole.text.matches("packed").count(), 2);
+        let large = zlib(&vec![b' '; STREAM_MAX + 1]);
+        for (name, r) in [
+            ("many parts", pages(stream("", SHOW), "8 0 R")),
+            (
+                "unpacks to too much",
+                pages(stream("/Filter /FlateDecode", &large), "4 0 R"),
+            ),
+            (
+                "a filter it does not know",
+                pages(stream("/Filter /LZWDecode", SHOW), "4 0 R"),
+            ),
+            (
+                "too many filters",
+                pages(stream("/Filter [/AHx /AHx /AHx /AHx /AHx]", SHOW), "4 0 R"),
+            ),
+            ("no such page", {
+                let data = pdf(
+                    &[
+                        o("<< /Type /Catalog /Pages 2 0 R >>"),
+                        o("<< /Type /Pages /Kids [9 0 R 3 0 R] >>"),
+                        o(
+                            "<< /Type /Page /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+                        ),
+                        stream("", SHOW),
+                        o(PLAIN),
+                    ],
+                    "",
+                );
+                extract(&data, usize::MAX).unwrap()
+            }),
+        ] {
+            assert!(r.text.contains("packed"), "{name}: {}", r.text);
+            assert!(r.done && r.stopped.is_none(), "{name}");
+            assert!(r.partial, "{name}");
+        }
+    }
+
+    #[test]
+    fn forms_over_the_limit_are_said_to_be_missing_and_pictures_are_not() {
+        let with = |kind: &str, times: usize| {
+            let data = pdf(
+                &[
+                    o("<< /Type /Catalog /Pages 2 0 R >>"),
+                    o("<< /Type /Pages /Kids [3 0 R] >>"),
+                    o(
+                        "<< /Type /Page /Contents 4 0 R /Resources << /XObject << /X 5 0 R >> /Font << /F1 6 0 R >> >> >>",
+                    ),
+                    stream("", "/X Do ".repeat(times).as_bytes()),
+                    stream(&format!("/Subtype /{kind}"), SHOW),
+                    o(PLAIN),
+                ],
+                "",
+            );
+            extract(&data, usize::MAX).unwrap()
+        };
+        let r = with("Form", FORMS_MAX);
+        assert_eq!(
+            (r.text.matches("packed").count(), r.partial),
+            (FORMS_MAX, false)
+        );
+        let r = with("Form", FORMS_MAX + 1);
+        assert_eq!(
+            (r.text.matches("packed").count(), r.partial),
+            (FORMS_MAX, true)
+        );
+        assert!(!with("Image", FORMS_MAX + 1).partial);
+    }
+
+    #[test]
     fn a_key_without_a_value_does_not_lose_the_dictionary() {
         let data = pdf(
             &[
@@ -2611,7 +2801,7 @@ mod feature_tests {
             1 beginbfchar <030000> <0058> endbfchar \
             1 beginbfrange <040000> <040001> [<0059> <005A>] endbfrange";
         let mut map = HashMap::new();
-        parse_cmap(cmap.as_bytes(), &mut map, &mut MAPS_MAX.clone());
+        parse_cmap(cmap.as_bytes(), &mut map, &mut Room::of(MAPS_MAX));
         assert_eq!(map.len(), 100_000);
         for code in [0x3_0000, 0x4_0000, 0x4_0001] {
             assert!(!map.contains_key(&code), "{code:x}");
@@ -2914,13 +3104,13 @@ mod feature_tests {
             "1 beginbfrange <0000> <FFFF> <{}> endbfrange",
             "0058".repeat(256)
         );
-        let mut left = 100_000;
+        let mut room = Room::of(100_000);
         let mut first = HashMap::new();
-        parse_cmap(cmap.as_bytes(), &mut first, &mut left);
-        assert_eq!(left, 0);
+        parse_cmap(cmap.as_bytes(), &mut first, &mut room);
+        assert_eq!((room.left, room.short), (0, true));
         assert!((300..400).contains(&first.len()), "{}", first.len());
         let mut second = HashMap::new();
-        parse_cmap(cmap.as_bytes(), &mut second, &mut left);
+        parse_cmap(cmap.as_bytes(), &mut second, &mut room);
         assert!(second.is_empty());
     }
 
@@ -2938,7 +3128,7 @@ mod feature_tests {
             "0058".repeat(5_000)
         );
         let mut map = HashMap::new();
-        parse_cmap(cmap.as_bytes(), &mut map, &mut MAPS_MAX.clone());
+        parse_cmap(cmap.as_bytes(), &mut map, &mut Room::of(MAPS_MAX));
         let held: usize = map.values().map(String::len).sum();
         assert!(held <= TEXT_MAX, "{held}");
     }
@@ -3087,6 +3277,22 @@ mod feature_tests {
         assert!(!unreadable);
         assert_eq!(font.decode(b"a", 5, &mut unreadable), "");
         assert!(unreadable);
+        (font.opaque, unreadable) = (false, false);
+        assert_eq!(font.decode(b"a", 5, &mut unreadable), "");
+        assert!(!unreadable);
+    }
+
+    #[test]
+    fn past_its_time_the_page_tree_is_not_walked() {
+        // The catalog is written in the trailer itself, so nothing has to be
+        // loaded before the walk.
+        let data = b"%PDF-1.5\n2 0 obj\n<< /Type /Page >>\nendobj\ntrailer\n<< /Root << /Pages 2 0 R >> >>\n";
+        let (mut doc, _, trailer) = Doc::index(data, far());
+        assert_eq!(doc.page_list(&trailer).0.len(), 1);
+        let (mut doc, _, trailer) = Doc::index(data, far());
+        doc.deadline = Instant::now();
+        assert!(doc.page_list(&trailer).0.is_empty());
+        assert!(doc.cut);
     }
 
     #[test]

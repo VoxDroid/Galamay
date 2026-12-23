@@ -1926,3 +1926,26 @@ mod edge_tests {
         assert!(inside_by_identity(&bad, d.path()).is_err());
     }
 }
+
+/// A drive that is not there.
+#[cfg(test)]
+#[cfg(windows)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod drive_tests {
+    use super::*;
+
+    #[test]
+    fn a_long_form_without_a_folder_after_the_drive_is_no_path() {
+        let e = parse("//?/C:x", None).unwrap_err();
+        assert!(e.contains("is not a valid path"), "{e}");
+    }
+
+    #[test]
+    fn a_drive_that_is_not_there_is_named() {
+        let Some(letter) = ('D'..='Z').find(|l| fs::metadata(format!("{l}:/")).is_err()) else {
+            return;
+        };
+        let e = resolve(&parse(&format!("{letter}:/x"), None).unwrap()).unwrap_err();
+        assert!(e.contains("cannot be reached"), "{e}");
+    }
+}

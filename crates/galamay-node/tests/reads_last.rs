@@ -52,7 +52,7 @@ fn a_file_too_large_to_count_the_words_of_gives_its_size_only() {
         .set_len(64 * 1024 * 1024 + 1)
         .unwrap();
     let out = ok(&e, "fs.count", json!({"path": e.p("big.txt")}));
-    assert!(out.contains("64"), "{out}");
+    assert!(out.contains("67,108,865 bytes"), "{out}");
     assert!(!out.contains("words"), "{out}");
 }
 

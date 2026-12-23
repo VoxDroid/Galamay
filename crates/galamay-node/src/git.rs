@@ -288,3 +288,21 @@ pub(crate) fn relative(path: &Path, top: &Path) -> Option<String> {
         parts.join("/")
     })
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn without_a_git_no_setting_is_taken_as_known() {
+        let none = Path::new("none");
+        let e = settings(None, none, none, none, None).unwrap_err();
+        assert!(e.contains("No git is connected"), "{e}");
+        // Nothing would be run, so there is nothing to turn off.
+        assert_eq!(
+            programs_off(None, none, none, none).unwrap(),
+            Vec::<String>::new()
+        );
+    }
+}

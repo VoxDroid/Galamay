@@ -43,6 +43,30 @@ fn read(e: &Env) -> (Status, String) {
 }
 
 #[test]
+fn a_new_cell_whose_source_is_no_text_is_refused() {
+    let e = Env::new();
+    fs::write(
+        e.sp("a.ipynb"),
+        "{\"cells\": [], \"metadata\": {}, \"nbformat\": 4, \"nbformat_minor\": 5}",
+    )
+    .unwrap();
+    let o = e.run1(
+        "t",
+        "notebook.edit",
+        json!({"path": e.p("a.ipynb"), "edits": [{"op": "insert", "type": "code", "source": 5}]}),
+    );
+    assert_ne!(o.status, Status::Ok, "{}", o.body);
+    assert!(o.body.contains("`source` must be text"), "{}", o.body);
+    let o = e.run1(
+        "t",
+        "notebook.edit",
+        json!({"path": e.p("a.ipynb"), "edits": [{"op": "replace", "cell": 0, "source": 5}]}),
+    );
+    assert_ne!(o.status, Status::Ok, "{}", o.body);
+    assert!(o.body.contains("`source` must be text"), "{}", o.body);
+}
+
+#[test]
 fn an_edit_that_names_no_cell_says_which_number_it_needs() {
     let e = Env::new();
     put(&e, ONE_CELL);

@@ -204,12 +204,17 @@ fn how_a_call_of_the_engine_went_is_not_lost_without_an_error() {
 #[test]
 fn a_damaged_journal_row_is_an_error_wherever_it_is_read() {
     let e = Env::new();
+    fs::write(e.sp("a"), "x").unwrap();
     let (run, info) = two_open_steps(&e);
     // Ended rows are not read while the node opens, so it still opens.
     e.node.run_started("t", run, 7, None, false).unwrap();
     e.node.external_ended("t", info, true, "read").unwrap();
     let e = with_journal(e, "UPDATE journal SET data = '{}'");
     let why = "journal";
+    // A version saved earlier cannot be looked up either.
+    let asked = req("d", "fs.diff", json!({"path": e.p("a")}));
+    let plan = e.plan("t", &[asked]);
+    assert!(plan[0].reason.contains(why), "{}", plan[0].reason);
     fails(e.node.journal("t"), why);
     fails(e.node.newest_steps(5), why);
     fails(e.node.run_started("t", run, 7, None, false), why);
@@ -504,10 +509,10 @@ fn a_folder_that_cannot_be_listed_does_not_end_the_search_for_a_moved_grant() {
     );
 }
 
-/// The search goes through 100,000 entries and no more (`FIND_LIMIT`), so
-/// that removing a grant cannot take for ever.
+/// No walk goes through more than 100,000 entries, so that no call can take
+/// for ever; each one that stops there says so instead of guessing.
 #[test]
-fn a_moved_grant_is_searched_for_only_so_far() {
+fn a_folder_of_more_than_a_hundred_thousand_entries_is_not_walked_to_its_end() {
     let e = granted(&[("outer", Access::ReadWrite), ("g", Access::Read)]);
     let many = e.outside.join("outer/a");
     fs::create_dir(&many).unwrap();
@@ -516,12 +521,26 @@ fn a_moved_grant_is_searched_for_only_so_far() {
     }
     fs::create_dir(many.join("z")).unwrap();
     fs::rename(e.outside.join("g"), many.join("z/g")).unwrap();
+
+    // The search for a granted folder that was moved.
     let report = e.node.scope_removal(&e.o("g")).unwrap();
     assert!(
         report.message.contains("could not find the folder"),
         "{}",
         report.message
     );
+    // What a delete would take with it.
+    let delete = req("d", "fs.delete", json!({"path": e.o("outer/a")}));
+    let replace = req(
+        "r",
+        "fs.replace",
+        json!({"path": e.o("outer/a"), "old": "x", "new": "y"}),
+    );
+    for (call, says) in [(delete, "too many to check"), (replace, "changes nothing")] {
+        let p = e.plan("t", &[call]);
+        assert_eq!(p[0].verdict, galamay_node::Verdict::Blocked);
+        assert!(p[0].reason.contains(says), "{}", p[0].reason);
+    }
 }
 
 /// A folder name the system allows and no text can hold, and the short name

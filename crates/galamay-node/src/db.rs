@@ -982,4 +982,207 @@ mod tests {
         db.set_scope_ident(key, "b").unwrap();
         assert_eq!(db.scopes().unwrap()[0].ident.as_deref(), Some("b"));
     }
+
+    /// A journal with one grant, one task with a remembered tool and one row.
+    fn filled(d: &tempfile::TempDir) -> Db {
+        let mut db = Db::open(&d.path().join("j.db"), "j").unwrap();
+        db.grant_scope("a", "C:/a", Access::Read).unwrap();
+        db.remember("t", "fs.write").unwrap();
+        let record = OpRecord::Note { text: "n".into() };
+        db.insert_pending(note_row(&record)).unwrap();
+        // So that a damaged value can be put in any column.
+        db.conn
+            .execute_batch("PRAGMA ignore_check_constraints = ON;")
+            .unwrap();
+        db
+    }
+
+    fn note_row(record: &OpRecord) -> NewRow<'_> {
+        NewRow {
+            task: "t",
+            call_id: "c",
+            tool: "note",
+            summary: "s",
+            record,
+            progress: None,
+            allowed_by: None,
+            chat: None,
+        }
+    }
+
+    /// Runs `read` on a journal that `sql` has damaged: it is an error.
+    #[track_caller]
+    fn unreadable<T>(sql: &str, read: impl FnOnce(&mut Db) -> Result<T, NodeError>) {
+        let d = tempfile::tempdir().unwrap();
+        let mut db = filled(&d);
+        db.conn.execute_batch(sql).unwrap();
+        assert!(read(&mut db).is_err(), "{sql}");
+    }
+
+    #[test]
+    fn a_value_of_the_wrong_kind_is_an_error_and_not_a_guess() {
+        for set in [
+            "task = X'00'",
+            "step = 'x'",
+            "call_id = X'00'",
+            "tool = X'00'",
+            "status = X'00'",
+            "status = 'half'",
+            "summary = X'00'",
+            "data = X'00'",
+            "data = '{}'",
+            "progress = X'00'",
+            "progress = '{}'",
+            "note = X'00'",
+            "created_at = 'x'",
+            "updated_at = 'x'",
+            "allowed_by = X'00'",
+            "chat = X'00'",
+        ] {
+            unreadable(&format!("UPDATE journal SET {set}"), |db| db.newest_rows(9));
+        }
+        for set in [
+            "ident = X'00'",
+            "path = X'00'",
+            "access = X'00'",
+            "access = 'all'",
+            "added_at = 'x'",
+            "commands = 'x'",
+        ] {
+            unreadable(&format!("UPDATE grants SET {set}"), |db| db.scopes());
+        }
+        for set in ["id = X'00'", "created_at = 'x'", "tainted = 'x'"] {
+            unreadable(&format!("UPDATE tasks SET {set}"), |db| db.tasks());
+        }
+        unreadable("UPDATE tasks SET tainted = 'x'", |db| db.task_state("t"));
+        unreadable("UPDATE remembered SET tool = X'00'", |db| {
+            db.task_state("t")
+        });
+        unreadable("UPDATE remembered SET tool = X'00'", |db| db.tasks());
+        unreadable("UPDATE journal SET step = 5000000000", |db| {
+            db.insert_pending(note_row(&OpRecord::Note { text: "n".into() }))
+        });
+        // The next step number does not fit any more.
+        unreadable("UPDATE journal SET step = 9223372036854775807", |db| {
+            db.insert_pending(note_row(&OpRecord::Note { text: "n".into() }))
+        });
+    }
+
+    #[test]
+    fn a_table_that_is_gone_is_an_error() {
+        unreadable("DROP TABLE grants", |db| db.scopes());
+        unreadable("DROP TABLE grants", |db| db.set_scope_ident(1, "b"));
+        unreadable("DROP TABLE remembered", |db| db.task_state("t"));
+        unreadable("DROP TABLE tasks", |db| db.task_state("t"));
+        unreadable("DROP TABLE tasks", |db| db.task_exists("t"));
+        unreadable("DROP TABLE tasks", |db| db.tasks());
+        unreadable("DROP TABLE journal", |db| db.tasks());
+        unreadable("DROP TABLE journal", |db| db.open_run_rows());
+        unreadable("DROP TABLE journal", |db| {
+            db.insert_pending(note_row(&OpRecord::Note { text: "n".into() }))
+        });
+    }
+
+    #[test]
+    fn a_change_the_journal_cannot_keep_is_an_error() {
+        let note = OpRecord::Note { text: "n".into() };
+        let refuse = |event: &str, table: &str| {
+            format!(
+                "CREATE TRIGGER refuse BEFORE {event} ON {table}
+                 BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;"
+            )
+        };
+        let grants = |event| refuse(event, "grants");
+        unreadable(&grants("INSERT"), |db| {
+            db.grant_scope("b", "C:/b", Access::Read)
+        });
+        unreadable(&grants("UPDATE"), |db| db.set_scope_commands(1, true));
+        unreadable(&grants("UPDATE"), |db| db.set_scope_ident(1, "b"));
+        unreadable(&grants("UPDATE"), |db| db.set_scope_unresolved(1));
+        unreadable(&grants("UPDATE"), |db| db.set_scope_path(1, "C:/c"));
+        unreadable(&grants("DELETE"), |db| db.delete_scope(1));
+        // The time a grant was first made cannot be read back.
+        unreadable(
+            "CREATE TRIGGER damage AFTER INSERT ON grants
+             BEGIN UPDATE grants SET added_at = 'x'; END;",
+            |db| db.grant_scope("b", "C:/b", Access::Read),
+        );
+        // Two rows of one folder become one: both steps of that can fail.
+        let twice = "INSERT INTO grants(ident, path, access, added_at)
+                     VALUES(NULL, 'C:/old', 'read', 1);";
+        for event in ["UPDATE", "DELETE"] {
+            unreadable(&format!("{twice}{}", grants(event)), |db| {
+                db.set_scope_ident(2, "a")
+            });
+        }
+        unreadable(&refuse("INSERT", "tasks"), |db| db.ensure_task("u"));
+        unreadable(&refuse("INSERT", "tasks"), |db| db.set_tainted("u"));
+        unreadable(&refuse("UPDATE", "tasks"), |db| db.set_tainted("t"));
+        unreadable(&refuse("INSERT", "tasks"), |db| db.remember("u", "x"));
+        unreadable(&refuse("INSERT", "remembered"), |db| db.remember("t", "x"));
+        unreadable(&refuse("INSERT", "tasks"), |db| {
+            db.insert_pending(NewRow {
+                task: "u",
+                ..note_row(&note)
+            })
+        });
+        unreadable(&refuse("INSERT", "journal"), |db| {
+            db.insert_pending(note_row(&note))
+        });
+        unreadable(&refuse("UPDATE", "journal"), |db| {
+            db.update(1, StepStatus::Done, &note, None, None)
+        });
+    }
+
+    #[test]
+    fn a_journal_that_cannot_be_brought_up_to_date_is_not_opened() {
+        let wide = |named: &[&str]| {
+            // SQLite takes no more columns than this, so none can be added.
+            let mut columns: Vec<String> = named.iter().map(|c| (*c).to_string()).collect();
+            columns.extend((columns.len()..2000).map(|i| format!("c{i}")));
+            format!("CREATE TABLE journal({});", columns.join(","))
+        };
+        for made in [
+            // An index or a view where a table belongs.
+            "CREATE TABLE x(a); CREATE INDEX grants ON x(a);".to_string(),
+            "CREATE VIEW grants AS SELECT 1 AS id;".to_string(),
+            "CREATE TABLE x(a); CREATE INDEX tasks ON x(a);".to_string(),
+            "CREATE VIEW journal AS SELECT 1 AS status;".to_string(),
+            // An older list of grants that lacks what is carried over.
+            "CREATE TABLE scopes(path TEXT);".to_string(),
+            wide(&["status"]),
+            wide(&["status", "allowed_by"]),
+            wide(&["id"]).replace("TABLE journal", "TABLE grants"),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let path = d.path().join("j.db");
+            Connection::open(&path)
+                .unwrap()
+                .execute_batch(&made)
+                .unwrap();
+            assert!(Db::open(&path, "j").is_err(), "{made:.60}");
+        }
+        // A folder where the file belongs, a file that is no database and a
+        // database that cannot take a write-ahead log.
+        let d = tempfile::tempdir().unwrap();
+        assert!(Db::open(d.path(), "j").is_err());
+        let path = d.path().join("j.db");
+        std::fs::write(&path, "not a database. ".repeat(100)).unwrap();
+        assert!(matches!(Db::open(&path, "j"), Err(NodeError::Database(_))));
+        let Err(e) = Db::open(Path::new(":memory:"), "j") else {
+            panic!("a journal in memory was taken");
+        };
+        assert!(e.to_string().contains("write-ahead"), "{e}");
+    }
+
+    #[test]
+    fn a_journal_another_program_writes_to_is_in_use() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("j.db");
+        let other = Connection::open(&path).unwrap();
+        other
+            .execute_batch("CREATE TABLE x(a); BEGIN EXCLUSIVE;")
+            .unwrap();
+        assert!(matches!(Db::open(&path, "j"), Err(NodeError::InUse(_))));
+    }
 }

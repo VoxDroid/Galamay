@@ -92,10 +92,28 @@ fn put_back(aside: &Path, p: &Path, is_dir: bool, why: String) -> Refusal {
 }
 
 impl Inner {
+    /// Writes down the undone steps the journal could not take before. Until
+    /// it does nothing more is changed: the next start would take a later
+    /// change of the same file for a part of the undo.
+    pub(crate) fn record_reversed(&mut self) -> Result<(), NodeError> {
+        while let Some((row, note)) = self.reversed.last() {
+            self.db.update(
+                row.id,
+                StepStatus::Undone,
+                &row.record,
+                None,
+                note.as_deref(),
+            )?;
+            self.reversed.pop();
+        }
+        Ok(())
+    }
+
     pub(crate) fn undo(&mut self, task: &str, step: Option<u32>) -> Result<UndoReport, NodeError> {
         if !self.db.task_exists(task)? {
             return Err(NodeError::UnknownTask(quote(task, 64)));
         }
+        self.record_reversed()?;
         let rows = self.db.task_rows(task)?;
         let mut targets: Vec<Row> = match step {
             Some(n) => {
@@ -195,9 +213,12 @@ impl Inner {
                             // Back at its place, and not gone from the other.
                             note
                         }
-                        Err(e) => Some(format!(
-                            "It was undone, but Galamay could not record the undo in its journal ({e}). It checks this step again when it starts next."
-                        )),
+                        Err(e) => {
+                            self.reversed.push((row.clone(), note));
+                            Some(format!(
+                                "It was undone, but Galamay could not record the undo in its journal ({e}). It checks this step again when it starts next."
+                            ))
+                        }
                     };
                     if let Some(reason) = said {
                         report.failed.push(UndoFailure {

@@ -308,3 +308,174 @@ fn a_last_folder_somebody_else_made_meanwhile_is_not_claimed() {
     assert!(o.body.contains("Could not create"), "{}", o.body);
     assert!(e.sp("a/b").is_dir());
 }
+
+/// Holds a folder so that it can be looked at and deleted, but not listed.
+#[cfg(windows)]
+fn unlistable(dir: &std::path::Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0x4)
+        .custom_flags(0x0200_0000)
+        .open(dir)
+        .unwrap()
+}
+
+#[cfg(windows)]
+#[test]
+fn a_folder_that_is_seen_but_not_listed_is_not_shown_as_empty() {
+    let e = Env::new();
+    fs::create_dir(e.sp("held")).unwrap();
+    fs::write(e.sp("held/f"), "x").unwrap();
+    let _held = unlistable(&e.sp("held"));
+    let o = e.run1("t", "fs.list", json!({"path": e.p("held")}));
+    assert_eq!(o.status, Status::Error, "{}", o.body);
+    assert!(o.body.starts_with("Could not list "), "{}", o.body);
+}
+
+/// Files brought by calls are held for a few calls only.
+#[test]
+fn only_the_files_of_the_newest_calls_are_held() {
+    let e = Env::new();
+    fs::write(e.sp("f.txt"), "x").unwrap();
+    let calls: Vec<_> = (0..17)
+        .map(|i| req(&format!("c{i}"), "fs.attach", json!({"path": e.p("f.txt")})))
+        .collect();
+    let out = e.run("t", &calls);
+    assert!(out.iter().all(|o| o.status == Status::Ok));
+    assert!(e.node.take_files("c0").is_empty());
+    assert_eq!(e.node.take_files("c1").len(), 1);
+    assert_eq!(e.node.take_files("c16").len(), 1);
+}
+
+#[test]
+fn a_watch_is_not_started_by_the_node_itself() {
+    let e = Env::new();
+    let o = e.run1("t", "fs.watch", json!({"path": e.p("")}));
+    assert_eq!(o.status, Status::Error, "{}", o.body);
+    assert!(o.body.contains("Galamay's engine"), "{}", o.body);
+}
+
+#[test]
+fn a_match_far_into_a_long_line_is_shown_from_near_the_match() {
+    let e = Env::new();
+    fs::write(e.sp("long.txt"), format!("{}needle", "a".repeat(5_000))).unwrap();
+    fs::write(e.sp("empty.txt"), "").unwrap();
+    // Too large to be searched.
+    let big = fs::File::create(e.sp("big.txt")).unwrap();
+    big.set_len(4 * 1024 * 1024 + 1).unwrap();
+    let o = e.ok1("t", "fs.search", json!({"path": e.p(""), "text": "needle"}));
+    assert!(o.body.contains('…'), "{}", o.body);
+    assert!(o.body.len() < 2_000, "{}", o.body);
+}
+
+/// A file dated before 1970 keeps its content through undo, though its date
+/// cannot be written back.
+#[test]
+fn a_file_dated_before_1970_is_restored_by_undo() {
+    let e = Env::new();
+    fs::write(e.sp("old.txt"), "old").unwrap();
+    let past = std::time::UNIX_EPOCH - std::time::Duration::from_secs(86_400);
+    fs::File::options()
+        .write(true)
+        .open(e.sp("old.txt"))
+        .unwrap()
+        .set_modified(past)
+        .unwrap();
+    let write = json!({"path": e.p("old.txt"), "content": "new", "overwrite": true});
+    e.ok1("t", "fs.write", write);
+    let report = e.node.undo("t", None).unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(fs::read_to_string(e.sp("old.txt")).unwrap(), "old");
+}
+
+#[test]
+fn a_read_only_file_is_said_to_be_read_only() {
+    let e = Env::new();
+    fs::write(e.sp("fixed.txt"), "x").unwrap();
+    let mut perms = fs::metadata(e.sp("fixed.txt")).unwrap().permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(e.sp("fixed.txt"), perms).unwrap();
+    let o = e.ok1("t", "fs.stat", json!({"path": e.p("fixed.txt")}));
+    assert!(o.body.contains("read-only: yes"), "{}", o.body);
+}
+
+#[test]
+fn a_new_file_whose_folder_is_gone_is_not_written_elsewhere() {
+    let (e, slot) = meddled(false);
+    fs::create_dir(e.sp("d")).unwrap();
+    let dir = e.sp("d");
+    at(&slot, Checkpoint::Pending, move || {
+        fs::remove_dir(dir).unwrap();
+    });
+    let o = e.run1(
+        "t",
+        "fs.write",
+        json!({"path": e.p("d/new"), "content": "x"}),
+    );
+    assert_eq!(o.status, Status::Error, "{}", o.body);
+    assert!(o.body.contains("Nothing was changed"), "{}", o.body);
+    assert!(!e.sp("d").exists());
+}
+
+#[test]
+fn a_file_whose_old_content_has_no_place_in_the_store_is_not_replaced() {
+    let e = Env::new();
+    fs::write(e.sp("f.txt"), "old").unwrap();
+    let blob = blob_of(&e, "old");
+    fs::write(blob.parent().unwrap(), "in the way").unwrap();
+    let write = json!({"path": e.p("f.txt"), "content": "new", "overwrite": true});
+    let o = e.run1("t", "fs.write", write);
+    assert_eq!(o.status, Status::Error, "{}", o.body);
+    assert!(o.body.contains("nothing was changed"), "{}", o.body);
+    assert_eq!(fs::read_to_string(e.sp("f.txt")).unwrap(), "old");
+}
+
+/// A move to another drive copies and then removes. When the original cannot
+/// be removed whole, what was removed is put back; when the copy cannot be
+/// taken away then, the answer says that the item is at both places.
+#[cfg(windows)]
+#[test]
+fn a_move_to_another_drive_that_cannot_remove_the_original_is_taken_back() {
+    for copy_stays in [false, true] {
+        let (e, slot) = meddled(true);
+        fs::create_dir_all(e.sp("from/sub")).unwrap();
+        fs::write(e.sp("from/a"), "a").unwrap();
+        fs::write(e.sp("from/sub/b"), "b").unwrap();
+        let held: Arc<Mutex<Vec<fs::File>>> = Arc::default();
+        let (keep, src, dst) = (held.clone(), e.sp("from"), e.sp("to"));
+        let again = slot.clone();
+        at(&slot, Checkpoint::Copied, move || {
+            keep.lock().unwrap().push(unlistable(&src.join("sub")));
+            if copy_stays {
+                let keep = keep.clone();
+                at(&again, Checkpoint::TakingBack, move || {
+                    keep.lock().unwrap().push(unlistable(&dst.join("sub")));
+                });
+            }
+        });
+        let args = json!({"from": e.p("from"), "to": e.p("to")});
+        let o = e.run1("t", "fs.move", args);
+        held.lock().unwrap().clear();
+        assert_eq!(o.status, Status::Error, "{}", o.body);
+        assert!(o.body.contains("put back"), "{}", o.body);
+        assert_eq!(fs::read_to_string(e.sp("from/a")).unwrap(), "a");
+        assert_eq!(fs::read_to_string(e.sp("from/sub/b")).unwrap(), "b");
+        assert_eq!(o.body.contains("both places"), copy_stays, "{}", o.body);
+        assert_eq!(e.sp("to").exists(), copy_stays, "{}", o.body);
+    }
+}
+
+#[test]
+fn a_search_of_very_many_files_stops_and_says_so() {
+    let e = Env::new();
+    for d in 0..21 {
+        let dir = e.sp(&format!("d{d:02}"));
+        fs::create_dir(&dir).unwrap();
+        for f in 0..1_000 {
+            fs::File::create(dir.join(format!("f{f:03}"))).unwrap();
+        }
+    }
+    let o = e.ok1("t", "fs.search", json!({"path": e.p(""), "text": "needle"}));
+    assert!(o.body.contains("20,000"), "{}", o.body);
+}

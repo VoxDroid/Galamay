@@ -980,7 +980,12 @@ mod last_tests {
 
     #[test]
     fn a_new_file_whose_git_line_names_nothing_usable_is_refused() {
-        for head in ["diff --git a/x", "diff --git a/ b/x", "diff --git x y"] {
+        for head in [
+            "diff --git a/x",
+            "diff --git a/ b/x",
+            "diff --git a/x b/",
+            "diff --git x y",
+        ] {
             // At the end of the patch, and before the next file.
             for after in ["", "diff --git a/z b/z\nnew file mode 100644\n"] {
                 refused(

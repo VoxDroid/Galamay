@@ -319,7 +319,8 @@ fn a_pdf_cannot_make_the_node_unpack_without_end() {
     let o = e.run1("t", "fs.read", json!({"path": e.p("bomb.pdf")}));
     assert!(started.elapsed().as_secs() < 8);
     assert_eq!(o.status, Status::Ok, "{}", o.body);
-    assert!(o.body.contains("no text"), "{}", o.body);
+    assert!(o.body.contains("No text was found"), "{}", o.body);
+    assert!(o.body.contains("Text may be missing"), "{}", o.body);
 }
 
 #[test]

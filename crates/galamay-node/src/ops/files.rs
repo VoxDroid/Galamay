@@ -66,6 +66,9 @@ fn take_bytes(f: File, max: u64) -> io::Result<(Vec<u8>, bool)> {
     Ok((data, more))
 }
 
+/// Said of a PDF of which something was left out.
+const PARTIAL: &str = " Text may be missing: a part of the PDF is damaged, too large or packed in a way Galamay cannot read.";
+
 impl Inner {
     /// What `fs.read` finds at the start of a file: an image or a PDF, or
     /// `None` for any other file.
@@ -210,13 +213,16 @@ impl Inner {
         if !r.any_text {
             self.taint_for(task, &shown)?;
             let mut body = format!("{head} ");
-            if r.done {
+            if r.done && !r.partial {
                 body.push_str("It has no text that Galamay can read: it is probably a scan, made of pictures of pages. Galamay does not do character recognition, so nothing of it is shown.");
             } else {
                 body.push_str("No text was found in the pages read so far.");
             }
             if r.unreadable {
                 body.push_str(" Some text is in fonts that have no character map, so Galamay cannot turn it into letters.");
+            }
+            if r.partial {
+                body.push_str(PARTIAL);
             }
             if let Some(why) = r.stopped {
                 body.push_str(&format!(" Reading stopped early: {why}."));
@@ -256,17 +262,21 @@ impl Inner {
         // What a limit stopped is not read by asking again.
         let more_text = end < text.len() || !(r.done || r.stopped.is_some());
         let mut header = format!("{head} This is bytes {offset} to {end} of its text");
-        if r.done {
+        let whole = r.done && !r.partial;
+        if whole {
             header.push_str(&format!(" ({} in all)", bytes(total)));
         }
         if more_text {
             header.push_str(&format!(
                 ". More remains: call fs.read with \"offset\": {end}."
             ));
-        } else if r.done {
+        } else if whole {
             header.push_str(", the end of the text.");
         } else {
             header.push('.');
+        }
+        if r.partial {
+            header.push_str(PARTIAL);
         }
         if let Some(why) = r.stopped {
             header.push_str(&format!(" Reading stopped early: {why}."));

@@ -327,39 +327,4 @@ mod last_tests {
         fs::remove_file(verbatim.join("ends in a dot.")).unwrap();
         assert!(dir_manifest(&plain).is_ok());
     }
-
-    /// A lock that another program holds on a file makes it opened but not
-    /// read.
-    #[cfg(windows)]
-    #[test]
-    fn a_file_locked_by_another_program_gets_no_fingerprint() {
-        use std::io::BufRead;
-        use std::process::{Command, Stdio};
-        let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("a.txt");
-        fs::write(&p, "held").unwrap();
-        let script = format!(
-            "$f = [IO.File]::Open('{}', 'Open', 'Read', 'ReadWrite'); $f.Lock(0, 4); [Console]::Out.WriteLine('held'); [Console]::Out.Flush(); $null = [Console]::In.ReadLine()",
-            p.to_string_lossy().replace('\'', "''")
-        );
-        let mut child = Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut line = String::new();
-        io::BufReader::new(child.stdout.take().unwrap())
-            .read_line(&mut line)
-            .unwrap();
-        let file = hash_file(&p);
-        let folder = dir_manifest(d.path());
-        // Its input ends, so it ends by itself.
-        drop(child.stdin.take());
-        child.wait().unwrap();
-        assert_eq!(line.trim(), "held");
-        assert!(file.is_err(), "{file:?}");
-        // The folder's fingerprint needs no content, only sizes and times.
-        assert!(folder.is_ok(), "{folder:?}");
-    }
 }

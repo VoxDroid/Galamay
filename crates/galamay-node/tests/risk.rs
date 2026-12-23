@@ -264,13 +264,13 @@ fn a_program_named_in_an_unusual_way_is_still_read() {
 }
 
 #[test]
-fn commands_inside_commands_stop_at_caution_when_nested_too_deeply() {
+fn commands_nested_too_deeply_to_be_read_are_dangerous() {
     let mut words = vec!["eval"; 9];
     words.extend(["rm", "-rf", "x"]);
-    assert_ne!(risk(&words).class, Safe);
+    all(Dangerous, &[&words]);
     let mut words = vec!["eval"; 9];
     words.push("ls");
-    all(Caution, &[&words]);
+    all(Dangerous, &[&words]);
 }
 
 #[test]

@@ -252,6 +252,23 @@ fn a_half_unpacked_archive_is_removed() {
 }
 
 #[test]
+fn a_link_in_a_half_unpacked_archive_goes_without_what_it_points_to() {
+    let c = Case::new();
+    c.file("temp/part", "x");
+    c.file("kept/f", "the user's");
+    dir_link(&c.path("temp/way"), &c.path("kept"));
+    let r = json!({"op": "extract", "path": c.p("out"), "temp": c.p("temp"),
+                   "fingerprint": null});
+    c.row("pending", &r.to_string(), None);
+    expect(
+        &c,
+        StepStatus::Failed,
+        "Nothing was left behind",
+        &["kept/", "kept/f=the user's"],
+    );
+}
+
+#[test]
 fn an_unpacked_folder_set_aside_is_not_put_over_what_took_its_name() {
     let c = Case::new();
     c.file("aside/f", "the user's by now");

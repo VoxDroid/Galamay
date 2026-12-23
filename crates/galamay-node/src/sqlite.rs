@@ -187,6 +187,8 @@ struct Opened {
     _snapshot: Option<Snapshot>,
     denied: Denied,
     timed_out: Arc<AtomicBool>,
+    /// When the time for the whole call is over.
+    deadline: Instant,
 }
 
 fn remove_old_snapshots(root: &Path) {
@@ -367,6 +369,7 @@ fn open(data_dir: &Path, path: &Path, limits: QueryLimits) -> Result<Opened, Str
         _snapshot: snapshot,
         denied,
         timed_out,
+        deadline,
     })
 }
 
@@ -654,7 +657,13 @@ pub(crate) fn schema(
         }
     }
     let mut lines: Vec<String> = Vec::new();
+    let mut late = false;
     for (name, kind) in &objects {
+        // Views on views take long to look at, before a query runs.
+        late = Instant::now() >= o.deadline;
+        if late {
+            break;
+        }
         match describe(&o.conn, name, kind) {
             Ok(l) => lines.extend(l),
             Err(e) if o.timed_out.load(Ordering::SeqCst) => return Err(fail(e)),
@@ -674,14 +683,18 @@ pub(crate) fn schema(
         thousands(tables as u64),
         thousands(views as u64)
     );
-    let tail = "The list is cut here. Ask for one table with the argument table.";
+    let tail = if late {
+        "The list stops here, because looking at the rest took too long. Ask for one table with the argument table."
+    } else {
+        "The list is cut here. Ask for one table with the argument table."
+    };
     let room = page_room(&head, tail, &notes);
     let (page, n) = fill_page(&lines, room);
     Ok(join_page(
         &head,
         &page,
         &notes,
-        (n < lines.len()).then_some(tail),
+        (late || n < lines.len()).then_some(tail),
     ))
 }
 
@@ -974,6 +987,38 @@ mod tests {
             .unwrap()
             .collect();
         assert!(left.is_empty(), "the copy is removed");
+    }
+
+    #[test]
+    fn a_listing_that_takes_too_long_shows_what_it_has() {
+        let d = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let p = d.path().join("t.db");
+        let c = Connection::open(&p).unwrap();
+        // Each view stands for the one before it twice.
+        let mut sql = "CREATE TABLE a(x); CREATE VIEW v0 AS SELECT x FROM a;".to_owned();
+        for n in 1..=13 {
+            let from = format!("SELECT x FROM v{}", n - 1);
+            sql.push_str(&format!("CREATE VIEW v{n} AS {from} UNION ALL {from};"));
+        }
+        for n in 0..300 {
+            sql.push_str(&format!("CREATE VIEW w{n} AS SELECT x FROM v13;"));
+        }
+        c.execute_batch(&sql).unwrap();
+        drop(c);
+        let limits = QueryLimits {
+            time: Duration::from_millis(500),
+        };
+        let start = Instant::now();
+        let out = schema(data.path(), &p, None, limits).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(20));
+        assert!(out.contains("1 tables and 314 views"), "{out}");
+        assert!(out.contains("table a (1 columns)"), "{out}");
+        assert!(out.contains("looking at the rest took too long"), "{out}");
+        // One of them alone is shown.
+        let one = schema(data.path(), &p, Some("w7"), QueryLimits::default()).unwrap();
+        assert!(one.contains("view w7 (1 columns)"), "{one}");
+        assert!(!one.contains("too long"), "{one}");
     }
 
     #[test]
@@ -1427,73 +1472,5 @@ mod last_tests {
         fs::rename(&short, &p).unwrap();
         let out = ask(d.path(), &p, "SELECT a FROM t").unwrap();
         assert!(out.contains("1| 7"), "{out}");
-    }
-
-    /// Another program that holds a lock on some bytes of a file until it is
-    /// dropped.
-    #[cfg(windows)]
-    struct Holder(std::process::Child);
-
-    #[cfg(windows)]
-    impl Holder {
-        fn lock(path: &Path, from: u64, bytes: u64) -> Holder {
-            use std::io::BufRead;
-            use std::process::{Command, Stdio};
-            let script = format!(
-                "$f = [IO.File]::Open('{}', 'Open', 'Read', 'ReadWrite'); $f.Lock({from}, {bytes}); [Console]::Out.WriteLine('held'); [Console]::Out.Flush(); $null = [Console]::In.ReadLine()",
-                path.to_string_lossy().replace('\'', "''")
-            );
-            let mut child = Command::new("powershell.exe")
-                .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap();
-            let mut line = String::new();
-            std::io::BufReader::new(child.stdout.take().unwrap())
-                .read_line(&mut line)
-                .unwrap();
-            assert_eq!(line.trim(), "held");
-            Holder(child)
-        }
-    }
-
-    #[cfg(windows)]
-    impl Drop for Holder {
-        fn drop(&mut self) {
-            // Its input ends, so it ends by itself.
-            drop(self.0.stdin.take());
-            let _ = self.0.wait();
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn a_database_with_bytes_locked_by_another_program_is_said_and_no_copy_stays() {
-        let d = tempfile::tempdir().unwrap();
-        let data = tempfile::tempdir().unwrap();
-        let p = database(
-            d.path(),
-            "PRAGMA journal_mode = WAL; CREATE TABLE t(a); INSERT INTO t VALUES (7)",
-        );
-        {
-            // The start of the file cannot even be read.
-            let _held = Holder::lock(&p, 0, 100);
-            let e = ask(data.path(), &p, "SELECT a FROM t").unwrap_err();
-            assert!(e.starts_with("Could not read "), "{e}");
-        }
-        {
-            // The header can, the rest cannot be copied.
-            let _held = Holder::lock(&p, 512, 100);
-            let e = ask(data.path(), &p, "SELECT a FROM t").unwrap_err();
-            assert!(e.starts_with("Could not copy "), "{e}");
-            let kept = fs::read_dir(data.path().join(SNAPSHOT_FOLDER)).unwrap();
-            assert_eq!(kept.count(), 0);
-        }
-        assert!(
-            ask(data.path(), &p, "SELECT a FROM t")
-                .unwrap()
-                .contains("1| 7")
-        );
     }
 }

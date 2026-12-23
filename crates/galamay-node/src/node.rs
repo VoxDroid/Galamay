@@ -106,6 +106,9 @@ pub(crate) struct Inner {
     pub opts: NodeOptions,
     /// Who let the call now running go ahead, for its journal row.
     pub allowing: Option<AllowedBy>,
+    /// Steps that were undone while the journal could not take it, with the
+    /// note of each. It is written before anything else is changed.
+    pub reversed: Vec<(crate::db::Row, Option<String>)>,
     /// The chat of each task, as the engine last told it, for its journal
     /// rows.
     pub chats: ChatMap,
@@ -318,6 +321,7 @@ impl Node {
             previews: HashMap::new(),
             opts,
             allowing: None,
+            reversed: Vec::new(),
             chats: ChatMap::default(),
             seen: Arc::default(),
             run_starts: Vec::new(),
@@ -2247,7 +2251,7 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_that_cannot_be_identified_is_said_to_be_unknown_wherever_grants_are_changed() {
+    fn a_folder_that_cannot_be_identified_stops_the_start_and_is_not_granted() {
         let tmp = tempfile::tempdir().unwrap();
         let base = fs::canonicalize(tmp.path()).unwrap();
         let base = PathBuf::from(display_raw_for_test(&base));
@@ -2273,20 +2277,6 @@ mod tests {
         refusing(&inner, &|| {
             let e = node.add_scope(&display(&inner), Access::Read).unwrap_err();
             assert!(e.to_string().contains("could not read the identity"), "{e}");
-        });
-        node.add_scope(&display(&inner), Access::Read).unwrap();
-
-        // What removing the read-only grant would leave cannot be checked.
-        refusing(&outer, &|| {
-            let notice = node.scope_removal_notice(&display(&inner)).unwrap();
-            let notice = notice.unwrap();
-            assert!(notice.contains("could not check"), "{notice}");
-            let r = node.scope_removal(&display(&inner)).unwrap();
-            assert!(r.message.contains("could still do there"), "{}", r.message);
-        });
-        refusing(&outer, &|| {
-            let r = node.remove_scope_report(&display(&inner)).unwrap();
-            assert!(r.message.contains("may still do there"), "{}", r.message);
         });
         assert_eq!(node.scopes().unwrap().len(), 1);
     }

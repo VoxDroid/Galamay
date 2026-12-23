@@ -9,7 +9,7 @@ use std::io::Write as _;
 use std::sync::{Arc, Mutex};
 
 use common::*;
-use galamay_node::{Checkpoint, Node, NodeOptions, StepStatus, UndoReport};
+use galamay_node::{Approval, Checkpoint, Node, NodeOptions, Status, StepStatus, UndoReport};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
@@ -401,4 +401,70 @@ fn a_new_file_that_cannot_be_removed_is_put_back_at_its_place() {
     );
     assert!(e.sp("made.exe").is_file());
     assert_no_temps(&e.scope);
+}
+
+#[test]
+fn an_undo_the_journal_could_not_take_is_written_down_before_the_next_change() {
+    let (e, _) = env();
+    let args = json!({"path": e.p("n"), "content": "new"});
+    let step = step_of(&e, "fs.write", args.clone());
+    let e = journal_refuses(e, "NEW.status = 'undone'");
+    e.node.undo("t", Some(step)).unwrap();
+    assert_eq!(status(&e, step), StepStatus::Undoing);
+    // Nothing more is changed while it cannot be written down.
+    let r = req("later", "fs.write", args);
+    e.plan("t", std::slice::from_ref(&r));
+    let o = e
+        .node
+        .execute(
+            "t",
+            std::slice::from_ref(&r),
+            &[Approval::allow_once("later")],
+        )
+        .unwrap()
+        .remove(0);
+    assert_eq!(o.status, Status::Error, "{}", o.body);
+    assert!(o.body.contains("did not make it"), "{}", o.body);
+    assert!(!e.sp("n").exists());
+    assert!(e.node.undo("t", Some(step)).is_err());
+}
+
+#[test]
+fn a_file_changed_after_an_undo_was_cut_off_is_not_said_to_be_as_it_was() {
+    let (e, _) = env();
+    std::fs::write(e.sp("f"), "one").unwrap();
+    let over = step_of(
+        &e,
+        "fs.write",
+        json!({"path": e.p("f"), "content": "two", "overwrite": true}),
+    );
+    let new = step_of(&e, "fs.write", json!({"path": e.p("n"), "content": "new"}));
+    let path = (e.sp("f"), e.sp("n"));
+    let set = |db: &Connection| {
+        db.execute("UPDATE journal SET status = 'undoing'", [])
+            .unwrap();
+    };
+    // Galamay's own versions are still there.
+    let e = closed(e, set);
+    for step in [over, new] {
+        let rows = e.node.journal("t").unwrap();
+        let row = rows.iter().find(|r| r.step == step).unwrap();
+        assert_eq!(row.status, StepStatus::Done);
+        let note = row.note.as_deref().unwrap_or_default();
+        assert!(note.contains("before it changed anything"), "{note}");
+    }
+    let e = closed(e, |db| {
+        set(db);
+        std::fs::write(&path.0, "three").unwrap();
+        std::fs::write(&path.1, "four").unwrap();
+    });
+    for step in [over, new] {
+        let rows = e.node.journal("t").unwrap();
+        let row = rows.iter().find(|r| r.step == step).unwrap();
+        assert_eq!(row.status, StepStatus::Done);
+        let note = row.note.as_deref().unwrap_or_default();
+        assert!(note.contains("the file has changed since"), "{note}");
+    }
+    assert_eq!(std::fs::read_to_string(&path.0).unwrap(), "three");
+    assert_eq!(std::fs::read_to_string(&path.1).unwrap(), "four");
 }

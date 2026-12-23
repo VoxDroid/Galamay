@@ -71,6 +71,8 @@ fn an_entry_that_would_land_elsewhere_or_on_a_protected_name_is_refused() {
     let e = Env::new();
     for (name, words) in [
         ("C:/x.txt", "an absolute path"),
+        ("/x.txt", "an absolute path"),
+        ("\\x.txt", "an absolute path"),
         ("a//b.txt", "outside the new folder"),
         ("a/./b.txt", "outside the new folder"),
         (".ssh/id_rsa", "which is protected"),
@@ -232,8 +234,10 @@ fn two_sources_of_one_name_make_no_archive() {
         ["one/same", "two/same"],
     ] {
         let o = zip_to(&e, &sources, "out.zip");
-        refused(&e, &o, "Could not make");
-        assert!(o.body.contains("Duplicate"), "{}", o.body);
+        refused(&e, &o, "have the same name");
+        for source in sources {
+            assert!(o.body.contains(source), "{}", o.body);
+        }
         assert!(!e.sp("out.zip").exists());
     }
 }
