@@ -191,7 +191,7 @@ function run(spec: ProviderSpec): void {
   /** A short speed limit of the site (`states.messageCapText.retry`): Galamay's last message is typed again after a wait. */
   const cap = new CapRetry(adapter, {
     waiting: (w) => {
-      post({ k: 'resend', at: w?.at ?? null, attempt: w?.attempt ?? 0, of: w?.of ?? 0 });
+      post({ k: 'resend', at: w?.at ?? null, attempt: w?.attempt ?? 0, of: w?.of ?? 1 });
       // The page's own state shows again when the wait is over.
       chip.siteState(shownState(adapter.state()));
       post({ k: 'state', ...adapter.told(), state: shownState(adapter.state()), problems: adapter.problems(), notes: adapter.notes() });
@@ -366,7 +366,8 @@ function run(spec: ProviderSpec): void {
           return;
         }
         typing.add(key);
-        const files = pendingFiles.get(key) ?? [];
+        // `Array.from`: a file that never came is a hole in the list, which `some` would step over.
+        const files = Array.from(pendingFiles.get(key) ?? []);
         pendingFiles.delete(key);
         if (files.length !== (m.files ?? 0) || files.some((f) => f === undefined)) {
           // Not every file arrived: nothing is typed.
@@ -491,9 +492,10 @@ function run(spec: ProviderSpec): void {
       lost = 0;
       // A background worker that was started again knows nothing of a send that waits for the tab to be shown.
       for (const key of parked) p.postMessage({ k: 'parked', key, on: true } satisfies ContentToBg);
-      while (outbox.length > 0 && port === p) {
-        const m = outbox.shift();
-        if (m) p.postMessage(m);
+      // Off the list only once it is posted: one that fails goes with the next port.
+      for (let m = outbox[0]; m !== undefined && port === p; m = outbox[0]) {
+        p.postMessage(m);
+        outbox.shift();
       }
       retryMs = 100;
     } catch {

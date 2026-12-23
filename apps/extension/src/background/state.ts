@@ -312,7 +312,8 @@ export function reviveState(raw: unknown): PersistedState {
   if (isObj(tabs)) {
     for (const [k, t] of Object.entries(tabs)) {
       if (isObj(t) && typeof t['tab'] === 'number' && typeof t['provider'] === 'string' && typeof t['chat'] === 'string' && typeof t['session'] === 'string') {
-        s.tabs[k] = { ...(t as unknown as TabRecord), live: false };
+        const v = t as unknown as TabRecord;
+        s.tabs[k] = { ...v, live: false, delivered: isObj(t['delivered']) ? v.delivered : {}, reported: isObj(t['reported']) ? v.reported : {} };
       }
     }
   }
@@ -320,6 +321,9 @@ export function reviveState(raw: unknown): PersistedState {
     for (const [k, t] of Object.entries(tasks)) {
       if (isObj(t) && typeof t['task'] === 'string' && Array.isArray(t['cards'])) {
         const v = t as unknown as TaskView;
+        v.cards = v.cards.filter((c: unknown) => isObj(c) && typeof c['id'] === 'string');
+        // A request without its calls asks nothing.
+        if (isObj(v.approval) && !Array.isArray(v.approval.calls)) v.approval = null;
         // A request stored without its sent answers has none.
         if (isObj(v.approval) && !isObj(v.approval.sent)) v.approval.sent = {};
         s.tasks[k] = v;

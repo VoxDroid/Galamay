@@ -318,6 +318,8 @@ function inlineCodeText(t: string): string {
 export function toMarkdown(root: Element, ignore?: string, codeRule?: CodeBlockRule, inlineCode?: string, onUnread?: () => void): string {
   let out: string[] = [];
   const blocks: string[] = [];
+  /** The ones of them that are quotes with code in them. */
+  const quotes = new Set<number>();
 
   /** The markdown of `el`'s children on their own, sharing the code block placeholders. */
   const inner = (el: Element, listDepth: number): string => {
@@ -381,7 +383,7 @@ export function toMarkdown(root: Element, ignore?: string, codeRule?: CodeBlockR
         pushBlock((el.querySelector('code') ?? el).textContent, codeLanguage(el));
         return;
       case 'CODE':
-        out.push(inlineCodeText(el.textContent));
+        out.push(inlineCodeText(el.textContent.replace(/\uE000/g, '')));
         return;
       case 'H1':
       case 'H2':
@@ -404,14 +406,24 @@ export function toMarkdown(root: Element, ignore?: string, codeRule?: CodeBlockR
             .replace(/[ \t]+\n/g, '\n')
             .replace(/\n{3,}/g, '\n\n')
             .trim();
-          out.push(`\n${'  '.repeat(listDepth)}${tag === 'OL' ? `${n++}.` : '-'} ${text}`);
+          // A code box that comes first starts on a line of its own: a fence behind the marker is none for the app.
+          const box = /^\uE000(\d+)\uE000/.exec(text);
+          const gap = box !== null && !quotes.has(Number(box[1])) ? '\n' : ' ';
+          out.push(`\n${'  '.repeat(listDepth)}${tag === 'OL' ? `${n++}.` : '-'}${gap}${text}`);
         }
         out.push('\n\n');
         return;
       }
       case 'BLOCKQUOTE': {
-        const quoted = toMarkdown(el, ignore, codeRule, inlineCode);
-        out.push(`\n\n${quoted.split('\n').map((l) => `> ${l}`).join('\n')}\n\n`);
+        const quoted = toMarkdown(el, ignore, codeRule, inlineCode, onUnread)
+          .split('\n')
+          .map((l) => (l === '' ? '>' : `> ${l}`))
+          .join('\n');
+        if (quoted.includes('```')) {
+          // Its code is as it stands on the page: the clean-up below does not touch it.
+          quotes.add(blocks.push(quoted) - 1);
+          out.push(`\n\n\uE000${blocks.length - 1}\uE000\n\n`);
+        } else out.push(`\n\n${quoted}\n\n`);
         return;
       }
       case 'TABLE': {
