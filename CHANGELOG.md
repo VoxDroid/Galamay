@@ -107,6 +107,10 @@ forgets the settings it does not know.
   goes with the task it was asked for, and so does "Not done" of another tab.
 - Forgetting the pairing while the browser was pairing again left it paired. Now
   the pairing ends, also when the browser's storage fails at that moment.
+- Some command lines were judged milder than they are: what follows
+  `${x:-{a}` was not read as commands, and a command inside an unclosed `$(`,
+  inside `a[...]=1`, in an ssh `ProxyCommand` or after an option of
+  `Start-Process` was asked about without the warning it needs.
 - A saved prompt picked just after you opened another chat could empty the text
   you had begun there.
 - After a short speed limit of the site, "Attach a page" was refused in that tab

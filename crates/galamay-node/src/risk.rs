@@ -237,8 +237,9 @@ impl Scanner {
         self.in_word = true;
     }
 
-    /// The text up to the `)` that closes a `(` already read, with nesting.
-    fn balanced(&mut self) -> Option<String> {
+    /// The text up to the `)` that closes a `(` already read, with nesting, and
+    /// whether there is one. Without it the text is all that is left.
+    fn balanced(&mut self) -> (String, bool) {
         let mut depth = 1usize;
         let mut text = String::new();
         let mut quote: Option<char> = None;
@@ -256,7 +257,7 @@ impl Scanner {
                     ')' => {
                         depth -= 1;
                         if depth == 0 {
-                            return Some(text);
+                            return (text, true);
                         }
                     }
                     _ => {}
@@ -264,7 +265,7 @@ impl Scanner {
             }
             text.push(ch);
         }
-        None
+        (text, false)
     }
 
     fn quoted(&mut self, q: char) {
@@ -365,28 +366,30 @@ impl Scanner {
         if self.peek(0) == Some('(') && self.d == Dialect::Posix {
             let start = self.i;
             self.i += 1;
-            if let Some(text) = self.balanced() {
-                if self.peek(0) == Some(')') {
-                    // Arithmetic, which runs only what is substituted in it.
-                    self.i += 1;
-                    self.subs_inside(&text);
-                    return;
-                }
+            let (text, closed) = self.balanced();
+            if closed && self.peek(0) == Some(')') {
+                // Arithmetic, which runs only what is substituted in it.
+                self.i += 1;
+                self.subs_inside(&text);
+                return;
             }
             // `$((a); b)`: a substitution that starts with a group.
             self.i = start;
         }
-        match self.balanced() {
-            Some(text) => self.sub(text),
-            None => self.out.unsure = true,
-        }
+        // What is not closed is read all the same: the shell may see an end
+        // that is missed here.
+        let (text, closed) = self.balanced();
+        self.out.unsure |= !closed;
+        self.sub(text);
     }
 
     /// After `${`: a variable, with what is substituted in its default.
-    /// Between double quotes a `'` there is only a character.
+    /// Between double quotes a `'` there is only a character. The first `}`
+    /// ends it, whatever stands before it, but for another `${` inside.
     fn variable(&mut self, in_double: bool) {
         let mut depth = 1usize;
         let mut quote: Option<char> = None;
+        let mut unclear = false;
         let mut text = String::new();
         while let Some(ch) = self.peek(0) {
             self.i += 1;
@@ -396,7 +399,7 @@ impl Scanner {
                     self.i += 1;
                     text.push(n);
                 }
-                self.out.unsure = true;
+                unclear = true;
                 continue;
             }
             match (quote, ch) {
@@ -404,21 +407,27 @@ impl Scanner {
                 (Some(_), _) => {}
                 (None, '"') | (None, '\'') if ch == '"' || !in_double => {
                     quote = Some(ch);
-                    // Shells differ in what a quote does here.
-                    self.out.unsure = true;
+                    unclear = true;
                 }
-                (None, '{') => depth += 1,
+                // `$${`: the first two are the number of the process.
+                (None, '{') if (text.len() - text.trim_end_matches('$').len()) % 2 == 1 => {
+                    depth += 1;
+                }
                 (None, '}') => depth -= 1,
                 _ => {}
             }
             if depth == 0 {
-                self.subs_inside(&text);
-                return;
+                break;
             }
             text.push(ch);
         }
-        self.out.unsure = true;
         self.subs_inside(&text);
+        if unclear || depth > 0 {
+            // Shells differ in what a quote or a `\` does here, so the variable may
+            // end sooner and the rest be commands.
+            self.out.unsure = true;
+            self.sub(text);
+        }
     }
 
     /// After `$'`: text in which a backslash writes any character.
@@ -469,7 +478,7 @@ impl Scanner {
         loop {
             let Some(ch) = self.peek(0) else {
                 self.out.unsure = true;
-                return;
+                break;
             };
             self.i += 1;
             match ch {
@@ -486,7 +495,7 @@ impl Scanner {
         self.sub(text);
     }
 
-    fn redirect(&mut self, append_ok: bool) {
+    fn redirect(&mut self) {
         // The digits before the sign name a stream, not an argument.
         if self.in_word && self.word.chars().all(|c| c.is_ascii_digit()) {
             self.word.clear();
@@ -494,7 +503,7 @@ impl Scanner {
             self.dynamic = false;
         }
         self.end_word();
-        if append_ok && self.peek(0) == Some('>') {
+        if self.peek(0) == Some('>') {
             self.i += 1;
         }
         if self.peek(0) == Some('&') {
@@ -650,7 +659,7 @@ impl Scanner {
                         self.end_cmd(Sep::Seq);
                     } else if d == Dialect::Posix && self.peek(0) == Some('>') {
                         self.i += 1;
-                        self.redirect(true);
+                        self.redirect();
                     } else if d == Dialect::Ps && !self.in_word && self.cmd.words.is_empty() {
                         // The call operator: what follows is the command.
                         self.cmd.called = true;
@@ -699,7 +708,7 @@ impl Scanner {
                     self.sub_paren();
                     self.push(ch);
                 }
-                '>' => self.redirect(true),
+                '>' => self.redirect(),
                 '<' if d == Dialect::Ps && self.peek(0) == Some('#') => {
                     // `<# ... #>`: a comment, after which the line goes on.
                     self.i += 1;
@@ -748,7 +757,7 @@ impl Scanner {
         };
         if words.last().is_some_and(|w| w == "in") && words.iter().any(|w| w == "for") {
             match self.balanced() {
-                Some(set) => {
+                (set, true) => {
                     let set = set.trim();
                     if words.iter().any(|w| w.starts_with("/f")) && set.starts_with(['\'', '`']) {
                         self.sub(set.trim_matches(['\'', '`']).to_string());
@@ -756,7 +765,7 @@ impl Scanner {
                     self.push('*');
                     self.end_word();
                 }
-                None => self.out.unsure = true,
+                (_, false) => self.out.unsure = true,
             }
         } else if matches!(first.as_str(), "if" | "else" | "for") {
             // The block that follows is read as commands of its own.
@@ -833,9 +842,8 @@ fn script(text: &str, d: Dialect, depth: u8) -> Acc {
         .unwrap_or(usize::MAX);
     for (i, cmd) in sc.cmds.iter().enumerate() {
         if cmd.words.is_empty() {
-            if cmd.writes_file {
-                acc.raise(Caution, "it writes to a file");
-            }
+            // Only a redirection: `>x`.
+            acc.raise(Caution, "it writes to a file");
             continue;
         }
         let ps_var = d == Dialect::Ps
@@ -1202,13 +1210,16 @@ fn base_name(token: &str) -> String {
     s
 }
 
+/// `x=1`, `x+=1` or `x[...]=1`.
 fn is_assignment(w: &str) -> bool {
-    let Some((name, _)) = w.split_once('=') else {
-        return false;
-    };
+    let end = w
+        .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .unwrap_or(w.len());
+    let (name, rest) = w.split_at(end);
     !name.is_empty()
         && !name.starts_with(|c: char| c.is_ascii_digit())
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && (rest.starts_with(['=', '+']) && rest.trim_start_matches('+').starts_with('=')
+            || rest.starts_with('[') && (rest.contains("]=") || rest.contains("]+=")))
 }
 
 /// Why a command that sets such a variable is not only reading.
@@ -2026,6 +2037,8 @@ fn ps_cmdlet(name: &str, a: &Args, depth: u8) -> Option<Acc> {
                     .flat_map(|x| x.split_whitespace().map(str::to_owned))
                     .collect();
             let mut acc = simple(&words, Dialect::Posix, depth + 1);
+            // Other options (`-WindowStyle Hidden`) may stand before it.
+            acc.merge(started_anywhere(&words, depth));
             acc.raise(Caution, "it starts or stops programs or services");
             acc
         }
@@ -2383,6 +2396,22 @@ fn runs_another(name: &str, raw: &[String], depth: u8) -> Option<Acc> {
         "man" => short(&['P', 'H', 'C']) || long(&["--pager", "--html", "--config-file"]),
         "sort" => long(&["--compress-program"]),
         "sdiff" | "diff3" => long(&["--diff-program"]),
+        // A command run on this computer, or a file that can name one.
+        "ssh" | "scp" | "sftp" => {
+            short(&['F'])
+                || name != "ssh" && short(&['S'])
+                || raw.iter().any(|a| {
+                    let a = a.to_lowercase();
+                    [
+                        "proxycommand",
+                        "localcommand",
+                        "knownhostscommand",
+                        "pkcs11provider",
+                    ]
+                    .iter()
+                    .any(|o| a.contains(o))
+                })
+        }
         "rsync" => short(&['e']) || long(&["--rsh", "--rsync-path"]),
         "zip" => raw.iter().any(|a| a.starts_with("-TT")) || long(&["--unzip-command"]),
         "tar" | "bsdtar" => {
@@ -2895,7 +2924,12 @@ fn program(name: &str, a: &Args, raw: &[String], d: Dialect, depth: u8) -> Acc {
                     acc.raise(Caution, RUNS_ANOTHER);
                     return acc;
                 }
-                if is_assignment(t) || t == "-i" || t == "--ignore-environment" || t == "-0" {
+                // Of `env`, any name can be set.
+                if t.contains('=') && !t.starts_with('-')
+                    || t == "-i"
+                    || t == "--ignore-environment"
+                    || t == "-0"
+                {
                     i += 1;
                 } else if !t.starts_with("--")
                     && t.starts_with('-')
@@ -4597,7 +4631,7 @@ fn ps_wrapper(raw: &[String], depth: u8) -> Acc {
         return Acc::of(Dangerous, "it asks for administrator rights");
     }
     if matches!(
-        raw.first().map(String::as_str),
+        raw.first().map(|x| x.to_lowercase()).as_deref(),
         Some("-?" | "/?" | "-help" | "--version" | "-version" | "-v")
     ) && raw.len() == 1
     {
@@ -4637,7 +4671,7 @@ fn decode_utf16_base64(s: &str) -> Option<String> {
         n += 6;
         if n >= 8 {
             n -= 8;
-            bytes.push(u8::try_from((bits >> n) & 0xFF).ok()?);
+            bytes.push((bits >> n).to_le_bytes()[0]);
         }
     }
     if bytes.is_empty() || bytes.len() % 2 != 0 {
@@ -4660,6 +4694,15 @@ fn on_each_found(words: &[String], depth: u8) -> Acc {
     acc
 }
 
+/// The command in a setting such as ssh's `ProxyCommand=rm -rf x`, which may
+/// have a blank for its `=`; any other text as it is.
+fn named_command(text: &str) -> &str {
+    match text.split_once(['=', ' ']) {
+        Some((name, command)) if name.to_lowercase().ends_with("command") => command,
+        _ => text,
+    }
+}
+
 /// What a launcher starts whose options are not known one by one: each of
 /// its first words is read as the program, and as a line of its own when it
 /// holds blanks. Only what is dangerous counts.
@@ -4669,7 +4712,7 @@ fn started_anywhere(raw: &[String], depth: u8) -> Acc {
         // `--command=rm -rf x`, `-crm -rf x`
         let text = match option.split_once('=') {
             Some((_, v)) => v,
-            None => option.get(2..).unwrap_or(""),
+            None => named_command(option.get(2..).unwrap_or("")),
         };
         if text.contains(char::is_whitespace) {
             let one = script(text, Dialect::Posix, depth + 1);
@@ -4682,7 +4725,7 @@ fn started_anywhere(raw: &[String], depth: u8) -> Acc {
     for i in words.take(8) {
         let mut one = simple(&raw[i..], Dialect::Posix, depth + 1);
         if raw[i].contains(char::is_whitespace) {
-            one.merge(script(&raw[i], Dialect::Posix, depth + 1));
+            one.merge(script(named_command(&raw[i]), Dialect::Posix, depth + 1));
         }
         if one.class == Dangerous {
             acc.merge(one);
@@ -5025,9 +5068,7 @@ fn git_command(raw: &[String], acc: Acc) -> Acc {
                 || rest.short('u')
             {
                 one(Caution, "it changes git settings")
-            } else if rest.short('d') && !rest.is_empty() && (rest.has("-d") || rest.has("-D"))
-                || rest.cut("delete")
-            {
+            } else if rest.short('d') && (rest.has("-d") || rest.has("-D")) || rest.cut("delete") {
                 one(Caution, "it deletes a branch")
             } else if rest.is_empty()
                 || rest.any(&[
