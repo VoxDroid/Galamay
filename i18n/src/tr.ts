@@ -130,7 +130,7 @@ export function trParts(english: string, slots: readonly string[], vars?: Vars, 
   const out: Part[] = [];
   let from = 0;
   for (const m of whole.matchAll(/\{(\w+)\}|<(\w+)>(.*?)<\/\2>/gs)) {
-    const slot = m[1] ?? (m[2] as string);
+    const slot = String(m[1] ?? m[2]);
     if (!slots.includes(slot)) continue;
     if (m.index > from) out.push({ slot: null, text: fill(whole.slice(from, m.index), values) });
     out.push({ slot, text: fill(m[3] ?? '', values) });
