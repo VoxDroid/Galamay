@@ -7048,7 +7048,13 @@ fn run_proc_call(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod handlers;
+    mod programs;
+    pub(super) mod rig;
+    mod runner;
+
     use super::*;
     use galamay_node::{Effect as NodeEffect, Kind, Verdict};
 
