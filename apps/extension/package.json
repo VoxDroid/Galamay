@@ -24,6 +24,7 @@
     "@types/chrome": "^0.3.10",
     "@types/node": "^26.6.11",
     "@types/ws": "^8.18.2",
+    "@vitest/coverage-v8": "^5.1.2",
     "eslint": "^10.16.0",
     "eslint-plugin-svelte": "^3.24.1",
     "globals": "^17.15.0",
