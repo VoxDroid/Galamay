@@ -1347,17 +1347,21 @@ export class ChatAdapter {
   }
 
   /**
-   * The site's own notice behind the state now (its message limit, or its question to the user), for the chip to stay
-   * off it; null when there is none, or the state is told by something else. It is only looked at.
+   * What the site shows where the status chip may sit, for the chip to stay off it: the notice behind the state now
+   * (its message limit, or its question to the user), else the control the spec names (`chipBelow`); null when there
+   * is none. It is only looked at.
    */
-  notice(): Element | null {
+  underChip(): Element | null {
     if (!this.onRoute()) return null;
     const s = this.spec.states;
-    const cap = s.messageCap ? this.one(s.messageCap) : null;
-    const ask = s.needsUser ? this.one(s.needsUser) : null;
-    const el = cap !== null && this.visible(cap, true) ? cap : (this.capNotice() ?? (ask !== null && this.visible(ask) ? ask : null));
+    const shown = (sel: string | undefined, faded = false): Element | null => {
+      const el = sel ? this.one(sel) : null;
+      return el !== null && this.visible(el, faded) ? el : null;
+    };
+    const el = shown(s.messageCap, true) ?? this.capNotice() ?? shown(s.needsUser);
     // The whole box of the notice, where the site marks it.
-    return el === null ? null : (el.closest('[role="alert"], [role="status"], [role="dialog"], [role="alertdialog"]') ?? el);
+    if (el !== null) return el.closest('[role="alert"], [role="status"], [role="dialog"], [role="alertdialog"]') ?? el;
+    return shown(this.spec.chipBelow);
   }
 
   /** Whether the site's own retry control (`retry.control`) is shown and enabled. It is only read, never pressed. */

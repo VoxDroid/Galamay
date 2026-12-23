@@ -105,8 +105,8 @@ type Box = Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'>;
 export const CHIP_NOTICE_GAP = 8;
 /** A notice taller than this is a page or a dialog, not a line at the top: the chip stays where it is. */
 const NOTICE_MAX_HEIGHT = 200;
-/** A site may slide its notice in: its place is read once more after this. */
-const NOTICE_SETTLE_MS = 500;
+/** A site may slide its notice in, or draw its header late: the place is read again after each of these. */
+const PLACE_AGAIN_MS = [500, 2500] as const;
 
 /** The top that puts the chip just below a notice it would cover, or null: the chip stays in its own place. */
 export function chipTopBelow(chip: Box, notice: Box): number | null {
@@ -122,6 +122,8 @@ export interface ChipOptions {
   markUrls?: MarkUrls | undefined;
   /** CSS pixels from the top of the window, for a site whose own header would sit under the chip; none (or a value out of range): the usual place. */
   top?: number | undefined;
+  /** What the site shows where the chip may sit (a notice, a button): looked up each time the chip is placed; where the chip would cover it, it moves just below it. */
+  avoid?: (() => Element | null) | undefined;
 }
 
 export class StatusChip {
@@ -144,9 +146,8 @@ export class StatusChip {
   /** The adapter's state on this page, as the page reports it. */
   private site: AdapterState | null = null;
   private fileHeld = false;
-  /** The site's own notice behind its state: the chip does not cover it. */
-  private notice: Element | null = null;
-  private settle: ReturnType<typeof setTimeout> | null = null;
+  private readonly avoid: (() => Element | null) | undefined;
+  private again: ReturnType<typeof setTimeout>[] = [];
   /** The extension was reloaded, updated or removed under this page: only a reload of the page brings Galamay back. */
   private left = false;
   private watching = false;
@@ -164,6 +165,7 @@ export class StatusChip {
     this.fontUrl = options.fontUrl;
     this.markUrls = options.markUrls;
     this.top = chipTopFrom(options.top);
+    this.avoid = options.avoid;
   }
 
   /** Shows `word`. Returns false, and changes nothing, for anything that is not a chip word. */
@@ -174,7 +176,7 @@ export class StatusChip {
     this.paint();
     // The line may be the site's reason, which depends on the word shown.
     this.renderActivity();
-    this.place();
+    this.placeSoon();
     return true;
   }
 
@@ -183,41 +185,38 @@ export class StatusChip {
    * check, a question, a message limit, a sign-in) the chip says `needs you`
    * and why, over idle, working and paused; when the state leaves those, the
    * background's word and line come back. Nothing shows before the
-   * background has given a word. `notice` is the site's own notice about it:
-   * where the chip would cover it, the chip moves just below it.
+   * background has given a word.
    */
-  siteState(state: AdapterState | null, notice: Element | null = null): void {
+  siteState(state: AdapterState | null): void {
     this.site = state;
-    const other = notice !== this.notice;
-    this.notice = notice;
     if (this.background === null) return;
     this.paint();
     this.renderActivity();
-    this.place();
-    if (this.settle !== null && other) {
-      clearTimeout(this.settle);
-      this.settle = null;
-    }
-    if (notice !== null && other) {
-      this.settle = setTimeout(() => {
-        this.settle = null;
-        this.place();
-      }, NOTICE_SETTLE_MS);
-    }
+    this.placeSoon();
   }
 
-  /** Puts the chip in its own place, or just below the site's notice when it would cover that. */
+  /** Puts the chip in its place now, and again when the page has settled. */
+  private placeSoon(): void {
+    this.place();
+    if (this.avoid === undefined) return;
+    this.stopPlacing();
+    this.again = PLACE_AGAIN_MS.map((ms) => setTimeout(() => this.place(), ms));
+  }
+
+  private stopPlacing(): void {
+    for (const t of this.again) clearTimeout(t);
+    this.again = [];
+  }
+
+  /** The chip's own place, or just below what the site shows there (`avoid`). */
   private place(): void {
     const chip = this.chip;
-    if (!chip) return;
-    const own = this.top === null ? '' : `${String(this.top)}px`;
-    if (this.notice?.isConnected !== true) {
-      this.setTop(own);
-      return;
-    }
+    if (!chip || this.avoid === undefined) return;
+    const other = this.avoid();
     // Measured in its own place, or a chip already moved would jump back.
-    this.setTop(own);
-    const below = chipTopBelow(chip.getBoundingClientRect(), this.notice.getBoundingClientRect());
+    this.setTop(this.top === null ? '' : `${String(this.top)}px`);
+    if (other === null) return;
+    const below = chipTopBelow(chip.getBoundingClientRect(), other.getBoundingClientRect());
     if (below !== null) this.setTop(`${String(below)}px`);
   }
 
@@ -250,7 +249,6 @@ export class StatusChip {
     }
     this.left = true;
     this.site = null;
-    this.notice = null;
     this.fileHeld = false;
     this.activity(null);
     this.show('not connected');
@@ -347,8 +345,7 @@ export class StatusChip {
   dispose(): void {
     if (this.ticker !== null) clearInterval(this.ticker);
     this.ticker = null;
-    if (this.settle !== null) clearTimeout(this.settle);
-    this.settle = null;
+    this.stopPlacing();
     this.observer?.disconnect();
     this.observer = null;
     this.unwatch();

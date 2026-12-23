@@ -49,6 +49,8 @@ export const kimiProvider: ProviderSpec = {
   // 2026-12-15, seen live: the site's own page name, a long marketing line that starts "Kimi AI Official Site" and changes after that.
   // 2026-12-22: it now starts "Kimi AI with" and the newest model's name, with a line after it.
   noTitlePattern: '^Kimi AI (?:Official Site|with [^|]+ \\| )',
+  // 2026-12-23, seen live: "Upgrade your plan" in the middle of the start page's header; a chat has nothing there.
+  chipBelow: '.home-header-center .membership-upgrade',
   composer: {
     selector: '.chat-input .chat-input-editor[contenteditable="true"][data-lexical-editor="true"]',
     kind: 'contenteditable',

@@ -135,7 +135,7 @@ describe('Perplexity', () => {
     const dialog = element('<div role="dialog"><h2>You\u2019ve reached your free search limit</h2><p>Your access will reset in a few hours.</p><button>Upgrade</button></div>');
     document.body.append(dialog);
     expect(a.state()).toBe('message_cap');
-    expect(a.notice()).toBe(dialog);
+    expect(a.underChip()).toBe(dialog);
     dialog.remove();
     expect(a.state()).toBe('ready');
     const slot = element('<div data-upsell-slot="ask.input"><div><button><div><div>Your free searches will reset in a few hours. Upgrade to keep going.</div></div></button></div></div>');

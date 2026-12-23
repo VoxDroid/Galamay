@@ -70,6 +70,23 @@ describe('Kimi', () => {
     expect(a.problems()).toEqual(onRoute ? [] : ['off_route']);
   });
 
+  it('the plan button in the start page\'s header is what the chip stays off; a chat has none', () => {
+    load('kimi', 'idle', '/');
+    const { a } = start(spec);
+    expect(a.underChip()).toBeNull();
+    const header = document.createElement('div');
+    header.className = 'home-header-center';
+    const button = document.createElement('div');
+    button.className = 'membership-upgrade';
+    button.textContent = 'Upgrade your plan';
+    header.append(button);
+    document.body.prepend(header);
+    expect(a.state()).toBe('ready');
+    expect(a.underChip()).toBe(button);
+    header.remove();
+    expect(a.underChip()).toBeNull();
+  });
+
   it('page states: a new chat is ready without a scroller; stop is busy; finished is ready', () => {
     load('kimi', 'idle', '/');
     const idle = start(spec).a;

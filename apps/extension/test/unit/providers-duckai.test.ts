@@ -160,11 +160,11 @@ describe('Duck.ai', () => {
     document.body.prepend(banner);
     const { a } = start(spec);
     expect(a.state()).toBe('ready');
-    expect(a.notice()).toBeNull();
+    expect(a.underChip()).toBeNull();
     ($('textarea[name="user-prompt"]') as HTMLTextAreaElement).disabled = true;
     expect(a.state()).toBe('message_cap');
     // What the chip stays off.
-    expect(a.notice()).toBe(banner);
+    expect(a.underChip()).toBe(banner);
     ($('button[aria-label="Stop generating"]') as HTMLButtonElement).disabled = false;
     expect(a.state()).toBe('busy');
   });

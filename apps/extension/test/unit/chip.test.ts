@@ -115,7 +115,8 @@ describe('status chip', () => {
   it('moves just below a notice of the site it would cover, and back when the notice goes', () => {
     vi.useFakeTimers();
     const roots = captureRoots();
-    const chip = new StatusChip(window, { top: 72 });
+    let there: Element | null = null;
+    const chip = new StatusChip(window, { top: 72, avoid: () => there });
     chip.show('idle');
     const el = roots[0]?.querySelector<HTMLElement>('.chip');
     if (!el) throw new Error('no chip');
@@ -125,22 +126,25 @@ describe('status chip', () => {
     document.body.append(banner);
     let y = 20;
     banner.getBoundingClientRect = () => new DOMRect(719, y, 768, 72);
-    chip.siteState('message_cap', banner);
+    there = banner;
+    chip.siteState('message_cap');
     expect(top()).toBe('100px');
     // The banner slides in: read once more when it has settled.
     y = 52;
     vi.advanceTimersByTime(500);
     expect(top()).toBe('132px');
     // The same state again does not make it jump back.
-    chip.siteState('message_cap', banner);
+    chip.siteState('message_cap');
     chip.show('working');
     expect(top()).toBe('132px');
+    there = null;
     chip.siteState('ready');
     expect(top()).toBe('72px');
-    chip.siteState('message_cap', banner);
-    banner.remove();
-    chip.show('idle');
-    expect(top()).toBe('72px');
+    // A button the site draws late is seen as well.
+    vi.advanceTimersByTime(600);
+    there = banner;
+    vi.advanceTimersByTime(1900);
+    expect(top()).toBe('132px');
     chip.dispose();
     vi.useRealTimers();
   });

@@ -76,6 +76,8 @@ export interface ProviderSpec {
    * own header would sit under it. Absent: the usual place.
    */
   chipTop?: number;
+  /** A control of the site that is only sometimes where the chip sits (a button on the start page): while it is shown there, the chip moves just below it. */
+  chipBelow?: string;
   composer: ComposerSpec;
   /**
    * How files are attached to a message (protocol section 3, "Attachments"):
@@ -412,7 +414,7 @@ export type SiteMode = 'chat' | 'task';
  * between designs. Everything about who the provider is (id, name, where it
  * runs, the address rules, the title rules) is not here: it cannot change.
  */
-export type PageFields = Partial<Omit<ProviderSpec, 'id' | 'name' | 'matches' | 'origins' | 'paths' | 'chatIdPattern' | 'titleNames' | 'noTitle' | 'noTitlePattern' | 'chipTop' | 'variants'>>;
+export type PageFields = Partial<Omit<ProviderSpec, 'id' | 'name' | 'matches' | 'origins' | 'paths' | 'chatIdPattern' | 'titleNames' | 'noTitle' | 'noTitlePattern' | 'chipTop' | 'chipBelow' | 'variants'>>;
 
 type OptionalKeys<T> = { [K in keyof T]-?: object extends Pick<T, K> ? K : never }[keyof T];
 
