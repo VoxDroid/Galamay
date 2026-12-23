@@ -4,7 +4,7 @@
  * the texts it may show. The worker runs against a browser made of plain
  * objects and an app that proves itself with a stored key.
  */
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { LABELS, decodeB64, encodeB64, proof, randomNonce, toHex, type Bytes } from '../../src/shared/auth.ts';
 import { CONTENT_PORT } from '../../src/shared/internal.ts';
 import { PAIRING_KEY } from '../../src/background/pairing-store.ts';
@@ -144,9 +144,7 @@ beforeAll(async () => {
   await vi.waitFor(() => expect(app.socket).not.toBeNull(), { timeout: 5000 });
 });
 
-afterAll(() => {
-  vi.unstubAllGlobals();
-});
+// The made-up browser stays until this file's process ends: the worker still has a save waiting on a timer then.
 
 describe('the language the app names', () => {
   it('is kept in storage and told to the open chat pages, and to a page that comes later', async () => {

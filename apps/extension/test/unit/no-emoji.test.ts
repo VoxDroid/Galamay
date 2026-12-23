@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const SKIP_DIRS = new Set(['node_modules', 'dist', 'test-results', 'playwright-report', '.svelte-kit']);
+const SKIP_DIRS = new Set(['node_modules', 'dist', 'coverage', 'test-results', 'playwright-report', '.svelte-kit']);
 const TEXT_EXT = new Set(['.ts', '.js', '.svelte', '.css', '.html', '.json', '.md', '.yaml', '.yml', '.txt']);
 
 /**
