@@ -1537,7 +1537,7 @@ fn run_args(a: &Args<'_>) -> Result<RunArgs, String> {
 }
 
 fn shell_call(a: &Args<'_>) -> Result<ShellCall, String> {
-    let command = a.text("command", SHELL_COMMAND_MAX)?;
+    let command = a.string("command")?.replace("\r\n", "\n");
     if command.trim().is_empty() {
         return Err("Argument `command` of proc.shell is empty.".into());
     }
@@ -1546,6 +1546,15 @@ fn shell_call(a: &Args<'_>) -> Result<ShellCall, String> {
             "Argument `command` of proc.shell holds a zero character, which no shell can receive."
                 .into(),
         );
+    }
+    if command.chars().count() > SHELL_COMMAND_MAX
+        || command
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+    {
+        return Err(format!(
+            "Argument `command` of proc.shell must be 1 to {SHELL_COMMAND_MAX} characters, with no control characters but line breaks and tabs."
+        ));
     }
     let terminal = a
         .opt_text("terminal", TERMINAL_NAME_MAX)?
@@ -1970,5 +1979,13 @@ mod tests {
         assert!(check_call_id(&"a".repeat(33)).is_err());
         assert!(check_call_id("a b").is_err());
         assert!(check_call_id("é").is_err());
+    }
+
+    #[test]
+    fn an_empty_revision_names_nothing() {
+        // The argument check refuses empty text first; this holds for any
+        // other caller too.
+        assert!(check_revision("").is_err());
+        assert!(check_revision("HEAD~2").is_ok());
     }
 }

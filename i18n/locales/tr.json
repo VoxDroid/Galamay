@@ -1067,6 +1067,7 @@
  "It was changed after Galamay wrote it, so your version was kept.": "Galamay yazdıktan sonra değiştirildi; bu yüzden sizin sürümünüz korundu.",
  "It was not attached: {inner}.": "Eklenmedi: {inner}.",
  "It was replaced by a link, so Galamay did not touch it.": "Yerine bir bağlantı konmuş; bu yüzden Galamay ona dokunmadı.",
+ "It was undone, but Galamay could not record the undo in its journal ({inner}). It checks this step again when it starts next.": "Geri alındı, ama Galamay bunu işlem defterine kaydedemedi ({inner}). Bir sonraki başlangıçta bu adımı yeniden denetler.",
  "It will run at once, without asking.": "Hemen, sormadan çalışacak.",
  "It works in the Blender you have open.": "Açık olan Blender'ınızda çalışır.",
  "It writes the script in Roblox Studio.": "Betiği Roblox Studio'da yazar.",

@@ -1042,6 +1042,7 @@
  "It was changed after Galamay wrote it, so your version was kept.": "Galamayが書き込んだ後に変更されたため、あなたのバージョンを残しました。",
  "It was not attached: {inner}.": "添付されませんでした：{inner}。",
  "It was replaced by a link, so Galamay did not touch it.": "リンクに置き換えられていたため、Galamayは触れませんでした。",
+ "It was undone, but Galamay could not record the undo in its journal ({inner}). It checks this step again when it starts next.": "元に戻しましたが、Galamayはそのことをジャーナルに記録できませんでした（{inner}）。次に起動したときに、このステップをもう一度確認します。",
  "It will run at once, without asking.": "確認なしですぐに実行されます。",
  "It works in the Blender you have open.": "開いているBlenderで作業します。",
  "It writes the script in Roblox Studio.": "Roblox Studioでスクリプトを書きます。",

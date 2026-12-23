@@ -1042,6 +1042,7 @@
  "It was changed after Galamay wrote it, so your version was kept.": "Galamay가 쓴 후에 변경되어 사용자의 버전을 유지했습니다.",
  "It was not attached: {inner}.": "첨부되지 않았습니다: {inner}.",
  "It was replaced by a link, so Galamay did not touch it.": "링크로 바뀌어 Galamay가 건드리지 않았습니다.",
+ "It was undone, but Galamay could not record the undo in its journal ({inner}). It checks this step again when it starts next.": "실행 취소했지만 Galamay가 이를 저널에 기록하지 못했습니다({inner}). 다음에 시작할 때 이 단계를 다시 확인합니다.",
  "It will run at once, without asking.": "묻지 않고 바로 실행됩니다.",
  "It works in the Blender you have open.": "열어 둔 Blender에서 작업합니다.",
  "It writes the script in Roblox Studio.": "Roblox Studio에서 스크립트를 작성합니다.",

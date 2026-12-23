@@ -1092,6 +1092,7 @@
  "It was changed after Galamay wrote it, so your version was kept.": "È stato modificato dopo che Galamay l'ha scritto, quindi è stata conservata la tua versione.",
  "It was not attached: {inner}.": "Non è stato allegato: {inner}.",
  "It was replaced by a link, so Galamay did not touch it.": "È stato sostituito da un collegamento, quindi Galamay non lo ha toccato.",
+ "It was undone, but Galamay could not record the undo in its journal ({inner}). It checks this step again when it starts next.": "È stato annullato, ma Galamay non è riuscito a registrarlo nel suo registro ({inner}). Controllerà di nuovo questo passo al prossimo avvio.",
  "It will run at once, without asking.": "Verrà eseguita subito, senza chiedere.",
  "It works in the Blender you have open.": "Lavora nel Blender che hai aperto.",
  "It writes the script in Roblox Studio.": "Scrive lo script in Roblox Studio.",

@@ -425,3 +425,19 @@ mod tests {
         assert_eq!((c.added, c.removed, c.lines.len()), (0, 0, 0));
     }
 }
+
+#[cfg(test)]
+mod last_tests {
+    use super::*;
+
+    #[test]
+    fn a_preview_holds_no_more_characters_than_may_be_shown() {
+        let content = format!("{}\n", "x".repeat(MAX_CONTENT_LINE_CHARS - 1)).repeat(100);
+        for preview in [new_file(&content), diff("", &content)] {
+            let chars: usize = preview.lines.iter().map(|l| l.text.chars().count()).sum();
+            assert!(chars <= MAX_CONTENT_CHARS, "{chars}");
+            assert!(preview.lines.len() < 100 && !preview.complete);
+            assert_eq!(preview.added, 100);
+        }
+    }
+}

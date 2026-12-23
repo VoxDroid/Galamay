@@ -586,3 +586,97 @@ mod header_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod last_tests {
+    use super::*;
+
+    fn webp_of(chunk: &[u8], rest: &[u8]) -> Vec<u8> {
+        let mut d = b"RIFF\0\0\0\0WEBP".to_vec();
+        d.extend_from_slice(chunk);
+        d.extend_from_slice(&[0; 4]);
+        d.extend_from_slice(rest);
+        d
+    }
+
+    #[test]
+    fn a_picture_cut_inside_its_size_is_said_to_be_damaged() {
+        // Each of these ends in the middle of the numbers that give the size.
+        for d in [
+            webp_of(b"VP8 ", &[0, 0, 0, 0x9D, 0x01, 0x2A, 1]),
+            webp_of(b"VP8 ", &[0, 0, 0, 0x9D, 0x01, 0x2A, 1, 0, 1]),
+            webp_of(b"VP8L", &[]),
+            webp_of(b"VP8L", &[0x2F, 1]),
+            webp_of(b"VP8X", &[0, 0, 0, 0, 1]),
+            webp_of(b"VP8X", &[0, 0, 0, 0, 1, 0, 0, 1]),
+        ] {
+            assert!(image_info(ImageKind::Webp, &d).is_err(), "{d:?}");
+            assert_eq!(image_size_only(ImageKind::Webp, &d), None, "{d:?}");
+        }
+        let mut bmp = b"BM".to_vec();
+        bmp.resize(14, 0);
+        for (header, rest) in [
+            (12u32, vec![]),
+            (12, vec![3, 0]),
+            (40, vec![]),
+            (40, vec![3, 0, 0, 0]),
+        ] {
+            let mut d = bmp.clone();
+            d.extend_from_slice(&header.to_le_bytes());
+            d.extend_from_slice(&rest);
+            assert!(image_info(ImageKind::Bmp, &d).is_err(), "{d:?}");
+            assert_eq!(image_size_only(ImageKind::Bmp, &d), None, "{d:?}");
+        }
+    }
+
+    #[test]
+    fn an_old_bmp_header_gives_its_size() {
+        let mut d = b"BM".to_vec();
+        d.resize(14, 0);
+        d.extend_from_slice(&12u32.to_le_bytes());
+        d.extend_from_slice(&[3, 0, 2, 0, 1, 0, 24, 0]);
+        let i = image_info(ImageKind::Bmp, &d).unwrap();
+        assert_eq!((i.width, i.height), (3, 2));
+    }
+
+    #[test]
+    fn a_png_that_ends_between_two_chunks_is_cut_off() {
+        let whole = super::tests::png_bytes(2, 2);
+        // Without the last chunk, `IEND`.
+        let e = image_info(ImageKind::Png, &whole[..whole.len() - 12]).unwrap_err();
+        assert!(e.contains("cut off"), "{e}");
+    }
+
+    /// A lock that another program holds on a file makes it opened but not
+    /// read.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_locked_by_another_program_gives_no_first_bytes() {
+        use std::io::BufRead;
+        use std::process::{Command, Stdio};
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.png");
+        std::fs::write(&p, super::tests::png_bytes(1, 1)).unwrap();
+        let script = format!(
+            "$f = [IO.File]::Open('{}', 'Open', 'Read', 'ReadWrite'); $f.Lock(0, 8); [Console]::Out.WriteLine('held'); [Console]::Out.Flush(); $null = [Console]::In.ReadLine()",
+            p.to_string_lossy().replace('\'', "''")
+        );
+        let mut child = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let head = head_of(&p);
+        // Its input ends, so it ends by itself.
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        assert_eq!(line.trim(), "held");
+        assert!(head.is_err(), "{head:?}");
+        assert!(head_of(&p).is_ok());
+    }
+}

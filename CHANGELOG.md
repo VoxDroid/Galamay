@@ -286,6 +286,13 @@ forgets the settings it does not know.
   once newer tasks had enough of them.
 - In a folder too large to be watched whole, a file that was still there could
   be told as deleted, or an old one as new.
+- `proc.shell` refused every command of more than one line, or with a tab in it.
+- An undo that was made but could not be written to the journal was shown as not
+  made. It now says what happened, and the next start settles the step.
+- A patch that adds an empty file before the changes of another one left the
+  empty file out without a word.
+- In a notebook that has a field twice, `notebook.edit` changed the one that is
+  not used.
 - "Try again" on the start screen dropped a setting that could not be saved,
   though Galamay had said it would hold until it quits.
 - The end of a PDF whose text is longer than its file could not be read, text

@@ -766,3 +766,24 @@ mod tests {
         assert_eq!(cut_middle(&long, 10), " (… 200 characters left out …) ");
     }
 }
+
+#[cfg(test)]
+mod last_tests {
+    use super::*;
+
+    #[test]
+    fn what_only_looks_like_an_escape_is_cut_like_any_text() {
+        // A whole escape is never split; `\u{zz}` is no escape.
+        let text = r"\u{zz}".repeat(100);
+        let out = cut_middle(&text, 120);
+        assert!(out.chars().count() <= 120, "{out}");
+        assert!(out.contains("characters left out"), "{out}");
+        let text = r"\u{202e}".repeat(100);
+        let out = cut_middle(&text, 120);
+        let (head, rest) = out.split_once(" (").unwrap();
+        let tail = rest.rsplit_once(") ").unwrap().1;
+        for part in [head, tail] {
+            assert_eq!(part.replace(r"\u{202e}", ""), "", "{out}");
+        }
+    }
+}

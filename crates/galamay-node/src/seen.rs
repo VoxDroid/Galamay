@@ -475,3 +475,78 @@ mod tests {
         assert_eq!(MASK_TEXT, "[masked by Galamay]");
     }
 }
+
+#[cfg(test)]
+mod last_tests {
+    use super::*;
+
+    struct Broken;
+
+    impl Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("the disk went away"))
+        }
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_to_its_end_has_no_mark() {
+        assert!(hash_stream(Broken).is_err());
+    }
+
+    /// A lock that another program holds on a file makes it opened but not
+    /// read.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_with_bytes_locked_by_another_program_has_no_mark() {
+        use std::io::BufRead;
+        use std::process::{Command, Stdio};
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.txt");
+        std::fs::write(&p, "held").unwrap();
+        let script = format!(
+            "$f = [IO.File]::Open('{}', 'Open', 'Read', 'ReadWrite'); $f.Lock(0, 4); [Console]::Out.WriteLine('held'); [Console]::Out.Flush(); $null = [Console]::In.ReadLine()",
+            p.to_string_lossy().replace('\'', "''")
+        );
+        let mut child = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let mark = mark_of(&p, HASH_MAX);
+        // Its input ends, so it ends by itself.
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        assert_eq!(line.trim(), "held");
+        assert!(mark.is_err(), "{mark:?}");
+        assert!(mark_of(&p, HASH_MAX).is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_device_has_no_mark() {
+        assert!(mark_of(Path::new("NUL"), HASH_MAX).is_err());
+    }
+
+    #[test]
+    fn text_over_the_hashing_limit_is_marked_as_its_file_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.txt");
+        std::fs::write(&p, "longer than four").unwrap();
+        let mark = mark_of_text(&p, "longer than four", 4).unwrap();
+        assert!(matches!(mark, Mark::Stamp { len: 16, .. }), "{mark:?}");
+        assert_eq!(mark, mark_of(&p, 4).unwrap());
+    }
+
+    #[test]
+    fn forgetting_for_a_chat_that_read_nothing_changes_nothing() {
+        let s = Seen::default();
+        s.record("a", Path::new("/d/x"), Mark::Hash([0; 32]));
+        s.forget_under("b", Path::new("/d"));
+        assert!(s.get("a", Path::new("/d/x")).is_some());
+    }
+}

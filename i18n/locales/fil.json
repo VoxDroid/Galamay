@@ -1067,6 +1067,7 @@
  "It was changed after Galamay wrote it, so your version was kept.": "Nabago ito matapos itong isulat ng Galamay, kaya pinanatili ang bersyon mo.",
  "It was not attached: {inner}.": "Hindi ito na-attach: {inner}.",
  "It was replaced by a link, so Galamay did not touch it.": "Pinalitan ito ng link, kaya hindi ito ginalaw ng Galamay.",
+ "It was undone, but Galamay could not record the undo in its journal ({inner}). It checks this step again when it starts next.": "Na-undo ito, pero hindi maitala ng Galamay ang undo sa journal nito ({inner}). Susuriin nito ulit ang hakbang na ito sa susunod na pagbukas.",
  "It will run at once, without asking.": "Tatakbo ito agad, nang hindi nagtatanong.",
  "It works in the Blender you have open.": "Gumagana ito sa Blender na bukas mo.",
  "It writes the script in Roblox Studio.": "Isinusulat nito ang script sa Roblox Studio.",

@@ -361,4 +361,17 @@ mod last_tests {
             ]
         );
     }
+
+    #[test]
+    fn a_folder_that_changed_only_because_something_inside_did_is_not_told() {
+        let d = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        fs::create_dir(d.path().join("sub")).unwrap();
+        let before = scan(d.path(), data.path(), true).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        fs::write(d.path().join("sub").join("new"), "x").unwrap();
+        let after = scan(d.path(), data.path(), true).unwrap();
+        let told: Vec<String> = diff(&before, &after).into_iter().map(|c| c.path).collect();
+        assert_eq!(told, ["sub/new"]);
+    }
 }

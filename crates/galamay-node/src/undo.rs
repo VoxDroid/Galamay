@@ -179,23 +179,38 @@ impl Inner {
                 continue;
             }
             match self.undo_row(&row) {
-                Ok(None) => report.restored += 1,
-                Ok(Some(note)) => {
-                    // Back at its place, and not gone from the other.
-                    report.restored += 1;
-                    let _ =
-                        self.db
-                            .update(row.id, StepStatus::Undone, &row.record, None, Some(&note));
-                    report.failed.push(UndoFailure {
-                        step: row.step,
-                        path: row
-                            .record
-                            .paths()
-                            .first()
-                            .map(|p| display(Path::new(p)))
-                            .unwrap_or_default(),
-                        reason: note,
-                    });
+                // Reversed. When that cannot be recorded the row stays as
+                // one being undone, and the next start settles it.
+                Ok(note) => {
+                    let kept = self.db.update(
+                        row.id,
+                        StepStatus::Undone,
+                        &row.record,
+                        None,
+                        note.as_deref(),
+                    );
+                    let said = match kept {
+                        Ok(()) => {
+                            report.restored += 1;
+                            // Back at its place, and not gone from the other.
+                            note
+                        }
+                        Err(e) => Some(format!(
+                            "It was undone, but Galamay could not record the undo in its journal ({e}). It checks this step again when it starts next."
+                        )),
+                    };
+                    if let Some(reason) = said {
+                        report.failed.push(UndoFailure {
+                            step: row.step,
+                            path: row
+                                .record
+                                .paths()
+                                .first()
+                                .map(|p| display(Path::new(p)))
+                                .unwrap_or_default(),
+                            reason,
+                        });
+                    }
                 }
                 Err((path, reason)) => {
                     let _ = self.db.update(
@@ -236,7 +251,8 @@ impl Inner {
             })
     }
 
-    /// Reverses one step. A note says what of it is left at the other place.
+    /// Reverses one step; that it is done is for the caller to record. A note
+    /// says what of it is left at the other place.
     fn undo_row(&mut self, row: &Row) -> Result<Option<String>, Refusal> {
         let done = match &row.record {
             OpRecord::Run { cwd, .. } => Err(refuse(Path::new(cwd), "a command cannot be undone")),
@@ -328,7 +344,7 @@ impl Inner {
             sync_parent(&d);
         }
         self.cp(Checkpoint::UndoApplied);
-        self.mark(row, StepStatus::Undone, None)
+        Ok(())
     }
 
     /// Reverses `fs.unzip`: removes the folder it made, if nothing in it
@@ -384,7 +400,7 @@ impl Inner {
         let _ = crate::durable::remove_tree(&aside);
         sync_parent(p);
         self.cp(Checkpoint::UndoApplied);
-        self.mark(row, StepStatus::Undone, None)
+        Ok(())
     }
 
     /// Reverses the creation of a file (fs.write of a new file, fs.copy).
@@ -436,7 +452,7 @@ impl Inner {
         }
         sync_parent(p);
         self.cp(Checkpoint::UndoApplied);
-        self.mark(row, StepStatus::Undone, None)
+        Ok(())
     }
 
     fn undo_overwrite(
@@ -511,7 +527,7 @@ impl Inner {
         let _ = remove_file_forced(&aside);
         sync_parent(p);
         self.cp(Checkpoint::UndoApplied);
-        self.mark(row, StepStatus::Undone, None)
+        Ok(())
     }
 
     fn undo_move(
@@ -567,7 +583,6 @@ impl Inner {
                 .map_err(|msg| refuse(to, format!("it could not be moved back ({msg})")))?;
         }
         self.cp(Checkpoint::UndoApplied);
-        self.mark(row, StepStatus::Undone, None)?;
         Ok(left)
     }
 
@@ -617,7 +632,6 @@ impl Inner {
             let _ = fs::remove_dir(bin);
         }
         self.cp(Checkpoint::UndoApplied);
-        self.mark(row, StepStatus::Undone, None)?;
         Ok(left)
     }
 }
@@ -627,5 +641,37 @@ fn first_upper(s: &str) -> String {
     match c.next() {
         Some(f) => f.to_uppercase().chain(c).collect(),
         None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[test]
+    fn what_cannot_be_put_back_is_said_to_be_where_it_was_set_aside() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (aside, p) = (tmp.path().join("aside"), tmp.path().join("p"));
+        fs::write(&aside, "set aside").unwrap();
+        fs::write(&p, "somebody else's").unwrap();
+        for is_dir in [false, true] {
+            let (path, reason) = put_back(&aside, &p, is_dir, "it was kept".into());
+            assert_eq!(path, display(&p));
+            assert!(
+                reason
+                    .starts_with("it was kept; it could not be put back in its place and is now "),
+                "{reason}"
+            );
+            assert!(reason.ends_with(&display(&aside)), "{reason}");
+        }
+        assert_eq!(fs::read_to_string(&aside).unwrap(), "set aside");
+        assert_eq!(fs::read_to_string(&p).unwrap(), "somebody else's");
+    }
+
+    #[test]
+    fn a_reason_is_shown_with_a_capital_and_none_stays_none() {
+        assert_eq!(first_upper("it was kept"), "It was kept");
+        assert_eq!(first_upper(""), "");
     }
 }

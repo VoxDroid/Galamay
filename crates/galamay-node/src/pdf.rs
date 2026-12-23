@@ -2942,4 +2942,160 @@ mod feature_tests {
         let held: usize = map.values().map(String::len).sum();
         assert!(held <= TEXT_MAX, "{held}");
     }
+
+    #[test]
+    fn the_number_of_an_object_is_found_also_at_the_very_start_of_a_file() {
+        for (data, at, number) in [
+            (&b"1 0 obj"[..], 4, Some(1)),
+            (b" obj", 1, None),
+            (b"0 obj", 2, None),
+            (b" 0 obj", 3, None),
+            (b"x1 0 obj", 5, None),
+            (b"1234567890 0 obj", 13, None),
+        ] {
+            assert_eq!(header_before(data, at), number, "{data:?}");
+        }
+    }
+
+    #[test]
+    fn packed_data_that_is_cut_off_is_unpacked_as_far_as_it_goes() {
+        use std::io::Write;
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::none());
+        z.write_all(&[b'q'; 400]).unwrap();
+        let packed = z.finish().unwrap();
+        let some = inflate(&packed[..200], 1000).unwrap();
+        assert!(!some.is_empty() && some.len() < 400, "{}", some.len());
+        assert!(some.iter().all(|&b| b == b'q'));
+        assert_eq!(inflate(b"x", 1000).map(|v| v.len()), Some(0));
+    }
+
+    #[test]
+    fn a_z_inside_a_group_of_ascii85_is_left_out() {
+        assert_eq!(ascii85(b"!!z!!!~>"), ascii85(b"!!!!!~>"));
+    }
+
+    #[test]
+    fn a_glyph_named_by_a_code_of_the_wrong_length_is_no_character() {
+        assert_eq!(glyph("uni0041"), Some('A'));
+        assert_eq!(glyph("uni41"), None);
+        assert_eq!(glyph("u0000041"), None);
+    }
+
+    #[test]
+    fn a_picture_in_the_page_whose_data_holds_ei_goes_on_to_the_real_end() {
+        assert_eq!(
+            text_of("BI /W 1 ID x EIx yz EI BT /F1 9 Tf (after) Tj ET"),
+            "after"
+        );
+    }
+
+    #[test]
+    fn a_length_that_cannot_be_right_is_not_believed() {
+        for length in ["-1", "999999999"] {
+            let mut content = format!("<< /Length {length} >>\nstream\n").into_bytes();
+            content.extend_from_slice(SHOW);
+            content.extend_from_slice(b"\nendstream");
+            assert_eq!(read(&page(content, PLAIN, "", vec![])), "packed", "{length}");
+        }
+    }
+
+    #[test]
+    fn an_object_stream_with_a_count_or_start_below_zero_is_passed_over() {
+        for numbers in ["/N -1 /First 4", "/N 1 /First -1"] {
+            let mut data = one_page(SHOW);
+            define(
+                &mut data,
+                9,
+                &stream(&format!("/Type /ObjStm {numbers}"), b"4 0 (in place of the page)"),
+            );
+            assert_eq!(read(&data), "packed", "{numbers}");
+        }
+    }
+
+    #[test]
+    fn an_object_stream_past_the_most_objects_is_not_opened() {
+        let mut data = one_page(SHOW);
+        for n in 0..MAX_OBJECTS {
+            data.extend_from_slice(format!("{} 0 obj 1 endobj\n", n + 100).as_bytes());
+        }
+        define(
+            &mut data,
+            9,
+            &stream("/Type /ObjStm /N 1 /First 4", b"8 0 (held)"),
+        );
+        let (mut doc, streams, _) = Doc::index(&data, far());
+        doc.open_object_streams(&streams);
+        assert!(!doc.objs.contains_key(&8));
+    }
+
+    #[test]
+    fn past_its_time_nothing_is_unpacked_and_no_page_is_visited() {
+        let data = one_page(SHOW);
+        let (mut doc, _, trailer) = Doc::index(&data, far());
+        doc.deadline = Instant::now();
+        assert!(doc.decode(&Dict::new(), Some((0, 4))).is_none());
+        let (pages, _) = doc.page_list(&trailer);
+        assert!(pages.is_empty());
+        assert!(doc.cut);
+    }
+
+    #[test]
+    fn one_node_with_more_children_than_are_visited_says_there_are_more_pages() {
+        let kids = "3 0 R ".repeat(MAX_PAGE_NODES + 1);
+        let data = pdf(
+            &[
+                o("<< /Type /Catalog /Pages 2 0 R >>"),
+                o(&format!("<< /Kids [{kids}] >>")),
+                o("<< /Type /Page >>"),
+            ],
+            "",
+        );
+        let (mut doc, _, trailer) = Doc::index(&data, far());
+        let (_, capped) = doc.page_list(&trailer);
+        assert!(capped);
+    }
+
+    #[test]
+    fn a_font_stops_once_a_page_has_no_room_left() {
+        let mut font = Font {
+            wide: true,
+            map: HashMap::from([(1, "abcd".to_string())]),
+            table: Vec::new(),
+            opaque: false,
+        };
+        let mut unreadable = false;
+        assert_eq!(
+            font.decode(&[0, 1, 0, 1, 0, 1], 5, &mut unreadable),
+            "abcdabcd"
+        );
+        // A byte below the printable ones says nothing about a font whose
+        // text cannot be read.
+        font.wide = false;
+        font.opaque = true;
+        font.map.clear();
+        assert_eq!(font.decode(b"\x01", 5, &mut unreadable), "");
+        assert!(!unreadable);
+        assert_eq!(font.decode(b"a", 5, &mut unreadable), "");
+        assert!(unreadable);
+    }
+
+    #[test]
+    fn no_more_than_four_mebibytes_of_text_are_read_from_one_file() {
+        let text = "x".repeat(200_000);
+        let content = stream("", format!("BT /F1 9 Tf ({text}) Tj ET").as_bytes());
+        let kids: String = (0..30).map(|i| format!("{} 0 R ", i + 5)).collect();
+        let mut all = vec![
+            o("<< /Type /Catalog /Pages 2 0 R >>"),
+            o(&format!(
+                "<< /Type /Pages /Kids [{kids}] /Resources << /Font << /F1 4 0 R >> >> >>"
+            )),
+            content,
+            o(PLAIN),
+        ];
+        all.extend((0..30).map(|_| o("<< /Type /Page /Contents 3 0 R >>")));
+        let r = extract(&pdf(&all, ""), usize::MAX).unwrap();
+        assert!(!r.done);
+        assert!(r.stopped.is_some_and(|w| w.contains("4 MiB")), "{:?}", r.stopped);
+        assert!(r.text.len() < TEXT_MAX + 300_000, "{}", r.text.len());
+    }
 }

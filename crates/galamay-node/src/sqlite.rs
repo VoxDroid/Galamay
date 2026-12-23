@@ -274,6 +274,25 @@ fn copy_snapshot(data_dir: &Path, path: &Path) -> Result<(Snapshot, PathBuf), St
     Ok((snapshot, copy))
 }
 
+/// Windows gives a program only paths of up to 260 characters, unless they
+/// are written in full; SQLite takes such a path through a file system of its
+/// own that knows them.
+#[cfg(windows)]
+fn connect(file: &Path, flags: OpenFlags) -> rusqlite::Result<Connection> {
+    // The names SQLite makes from it, as `-journal`, count too.
+    if file.as_os_str().len() > 240
+        && let Ok(full) = fs::canonicalize(file)
+    {
+        return Connection::open_with_flags_and_vfs(full, flags, c"win32-longpath");
+    }
+    Connection::open_with_flags(file, flags)
+}
+
+#[cfg(not(windows))]
+fn connect(file: &Path, flags: OpenFlags) -> rusqlite::Result<Connection> {
+    Connection::open_with_flags(file, flags)
+}
+
 fn open(data_dir: &Path, path: &Path, limits: QueryLimits) -> Result<Opened, String> {
     let shown = display(path);
     let wal = header_of(path)?;
@@ -290,7 +309,7 @@ fn open(data_dir: &Path, path: &Path, limits: QueryLimits) -> Result<Opened, Str
     // Read-only, no URI handling, no create. The copy of a WAL database is
     // opened read-only too; SQLite makes its -shm file in the private folder.
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(&file, flags)
+    let conn = connect(&file, flags)
         .map_err(|e| format!("Could not open {shown}: {}.", sqlite_words(&e)))?;
     let setup = |r: rusqlite::Result<()>| {
         r.map_err(|e| {
@@ -526,6 +545,79 @@ fn quote_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
+/// Text of a row, with a mark in the place of bytes that are no text.
+fn lossy(r: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<Option<String>> {
+    Ok(match r.get_ref(i)? {
+        ValueRef::Text(b) | ValueRef::Blob(b) => Some(String::from_utf8_lossy(b).into_owned()),
+        _ => None,
+    })
+}
+
+/// The lines for one table or view: itself, its columns and its indexes.
+fn describe(conn: &Connection, name: &str, kind: &str) -> rusqlite::Result<Vec<String>> {
+    let mut cols: Vec<String> = Vec::new();
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({})", quote_ident(name)))?;
+    let mut rs = stmt.query([])?;
+    while let Some(r) = rs.next()? {
+        let cname = lossy(r, 1)?.unwrap_or_default();
+        let ctype = lossy(r, 2)?.unwrap_or_default();
+        let notnull: i64 = r.get(3)?;
+        let pk: i64 = r.get(5)?;
+        let mut c = format!(
+            "  {} {}",
+            cut_shown_end(&shown_str(&cname), 80).0,
+            if ctype.is_empty() {
+                "(no type)".to_owned()
+            } else {
+                cut_shown_end(&shown_str(&ctype), 40).0
+            }
+        );
+        if pk > 0 {
+            c.push_str(" primary key");
+        }
+        if notnull != 0 {
+            c.push_str(" not null");
+        }
+        cols.push(c);
+    }
+    let mut lines = vec![format!(
+        "{kind} {} ({} columns)",
+        cut_shown_end(&shown_str(name), 120).0,
+        cols.len()
+    )];
+    lines.extend(cols);
+    if kind != "table" {
+        return Ok(lines);
+    }
+    let mut idx: Vec<(String, bool)> = Vec::new();
+    let mut stmt = conn.prepare(&format!("PRAGMA index_list({})", quote_ident(name)))?;
+    let mut rs = stmt.query([])?;
+    while let Some(r) = rs.next()? {
+        let unique: i64 = r.get(2)?;
+        idx.push((lossy(r, 1)?.unwrap_or_default(), unique != 0));
+    }
+    for (iname, unique) in idx {
+        let mut cols: Vec<String> = Vec::new();
+        let mut stmt = conn.prepare(&format!("PRAGMA index_info({})", quote_ident(&iname)))?;
+        let mut rs = stmt.query([])?;
+        while let Some(r) = rs.next()? {
+            let c = lossy(r, 2)?;
+            cols.push(c.map_or_else(|| "(expression)".to_owned(), |c| shown_str(&c)));
+        }
+        lines.push(format!(
+            "  index {}{} on ({})",
+            cut_shown_end(&shown_str(&iname), 120).0,
+            if unique { " (unique)" } else { "" },
+            if cols.is_empty() {
+                "columns that could not be read".to_owned()
+            } else {
+                cols.join(", ")
+            }
+        ));
+    }
+    Ok(lines)
+}
+
 /// `sqlite.schema`: the tables and views with their columns and indexes.
 pub(crate) fn schema(
     data_dir: &Path,
@@ -546,8 +638,8 @@ pub(crate) fn schema(
             .map_err(fail)?;
         let mut rs = stmt.query([]).map_err(fail)?;
         while let Some(r) = rs.next().map_err(fail)? {
-            let name: String = r.get(0).map_err(fail)?;
-            let kind: String = r.get(1).map_err(fail)?;
+            let name = lossy(r, 0).map_err(fail)?.unwrap_or_default();
+            let kind = lossy(r, 1).map_err(fail)?.unwrap_or_default();
             if table.is_none_or(|t| t == name) {
                 objects.push((name, kind));
             }
@@ -563,75 +655,15 @@ pub(crate) fn schema(
     }
     let mut lines: Vec<String> = Vec::new();
     for (name, kind) in &objects {
-        let mut cols: Vec<String> = Vec::new();
-        {
-            let mut stmt = o
-                .conn
-                .prepare(&format!("PRAGMA table_info({})", quote_ident(name)))
-                .map_err(fail)?;
-            let mut rs = stmt.query([]).map_err(fail)?;
-            while let Some(r) = rs.next().map_err(fail)? {
-                let cname: String = r.get(1).map_err(fail)?;
-                let ctype: String = r.get(2).map_err(fail)?;
-                let notnull: i64 = r.get(3).map_err(fail)?;
-                let pk: i64 = r.get(5).map_err(fail)?;
-                let mut c = format!(
-                    "  {} {}",
-                    cut_shown_end(&shown_str(&cname), 80).0,
-                    if ctype.is_empty() {
-                        "(no type)".to_owned()
-                    } else {
-                        cut_shown_end(&shown_str(&ctype), 40).0
-                    }
-                );
-                if pk > 0 {
-                    c.push_str(" primary key");
-                }
-                if notnull != 0 {
-                    c.push_str(" not null");
-                }
-                cols.push(c);
-            }
-        }
-        lines.push(format!(
-            "{} {} ({} columns)",
-            kind,
-            cut_shown_end(&shown_str(name), 120).0,
-            cols.len()
-        ));
-        lines.extend(cols);
-        if kind == "table" {
-            let mut idx: Vec<(String, bool)> = Vec::new();
-            {
-                let mut stmt = o
-                    .conn
-                    .prepare(&format!("PRAGMA index_list({})", quote_ident(name)))
-                    .map_err(fail)?;
-                let mut rs = stmt.query([]).map_err(fail)?;
-                while let Some(r) = rs.next().map_err(fail)? {
-                    let iname: String = r.get(1).map_err(fail)?;
-                    let unique: i64 = r.get(2).map_err(fail)?;
-                    idx.push((iname, unique != 0));
-                }
-            }
-            for (iname, unique) in idx {
-                let mut cols: Vec<String> = Vec::new();
-                let mut stmt = o
-                    .conn
-                    .prepare(&format!("PRAGMA index_info({})", quote_ident(&iname)))
-                    .map_err(fail)?;
-                let mut rs = stmt.query([]).map_err(fail)?;
-                while let Some(r) = rs.next().map_err(fail)? {
-                    let c: Option<String> = r.get(2).map_err(fail)?;
-                    cols.push(c.map_or_else(|| "(expression)".to_owned(), |c| shown_str(&c)));
-                }
-                lines.push(format!(
-                    "  index {}{} on ({})",
-                    cut_shown_end(&shown_str(&iname), 120).0,
-                    if unique { " (unique)" } else { "" },
-                    cols.join(", ")
-                ));
-            }
+        match describe(&o.conn, name, kind) {
+            Ok(l) => lines.extend(l),
+            Err(e) if o.timed_out.load(Ordering::SeqCst) => return Err(fail(e)),
+            // One that cannot be looked at does not hide the others.
+            Err(e) => lines.push(format!(
+                "{kind} {} (it could not be read: {})",
+                cut_shown_end(&shown_str(name), 120).0,
+                sqlite_words(&e)
+            )),
         }
     }
     let notes: Vec<String> = o.note.iter().cloned().collect();
@@ -1246,5 +1278,222 @@ mod answer_tests {
         let e = ask(data.path(), &p, "SELECT 1", 0).unwrap_err();
         assert!(e.starts_with("Could not read "), "{e}");
         assert!(e.contains("in use by another program"), "{e}");
+    }
+}
+
+#[cfg(test)]
+mod last_tests {
+    use super::*;
+
+    fn database(dir: &Path, sql: &str) -> PathBuf {
+        let p = dir.join("t.db");
+        let c = Connection::open(&p).unwrap();
+        c.execute_batch(sql).unwrap();
+        p
+    }
+
+    fn ask(data: &Path, p: &Path, sql: &str) -> Result<String, String> {
+        query(data, p, sql, 0, 50, QueryLimits::default())
+    }
+
+    fn list(p: &Path, table: Option<&str>) -> Result<String, String> {
+        schema(p.parent().unwrap(), p, table, QueryLimits::default())
+    }
+
+    /// Puts bytes that are no UTF-8 text in place of `word`, wherever the
+    /// schema writes it.
+    fn garble(p: &Path, word: &str) {
+        let c = Connection::open(p).unwrap();
+        c.pragma_update(None, "writable_schema", true).unwrap();
+        let bad = "CAST(x'ff41' AS TEXT)";
+        for column in ["name", "tbl_name", "sql"] {
+            c.execute_batch(&format!(
+                "UPDATE sqlite_schema SET {column} = replace({column}, '{word}', {bad}) WHERE {column} IS NOT NULL"
+            ))
+            .unwrap();
+        }
+    }
+
+    const TWO: &str = "CREATE TABLE good(a);
+        CREATE TABLE bad(zzcol zztype);
+        CREATE INDEX zzindex ON bad(zzcol);";
+
+    #[test]
+    fn a_column_or_index_name_that_is_no_text_does_not_stop_the_other_tables() {
+        for word in ["zzcol", "zztype", "zzindex"] {
+            let d = tempfile::tempdir().unwrap();
+            let p = database(d.path(), TWO);
+            garble(&p, word);
+            let out = list(&p, Some("good")).unwrap();
+            assert!(out.contains("table good (1 columns)"), "{word}: {out}");
+            // The table with the odd name is answered in words.
+            let bad = list(&p, Some("bad")).unwrap_or_else(|e| e);
+            assert!(!bad.is_empty(), "{word}");
+        }
+    }
+
+    #[test]
+    fn a_table_name_that_is_no_text_is_answered_in_words() {
+        let d = tempfile::tempdir().unwrap();
+        let p = database(d.path(), "CREATE TABLE good(a); CREATE TABLE zzname(a);");
+        garble(&p, "zzname");
+        let answer = list(&p, None);
+        assert!(
+            answer.is_ok() || answer.clone().unwrap_err().starts_with("SQLite said: "),
+            "{answer:?}"
+        );
+    }
+
+    #[test]
+    fn one_odd_table_or_view_does_not_hide_the_others() {
+        for (sql, word) in [
+            (TWO, Some("zzcol")),
+            (
+                "CREATE TABLE good(a); CREATE TABLE zzname(a);",
+                Some("zzname"),
+            ),
+            (
+                "CREATE TABLE good(a); CREATE TABLE gone(a);
+                 CREATE VIEW broken AS SELECT a FROM gone; DROP TABLE gone;",
+                None,
+            ),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let p = database(d.path(), sql);
+            if let Some(word) = word {
+                garble(&p, word);
+            }
+            let out = list(&p, None).unwrap();
+            assert!(out.contains("table good (1 columns)"), "{sql}: {out}");
+        }
+    }
+
+    #[test]
+    fn a_view_over_a_table_that_is_gone_is_named_with_what_is_missing() {
+        let d = tempfile::tempdir().unwrap();
+        let p = database(
+            d.path(),
+            "CREATE TABLE gone(a); CREATE VIEW broken AS SELECT a FROM gone; DROP TABLE gone;",
+        );
+        let answer = list(&p, None).unwrap_or_else(|e| e);
+        assert!(answer.contains("gone"), "{answer}");
+    }
+
+    #[test]
+    fn a_view_that_would_load_a_library_is_never_run() {
+        let d = tempfile::tempdir().unwrap();
+        let p = database(
+            d.path(),
+            "CREATE TABLE t(a); CREATE VIEW v AS SELECT load_extension('x') AS y;",
+        );
+        let answer = list(&p, None).unwrap_or_else(|e| e);
+        assert!(answer.contains("load_extension"), "{answer}");
+        let e = ask(d.path(), &p, "SELECT y FROM v").unwrap_err();
+        assert!(e.contains("load_extension"), "{e}");
+    }
+
+    #[test]
+    fn text_that_grows_long_when_shown_is_cut_and_its_own_length_said() {
+        let d = tempfile::tempdir().unwrap();
+        let p = database(d.path(), "CREATE TABLE t(a)");
+        // 150 characters, each shown as an escape of several.
+        let out = ask(
+            d.path(),
+            &p,
+            "SELECT replace(printf('%.150c', 'x'), 'x', char(1)) AS v",
+        )
+        .unwrap();
+        assert!(out.contains("(150 characters)"), "{out}");
+        let row = out.lines().find(|l| l.starts_with("1| ")).unwrap();
+        assert!(row.chars().count() < 250, "{row}");
+    }
+
+    #[test]
+    fn a_failure_without_a_message_is_still_described() {
+        let e = rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(5), None);
+        assert!(!sqlite_words(&e).is_empty());
+    }
+
+    #[test]
+    fn a_database_in_a_very_deep_folder_is_read() {
+        let d = tempfile::tempdir().unwrap();
+        let short = database(d.path(), "CREATE TABLE t(a); INSERT INTO t VALUES (7)");
+        let mut deep = d.path().to_path_buf();
+        for i in 0..12 {
+            deep.push(format!("folder-number-{i:02}-of-many"));
+        }
+        fs::create_dir_all(&deep).unwrap();
+        let p = deep.join("t.db");
+        fs::rename(&short, &p).unwrap();
+        let out = ask(d.path(), &p, "SELECT a FROM t").unwrap();
+        assert!(out.contains("1| 7"), "{out}");
+    }
+
+    /// Another program that holds a lock on some bytes of a file until it is
+    /// dropped.
+    #[cfg(windows)]
+    struct Holder(std::process::Child);
+
+    #[cfg(windows)]
+    impl Holder {
+        fn lock(path: &Path, from: u64, bytes: u64) -> Holder {
+            use std::io::BufRead;
+            use std::process::{Command, Stdio};
+            let script = format!(
+                "$f = [IO.File]::Open('{}', 'Open', 'Read', 'ReadWrite'); $f.Lock({from}, {bytes}); [Console]::Out.WriteLine('held'); [Console]::Out.Flush(); $null = [Console]::In.ReadLine()",
+                path.to_string_lossy().replace('\'', "''")
+            );
+            let mut child = Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut line = String::new();
+            std::io::BufReader::new(child.stdout.take().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            assert_eq!(line.trim(), "held");
+            Holder(child)
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for Holder {
+        fn drop(&mut self) {
+            // Its input ends, so it ends by itself.
+            drop(self.0.stdin.take());
+            let _ = self.0.wait();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_database_with_bytes_locked_by_another_program_is_said_and_no_copy_stays() {
+        let d = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let p = database(
+            d.path(),
+            "PRAGMA journal_mode = WAL; CREATE TABLE t(a); INSERT INTO t VALUES (7)",
+        );
+        {
+            // The start of the file cannot even be read.
+            let _held = Holder::lock(&p, 0, 100);
+            let e = ask(data.path(), &p, "SELECT a FROM t").unwrap_err();
+            assert!(e.starts_with("Could not read "), "{e}");
+        }
+        {
+            // The header can, the rest cannot be copied.
+            let _held = Holder::lock(&p, 512, 100);
+            let e = ask(data.path(), &p, "SELECT a FROM t").unwrap_err();
+            assert!(e.starts_with("Could not copy "), "{e}");
+            let kept = fs::read_dir(data.path().join(SNAPSHOT_FOLDER)).unwrap();
+            assert_eq!(kept.count(), 0);
+        }
+        assert!(
+            ask(data.path(), &p, "SELECT a FROM t")
+                .unwrap()
+                .contains("1| 7")
+        );
     }
 }

@@ -1042,6 +1042,7 @@
  "It was changed after Galamay wrote it, so your version was kept.": "在 Galamay 写入它之后它被更改过，因此保留了你的版本。",
  "It was not attached: {inner}.": "它未被附加：{inner}。",
  "It was replaced by a link, so Galamay did not touch it.": "它已被替换成链接，因此 Galamay 没有触碰它。",
+ "It was undone, but Galamay could not record the undo in its journal ({inner}). It checks this step again when it starts next.": "已撤销，但 Galamay 无法在其运行日志中记录此事（{inner}）。下次启动时会再次检查这一步。",
  "It will run at once, without asking.": "它会立即运行，不经询问。",
  "It works in the Blender you have open.": "它在你打开的 Blender 中工作。",
  "It writes the script in Roblox Studio.": "它在 Roblox Studio 中编写脚本。",

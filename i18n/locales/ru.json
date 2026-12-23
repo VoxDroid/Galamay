@@ -1117,6 +1117,7 @@
  "It was changed after Galamay wrote it, so your version was kept.": "Объект изменили после того, как Galamay его записал, поэтому ваша версия сохранена.",
  "It was not attached: {inner}.": "Не прикреплено: {inner}.",
  "It was replaced by a link, so Galamay did not touch it.": "Объект заменён ссылкой, поэтому Galamay его не тронул.",
+ "It was undone, but Galamay could not record the undo in its journal ({inner}). It checks this step again when it starts next.": "Откат выполнен, но Galamay не смог записать его в свой журнал ({inner}). При следующем запуске он проверит этот шаг ещё раз.",
  "It will run at once, without asking.": "Оно выполнится сразу, без подтверждения.",
  "It works in the Blender you have open.": "Работает в открытом у вас Blender.",
  "It writes the script in Roblox Studio.": "Пишет скрипт в Roblox Studio.",

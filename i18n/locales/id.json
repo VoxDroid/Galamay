@@ -1042,6 +1042,7 @@
  "It was changed after Galamay wrote it, so your version was kept.": "Ini berubah setelah Galamay menulisnya, jadi versi Anda dipertahankan.",
  "It was not attached: {inner}.": "Tidak dilampirkan: {inner}.",
  "It was replaced by a link, so Galamay did not touch it.": "Ini sudah diganti dengan tautan, jadi Galamay tidak menyentuhnya.",
+ "It was undone, but Galamay could not record the undo in its journal ({inner}). It checks this step again when it starts next.": "Langkah ini sudah diurungkan, tetapi Galamay tidak dapat mencatatnya di jurnalnya ({inner}). Langkah ini diperiksa lagi saat Galamay dimulai berikutnya.",
  "It will run at once, without asking.": "Ini akan langsung dijalankan, tanpa bertanya.",
  "It works in the Blender you have open.": "AI bekerja di Blender yang sedang Anda buka.",
  "It writes the script in Roblox Studio.": "AI menulis skrip di Roblox Studio.",

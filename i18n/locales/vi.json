@@ -1042,6 +1042,7 @@
  "It was changed after Galamay wrote it, so your version was kept.": "Nó đã bị thay đổi sau khi Galamay ghi, nên phiên bản của bạn được giữ lại.",
  "It was not attached: {inner}.": "Nó không được đính kèm: {inner}.",
  "It was replaced by a link, so Galamay did not touch it.": "Nó đã bị thay bằng một liên kết, nên Galamay không đụng đến.",
+ "It was undone, but Galamay could not record the undo in its journal ({inner}). It checks this step again when it starts next.": "Đã hoàn tác, nhưng Galamay không thể ghi việc này vào sổ ghi của mình ({inner}). Galamay sẽ kiểm tra lại bước này ở lần khởi động tiếp theo.",
  "It will run at once, without asking.": "Nó sẽ chạy ngay, không hỏi.",
  "It works in the Blender you have open.": "Nó làm việc trong Blender bạn đang mở.",
  "It writes the script in Roblox Studio.": "Nó viết tập lệnh trong Roblox Studio.",

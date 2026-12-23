@@ -280,3 +280,17 @@ mod tests {
         assert!(for_file(Path::new("Makefile")).is_none());
     }
 }
+
+#[cfg(test)]
+mod last_tests {
+    use super::*;
+
+    /// A name ending in half of a pair of UTF-16 units is no text.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_whose_ending_is_no_text_is_of_no_known_kind() {
+        use std::os::windows::ffi::OsStringExt;
+        let name = std::ffi::OsString::from_wide(&[u16::from(b'a'), u16::from(b'.'), 0xD800]);
+        assert!(for_file(Path::new(&name)).is_none());
+    }
+}
