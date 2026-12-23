@@ -588,8 +588,8 @@ impl Inner {
         if crate::web::is_web_tool(&req.tool) {
             return self.plan_web(req);
         }
-        if galamay_protocol::extras::is_extra_tool(&req.tool) {
-            return self.plan_extra(req, tainted);
+        if let Some(switch) = galamay_protocol::extras::switch_of(&req.tool) {
+            return self.plan_extra(req, switch, tainted);
         }
         if req.tool.starts_with("chat.") {
             return self.plan_chat(req);

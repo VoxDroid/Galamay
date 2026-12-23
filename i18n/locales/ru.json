@@ -2412,6 +2412,7 @@
  "There is no folder to keep the instructions in.": "Нет папки для хранения инструкций.",
  "There is no question {id} of this chat. Galamay forgets questions when it restarts.": "В этом чате нет вопроса {id}. Galamay забывает вопросы при перезапуске.",
  "There is no screen {screen}: this computer has {count}.": "Экрана {screen} нет: экранов у этого компьютера — {count}.",
+ "There is no statement in that text, only blanks or a comment. Nothing was run.": "В этом тексте нет инструкции, только пробелы или комментарий. Ничего не выполнено.",
  "There is no step with that number.": "Шага с таким номером нет.",
  "There is no tool named `{tool}`.": "Инструмента с именем `{tool}` нет.",
  "There is no tool named `{tool}`. Did you mean {other}?": "Инструмента с именем `{tool}` нет. Возможно, вы имели в виду {other}?",

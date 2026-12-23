@@ -2313,6 +2313,7 @@
  "There is no folder to keep the instructions in.": "指示を保存するフォルダーがありません。",
  "There is no question {id} of this chat. Galamay forgets questions when it restarts.": "このチャットに質問{id}はありません。Galamayは再起動すると質問を忘れます。",
  "There is no screen {screen}: this computer has {count}.": "画面{screen}はありません。このコンピューターの画面は{count}枚です。",
+ "There is no statement in that text, only blanks or a comment. Nothing was run.": "そのテキストには文がなく、空白かコメントだけです。何も実行していません。",
  "There is no step with that number.": "その番号のステップはありません。",
  "There is no tool named `{tool}`.": "`{tool}`という名前のツールはありません。",
  "There is no tool named `{tool}`. Did you mean {other}?": "`{tool}`という名前のツールはありません。{other}のことですか？",

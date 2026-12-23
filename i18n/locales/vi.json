@@ -2313,6 +2313,7 @@
  "There is no folder to keep the instructions in.": "Không có thư mục nào để giữ chỉ dẫn.",
  "There is no question {id} of this chat. Galamay forgets questions when it restarts.": "Không có câu hỏi {id} của cuộc trò chuyện này. Galamay quên các câu hỏi khi khởi động lại.",
  "There is no screen {screen}: this computer has {count}.": "Không có màn hình {screen}: máy tính này có {count}.",
+ "There is no statement in that text, only blanks or a comment. Nothing was run.": "Văn bản đó không có câu lệnh nào, chỉ có khoảng trắng hoặc chú thích. Không có gì được chạy.",
  "There is no step with that number.": "Không có bước nào mang số đó.",
  "There is no tool named `{tool}`.": "Không có công cụ nào tên `{tool}`.",
  "There is no tool named `{tool}`. Did you mean {other}?": "Không có công cụ nào tên `{tool}`. Có phải ý bạn là {other}?",

@@ -2346,6 +2346,7 @@
  "There is no folder to keep the instructions in.": "Talimatların saklanacağı bir klasör yok.",
  "There is no question {id} of this chat. Galamay forgets questions when it restarts.": "Bu sohbetin {id} sorusu yok. Galamay yeniden başladığında soruları unutur.",
  "There is no screen {screen}: this computer has {count}.": "{screen} numaralı ekran yok: bu bilgisayardaki ekran sayısı {count}.",
+ "There is no statement in that text, only blanks or a comment. Nothing was run.": "Bu metinde bir deyim yok, yalnızca boşluk veya yorum var. Hiçbir şey çalıştırılmadı.",
  "There is no step with that number.": "Bu numarada bir adım yok.",
  "There is no tool named `{tool}`.": "`{tool}` adında bir araç yok.",
  "There is no tool named `{tool}`. Did you mean {other}?": "`{tool}` adında bir araç yok. Bunu mu demek istediniz: {other}?",

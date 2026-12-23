@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use galamay_protocol::extras::{
-    CLIPBOARD_MAX_CHARS, SQLITE_ROWS_DEFAULT, SQLITE_ROWS_MAX, SQLITE_SQL_MAX, switch_of,
+    CLIPBOARD_MAX_CHARS, ExtraSwitch, SQLITE_ROWS_DEFAULT, SQLITE_ROWS_MAX, SQLITE_SQL_MAX,
 };
 use galamay_protocol::wire::{ExternalPreview, MAX_EXTERNAL_ARGUMENTS_CHARS};
 use serde_json::{Map, Value};
@@ -180,16 +180,13 @@ fn off_message(tool: &str) -> String {
 
 impl Inner {
     /// Plans a call of an extra tool.
-    pub(crate) fn plan_extra(&self, req: &Request, tainted: bool) -> PlanResult {
+    pub(crate) fn plan_extra(
+        &self,
+        req: &Request,
+        switch: ExtraSwitch,
+        tainted: bool,
+    ) -> PlanResult {
         let rough = rough_summary(req);
-        let Some(switch) = switch_of(&req.tool) else {
-            return blocked(
-                req,
-                None,
-                rough,
-                format!("There is no tool named `{}`.", quote(&req.tool, 64)),
-            );
-        };
         if !self.extras.on(switch) {
             return blocked(req, Some(Kind::Read), rough, off_message(&req.tool));
         }

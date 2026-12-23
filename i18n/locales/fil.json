@@ -2346,6 +2346,7 @@
  "There is no folder to keep the instructions in.": "Walang folder na mapaglalagyan ng mga tagubilin.",
  "There is no question {id} of this chat. Galamay forgets questions when it restarts.": "Walang tanong na {id} ang chat na ito. Nalilimutan ng Galamay ang mga tanong kapag nag-restart ito.",
  "There is no screen {screen}: this computer has {count}.": "Walang screen {screen}: {count} ang screen ng computer na ito.",
+ "There is no statement in that text, only blanks or a comment. Nothing was run.": "Walang statement sa text na iyon, mga blangko o komento lang. Walang pinatakbo.",
  "There is no step with that number.": "Walang hakbang na may ganoong numero.",
  "There is no tool named `{tool}`.": "Walang tool na ang pangalan ay `{tool}`.",
  "There is no tool named `{tool}`. Did you mean {other}?": "Walang tool na ang pangalan ay `{tool}`. {other} ba ang ibig mong sabihin?",

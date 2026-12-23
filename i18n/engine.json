@@ -984,6 +984,7 @@
   {"key": "There is no folder to keep the instructions in."},
   {"key": "There is no question {id} of this chat. Galamay forgets questions when it restarts."},
   {"key": "There is no screen {screen}: this computer has {count}."},
+  {"key": "There is no statement in that text, only blanks or a comment. Nothing was run."},
   {"key": "There is no step with that number."},
   {"key": "There is no task named `{task}`.", "english": true},
   {"key": "There is no tool named `{tool}`."},

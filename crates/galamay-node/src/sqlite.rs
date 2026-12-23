@@ -458,7 +458,11 @@ pub(crate) fn query(
         .iter()
         .map(|n| cut_shown_end(&shown_str(n), 80).0)
         .collect();
-    let width = names.len();
+    if names.is_empty() {
+        return Err(
+            "There is no statement in that text, only blanks or a comment. Nothing was run.".into(),
+        );
+    }
     let mut result = stmt.query([]).map_err(|e| explain(&o, &e, limits))?;
     let mut skipped = 0u64;
     let mut lines: Vec<String> = Vec::new();
@@ -477,8 +481,8 @@ pub(crate) fn query(
             more = true;
             break;
         }
-        let mut parts = Vec::with_capacity(width);
-        for i in 0..width {
+        let mut parts = Vec::with_capacity(names.len());
+        for i in 0..names.len() {
             match row.get_ref(i) {
                 Ok(v) => parts.push(cell(v)),
                 Err(e) => return Err(explain(&o, &e, limits)),
@@ -491,14 +495,6 @@ pub(crate) fn query(
         ));
     }
     drop(result);
-    if width == 0 {
-        let mut out = format!("{shown}: the statement ran and returns no columns.");
-        if let Some(n) = &o.note {
-            out.push('\n');
-            out.push_str(n);
-        }
-        return Ok(out);
-    }
     if lines.is_empty() {
         let mut out = if offset > 0 {
             format!(
@@ -990,6 +986,21 @@ mod tests {
     }
 
     #[test]
+    fn a_text_without_a_statement_says_so() {
+        let d = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let p = d.path().join("t.db");
+        Connection::open(&p)
+            .unwrap()
+            .execute_batch("CREATE TABLE a(x);")
+            .unwrap();
+        for sql in ["", " ", ";", "-- only a remark", "/* x */"] {
+            let e = query(data.path(), &p, sql, 0, 10, QueryLimits::default()).unwrap_err();
+            assert!(e.contains("There is no statement"), "{sql:?}: {e}");
+        }
+    }
+
+    #[test]
     fn a_listing_that_takes_too_long_shows_what_it_has() {
         let d = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
@@ -1269,9 +1280,6 @@ mod answer_tests {
         assert!(e.starts_with("SQLite said: "), "{e}");
         let e = ask(d.path(), &p, "PRAGMA optimize", 0).unwrap_err();
         assert!(e.contains("is not allowed"), "{e}");
-        // A statement that is only a comment is nothing SQLite can run.
-        let e = ask(d.path(), &p, "-- nothing", 0).unwrap_err();
-        assert!(e.starts_with("SQLite said: "), "{e}");
     }
 
     #[test]

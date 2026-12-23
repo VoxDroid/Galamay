@@ -96,7 +96,7 @@ fn header_path(rest: &str) -> Result<Option<String>, String> {
     if name == "/dev/null" {
         return Ok(None);
     }
-    if name.contains('\0') || name.chars().any(char::is_control) {
+    if name.chars().any(char::is_control) {
         return Err("a path holds a control character".into());
     }
     Ok(Some(name.to_string()))
@@ -541,7 +541,7 @@ pub(crate) fn apply(old: &str, fp: &FilePatch, name: &str) -> Result<Applied, St
                 for d in 1..=OFFSET_SEARCH as isize {
                     let (a, b) = (fits(expected - d), fits(expected + d));
                     match (a, b) {
-                        (Some(x), Some(y)) if x != y => {
+                        (Some(x), Some(y)) => {
                             return Err(format!(
                                 "Hunk {number} for {name} matches at line {} and at line {}, equally far from where it says. Add more context lines to it. Nothing was changed.",
                                 x + 1,

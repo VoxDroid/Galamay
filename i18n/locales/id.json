@@ -2313,6 +2313,7 @@
  "There is no folder to keep the instructions in.": "Tidak ada folder untuk menyimpan instruksi.",
  "There is no question {id} of this chat. Galamay forgets questions when it restarts.": "Tidak ada pertanyaan {id} dari chat ini. Galamay melupakan pertanyaan saat dimulai ulang.",
  "There is no screen {screen}: this computer has {count}.": "Tidak ada layar {screen}: komputer ini memiliki {count}.",
+ "There is no statement in that text, only blanks or a comment. Nothing was run.": "Tidak ada pernyataan dalam teks itu, hanya spasi atau komentar. Tidak ada yang dijalankan.",
  "There is no step with that number.": "Tidak ada langkah dengan nomor itu.",
  "There is no tool named `{tool}`.": "Tidak ada alat bernama `{tool}`.",
  "There is no tool named `{tool}`. Did you mean {other}?": "Tidak ada alat bernama `{tool}`. Apakah maksud Anda {other}?",

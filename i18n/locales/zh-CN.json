@@ -2313,6 +2313,7 @@
  "There is no folder to keep the instructions in.": "没有可用于保存指示的文件夹。",
  "There is no question {id} of this chat. Galamay forgets questions when it restarts.": "本对话没有问题 {id}。Galamay 重启后会忘记问题。",
  "There is no screen {screen}: this computer has {count}.": "没有屏幕 {screen}：这台电脑有 {count} 个屏幕。",
+ "There is no statement in that text, only blanks or a comment. Nothing was run.": "该文本中没有语句，只有空白或注释。未运行任何内容。",
  "There is no step with that number.": "没有该编号的步骤。",
  "There is no tool named `{tool}`.": "没有名为 `{tool}` 的工具。",
  "There is no tool named `{tool}`. Did you mean {other}?": "没有名为 `{tool}` 的工具。你是指 {other} 吗？",

@@ -2412,6 +2412,7 @@
  "There is no folder to keep the instructions in.": "Nie ma folderu, w którym można trzymać instrukcje.",
  "There is no question {id} of this chat. Galamay forgets questions when it restarts.": "Ten czat nie ma pytania {id}. Galamay zapomina pytania po ponownym uruchomieniu.",
  "There is no screen {screen}: this computer has {count}.": "Nie ma ekranu {screen}: liczba ekranów tego komputera to {count}.",
+ "There is no statement in that text, only blanks or a comment. Nothing was run.": "W tym tekście nie ma instrukcji, są tylko odstępy lub komentarz. Nic nie uruchomiono.",
  "There is no step with that number.": "Nie ma kroku o tym numerze.",
  "There is no tool named `{tool}`.": "Nie ma narzędzia o nazwie `{tool}`.",
  "There is no tool named `{tool}`. Did you mean {other}?": "Nie ma narzędzia o nazwie `{tool}`. Czy chodziło o {other}?",

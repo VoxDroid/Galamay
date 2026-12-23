@@ -2379,6 +2379,7 @@
  "There is no folder to keep the instructions in.": "Não há uma pasta para guardar as instruções.",
  "There is no question {id} of this chat. Galamay forgets questions when it restarts.": "Não há pergunta {id} deste chat. O Galamay esquece as perguntas quando é reiniciado.",
  "There is no screen {screen}: this computer has {count}.": "Não há tela {screen}: este computador tem {count}.",
+ "There is no statement in that text, only blanks or a comment. Nothing was run.": "Não há nenhuma instrução nesse texto, apenas espaços ou um comentário. Nada foi executado.",
  "There is no step with that number.": "Não há etapa com esse número.",
  "There is no tool named `{tool}`.": "Não há ferramenta chamada `{tool}`.",
  "There is no tool named `{tool}`. Did you mean {other}?": "Não há ferramenta chamada `{tool}`. Você quis dizer {other}?",

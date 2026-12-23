@@ -175,10 +175,7 @@ fn diff_into(b: &mut Builder, old: &str, new: &str) -> Option<(u64, u64)> {
     }
     let mut shown_to = 0usize;
     'groups: for group in d.grouped_ops(CONTEXT) {
-        let Some(first) = group.first() else {
-            continue;
-        };
-        let start = first.old_range().start;
+        let start = group.first().map_or(0, |op| op.old_range().start);
         if start > shown_to && !b.gap(start - shown_to) {
             break;
         }

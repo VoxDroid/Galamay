@@ -2313,6 +2313,7 @@
  "There is no folder to keep the instructions in.": "지침을 보관할 폴더가 없습니다.",
  "There is no question {id} of this chat. Galamay forgets questions when it restarts.": "이 채팅에는 질문 {id}이(가) 없습니다. Galamay는 다시 시작하면 질문을 잊습니다.",
  "There is no screen {screen}: this computer has {count}.": "화면 {screen}이(가) 없습니다. 이 컴퓨터의 화면은 {count}개입니다.",
+ "There is no statement in that text, only blanks or a comment. Nothing was run.": "그 텍스트에는 구문이 없고 공백이나 주석만 있습니다. 아무것도 실행하지 않았습니다.",
  "There is no step with that number.": "그 번호의 단계가 없습니다.",
  "There is no tool named `{tool}`.": "`{tool}`(이)라는 도구가 없습니다.",
  "There is no tool named `{tool}`. Did you mean {other}?": "`{tool}`(이)라는 도구가 없습니다. {other}을(를) 말씀하신 건가요?",

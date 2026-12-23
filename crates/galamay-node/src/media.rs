@@ -100,23 +100,19 @@ pub(crate) struct ImageInfo {
 }
 
 fn be32(d: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_be_bytes(d.get(at..at + 4)?.try_into().ok()?))
+    Some(u32::from_be_bytes(*d.get(at..)?.first_chunk()?))
 }
 
 fn be16(d: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from(u16::from_be_bytes(
-        d.get(at..at + 2)?.try_into().ok()?,
-    )))
+    Some(u32::from(u16::from_be_bytes(*d.get(at..)?.first_chunk()?)))
 }
 
 fn le32(d: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(d.get(at..at + 4)?.try_into().ok()?))
+    Some(u32::from_le_bytes(*d.get(at..)?.first_chunk()?))
 }
 
 fn le16(d: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from(u16::from_le_bytes(
-        d.get(at..at + 2)?.try_into().ok()?,
-    )))
+    Some(u32::from(u16::from_le_bytes(*d.get(at..)?.first_chunk()?)))
 }
 
 fn le24(d: &[u8], at: usize) -> Option<u32> {
