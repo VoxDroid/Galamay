@@ -332,7 +332,8 @@ export class Tab {
   readonly out: Out[] = [];
   readonly log: string[] = [];
   /** Chats whose delivery record of the instruction block the adapter took back. */
-  readonly undone: string[] = [];
+  /** Chats told to have the instruction block. */
+  readonly told: string[] = [];
   /** The states the adapter told, in order. */
   readonly states: string[] = [];
   private readonly s = emptyState();
@@ -348,7 +349,7 @@ export class Tab {
       onExpect: (turn) => this.content({ k: 'expect', ...this.adapter.told(), turn }),
       onDone: (r) => this.content({ k: 'assistant_done', ...this.adapter.told(), turn: r.turn, text: r.text }),
       onChatChanged: () => this.content({ k: 'state', ...this.adapter.told() }),
-      onInstructionsUndone: (chatId) => this.undone.push(chatId),
+      onInstructionsDelivered: (record) => this.told.push(record.chatId),
       onState: (state) => this.states.push(state),
     });
     const c = this.adapter.conv();

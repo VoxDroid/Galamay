@@ -165,7 +165,8 @@ describe('an id arrives for a new chat whose user row the page drew again, witho
     expect(t.adapter.conv().chatId).toBe(UUID);
     // The block is not put in front of the next message here again.
     expect(t.adapter.gate.pending(UUID)).toBeNull();
-    expect(t.undone).toEqual([]);
+    // Told to nobody before the id is known to be this chat's.
+    expect(t.told).toEqual([]);
     // What was sent stays remembered for the recheck while the judgement is open.
     expect(lastSent(t)).toMatchObject({ turn: 1, reported: false });
   });
@@ -195,7 +196,7 @@ describe('the id arrives and the page shows another conversation', () => {
     expect(t.adapter.conv().session).not.toBe(before.session);
     expect(t.adapter.conv().chatId).toBe(OTHER);
     // The record that the block went into that chat is taken back: it never did.
-    expect(t.undone).toEqual([OTHER]);
+    expect(t.told).toEqual([]);
     // A real change of conversation: nothing is looked for any more.
     expect(lastSent(t)).toBeNull();
     expect(t.adapter.gate.pending(OTHER)).not.toBeNull();

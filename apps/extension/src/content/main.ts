@@ -177,7 +177,6 @@ function run(spec: ProviderSpec): void {
     },
     onInstructionsDelivered: (record) => report({ k: 'instructions_delivered', chatId: record.chatId, hash: record.hash }),
     // The chat judged to be another one: the record that the block went into it is taken back.
-    onInstructionsUndone: (chatId) => report({ k: 'instructions_again', chatId }),
     onSendParked: (key, on) => {
       if (on) parked.add(key);
       else parked.delete(key);
@@ -245,7 +244,13 @@ function run(spec: ProviderSpec): void {
   // Whether the tab is in the background, the site's mode and the model's name (src/content/model.ts), told to the background when one changes.
   let pageSent: { hidden: boolean; mode: SiteMode | null; model: string | null } | null = null;
   function lookPage(): void {
-    const now = { hidden: adapter.isHidden(), mode: adapter.pageMode(), model: models.look(adapter.modelName(), Date.now()) };
+    // While the id is being judged, the mode and the model may be another chat's: what was told last stays.
+    const sure = adapter.told().chatId === adapter.chatId();
+    const now = {
+      hidden: adapter.isHidden(),
+      mode: sure ? adapter.pageMode() : (pageSent?.mode ?? null),
+      model: sure ? models.look(adapter.modelName(), Date.now()) : (pageSent?.model ?? null),
+    };
     if (pageSent !== null && pageSent.hidden === now.hidden && pageSent.mode === now.mode && pageSent.model === now.model) return;
     pageSent = now;
     post({ k: 'page', ...now });

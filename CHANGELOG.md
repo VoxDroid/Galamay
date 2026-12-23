@@ -97,6 +97,8 @@ forgets the settings it does not know.
 
 ### Fixed
 
+- Results that were not seen going out and are sent again with the same words are
+  recognised the second time; before, they were waited for and called not sent.
 - The risk shown for a command was too low for a number of command lines, and in
   Auto a rule you had made could let some of them run without asking. Deleting
   commands inside a PowerShell method call, a comment, a cmd block or a shell's

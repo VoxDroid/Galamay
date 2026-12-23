@@ -341,7 +341,7 @@ describe('the page changes while Galamay types', () => {
     expect(box().value).toBe('');
   });
 
-  it('a new chat that gets its address while Galamay types is the same chat', async () => {
+  it('an address that comes before anything was sent is another chat\'s: what was typed is taken out', async () => {
     history.replaceState(null, '', '/');
     const { a } = make();
     sendButton().disabled = true;
@@ -349,11 +349,11 @@ describe('the page changes while Galamay types', () => {
     await tick(200);
     history.replaceState(null, '', '/c/new1');
     sendButton().disabled = false;
-    // The address may be another chat's, still loading: nothing is pressed until that is ruled out.
-    await tick(1000);
-    expect(box().value).toBe(TEXT);
+    // A new chat gets its address from a message sent in it, and none was.
     await tick(ID_BLANK_MS);
-    expect(await sent).toEqual({ ok: true });
+    expect(await sent).toEqual({ ok: false, error: 'chat_changed' });
+    expect(box().value).toBe('');
+    expect($('#messages').children).toHaveLength(0);
   });
 
   it('a send button that never comes back: the text is taken out again', async () => {

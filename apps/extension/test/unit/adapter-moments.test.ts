@@ -6,7 +6,7 @@
  * reported once, to the right chat, and never one the user did not send.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ChatAdapter } from '../../src/content/adapter.ts';
+import { ID_BLANK_MS, type ChatAdapter } from '../../src/content/adapter.ts';
 import { mockProvider } from '../../src/providers/mock.ts';
 import type { ProviderSpec } from '../../src/providers/spec.ts';
 import { $, adapterFor, addUser, box, el, finishReply, openPage, reply, sendButton, startReply, type Seen } from './adapter-page.ts';
@@ -313,7 +313,7 @@ describe('a new chat that gets its address late', () => {
     expect(seen.done).toEqual([]);
   });
 
-  it('the user sends another message while it is judged: that one counts', async () => {
+  it('the user sends another message while it is judged: it counts once the chat is known', async () => {
     const { a, seen } = start();
     enter('hello');
     await tick(200);
@@ -323,6 +323,9 @@ describe('a new chat that gets its address late', () => {
     await tick(1000);
     reply('to the second');
     await tick(5000);
+    // The first message is not shown: this may be another chat, still loading.
+    expect(seen.users).toEqual(['hello']);
+    await tick(ID_BLANK_MS);
     expect(seen.users).toEqual(['hello', 'and this']);
     expect(seen.done.map((d) => [d.turn, d.text])).toEqual([[2, 'to the second']]);
   });

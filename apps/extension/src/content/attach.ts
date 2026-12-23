@@ -46,9 +46,11 @@ export interface AttachTimes {
   perMiBMs: number;
   /** How often the page is looked at. */
   pollMs: number;
+  /** How long a site may take to put the files into the message box of the chat that was opened meanwhile. */
+  followMs?: number;
 }
 
-export const ATTACH_TIMES: AttachTimes = { noEffectMs: 3000, perFileMs: 15_000, perMiBMs: 3000, pollMs: 100 };
+export const ATTACH_TIMES: AttachTimes = { noEffectMs: 3000, perFileMs: 15_000, perMiBMs: 3000, pollMs: 100, followMs: 5000 };
 
 export type AttachOutcome =
   | { ok: true; via: AttachWay; remove: () => Promise<void> }
@@ -268,6 +270,12 @@ export async function attachGeneric(env: AttachEnv, files: readonly File[], time
       if (gone()) {
         watch.disconnect();
         toastWatch.disconnect();
+        const until = Date.now() + (times.followMs ?? 0);
+        const named = (): boolean => {
+          const box = env.composer();
+          return box !== null && files.some((f) => naming(scopeOf(box), f).length > 0);
+        };
+        while (!named() && Date.now() < until) await sleep(times.pollMs);
         const now = env.composer();
         if (now !== null) await removeAdded(scopeOf(now), before);
         return { ok: false, tried, refusal: null };
@@ -293,7 +301,12 @@ export async function attachGeneric(env: AttachEnv, files: readonly File[], time
     watch.disconnect();
     toastWatch.disconnect();
     if (result === 'taken') {
-      return { ok: true, via: way, remove: () => removeAdded(scope, before) };
+      const remove = (): Promise<void> => {
+        // The page may have drawn its message box again meanwhile.
+        const now = env.composer();
+        return removeAdded(now === null ? scope : scopeOf(now), before);
+      };
+      return { ok: true, via: way, remove };
     }
     await removeAdded(scope, before);
     if (input) {

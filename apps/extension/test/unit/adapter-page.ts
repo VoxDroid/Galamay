@@ -74,12 +74,12 @@ export interface Seen {
   /** Each change of the conversation, as it was told: from, to, and whether what was sent goes with it. */
   chats: Array<[string | null, string | null, boolean]>;
   expects: number[];
-  /** Chats whose record of the instruction block was taken back. */
-  undone: string[];
+  /** Chats told to have the instruction block. */
+  delivered: string[];
 }
 
 export function adapterFor(spec: Partial<ProviderSpec> = {}, opts: { trusted?: boolean } = {}): { a: ChatAdapter; seen: Seen } {
-  const seen: Seen = { states: [], done: [], users: [], files: [], failed: [], chats: [], expects: [], undone: [] };
+  const seen: Seen = { states: [], done: [], users: [], files: [], failed: [], chats: [], expects: [], delivered: [] };
   const a = new ChatAdapter(
     { ...mockProvider, ...spec },
     window,
@@ -91,7 +91,7 @@ export function adapterFor(spec: Partial<ProviderSpec> = {}, opts: { trusted?: b
       onUserSendFailed: (why) => seen.failed.push(why),
       onChatChanged: (from, to, carried) => seen.chats.push([from, to, carried]),
       onExpect: (turn) => seen.expects.push(turn),
-      onInstructionsUndone: (chat) => seen.undone.push(chat),
+      onInstructionsDelivered: (record) => seen.delivered.push(record.chatId),
     },
     opts.trusted === true ? { isTrusted: () => true } : {},
   );
