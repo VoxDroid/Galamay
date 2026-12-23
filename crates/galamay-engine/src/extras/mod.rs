@@ -1066,3 +1066,6 @@ mod tests {
         assert!(why.contains("could not be saved"), "{why}");
     }
 }
+
+#[cfg(test)]
+mod rest_tests;

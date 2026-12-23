@@ -1390,3 +1390,6 @@ mod tests {
         assert_eq!(count_displays(br#"{"SPDisplaysDataType": 1}"#), None);
     }
 }
+
+#[cfg(test)]
+mod rest_tests;

@@ -582,3 +582,6 @@ mod tests {
         assert_eq!(*rx.borrow(), Some(KILL_EXCHANGE_TIMEOUT));
     }
 }
+
+#[cfg(test)]
+mod rest_tests;

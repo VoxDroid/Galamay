@@ -265,3 +265,6 @@ mod tests {
         assert!(took < Duration::from_secs(15), "it took {took:?}");
     }
 }
+
+#[cfg(test)]
+mod rest_tests;

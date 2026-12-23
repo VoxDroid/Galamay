@@ -339,3 +339,6 @@ mod tests {
         s.forget().unwrap();
     }
 }
+
+#[cfg(test)]
+mod rest_tests;

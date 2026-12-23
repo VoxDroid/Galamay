@@ -169,3 +169,6 @@ mod tests {
         assert!(b >= a);
     }
 }
+
+#[cfg(test)]
+mod rest_tests;

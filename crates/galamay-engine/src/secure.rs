@@ -176,3 +176,6 @@ mod tests {
         assert!(a.starts_with('t'));
     }
 }
+
+#[cfg(test)]
+mod rest_tests;

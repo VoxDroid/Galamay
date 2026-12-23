@@ -611,3 +611,6 @@ mod tests {
         assert!(t.describe("running", "main").contains("busy"));
     }
 }
+
+#[cfg(test)]
+mod rest_tests;

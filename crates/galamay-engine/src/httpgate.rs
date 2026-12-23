@@ -495,3 +495,6 @@ pub(crate) fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Res
     let tmp = dir.join(format!("{name}.tmp"));
     std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, dir.join(name)))
 }
+
+#[cfg(test)]
+mod rest_tests;

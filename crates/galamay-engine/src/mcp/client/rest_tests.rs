@@ -12,6 +12,7 @@ use super::*;
 
 /// One request as a test server saw it.
 struct Request {
+    path: String,
     body: Value,
 }
 
@@ -33,7 +34,8 @@ async fn read_request(sock: &mut TcpStream) -> Option<Request> {
                 buf.extend_from_slice(&chunk[..n]);
             }
             let body = serde_json::from_slice(&buf[i + 4..i + 4 + len]).unwrap_or(Value::Null);
-            return Some(Request { body });
+            let path = head.split(' ').nth(1).unwrap_or_default().to_owned();
+            return Some(Request { path, body });
         }
         let n = sock.read(&mut chunk).await.ok()?;
         if n == 0 {
@@ -413,4 +415,413 @@ async fn a_program_that_ends_without_answering_is_said_with_its_last_words() {
     })
     .await;
     assert!(why.contains("could not start"), "{why}");
+}
+
+#[tokio::test]
+async fn only_the_last_lines_of_a_program_that_ends_are_said_without_blank_ones() {
+    let script = if cfg!(windows) {
+        "(for /L %i in (1,1,60) do @(echo. & echo words %i))1>&2 & ping -n 2 127.0.0.1 >nul"
+    } else {
+        "i=1; while [ $i -le 60 ]; do echo; echo words $i; i=$((i+1)); done >&2; sleep 1"
+    };
+    let why = refused(&program(script)).await;
+    assert!(why.contains("words 60"), "{why}");
+    assert!(!why.contains("words 30 "), "{why}");
+    assert!(!why.contains("|  |"), "{why}");
+}
+
+#[tokio::test]
+async fn a_program_whose_line_never_ends_is_stopped_at_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("big"),
+        vec![b'x'; MAX_MESSAGE_BYTES + 100_000],
+    )
+    .unwrap();
+    let script = if cfg!(windows) {
+        "type big & ping -n 20 127.0.0.1 >nul"
+    } else {
+        "cat big; sleep 20"
+    };
+    let Transport::Stdio {
+        program, args, env, ..
+    } = program(script)
+    else {
+        panic!("a program");
+    };
+    let why = refused(&Transport::Stdio {
+        program,
+        args,
+        env,
+        cwd: dir.path().to_str().map(str::to_owned),
+    })
+    .await;
+    assert!(why.contains("larger than 16 MB"), "{why}");
+}
+
+// ---- the older transport: an event stream and posts -----------------------------
+
+/// What the event stream of a test server does after it is opened.
+#[derive(Clone, Copy, PartialEq)]
+enum Stream {
+    /// Names the address, then answers what is posted.
+    Answers,
+    /// Answers as a page does, not as a stream.
+    Page,
+    /// Ends in the middle of a part.
+    BreaksOff,
+    /// Sends a line past the size limit.
+    TooLarge,
+    /// Names an address that is no address.
+    BadAddress,
+    /// Names the address and refuses `initialize`.
+    Refuses,
+}
+
+fn part(data: &str) -> Vec<u8> {
+    format!("{:x}\r\n{data}\r\n", data.len()).into_bytes()
+}
+
+fn event(name: &str, data: &str) -> Vec<u8> {
+    part(&format!("event: {name}\ndata: {data}\n\n"))
+}
+
+async fn old_server(stream: Stream) -> String {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (send, answers) = mpsc::unbounded_channel::<Vec<u8>>();
+    let answers = Arc::new(tokio::sync::Mutex::new(answers));
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                return;
+            };
+            let (send, answers) = (send.clone(), answers.clone());
+            tokio::spawn(async move {
+                let mut start = [0u8; 9];
+                if sock.peek(&mut start).await.is_err() {
+                    return;
+                }
+                if start.starts_with(b"GET ") {
+                    let _ = read_request(&mut sock).await;
+                    if stream == Stream::Page {
+                        let page = http("200 OK", "Content-Type: text/plain\r\n", "hi");
+                        let _ = sock.write_all(&page).await;
+                        return;
+                    }
+                    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n";
+                    let mut out = head.as_bytes().to_vec();
+                    match stream {
+                        Stream::BadAddress => out.extend(event("endpoint", "/a b")),
+                        _ => out.extend(event("endpoint", "/messages")),
+                    }
+                    let _ = sock.write_all(&out).await;
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    match stream {
+                        Stream::BreaksOff => {
+                            let _ = sock.write_all(b"zz\r\n").await;
+                        }
+                        Stream::TooLarge => {
+                            let line = "x".repeat(MAX_MESSAGE_BYTES + 10);
+                            let _ = sock.write_all(&part(&line)).await;
+                        }
+                        _ => {}
+                    }
+                    let mut rest = answers.lock().await;
+                    let Some(first) = rest.recv().await else {
+                        return;
+                    };
+                    // A second address does not count, and words that are
+                    // not JSON are skipped.
+                    let mut out = event("endpoint", "/elsewhere");
+                    out.extend(event("message", "not json"));
+                    out.extend(first);
+                    let _ = sock.write_all(&out).await;
+                    while let Some(next) = rest.recv().await {
+                        let _ = sock.write_all(&next).await;
+                    }
+                    // Trailers end the stream.
+                    let _ = sock.write_all(b"0\r\nX-After: 1\r\n\r\n").await;
+                    return;
+                }
+                let Some(req) = read_request(&mut sock).await else {
+                    return;
+                };
+                if !req.path.starts_with("/messages") {
+                    let _ = sock.write_all(&http("405 No", "", "")).await;
+                    return;
+                }
+                let _ = sock.write_all(&accepted()).await;
+                let id = &req.body["id"];
+                match req.body["method"].as_str() {
+                    Some("initialize") if stream == Stream::Refuses => {
+                        let no = json!({"jsonrpc": "2.0", "id": id,
+                            "error": {"code": -1, "message": "not today"}});
+                        let _ = send.send(event("message", &no.to_string()));
+                    }
+                    Some("initialize") => {
+                        let h = hello(id, PROTOCOL_VERSION).to_string();
+                        let _ = send.send(event("message", &h));
+                    }
+                    Some("ping") => {
+                        let ok = json!({"jsonrpc": "2.0", "id": id, "result": {}});
+                        let _ = send.send(event("message", &ok.to_string()));
+                    }
+                    _ => {}
+                }
+            });
+        }
+    });
+    format!("http://127.0.0.1:{port}/sse")
+}
+
+#[tokio::test]
+async fn an_older_stream_takes_the_first_address_and_skips_what_is_no_message() {
+    let (client, tx, _rx) = open(&web(old_server(Stream::Answers).await)).await.unwrap();
+    assert_eq!(client.request("ping", json!({}), &tx).await, Ok(json!({})));
+}
+
+#[tokio::test]
+async fn an_older_stream_that_cannot_be_used_is_refused_with_why() {
+    for (stream, expected) in [
+        (Stream::Page, "405"),
+        // The answer to the post says more than the stream that followed it.
+        (Stream::BadAddress, "405"),
+        (Stream::Refuses, "not today"),
+    ] {
+        let why = refused(&web(old_server(stream).await)).await;
+        assert!(why.contains(expected), "{expected}: {why}");
+    }
+}
+
+#[tokio::test]
+async fn an_older_stream_that_breaks_ends_the_connection_with_why() {
+    for (stream, expected) in [
+        (Stream::BreaksOff, "broke off"),
+        (Stream::TooLarge, "larger than 16 MB"),
+    ] {
+        let url = old_server(stream).await;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let got = Client::connect(&web(url), "1", tx).await;
+        let why = match got {
+            Err(why) => why,
+            // The session opened before the stream broke.
+            Ok(_client) => loop {
+                if let Some(Note::Closed(why)) = rx.recv().await {
+                    break why;
+                }
+            },
+        };
+        assert!(why.contains(expected), "{expected}: {why}");
+    }
+}
+
+// ---- another session in place of a forgotten one -------------------------------
+
+/// What the server does with the second `initialize`.
+#[derive(Clone, Copy)]
+enum Again {
+    Refuses,
+    SaysNothing,
+    TurnsTheNoticeAway,
+    HangsUp,
+    TakesItAndHangsUpOnTheRest,
+}
+
+#[tokio::test]
+async fn another_session_that_cannot_be_opened_is_said_with_why() {
+    for (again, expected) in [
+        (Again::Refuses, "not again"),
+        (Again::SaysNothing, "without a result"),
+        (Again::TurnsTheNoticeAway, "500"),
+        (Again::HangsUp, "could not be reached"),
+        (Again::TakesItAndHangsUpOnTheRest, "could not be reached"),
+    ] {
+        let started = Arc::new(AtomicU64::new(0));
+        let url = server(move |req| {
+            let id = &req.body["id"];
+            let new = |headers: &str| {
+                let h = hello(id, PROTOCOL_VERSION).to_string();
+                http(
+                    "200 OK",
+                    &format!("Content-Type: application/json\r\n{headers}"),
+                    &h,
+                )
+            };
+            match req.body["method"].as_str() {
+                Some("initialize") if started.fetch_add(1, Ordering::Relaxed) == 0 => {
+                    new("Mcp-Session-Id: one\r\n")
+                }
+                Some("initialize") => match again {
+                    Again::Refuses => as_json(&json!({"jsonrpc": "2.0", "id": id,
+                        "error": {"code": -1, "message": "not again"}})),
+                    Again::SaysNothing => {
+                        as_json(&json!({"jsonrpc": "2.0", "id": 9999, "result": {}}))
+                    }
+                    Again::HangsUp => Vec::new(),
+                    Again::TurnsTheNoticeAway | Again::TakesItAndHangsUpOnTheRest => {
+                        new("Mcp-Session-Id: two\r\n")
+                    }
+                },
+                Some(m) if m.starts_with("notifications/") => {
+                    if matches!(again, Again::TurnsTheNoticeAway)
+                        && started.load(Ordering::Relaxed) > 1
+                    {
+                        http("500 Broken", "", "")
+                    } else {
+                        accepted()
+                    }
+                }
+                // The message posted again in the new session.
+                _ if matches!(again, Again::TakesItAndHangsUpOnTheRest)
+                    && started.load(Ordering::Relaxed) > 1 =>
+                {
+                    Vec::new()
+                }
+                _ => http("404 Not Found", "", ""),
+            }
+        })
+        .await;
+        let (client, tx, _rx) = open(&web(url)).await.unwrap();
+        let why = client.request("ping", json!({}), &tx).await.unwrap_err();
+        assert!(why.contains(expected), "{expected}: {why}");
+    }
+}
+
+#[tokio::test]
+async fn a_session_id_past_the_limit_is_not_kept_and_trailers_and_noise_are_skipped() {
+    for session in ["s".repeat(257), "caf\u{e9}".to_owned()] {
+        unkept_session(session).await;
+    }
+}
+
+async fn unkept_session(session: String) {
+    let url = server(move |req| {
+        let id = &req.body["id"];
+        match req.body["method"].as_str() {
+            Some("initialize") => http(
+                "200 OK",
+                &format!(
+                    "Content-Type: application/json\r\nMcp-Session-Id: {session}\r\n"
+                ),
+                &hello(id, PROTOCOL_VERSION).to_string(),
+            ),
+            Some(m) if m.starts_with("notifications/") => accepted(),
+            _ => {
+                let ok = json!({"jsonrpc": "2.0", "id": id, "result": {}});
+                let mut out = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_vec();
+                out.extend(event("message", "not json"));
+                out.extend(event("message", &ok.to_string()));
+                out.extend_from_slice(b"0\r\nX-After: 1\r\n\r\n");
+                out
+            }
+        }
+    })
+    .await;
+    let (client, tx, _rx) = open(&web(url)).await.unwrap();
+    assert_eq!(client.request("ping", json!({}), &tx).await, Ok(json!({})));
+    let Conn::Http(http) = &client.conn else {
+        panic!("over HTTP");
+    };
+    assert_eq!(*lock(&http.session), None);
+}
+
+// ---- signing in again over a WebSocket ------------------------------------------
+
+#[tokio::test]
+async fn a_socket_that_turns_the_token_away_is_opened_again_with_a_new_one() {
+    let tokens =
+        server(|_| as_json(&json!({"access_token": "access-token-two", "token_type": "Bearer"})))
+            .await;
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    tokio::spawn(async move {
+        for round in 0..2 {
+            let (sock, _) = listener.accept().await.unwrap();
+            let log = log.clone();
+            #[allow(clippy::result_large_err)]
+            let answer = move |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
+                               mut res: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                let sent = req.headers().get("authorization");
+                lock(&log).push(sent.and_then(|v| v.to_str().ok()).map(str::to_owned));
+                if round == 0 {
+                    let mut no = tokio_tungstenite::tungstenite::handshake::server::ErrorResponse::new(None);
+                    *no.status_mut() = hyper::StatusCode::UNAUTHORIZED;
+                    return Err(no);
+                }
+                res.headers_mut()
+                    .insert("sec-websocket-protocol", "mcp".parse().unwrap());
+                Ok(res)
+            };
+            let Ok(mut ws) = tokio_tungstenite::accept_hdr_async(sock, answer).await else {
+                continue;
+            };
+            while let Some(Ok(m)) = ws.next().await {
+                let Message::Text(t) = m else { continue };
+                let v: Value = serde_json::from_str(&t).unwrap();
+                if v["method"] == "initialize" {
+                    let h = hello(&v["id"], PROTOCOL_VERSION).to_string();
+                    ws.send(Message::text(h)).await.unwrap();
+                }
+            }
+        }
+    });
+    let url = format!("ws://127.0.0.1:{port}/");
+    let dir = tempfile::tempdir().unwrap();
+    let base = tokens.trim_end_matches("/mcp");
+    let kept = json!({"servers": {"far": {"url": url, "grant": {
+        "id": "g1", "issuer": base, "resource": url,
+        "token_endpoint": tokens, "client": {"id": "client"},
+        "access": "access-token-one", "refresh": "refresh-token-one",
+    }}}});
+    std::fs::write(
+        dir.path().join(crate::mcp::oauth::MCP_SIGNIN_FILE),
+        kept.to_string(),
+    )
+    .unwrap();
+    let (changed, _changes) = mpsc::unbounded_channel();
+    let (signins, warning) = crate::mcp::oauth::SignIns::open(
+        dir.path(),
+        Arc::new(crate::web::net::SystemResolver),
+        changed,
+    );
+    assert_eq!(warning, None);
+    let (notes, _rx) = mpsc::unbounded_channel();
+    let transport = Transport::WebSocket {
+        url: url.clone(),
+        headers: BTreeMap::new(),
+    };
+    Client::connect_with(&transport, "1", notes, signins.auth("far", &url))
+        .await
+        .unwrap();
+    assert_eq!(
+        *lock(&seen),
+        [
+            Some("Bearer access-token-one".to_owned()),
+            Some("Bearer access-token-two".to_owned())
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_event_past_the_size_limit_in_an_answer_is_said() {
+    let why = ping(|_| {
+        let body = format!("data: {}\n\n", "x".repeat(MAX_MESSAGE_BYTES + 10));
+        http("200 OK", "Content-Type: text/event-stream\r\n", &body)
+    })
+    .await;
+    assert!(why.unwrap_err().contains("larger than 16 MB"));
+}
+
+#[tokio::test]
+async fn words_without_a_line_end_are_no_answer() {
+    let script = if cfg!(windows) {
+        "<nul set /p=half"
+    } else {
+        "printf half"
+    };
+    let why = refused(&program(script)).await;
+    assert!(why.contains("ended") || why.contains("closed"), "{why}");
 }

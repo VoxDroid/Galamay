@@ -2589,9 +2589,7 @@ pub trait WireMessage: Serialize + DeserializeOwned {
     /// Rules that span fields, and the receiver's limits, checked by
     /// [`decode`] after the fields are read. An error is `bad_message` with
     /// this reason.
-    fn check(&self) -> Result<(), String> {
-        Ok(())
-    }
+    fn check(&self) -> Result<(), String>;
 }
 
 impl WireMessage for ExtensionMessage {

@@ -841,7 +841,14 @@ async fn signing_out_ends_the_tokens_and_a_new_address_drops_them() {
     holds_no_token(&s.file());
     assert!(!s.sign_in().stored);
     tokio::time::sleep(Duration::from_millis(200)).await;
-    for (_, head, _) in &stand.log.lock().unwrap()[seen..] {
+    // A last request to the old address may still have been on its way.
+    let log = stand.log.lock().unwrap();
+    let new: Vec<_> = log[seen..]
+        .iter()
+        .filter(|(line, ..)| line.contains("/mcp?other"))
+        .collect();
+    assert!(!new.is_empty(), "{:?}", &log[seen..]);
+    for (_, head, _) in new {
         assert!(!head.contains("access-token-"), "{head}");
     }
 }

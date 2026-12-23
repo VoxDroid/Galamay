@@ -190,3 +190,6 @@ mod tests {
         assert_eq!(ListStore::open(&NUMBERS, dir.path()).0.list(), [5]);
     }
 }
+
+#[cfg(test)]
+mod rest_tests;

@@ -584,3 +584,6 @@ mod tests {
         assert!(kept, "the old list is gone");
     }
 }
+
+#[cfg(test)]
+mod rest_tests;

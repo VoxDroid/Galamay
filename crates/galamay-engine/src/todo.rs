@@ -207,3 +207,6 @@ mod tests {
         assert!(Todos::open(dir.path()).read("a").contains("New"));
     }
 }
+
+#[cfg(test)]
+mod rest_tests;

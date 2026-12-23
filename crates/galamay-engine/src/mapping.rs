@@ -685,3 +685,6 @@ mod tests {
         assert!(text.contains("[masked by Galamay]"), "{text}");
     }
 }
+
+#[cfg(test)]
+mod rest_tests;

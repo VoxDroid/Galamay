@@ -422,3 +422,6 @@ mod tests {
         assert!(s.record(&[key("c", 1, "c1")]).is_err());
     }
 }
+
+#[cfg(test)]
+mod rest_tests;

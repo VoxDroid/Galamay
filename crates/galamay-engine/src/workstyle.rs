@@ -867,3 +867,6 @@ mod tests {
         assert_eq!(splice("rules", "mine"), "rules\nmine");
     }
 }
+
+#[cfg(test)]
+mod rest_tests;

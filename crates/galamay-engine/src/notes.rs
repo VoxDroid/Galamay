@@ -125,3 +125,6 @@ mod tests {
         assert!(b.ends_with("[/galamay notes]"));
     }
 }
+
+#[cfg(test)]
+mod rest_tests;

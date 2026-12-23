@@ -638,3 +638,6 @@ mod tests {
         assert!(!read.contains("deleted "), "{read}");
     }
 }
+
+#[cfg(test)]
+mod rest_tests;

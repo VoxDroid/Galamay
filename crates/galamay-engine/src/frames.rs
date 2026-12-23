@@ -194,9 +194,6 @@ pub(crate) fn preview_fits(p: &CallPreview) -> bool {
         }
     }
     if let Some(c) = &p.contents {
-        if c.sample.len() > CONTENTS_SAMPLE {
-            return false;
-        }
         text += c.sample.iter().map(|s| chars(s)).sum::<usize>();
     }
     text <= PLANNED_TEXT_MAX

@@ -11,6 +11,8 @@
 mod listener;
 mod protocol;
 #[cfg(test)]
+mod rest_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::{BTreeMap, HashMap};

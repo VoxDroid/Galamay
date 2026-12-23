@@ -757,3 +757,6 @@ mod tests {
         assert!(why.contains("leads outside"), "{why}");
     }
 }
+
+#[cfg(all(test, windows))]
+mod rest_tests;

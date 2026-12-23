@@ -1622,3 +1622,6 @@ mod tests {
         assert!(matches!(parse_record(b"{"), Loaded::Damaged));
     }
 }
+
+#[cfg(test)]
+mod rest_tests;

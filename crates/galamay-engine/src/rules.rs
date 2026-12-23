@@ -402,3 +402,6 @@ mod tests {
         assert!(kept, "the old allow-list is gone");
     }
 }
+
+#[cfg(test)]
+mod rest_tests;
