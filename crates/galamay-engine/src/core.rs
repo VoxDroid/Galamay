@@ -7058,6 +7058,7 @@ fn run_proc_call(
 mod tests {
     mod edges;
     mod edges2;
+    mod edges3;
     mod handlers;
     mod programs;
     pub(super) mod rig;
