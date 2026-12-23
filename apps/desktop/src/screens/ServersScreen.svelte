@@ -112,7 +112,14 @@
       token: auth.startsWith('Bearer ') ? auth.slice(7) : '',
       callSecs: String(s.call_secs),
     };
+    // A question about the form that was open before is not about this one.
+    askStart = null;
     error = null;
+  }
+
+  function closeForm(): void {
+    form = null;
+    askStart = null;
   }
 
   function lines(s: string): string[] {
@@ -179,14 +186,19 @@
   }
 
   async function save(s: ServerConfig): Promise<void> {
-    const was = form?.was ?? null;
+    // The answer is about this form, also when another one is open by then.
+    const saved = form;
+    const was = saved?.was ?? null;
     const servers = was === null ? [...config.servers, s] : config.servers.map((x) => (x.name === was ? s : x));
     const r = await app.saveServers({ servers });
-    askStart = null;
+    const still = form === saved;
+    if (still) askStart = null;
     if (r.ok) {
       note = was === null ? tr('Server {name} added.', { name: s.name }) : tr('Server {name} changed.', { name: s.name });
-      form = null;
-      refocus(() => addButton);
+      if (still) {
+        closeForm();
+        refocus(() => addButton);
+      }
     } else {
       error = r.error.message;
     }
@@ -269,6 +281,7 @@
       ruling = name;
       return;
     }
+    ruling = null;
     void change(name, (s) => ({ ...s, rule }), rule === 'block' ? tr('{name} is blocked. Its tools are no longer offered to the AI.', { name }) : tr('{name} asks before each call.', { name }));
   }
 
@@ -288,6 +301,7 @@
     removing = null;
     if (r.ok) {
       error = null;
+      if (form?.was === name) closeForm();
       note = tr('Server {name} removed. Its tools are no longer offered to the AI.', { name });
       refocus(() => addButton);
     } else {
@@ -662,7 +676,7 @@
       {:else}
         <div class="actions">
           <button type="submit" class="btn btn-ink" data-testid="server-save" disabled={busy}>{tr('Save')}</button>
-          <button type="button" class="btn btn-outline" data-testid="server-cancel" onclick={() => (form = null)}>{tr('Cancel')}</button>
+          <button type="button" class="btn btn-outline" data-testid="server-cancel" onclick={closeForm}>{tr('Cancel')}</button>
         </div>
       {/if}
     </form>

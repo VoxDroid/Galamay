@@ -19,10 +19,16 @@
   /** How many of the waiting calls the raise lets run, as the engine counts them now. */
   let willRun = $state<number | null>(null);
   $effect(() => {
-    const mode = to;
-    void app.modeWouldRun(mode).then((n) => {
-      if (mode === to) willRun = n;
+    // Counted again when another change arrives or one is answered elsewhere.
+    if (app.approvals.length === 0) return undefined;
+    let current = true;
+    willRun = null;
+    void app.modeWouldRun(to).then((n) => {
+      if (current) willRun = n;
     });
+    return () => {
+      current = false;
+    };
   });
 
   let cancelButton = $state<HTMLButtonElement | null>(null);

@@ -77,13 +77,16 @@
       error = r.error.message;
       return;
     }
+    let left = 0;
     for (const p of them) {
       const stopped = await app.stopProcess(p.id);
-      if (!stopped.ok) error = stopped.error.message;
+      if (stopped.ok) continue;
+      left += 1;
+      error = stopped.error.message;
     }
     note = on
       ? tr('Commands are on in this folder. Each command still asks you first, except in Bypass or where one of your rules allows it.')
-      : them.length > 0
+      : them.length > 0 && left === 0
         ? tr('Commands are off in this folder, and its processes were stopped.')
         : tr('Commands are off in this folder. Processes already running go on; stop them under Settings, Processes.');
   }

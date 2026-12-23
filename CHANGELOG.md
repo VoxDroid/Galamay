@@ -111,6 +111,19 @@ forgets the settings it does not know.
   `${x:-{a}` was not read as commands, and a command inside an unclosed `$(`,
   inside `a[...]=1`, in an ssh `ProxyCommand` or after an option of
   `Start-Process` was asked about without the warning it needs.
+- Tool servers: pressing Edit on one server while Galamay asked whether to start
+  another could save the second over the first, with its token. The question now
+  goes away with its form. A form also closes when its server is removed.
+- Settings, Processes: what was typed for one process (a time limit, a message)
+  and the answer to a press are no longer shown under another one opened
+  meanwhile, and the last lines a process writes always appear.
+- The question before the approval mode is raised counts again when another
+  change arrives while it is open.
+- Turning commands off no longer says the folder's processes were stopped when
+  one of them would not stop.
+- Scheduled messages: the form no longer starts on a connected program, which
+  cannot be chosen, and no other message can be opened while one is being saved.
+- Home: the arm appears at once when a look with it is chosen, without a restart.
 - A saved prompt picked just after you opened another chat could empty the text
   you had begun there.
 - After a short speed limit of the site, "Attach a page" was refused in that tab

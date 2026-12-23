@@ -7,7 +7,7 @@
   // It is a picture of what waits, never a control that answers: it lets
   // every click through, except the tag itself, which opens Approvals. It
   // never crosses a question that is still open.
-  import { onMount, tick, untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import type { AppState } from '../state.svelte.ts';
   import { Stage, TAG_WIDTH, type Rect, type Rest } from '../stage.ts';
   import { hasArm } from '../look.ts';
@@ -114,9 +114,17 @@
     });
   }
 
-  onMount(() => {
+  // The arm is set up when its layer is drawn, also when the look is changed to one with an arm later,
+  // and taken down with it.
+  $effect(() => {
     if (!root || !back || !front || !tag || !shade || !body || !eyelet || !label) return undefined;
-    const s = new Stage({ back, front, tag, shade, body, eyelet, label });
+    const parts = { back, front, tag, shade, body, eyelet, label };
+    const layer = root;
+    return untrack(() => setUp(layer, parts));
+  });
+
+  function setUp(layer: HTMLElement, parts: ConstructorParameters<typeof Stage>[0]): () => void {
+    const s = new Stage(parts);
     stage = s;
     const query = window.matchMedia('(prefers-reduced-motion: reduce)');
     const motion = (): void => {
@@ -125,17 +133,16 @@
     motion();
     query.addEventListener('change', motion);
     const size = new ResizeObserver(() => {
-      if (!root) return;
-      s.resize(root.clientWidth, root.clientHeight);
+      s.resize(layer.clientWidth, layer.clientHeight);
       settle();
     });
-    size.observe(root);
+    size.observe(layer);
     // A bar over the page makes it shorter, and everything in it lies lower.
     const page = document.querySelector('main');
     if (page) size.observe(page);
     const move = (e: PointerEvent): void => {
-      const b = root?.getBoundingClientRect();
-      if (b) s.pointer(e.clientX - b.left, e.clientY - b.top + scrolled);
+      const b = layer.getBoundingClientRect();
+      s.pointer(e.clientX - b.left, e.clientY - b.top + scrolled);
     };
     window.addEventListener('pointermove', move, { passive: true });
     return () => {
@@ -145,7 +152,7 @@
       s.stop();
       stage = null;
     };
-  });
+  }
 
   let before: { screen: string; key: string | null } = { screen: '', key: null };
 

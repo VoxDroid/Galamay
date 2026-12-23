@@ -36,6 +36,8 @@
   let follow = $state(true);
   let box = $state<HTMLOListElement | null>(null);
   let loading = false;
+  /** How often new lines were announced, to see whether more came while a page was being read. */
+  let asked = 0;
 
   /** `<n> <o|e> <seconds>| <text>` */
   function parse(raw: string): Line {
@@ -45,8 +47,10 @@
   }
 
   async function load(): Promise<void> {
+    asked += 1;
     if (loading) return;
     loading = true;
+    const at = asked;
     try {
       const total = app.outputLines[process.id] ?? process.output_lines;
       let from = next === 0 ? Math.max(1, total - PAGE + 1) : next;
@@ -72,6 +76,7 @@
     } finally {
       loading = false;
     }
+    if (asked !== at && error === null) void load();
     if (follow) queueMicrotask(() => box?.scrollTo({ top: box.scrollHeight }));
   }
 

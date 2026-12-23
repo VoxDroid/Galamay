@@ -87,29 +87,34 @@
     askingRestart = false;
     telling = false;
     tellNote = '';
+    limitMinutes = '';
     error = null;
     note = null;
   }
 
-  async function act(f: () => Promise<{ ok: boolean; error?: { message: string } }>, done: string): Promise<void> {
+  /** Whether it worked, and it is still the process that is open. */
+  async function act(p: ProcessInfo, f: () => Promise<{ ok: boolean; error?: { message: string } }>, done: string): Promise<boolean> {
     const r = await f();
+    // The answer is about this process, not about the one opened meanwhile.
+    if (openKey !== key(p)) return false;
     if (r.ok) {
       error = null;
       note = done;
     } else {
       error = r.error?.message ?? tr('That did not work.');
     }
+    return r.ok;
   }
 
   async function stop(p: ProcessInfo): Promise<void> {
     asking = false;
-    await act(() => app.stopProcess(p.id), tr('Stopped.'));
-    refocus(() => document.querySelector<HTMLElement>('[data-testid="process-stop"]'));
+    const here = await act(p, () => app.stopProcess(p.id), tr('Stopped.'));
+    if (here) refocus(() => document.querySelector<HTMLElement>('[data-testid="process-stop"]'));
   }
 
   async function restart(p: ProcessInfo): Promise<void> {
     askingRestart = false;
-    await act(() => app.restartProcess(p.id), tr('Started again.'));
+    await act(p, () => app.restartProcess(p.id), tr('Started again.'));
     // A new command is a new step of the journal, so the row's key changes: keep it open.
     const again = app.processes.find((x) => x.id === p.id);
     if (again && openKey === key(p)) openKey = key(again);
@@ -122,13 +127,12 @@
       error = tr('Type a number of minutes, such as 30.');
       return;
     }
-    await act(() => app.setProcessLimit(p.id, Math.round(n * 60)), trn(n, 'It is stopped {n} minute after it started.', 'It is stopped {n} minutes after it started.', { n: String(n) }));
+    await act(p, () => app.setProcessLimit(p.id, Math.round(n * 60)), trn(n, 'It is stopped {n} minute after it started.', 'It is stopped {n} minutes after it started.', { n: String(n) }));
   }
 
   async function tell(p: ProcessInfo): Promise<void> {
-    await act(() => app.tellAboutProcess(p.id, tellNote), tr('Sent to the chat.'));
     // What the user wrote stays when it was not sent.
-    if (error !== null) return;
+    if (!(await act(p, () => app.tellAboutProcess(p.id, tellNote), tr('Sent to the chat.')))) return;
     telling = false;
     tellNote = '';
     refocus(() => document.querySelector<HTMLElement>('[data-testid="process-tell"]'));
@@ -250,10 +254,10 @@
             <div class="actions">
               <button type="button" class="btn btn-outline" data-testid="process-stop" disabled={busyFor(p)} onclick={() => (asking = true)}>{tr('Stop')}</button>
               {#if !p.background}
-                <button type="button" class="btn btn-outline" data-testid="process-more-time" disabled={busyFor(p)} onclick={() => void act(() => app.moreTime(p.id, 300), tr('Galamay waits 5 more minutes for it.'))}
+                <button type="button" class="btn btn-outline" data-testid="process-more-time" disabled={busyFor(p)} onclick={() => void act(p, () => app.moreTime(p.id, 300), tr('Galamay waits 5 more minutes for it.'))}
                   >{tr('5 more minutes')}</button
                 >
-                <button type="button" class="btn btn-outline" data-testid="process-to-background" disabled={busyFor(p)} onclick={() => void act(() => app.toBackground(p.id), tr('It runs in the background now.'))}
+                <button type="button" class="btn btn-outline" data-testid="process-to-background" disabled={busyFor(p)} onclick={() => void act(p, () => app.toBackground(p.id), tr('It runs in the background now.'))}
                   >{tr('To background')}</button
                 >
               {/if}
@@ -262,7 +266,7 @@
               <label><Tr text={'Stop it {field} minutes after it started'}>{#snippet field()}<input type="number" min="1" step="1" inputmode="numeric" bind:value={limitMinutes} data-testid="process-limit" />{/snippet}</Tr></label>
               <button type="submit" class="text-btn" disabled={busyFor(p)}>{tr('Set limit')}</button>
               {#if p.limit_left_ms !== null}
-                <button type="button" class="text-btn" data-testid="process-limit-clear" disabled={busyFor(p)} onclick={() => void act(() => app.setProcessLimit(p.id, null), tr('No time limit now.'))}>{tr('Clear limit')}</button>
+                <button type="button" class="text-btn" data-testid="process-limit-clear" disabled={busyFor(p)} onclick={() => void act(p, () => app.setProcessLimit(p.id, null), tr('No time limit now.'))}>{tr('Clear limit')}</button>
               {/if}
             </form>
           {/if}
@@ -294,7 +298,7 @@
 
         {#if p.log}
           <div>
-            <button type="button" class="text-btn sm" data-testid="process-open-log" onclick={() => void act(() => app.openProcessLog(p), tr('The log opened in another window.'))}>{tr('Open log')}</button>
+            <button type="button" class="text-btn sm" data-testid="process-open-log" onclick={() => void act(p, () => app.openProcessLog(p), tr('The log opened in another window.'))}>{tr('Open log')}</button>
           </div>
         {/if}
         {#if p.id && !p.earlier}

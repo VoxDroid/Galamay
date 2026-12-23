@@ -2,7 +2,7 @@
   // Messages Galamay sends into a chat at a set time (protocol section 12).
   // Only this window makes or changes them.
   import type { AppState } from '../lib/state.svelte.ts';
-  import type { ScheduleInfo, When } from '../lib/types.ts';
+  import type { ChatAccess, ScheduleInfo, When } from '../lib/types.ts';
   import ChatName from '../lib/components/ChatName.svelte';
   import SafeText from '../lib/components/SafeText.svelte';
   import Alert from '../lib/components/Alert.svelte';
@@ -35,10 +35,12 @@
   const busy = $derived(app.busy.has('schedules'));
 
   const key = (site: string, id: string): string => JSON.stringify([site, id]);
+  /** Whether a message can be sent into it: a chat of a site, not a connected program. */
+  const reachable = (c: ChatAccess): boolean => c.chat.chat !== '' && Boolean(c.chat.site) && c.chat.site !== 'program';
   /** The chats a message can go to: those Galamay knows, and the one being changed. */
   const chats = $derived.by(() => {
     const list = app.chatAccess
-      .filter((c) => c.chat.chat !== '' && c.chat.site && c.chat.site !== 'program')
+      .filter(reachable)
       .map((c) => ({ key: key(c.chat.site ?? '', c.chat.chat), label: c.chat }));
     const own = schedules.find((s) => s.id === editing)?.chat;
     if (own && !list.some((c) => c.key === key(own.site ?? '', own.chat))) list.push({ key: key(own.site ?? '', own.chat), label: own });
@@ -62,9 +64,8 @@
     removing = null;
     editing = s?.id ?? null;
     name = s?.name ?? '';
-    const first = app.chatAccess.find((c) => c.open && c.chat.chat !== '' && c.chat.site) ?? app.chatAccess.find((c) => c.chat.chat !== '' && c.chat.site);
-    const label = s?.chat ?? first?.chat;
-    chat = label ? key(label.site ?? '', label.chat) : '';
+    const openNow = app.chatAccess.find((c) => c.open && reachable(c))?.chat;
+    chat = s ? key(s.chat.site ?? '', s.chat.chat) : openNow ? key(openNow.site ?? '', openNow.chat) : (chats[0]?.key ?? '');
     source = s?.prompt ? 'prompt' : 'text';
     text = s?.text ?? '';
     prompt = s?.prompt ?? '';
@@ -150,7 +151,7 @@
             <button type="button" class="text-btn sm" data-testid="schedule-pause" aria-label="{s.paused ? WORDS.goOn : WORDS.pause}: {s.name}" disabled={acting} onclick={() => void act(app.pauseSchedule(s.id, !s.paused))}
               >{s.paused ? WORDS.goOn : WORDS.pause}</button
             >
-            <button type="button" class="text-btn sm" data-testid="schedule-edit" aria-label={tr('Edit {name}', { name: s.name })} disabled={acting} onclick={() => void edit(s)}>{tr('Edit')}</button>
+            <button type="button" class="text-btn sm" data-testid="schedule-edit" aria-label={tr('Edit {name}', { name: s.name })} disabled={acting || busy} onclick={() => void edit(s)}>{tr('Edit')}</button>
             <button type="button" class="text-btn sm" data-testid="schedule-remove" aria-label="{removing === s.id ? WORDS.sure : tr('Remove')}: {s.name}" disabled={acting} onclick={() => void remove(s)}
               >{removing === s.id ? WORDS.sure : tr('Remove')}</button
             >
