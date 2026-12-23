@@ -97,8 +97,7 @@ function transfer(win: Window & typeof globalThis, files: readonly File[]): Data
     for (const f of files) dt.items.add(f);
     return dt;
   }
-  const list = Object.assign([...files], { item: (i: number) => files[i] ?? null });
-  return { files: list, types: ['Files'], items: list, getData: () => '', dropEffect: 'copy', effectAllowed: 'all' } as unknown as DataTransfer;
+  return { files, types: ['Files'], items: files } as unknown as DataTransfer;
 }
 
 function event(win: Window & typeof globalThis, kind: 'paste' | 'dragenter' | 'dragover' | 'drop', dt: DataTransfer): Event {
