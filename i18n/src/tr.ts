@@ -130,7 +130,7 @@ export function trParts(english: string, slots: readonly string[], vars?: Vars, 
   const out: Part[] = [];
   let from = 0;
   for (const m of whole.matchAll(/\{(\w+)\}|<(\w+)>(.*?)<\/\2>/gs)) {
-    const slot = m[1] ?? m[2] ?? '';
+    const slot = m[1] ?? (m[2] as string);
     if (!slots.includes(slot)) continue;
     if (m.index > from) out.push({ slot: null, text: fill(whole.slice(from, m.index), values) });
     out.push({ slot, text: fill(m[3] ?? '', values) });
@@ -181,13 +181,13 @@ const MAX_INNER = 24;
 const isInner = (name: string | undefined): boolean => name?.startsWith('inner') === true;
 
 function compile(of: EnginePattern): Pattern {
-  const [text, key] = typeof of === 'string' ? [of, of] : [of[0] ?? '', of[1] ?? ''];
+  const [text, key] = typeof of === 'string' ? [of, of] : (of as readonly [string, string]);
   const names: string[] = [];
   let anchor: Anchor = { texts: [], counts: [] };
   const anchors = [anchor];
   let from = 0;
   for (const m of text.matchAll(/\{(\w+)\}/g)) {
-    const name = m[1] ?? '';
+    const name = m[1] as string;
     anchor.texts.push(text.slice(from, m.index));
     if (name === 'n') anchor.counts.push(name);
     else {
@@ -198,10 +198,11 @@ function compile(of: EnginePattern): Pattern {
     from = m.index + m[0].length;
   }
   anchor.texts.push(text.slice(from));
-  const head = anchors[0]?.texts[0] ?? '';
+  const start = anchors[0] as Anchor;
+  const head = start.texts[0] as string;
   const weight = text.replace(/\{\w+\}/g, '').length;
   const sample = text.replace(/\{(\w+)\}/g, (_, name: string) => (name === 'n' ? '7' : '\uE000'));
-  return { key, anchors, names, head, wraps: head.length >= HEAD && names.length === 1 && isInner(names[0]) && anchors[0]?.counts.length === 0, adds: head === '' && isInner(names[0]), message: text.endsWith('.'), weight, sample };
+  return { key, anchors, names, head, wraps: head.length >= HEAD && names.length === 1 && isInner(names[0]) && start.counts.length === 0, adds: head === '' && isInner(names[0]), message: text.endsWith('.'), weight, sample };
 }
 
 const COUNT = /[0-9]+(?:,[0-9]{3})*/y;
@@ -210,7 +211,7 @@ const COUNT = /[0-9]+(?:,[0-9]{3})*/y;
 function endOf(a: Anchor, text: string, at: number, counts?: string[]): number {
   let to = at;
   for (let i = 0; i < a.texts.length; i += 1) {
-    const part = a.texts[i] ?? '';
+    const part = a.texts[i] as string;
     if (!text.startsWith(part, to)) return -1;
     to += part.length;
     if (i < a.counts.length) {
@@ -232,10 +233,8 @@ function endOf(a: Anchor, text: string, at: number, counts?: string[]): number {
  */
 function find(p: Pattern, text: string): Hit | null {
   const last = p.anchors.length - 1;
-  const first = p.anchors[0];
-  const end = p.anchors[last];
-  if (first === undefined || end === undefined) return null;
-  const firstEnd = endOf(first, text, 0);
+  const end = p.anchors[last] as Anchor;
+  const firstEnd = endOf(p.anchors[0] as Anchor, text, 0);
   if (firstEnd < 0) return null;
   const vars: Record<string, string> = {};
   const starts = [0];
@@ -243,14 +242,14 @@ function find(p: Pattern, text: string): Hit | null {
     if (firstEnd !== text.length) return null;
   } else {
     // The last one ends the sentence.
-    const lead = end.texts[0] ?? '';
+    const lead = end.texts[0] as string;
     let at = end.counts.length === 0 ? text.length - lead.length : text.lastIndexOf(lead);
     while (at > firstEnd && endOf(end, text, at) !== text.length) at = end.counts.length === 0 ? -1 : text.lastIndexOf(lead, at - 1);
     if (at <= firstEnd) return null;
     let from = firstEnd;
     for (let i = 1; i < last; i += 1) {
       const a = p.anchors[i] as Anchor;
-      const words = a.texts[0] ?? '';
+      const words = a.texts[0] as string;
       let s = text.indexOf(words, from + 1);
       while (s >= 0 && s < at && endOf(a, text, s) < 0) s = text.indexOf(words, s + 1);
       if (s < 0 || s >= at) return null;
@@ -261,10 +260,10 @@ function find(p: Pattern, text: string): Hit | null {
     starts.push(at);
   }
   let sure = true;
-  let limit = starts[last] ?? 0;
+  let limit = starts[last] as number;
   for (let i = last - 1; i > 0 && sure; i -= 1) {
     const a = p.anchors[i] as Anchor;
-    const words = a.texts[0] ?? '';
+    const words = a.texts[0] as string;
     let s = text.lastIndexOf(words, limit - 1);
     for (let to = endOf(a, text, s); s > 0 && (to < 0 || to >= limit); to = endOf(a, text, s)) s = text.lastIndexOf(words, s - 1);
     if (s !== starts[i]) sure = false;
@@ -273,9 +272,9 @@ function find(p: Pattern, text: string): Hit | null {
   let from = 0;
   for (let i = 0; i <= last; i += 1) {
     const a = p.anchors[i] as Anchor;
-    const at = starts[i] ?? 0;
+    const at = starts[i] as number;
     if (i > 0) {
-      const name = p.names[i - 1] ?? '';
+      const name = p.names[i - 1] as string;
       const value = text.slice(from, at);
       // A value named twice is the same both times. Where the text can be cut in another way too, it may still be
       // this sentence: then nobody is sure, and the text stays English.
@@ -350,7 +349,7 @@ function sayNow(english: string, depth: number): string {
   for (const h of all) {
     const { adds, message, names, sample } = h.pattern;
     if (!adds || !h.sure) continue;
-    const first = h.vars[names[0] ?? ''] ?? '';
+    const first = h.vars[names[0] as string] as string;
     const fits = (o: Hit): boolean => o === h || find(o.pattern, sample) !== null || (o.pattern.message === message && find(o.pattern, first) !== null);
     if (!all.every(fits)) continue;
     const text = put(h, depth, true);
@@ -370,7 +369,7 @@ function put(h: Hit, depth: number, known: boolean): string | null {
   const vars: Record<string, string> = { ...h.vars };
   for (const name of h.pattern.names) {
     if (!isInner(name) || depth >= 3) continue;
-    const value = h.vars[name] ?? '';
+    const value = h.vars[name] as string;
     vars[name] = sayNow(value, depth + 1);
     if (known && vars[name] === value) return null;
   }

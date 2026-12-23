@@ -38,7 +38,7 @@ export function bestLanguage(wanted: readonly string[]): LanguageCode | null {
     }
     if (/^(fil|tl)\b/i.test(tag)) return 'fil';
     if (/^pt\b/i.test(tag)) return 'pt-BR';
-    const base = tag.toLowerCase().split('-')[0] ?? '';
+    const base = tag.toLowerCase().replace(/-.*/s, '');
     const found = LANGUAGES.find((l) => l.code === base);
     if (found) return found.code;
   }
