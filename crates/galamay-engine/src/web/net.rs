@@ -202,6 +202,17 @@ pub(crate) fn redirect(from: &Url, location: &str) -> Redirect {
     }
 }
 
+/// Whether `to` is answered by the server that answered `from`: the same host
+/// name and port. Another port may be another program. The step from `http` to
+/// `https` at their usual ports counts as the same.
+pub(crate) fn same_server(from: &Url, to: &Url) -> bool {
+    let port = Url::port_or_known_default;
+    let upgraded = (from.scheme(), port(from)) == ("http", Some(80))
+        && (to.scheme(), port(to)) == ("https", Some(443));
+    galamay_node::web::host_text(from) == galamay_node::web::host_text(to)
+        && (port(from) == port(to) || upgraded)
+}
+
 /// What came back from one request.
 pub(crate) struct Hop {
     pub status: u16,
@@ -357,6 +368,31 @@ mod tests {
     }
 
     #[test]
+    fn a_credential_stays_with_the_host_and_port_it_was_given_for() {
+        let same = |a: &str, b: &str| same_server(&Url::parse(a).unwrap(), &Url::parse(b).unwrap());
+        assert!(same("https://site.example/a", "https://site.example/b"));
+        assert!(same("https://site.example/a", "https://site.example:443/b"));
+        assert!(same("http://site.example/a", "https://site.example/a"));
+        assert!(!same(
+            "https://site.example/a",
+            "https://site.example:8443/a"
+        ));
+        assert!(!same("http://127.0.0.1:3000/a", "http://127.0.0.1:4000/a"));
+        assert!(!same(
+            "http://site.example:8080/a",
+            "https://site.example/a"
+        ));
+        assert!(!same(
+            "http://site.example/a",
+            "https://site.example:8443/a"
+        ));
+        assert!(!same(
+            "https://site.example/a",
+            "https://www.site.example/a"
+        ));
+    }
+
+    #[test]
     fn every_address_of_a_name_must_pass() {
         let ok = |l: &[&str], local| {
             checked(
@@ -425,5 +461,184 @@ mod tests {
             redirect(&from, "https://127.0.0.1/"),
             Redirect::OtherSite(_)
         ));
+    }
+
+    /// Answers a name with what the test says, or never.
+    struct Names(Option<Vec<IpAddr>>);
+
+    impl Resolve for Names {
+        fn resolve(&self, _: &str) -> Boxed<io::Result<Vec<IpAddr>>> {
+            let answer = self.0.clone();
+            Box::pin(async move {
+                match answer {
+                    Some(ips) if ips.is_empty() => Err(io::Error::other("no such name")),
+                    Some(ips) => Ok(ips),
+                    None => std::future::pending().await,
+                }
+            })
+        }
+    }
+
+    fn pinned(names: Names) -> Pinned {
+        Pinned {
+            resolver: Arc::new(names),
+            permit_local: true,
+            connected: Arc::default(),
+        }
+    }
+
+    fn here() -> Names {
+        Names(Some(vec![IpAddr::from([127, 0, 0, 1])]))
+    }
+
+    /// A server on this computer that gives `answer` to one request and
+    /// closes.
+    async fn answering(answer: &'static [u8]) -> u16 {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                let mut got = [0u8; 2048];
+                let _ = s.read(&mut got).await;
+                let _ = s.write_all(answer).await;
+                let _ = s.shutdown().await;
+            }
+        });
+        port
+    }
+
+    async fn ask(
+        names: Names,
+        url: &str,
+        method: &str,
+        headers: &[(&str, &str)],
+    ) -> Result<Hop, String> {
+        let url = u(url);
+        let headers: Vec<(String, String)> = headers
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        send(
+            pinned(names),
+            &HopRequest {
+                method,
+                url: &url,
+                headers: &headers,
+                body: None,
+                accept: "*/*",
+                user_agent: "test",
+                max_body: 8,
+                want_body: &|_, _| true,
+            },
+        )
+        .await
+    }
+
+    async fn why(names: Names, url: &str) -> String {
+        ask(names, url, "GET", &[])
+            .await
+            .map(|h| h.status)
+            .unwrap_err()
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_cannot_be_made_says_why_in_plain_words() {
+        let none = why(Names(Some(Vec::new())), "http://gone.invalid/").await;
+        assert!(none.contains("was not found"), "{none}");
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let shut = why(here(), &format!("http://site.invalid:{port}/")).await;
+        assert!(shut.contains("could not connect to site.invalid"), "{shut}");
+        assert!(shut.contains(&format!("127.0.0.1:{port}")), "{shut}");
+        let lost = tower_service::Service::call(
+            &mut pinned(here()),
+            hyper::Uri::from_static("/only/a/path"),
+        )
+        .await
+        .map(|_| ())
+        .unwrap_err();
+        assert!(lost.to_string().contains("no host"), "{lost}");
+    }
+
+    #[tokio::test]
+    async fn a_name_that_is_never_answered_is_given_up() {
+        let why = why(Names(None), "http://slow.invalid/").await;
+        assert!(why.contains("took too long"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn the_systems_lookup_gives_this_computer_for_its_own_name() {
+        let ips = SystemResolver.resolve("localhost").await.unwrap();
+        assert!(
+            !ips.is_empty() && ips.iter().all(IpAddr::is_loopback),
+            "{ips:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_that_cannot_be_written_is_not_sent() {
+        let long = format!("http://site.invalid/{}", "a".repeat(70_000));
+        assert!(why(here(), &long).await.contains("could not be read"));
+        let at = "http://site.invalid:9/";
+        for (method, headers, words) in [
+            ("GE T", &[][..], "method is not valid"),
+            ("GET", &[("bad name", "x")][..], "header name"),
+            (
+                "GET",
+                &[("x-note", "two\nlines")][..],
+                "value of header x-note",
+            ),
+        ] {
+            let why = ask(here(), at, method, headers)
+                .await
+                .map(|h| h.status)
+                .unwrap_err();
+            assert!(why.contains(words), "{why}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_galamay_cannot_take_is_refused_with_its_reason() {
+        let at = |port: u16| format!("http://site.invalid:{port}/");
+        let zipped =
+            answering(b"HTTP/1.1 200 OK\r\nContent-Encoding: GZip\r\nContent-Length: 2\r\n\r\nxx")
+                .await;
+        let said = why(here(), &at(zipped)).await;
+        assert!(said.contains("encoded as gzip"), "{said}");
+        let cut = answering(b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nshort").await;
+        let said = why(here(), &at(cut)).await;
+        assert!(said.contains("cut off"), "{said}");
+        let other = answering(b"this is not HTTP\r\n\r\n").await;
+        let said = why(here(), &at(other)).await;
+        assert!(said.starts_with("the request failed"), "{said}");
+        // A secure address answered by a server that speaks no TLS.
+        let said = why(here(), &format!("https://127.0.0.1:{other}/")).await;
+        assert!(said.starts_with("the connection failed"), "{said}");
+    }
+
+    #[tokio::test]
+    async fn a_body_is_read_up_to_its_limit_without_what_trails_it() {
+        let trailed = answering(
+            b"HTTP/1.1 200 OK\r\nContent-Encoding: identity\r\nTransfer-Encoding: chunked\r\nTrailer: x-sum\r\n\r\n5\r\nhello\r\n0\r\nx-sum: 1\r\n\r\n",
+        )
+        .await;
+        let hop = ask(
+            here(),
+            &format!("http://site.invalid:{trailed}/"),
+            "GET",
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!((hop.body.as_slice(), hop.more), (&b"hello"[..], false));
+        let long = answering(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\nabcdefghijkl").await;
+        let hop = ask(here(), &format!("http://site.invalid:{long}/"), "GET", &[])
+            .await
+            .unwrap();
+        assert_eq!((hop.body.as_slice(), hop.more), (&b"abcdefgh"[..], true));
     }
 }

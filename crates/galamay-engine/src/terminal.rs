@@ -503,4 +503,111 @@ mod tests {
         assert!(changed(&base, &m(&[("PATH", "/bin"), ("X", "1")])));
         assert!(changed(&base, &m(&[])));
     }
+
+    #[test]
+    fn a_line_is_put_as_its_shell_takes_it_with_its_limits() {
+        let t = Terminals::default();
+        for (shell, flag) in [("sh", "-c"), ("pwsh", "-NonInteractive")] {
+            let mut k = call(shell, Some("/w"));
+            k.shell = Some(shell.into());
+            k.wait_secs = Some(7);
+            k.stop_at_limit = true;
+            let r = t.request("c", &k, "x").unwrap();
+            let args = r.args["args"].as_array().unwrap();
+            assert!(args.iter().any(|a| a == flag), "{args:?}");
+            assert_eq!(args.last().unwrap(), "echo hi");
+            assert_eq!(r.args["wait_secs"], 7);
+            assert_eq!(r.args["at_limit"], "stop");
+            let s = t.start("c", &k, shell, PathBuf::from("/none/none"));
+            assert_eq!(s.args.iter().any(|a| a == "-c"), shell == "sh");
+        }
+    }
+
+    #[test]
+    fn a_state_too_large_to_be_trusted_is_not_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("state");
+        assert!(read_state(&file).is_none(), "no file");
+        fs::write(&file, "").unwrap();
+        assert!(read_state(&file).is_none());
+        let mut big = b"/w\0".to_vec();
+        big.resize(STATE_MAX as usize + 1, b'a');
+        fs::write(&file, &big).unwrap();
+        assert!(read_state(&file).is_none());
+        let many: String = (0..=VARS_MAX).map(|i| format!("V{i}=1\0")).collect();
+        assert!(parse_state(format!("/w\0{many}").as_bytes()).is_none());
+        let (_, env) = parse_state(b"/w\0=x\0A=1\0").unwrap();
+        assert_eq!(env.into_keys().collect::<Vec<_>>(), ["A"]);
+    }
+
+    /// The next line starts with what the last one left, but where the shell
+    /// looks for commands is Galamay's own, and what is taken out of the
+    /// command's environment is gone from what it is said to start with.
+    #[test]
+    fn the_next_line_starts_with_the_environment_the_last_one_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("state");
+        let t = Terminals::default();
+        let k = call("main", Some("/w"));
+        let first = t.start("c", &k, "sh", file.clone());
+        assert!(t.describe("c", "main").is_empty(), "not there yet");
+        t.began(&first, "p1", Path::new("/w"));
+        let busy = t.describe("c", "main");
+        assert!(busy.contains("busy with p1"), "{busy}");
+        fs::write(&file, b"/elsewhere\0A=1\0").unwrap();
+        t.ended(&first, &Vars::new());
+        assert!(!file.exists(), "the state file is deleted at once");
+        let now = t.describe("c", "main");
+        assert!(now.contains("now in /elsewhere"), "{now}");
+
+        let next = t.start("c", &k, "sh", file);
+        // Only made ready, never started.
+        let mut c = std::process::Command::new("sh");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            c.creation_flags(CREATE_NO_WINDOW);
+        }
+        c.env_remove("A");
+        let gave = next.prepare(&mut c);
+        assert_eq!(gave.get("GALAMAY_LINE").unwrap(), "echo hi");
+        assert!(gave.contains_key("GALAMAY_STATE"));
+        assert_eq!(
+            gave.contains_key("PSModulePath"),
+            std::env::var_os("PSModulePath").is_some()
+        );
+    }
+
+    /// Only so many terminals are kept over all chats: the one used longest
+    /// ago goes, but never one whose line still runs.
+    #[test]
+    fn the_terminal_used_longest_ago_makes_room() {
+        let t = Terminals::default();
+        let k = call("main", Some("/w"));
+        let start = |chat: &str| {
+            let s = t.start(chat, &k, "sh", PathBuf::from("/none/none"));
+            t.began(&s, "p1", Path::new("/w"));
+            s
+        };
+        start("running");
+        let mut others = Vec::new();
+        for i in 0..MAX_KEPT {
+            let s = start(&format!("c{i}"));
+            t.ended(&s, &Vars::new());
+            others.push(s);
+        }
+        assert!(t.describe("running", "main").contains("busy"));
+        assert!(t.describe("c0", "main").is_empty(), "the oldest went");
+        assert!(!t.describe("c1", "main").is_empty());
+        // A line of a terminal that went changes nothing.
+        t.ended(&others[0], &Vars::new());
+        assert!(t.describe("c0", "main").is_empty());
+        // All of them running: none is taken away.
+        for i in 0..=MAX_KEPT {
+            start(&format!("r{i}"));
+        }
+        assert!(t.describe("r0", "main").contains("busy"));
+        assert!(t.describe("running", "main").contains("busy"));
+    }
 }

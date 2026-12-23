@@ -700,3 +700,394 @@ pub(crate) async fn revoke(
         Ok((200, _))
     )
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::TcpListener;
+
+    use super::*;
+    use crate::web::net::SystemResolver;
+
+    /// What the stand-in answers on each path, and what it was sent.
+    #[derive(Default)]
+    struct Stand {
+        answers: Mutex<HashMap<String, (u16, String)>>,
+        seen: Mutex<Vec<(String, String)>>,
+    }
+
+    impl Stand {
+        fn say(&self, path: &str, status: u16, body: impl ToString) {
+            self.answers
+                .lock()
+                .unwrap()
+                .insert(path.to_owned(), (status, body.to_string()));
+        }
+    }
+
+    async fn stand() -> (Arc<Stand>, String) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let stand = Arc::new(Stand::default());
+        let kept = stand.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let stand = kept.clone();
+                tokio::spawn(async move {
+                    let mut read = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    loop {
+                        let Ok(n) = socket.read(&mut chunk).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        read.extend_from_slice(&chunk[..n]);
+                        let text = String::from_utf8_lossy(&read).to_string();
+                        let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                            continue;
+                        };
+                        let length = head
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())?
+                            })
+                            .unwrap_or(0);
+                        if body.len() < length {
+                            continue;
+                        }
+                        let path = head.split(' ').nth(1).unwrap_or("").to_owned();
+                        stand
+                            .seen
+                            .lock()
+                            .unwrap()
+                            .push((head.to_owned(), body.to_owned()));
+                        let (status, answer) = stand
+                            .answers
+                            .lock()
+                            .unwrap()
+                            .get(&path)
+                            .cloned()
+                            .unwrap_or((404, String::new()));
+                        let reply = format!(
+                            "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nLocation: /elsewhere\r\nConnection: close\r\n\r\n{answer}",
+                            answer.len()
+                        );
+                        let _ = socket.write_all(reply.as_bytes()).await;
+                        return;
+                    }
+                });
+            }
+        });
+        (stand, base)
+    }
+
+    const RESOURCE: &str = "/.well-known/oauth-protected-resource/mcp";
+    const METADATA: &str = "/.well-known/oauth-authorization-server";
+
+    fn resource(base: &str) -> Value {
+        json!({"resource": format!("{base}/mcp"), "authorization_servers": [base],
+               "scopes_supported": ["read", "read", "bad scope", "write"]})
+    }
+
+    fn metadata(base: &str) -> Value {
+        json!({
+            "issuer": base,
+            "code_challenge_methods_supported": ["S256"],
+            "response_types_supported": ["code"],
+            "authorization_endpoint": format!("{base}/authorize"),
+            "token_endpoint": format!("{base}/token"),
+            "revocation_endpoint": "ftp://example.com/revoke",
+        })
+    }
+
+    fn net(base: &str) -> Net {
+        Net::new(&format!("{base}/mcp"), Arc::new(SystemResolver)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_service_that_says_too_little_or_something_else_is_not_signed_in_to() {
+        let (stand, base) = stand().await;
+        let net = net(&base);
+        let why = || async { discover(&net, &[]).await.map(|_| ()).unwrap_err() };
+        assert!(why().await.contains("no protected resource metadata"));
+
+        for (body, said) in [
+            ("<html>".to_owned(), "is not JSON"),
+            ("[1]".to_owned(), "is not what was asked for"),
+            (json!({}).to_string(), "does not name the resource"),
+            (
+                json!({"resource": "http://127.0.0.1:1/other"}).to_string(),
+                "for another address",
+            ),
+            (
+                json!({"resource": format!("{base}/mcp")}).to_string(),
+                "names no authorization server",
+            ),
+            (
+                json!({"resource": format!("{base}/mcp"),
+                       "authorization_servers": [format!("{base}/?tenant=1")]})
+                .to_string(),
+                "has a query part",
+            ),
+            (
+                json!({"resource": format!("{base}/mcp"),
+                       "authorization_servers": ["http://192.168.1.1/"]})
+                .to_string(),
+                "that is not https",
+            ),
+        ] {
+            stand.say(RESOURCE, 200, &body);
+            let e = why().await;
+            assert!(e.contains(said), "{body}: {e}");
+        }
+        stand.say(RESOURCE, 302, "");
+        assert!(why().await.contains("does not follow"));
+        stand.say(RESOURCE, 200, "x".repeat(MAX_BODY + 1));
+        assert!(why().await.contains("too large"));
+
+        stand.say(RESOURCE, 200, resource(&base));
+        assert!(why().await.contains("has no metadata to read"));
+        let without = |key: &str| {
+            let mut m = metadata(&base);
+            m.as_object_mut().unwrap().remove(key);
+            m
+        };
+        let with = |key: &str, value: Value| {
+            let mut m = metadata(&base);
+            m[key] = value;
+            m
+        };
+        for (body, said) in [
+            (without("issuer"), "another issuer"),
+            (without("code_challenge_methods_supported"), "PKCE"),
+            (
+                with("code_challenge_methods_supported", json!(["plain"])),
+                "PKCE",
+            ),
+            (
+                with("response_types_supported", json!(["token"])),
+                "does not offer the code flow",
+            ),
+            (
+                without("authorization_endpoint"),
+                "names no authorization_endpoint",
+            ),
+            (without("token_endpoint"), "names no token_endpoint"),
+            (
+                with("token_endpoint", json!("https://10.0.0.1/token")),
+                "does not connect to",
+            ),
+            (
+                with("registration_endpoint", json!("https://example.com/#x")),
+                "with a # part",
+            ),
+            (
+                with("authorization_endpoint", json!("file:///authorize")),
+                "cannot use",
+            ),
+        ] {
+            stand.say(METADATA, 200, &body);
+            let e = why().await;
+            assert!(e.contains(said), "{body}: {e}");
+        }
+
+        stand.say(METADATA, 200, metadata(&base));
+        let found = discover(&net, &[]).await.unwrap();
+        assert_eq!(found.scopes, ["read", "write"]);
+        // A revocation address that cannot be used is left out.
+        assert!(found.revocation_endpoint.is_none() && found.registration_endpoint.is_none());
+        assert!(!found.wider && !found.secret_in_form && !found.iss_required);
+        // What the challenge names comes first.
+        let challenge = [format!(
+            "Bearer resource_metadata=\"{base}{RESOURCE}\", scope=\"admin\""
+        )];
+        assert_eq!(discover(&net, &challenge).await.unwrap().scopes, ["admin"]);
+    }
+
+    #[tokio::test]
+    async fn registration_and_tokens_are_taken_only_when_they_are_whole_and_no_secret_is_repeated()
+    {
+        let (stand, base) = stand().await;
+        let net = net(&base);
+        let register_at = format!("{base}/register");
+        let token_at = format!("{base}/token");
+        let register = || register(&net, &register_at, "http://127.0.0.1:1/cb", &[]);
+        for (status, body, said) in [
+            (
+                400,
+                json!({"error": "invalid_client_metadata", "error_description": "s3cret"}),
+                "HTTP 400 (invalid_client_metadata)",
+            ),
+            (
+                500,
+                json!({"error": "Bad Code s3cret"}),
+                "HTTP 500. A client ID",
+            ),
+            (
+                201,
+                json!({"client_id": "two words"}),
+                "registered no client ID",
+            ),
+        ] {
+            stand.say("/register", status, body);
+            let e = register().await.map(|_| ()).unwrap_err();
+            assert!(e.contains(said) && !e.contains("s3cret"), "{e}");
+        }
+        stand.say("/register", 200, "no");
+        assert!(
+            register()
+                .await
+                .map(|_| ())
+                .unwrap_err()
+                .contains("not JSON")
+        );
+        stand.say(
+            "/register",
+            201,
+            json!({"client_id": "abc", "client_secret": "has space"}),
+        );
+        let creds = register().await.unwrap();
+        assert_eq!(
+            (creds.id.as_str(), creds.secret, creds.secret_in_form),
+            ("abc", None, false)
+        );
+        stand.say(
+            "/register",
+            201,
+            json!({"client_id": "abc", "client_secret": "shh",
+                   "token_endpoint_auth_method": "client_secret_post"}),
+        );
+        let in_form = register().await.unwrap();
+        assert!(in_form.secret_in_form && in_form.secret.as_deref() == Some("shh"));
+
+        let creds = ClientCreds {
+            id: "abc".into(),
+            secret: None,
+            secret_in_form: false,
+        };
+        let token = |creds: &ClientCreds| {
+            let creds = creds.clone();
+            let (net, token_at) = (net.clone(), token_at.clone());
+            async move { token(&net, &token_at, &creds, "res", &[("grant_type", "x")]).await }
+        };
+        for (status, body, refused, said) in [
+            (
+                400,
+                json!({"error": "invalid_grant"}),
+                true,
+                "(invalid_grant)",
+            ),
+            (401, json!({}), true, "HTTP 401"),
+            (503, json!({}), false, "HTTP 503"),
+            (200, json!([]), false, "gave no token"),
+            (200, json!({"access_token": "a b"}), false, "gave no token"),
+            (
+                200,
+                json!({"access_token": "a", "token_type": "mac"}),
+                false,
+                "does not know",
+            ),
+            (200, json!({"access_token": "a"}), false, "does not know"),
+        ] {
+            stand.say("/token", status, body);
+            let (is_refused, words) = match token(&creds).await.map(|_| ()).unwrap_err() {
+                TokenFailure::Refused(w) => (true, w),
+                TokenFailure::Other(w) => (false, w),
+            };
+            assert!(
+                is_refused == refused && words.contains(said),
+                "{status} {words}"
+            );
+        }
+        stand.say("/token", 200, "no");
+        let e = token(&creds).await.map(|_| ()).unwrap_err().words();
+        assert!(e.contains("not JSON"), "{e}");
+        stand.say(
+            "/token",
+            200,
+            json!({"access_token": "a", "token_type": "BEARER", "expires_in": "60",
+                   "refresh_token": "bad one", "scope": "x y"}),
+        );
+        let got = token(&creds).await.unwrap();
+        assert_eq!(got.expires_in, Some(60));
+        assert!(got.refresh.is_none());
+        assert_eq!(got.scopes.unwrap(), ["x", "y"]);
+
+        // How the client proves who it is.
+        let last = || stand.seen.lock().unwrap().last().cloned().unwrap();
+        assert!(last().1.contains("client_id=abc") && !last().0.contains("uthorization"));
+        token(&in_form).await.unwrap();
+        assert!(last().1.contains("client_secret=shh"));
+        let in_header = ClientCreds {
+            id: "a b".into(),
+            secret: Some("p:q".into()),
+            secret_in_form: false,
+        };
+        token(&in_header).await.unwrap();
+        let basic = base64::engine::general_purpose::STANDARD.encode("a+b:p%3Aq");
+        assert!(last().0.contains(&format!("Basic {basic}")), "{}", last().0);
+        assert!(!last().1.contains("client_secret"));
+
+        // Revoking: only a plain yes counts.
+        let revoke_at = format!("{base}/revoke");
+        stand.say("/revoke", 200, "");
+        assert!(revoke(&net, &revoke_at, &creds, "t", "access_token").await);
+        stand.say("/revoke", 503, "");
+        assert!(!revoke(&net, &revoke_at, &creds, "t", "access_token").await);
+        assert!(!revoke(&net, "https://10.0.0.1/revoke", &creds, "t", "access_token").await);
+    }
+
+    #[tokio::test]
+    async fn an_address_a_server_names_is_judged_before_it_is_used() {
+        let net = Net::new("wss://tools.example.com/mcp", Arc::new(SystemResolver)).unwrap();
+        for (raw, said) in [
+            (
+                format!("https://example.com/{}", "a".repeat(MAX_ADDRESS)),
+                "too long",
+            ),
+            ("https://example.com/#t".to_owned(), "# part"),
+            ("http://tools.example.com/x".to_owned(), "not https"),
+            ("http://127.0.0.1/x".to_owned(), "not https"),
+            ("https://localhost/x".to_owned(), "does not connect"),
+            ("https://[::1]/x".to_owned(), "does not connect"),
+            ("https://0x7f.1/x".to_owned(), "does not connect"),
+            ("https://169.254.169.254/x".to_owned(), "does not connect"),
+        ] {
+            let e = net.address(&raw).unwrap_err();
+            assert!(e.contains(said), "{raw}: {e}");
+        }
+        let ok = net.address("https://login.example.com:8443/x").unwrap();
+        assert_eq!(shown_host(&ok.url), "login.example.com:8443");
+        let server = as_web("https://example.com/a/b?k=1").unwrap();
+        for (resource, stands) in [
+            ("https://example.com/a/b?k=1", Some(false)),
+            ("https://example.com/a", Some(true)),
+            ("https://example.com/a/b?k=2", None),
+            ("https://example.com/a/bc", None),
+            ("https://example.com/a/b/c", None),
+            ("https://example.com/a/b#x", None),
+            ("https://example.com:444/a/b", None),
+            ("not an address", None),
+        ] {
+            assert_eq!(covers(resource, &server), stands, "{resource}");
+        }
+        assert_eq!(
+            challenge_param(&["Basic x=1, Bearer a=\"q\\\"uote\" ,= b=2".into()], "a").as_deref(),
+            Some("q\"uote")
+        );
+        assert_eq!(challenge_param(&["Basic a=1".into()], "a"), None);
+        // Something that fits nowhere is stepped over.
+        assert_eq!(
+            challenge_param(&["Bearer \" scope=s".into()], "scope").as_deref(),
+            Some("s")
+        );
+    }
+}

@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use galamay_node::web::{
     REDIRECTS_MAX, SEARCH_TOOL, SearchCall, SearchSource, WebCall, WebPolicy, check_target,
-    host_text, parse_call, parse_search, shown_url,
+    parse_call, parse_search, shown_url,
 };
 use hyper::header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, LOCATION};
 use serde_json::Value;
@@ -336,9 +336,9 @@ impl Web {
                 }
                 match net::redirect(&url, &loc) {
                     Redirect::Follow(next) => {
-                        if host_text(&next) != host_text(&url) {
+                        if !net::same_server(&url, &next) {
                             // A header that carries a credential does not
-                            // follow a request to another host name.
+                            // follow a request to another host name or port.
                             headers.retain(|(k, _)| !galamay_node::web::secret_name(k));
                         }
                         url = next;

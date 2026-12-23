@@ -495,4 +495,146 @@ mod tests {
         );
         assert_eq!(d, 7);
     }
+
+    /// A node whose one granted folder is `root`, and the watches on it.
+    fn watches() -> (tempfile::TempDir, tempfile::TempDir, Watches) {
+        let data = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let node = Node::open(data.path()).unwrap().0;
+        node.add_scope(&root.path().to_string_lossy(), galamay_node::Access::Read)
+            .unwrap();
+        (data, root, Watches::new(Arc::new(node)))
+    }
+
+    fn start(w: &Watches, chat: &str, path: &std::path::Path) -> Result<String, String> {
+        let label = ChatLabel {
+            chat: chat.to_owned(),
+            site: None,
+            site_name: None,
+            title: None,
+            model: None,
+        };
+        w.start(
+            Duration::ZERO,
+            chat,
+            &label,
+            "t",
+            &path.to_string_lossy(),
+            false,
+        )
+    }
+
+    fn secs(n: u64) -> Duration {
+        Duration::from_secs(n)
+    }
+
+    #[test]
+    fn a_watched_file_is_named_as_such_and_an_ended_watch_is_forgotten_in_time() {
+        let (_data, root, w) = watches();
+        let file = root.path().join("notes.txt");
+        std::fs::write(&file, "one").unwrap();
+        assert!(
+            start(&w, "chat1", &file)
+                .unwrap()
+                .contains("as w1: 1 entry")
+        );
+        std::fs::write(&file, "one and more").unwrap();
+        w.poll(secs(2));
+        let read = w.read(secs(3), "chat1", "w1").unwrap();
+        assert!(read.contains("(the watched file itself)"), "{read}");
+
+        // It runs out of lifetime however often it is read.
+        let late = WATCH_LIFETIME + secs(1);
+        w.read(late - secs(5), "chat1", "w1").unwrap();
+        w.poll(late);
+        assert!(w.list(late).is_empty());
+        let stopped = w.stop("chat1", "w1").unwrap();
+        assert!(stopped.contains("had already ended"), "{stopped}");
+        assert!(stopped.contains("2 hours"), "{stopped}");
+
+        // One nobody reads is gone an hour after it ended.
+        assert!(start(&w, "chat1", &file).unwrap().contains("as w2"));
+        w.poll(WATCH_IDLE_STOP);
+        w.poll(WATCH_IDLE_STOP + ENDED_KEPT);
+        assert!(w.read(secs(4_300), "chat1", "w2").is_err());
+    }
+
+    #[test]
+    fn all_chats_together_get_only_so_many_watches() {
+        let (_data, root, w) = watches();
+        for i in 0..WATCHES_TOTAL {
+            start(&w, &format!("chat{i}"), root.path()).unwrap();
+        }
+        let why = start(&w, "another", root.path()).unwrap_err();
+        assert!(why.contains("in all chats"), "{why}");
+        w.stop_all();
+        start(&w, "another", root.path()).unwrap();
+    }
+
+    /// More changes than a read returns, then the folder is gone: the rest
+    /// is kept until it is read.
+    #[test]
+    fn a_watch_that_ended_hands_over_what_waits_in_parts() {
+        let (_data, root, w) = watches();
+        let folder = root.path().join("out");
+        std::fs::create_dir(&folder).unwrap();
+        for i in 0..WATCH_READ_MAX + 3 {
+            std::fs::write(folder.join(format!("f{i:03}")), "x").unwrap();
+        }
+        start(&w, "chat1", &folder).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+        w.poll(secs(2));
+        let first = w.read(secs(5), "chat1", "w1").unwrap();
+        assert!(first.contains("more waiting"), "{first}");
+        assert!(
+            first.contains("is gone. Read again for the rest."),
+            "{first}"
+        );
+        let mut rest = w.read(secs(6), "chat1", "w1").unwrap();
+        while rest.contains("Read again") {
+            rest = w.read(secs(7), "chat1", "w1").unwrap();
+        }
+        assert!(rest.contains("This watch has ended:"), "{rest}");
+        assert!(w.read(secs(8), "chat1", "w1").is_err(), "forgotten");
+    }
+
+    /// A folder too large to be watched whole says so, at the start and with
+    /// every read, and changes beyond the list's size are counted.
+    #[test]
+    fn a_very_large_folder_is_watched_in_part_and_says_what_it_left_out() {
+        let (_data, root, w) = watches();
+        let folder = root.path().join("many");
+        std::fs::create_dir(&folder).unwrap();
+        for i in 0..WATCH_ENTRIES_MAX + 1 {
+            std::fs::File::create(folder.join(format!("f{i:05}"))).unwrap();
+        }
+        let text = start(&w, "chat1", &folder).unwrap();
+        assert!(text.contains("only the first 20000 are watched"), "{text}");
+        for i in 0..WATCH_PENDING_MAX + 10 {
+            std::fs::write(folder.join(format!("f{i:05}")), "x").unwrap();
+        }
+        w.poll(secs(2));
+        let read = w.read(secs(3), "chat1", "w1").unwrap();
+        assert!(read.contains("changes were not kept"), "{read}");
+        assert!(read.contains("first 20000 entries only"), "{read}");
+        // What was dropped is told once.
+        let again = w.read(secs(4), "chat1", "w1").unwrap();
+        assert!(!again.contains("changes were not kept"), "{again}");
+    }
+
+    /// Only what changed is told, also when a folder is watched in part.
+    #[test]
+    fn a_very_large_folder_tells_no_deletion_that_did_not_happen() {
+        let (_data, root, w) = watches();
+        let folder = root.path().join("many");
+        std::fs::create_dir(&folder).unwrap();
+        for i in 0..WATCH_ENTRIES_MAX {
+            std::fs::File::create(folder.join(format!("f{i:05}"))).unwrap();
+        }
+        start(&w, "chat1", &folder).unwrap();
+        std::fs::File::create(folder.join("a_new_one")).unwrap();
+        w.poll(secs(2));
+        let read = w.read(secs(3), "chat1", "w1").unwrap();
+        assert!(!read.contains("deleted "), "{read}");
+    }
 }

@@ -219,8 +219,9 @@ impl Inner {
                     return Ok((body, None));
                 }
                 body.push_str(&format!(
-                    "\n{} entries. Codes: the first column is staged, the second not staged; M changed, A added, D deleted, R renamed, ?? untracked.",
-                    thousands(lines.len() as u64)
+                    "\n{} {}. Codes: the first column is staged, the second not staged; M changed, A added, D deleted, R renamed, ?? untracked.",
+                    thousands(lines.len() as u64),
+                    if lines.len() == 1 { "entry" } else { "entries" }
                 ));
                 let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
                 let room =

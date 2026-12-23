@@ -10,12 +10,16 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use crate::liststore::put_aside;
 use galamay_node::RunFacts;
 use galamay_node::allow::{CommandRule, MAX_RULES, RuleDraft, check_draft};
 use serde::{Deserialize, Serialize};
 
 /// The rules file in the data folder.
 pub const COMMAND_RULES_FILE: &str = "command-rules.json";
+
+/// What a file that could not be read is kept as when a rule is saved.
+const COMMAND_RULES_DAMAGED: &str = "command-rules.damaged.json";
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct FileForm {
@@ -31,6 +35,9 @@ struct FileForm {
 struct Inner {
     dir: PathBuf,
     file: FileForm,
+    /// The file held something that is not in `file`: it is put aside before
+    /// anything is written.
+    unread: bool,
 }
 
 /// The shared list of rules. Cloning gives another handle to the same list.
@@ -97,6 +104,7 @@ impl CommandRules {
                 inner: Arc::new(Mutex::new(Inner {
                     dir: dir.to_path_buf(),
                     file,
+                    unread: warning.is_some(),
                 })),
             },
             warning,
@@ -110,6 +118,7 @@ impl CommandRules {
             inner: Arc::new(Mutex::new(Inner {
                 dir: PathBuf::new(),
                 file: FileForm::default(),
+                unread: false,
             })),
         }
     }
@@ -167,8 +176,7 @@ impl CommandRules {
             rules: inner.file.rules.clone(),
         };
         next.rules.push(rule.clone());
-        save(&inner.dir, &next)?;
-        inner.file = next;
+        inner.save(next)?;
         Ok(rule)
     }
 
@@ -188,19 +196,27 @@ impl CommandRules {
                 .cloned()
                 .collect(),
         };
-        save(&inner.dir, &next)?;
-        inner.file = next;
+        inner.save(next)?;
         Ok(true)
     }
 }
 
-/// Writes the file: a temporary file, then a rename.
-fn save(dir: &Path, file: &FileForm) -> Result<(), String> {
-    let tmp = dir.join(format!("{COMMAND_RULES_FILE}.tmp"));
-    let bytes = serde_json::to_vec_pretty(file).map_err(|e| e.to_string())?;
-    std::fs::write(&tmp, bytes)
-        .and_then(|()| std::fs::rename(&tmp, dir.join(COMMAND_RULES_FILE)))
-        .map_err(|e| format!("The allow-list could not be saved ({e})."))
+impl Inner {
+    /// Writes `next`, a temporary file and then a rename, and holds it.
+    fn save(&mut self, next: FileForm) -> Result<(), String> {
+        let failed = |e: std::io::Error| format!("The allow-list could not be saved ({e}).");
+        if self.unread {
+            put_aside(&self.dir, COMMAND_RULES_FILE, COMMAND_RULES_DAMAGED).map_err(failed)?;
+            self.unread = false;
+        }
+        let tmp = self.dir.join(format!("{COMMAND_RULES_FILE}.tmp"));
+        let bytes = serde_json::to_vec_pretty(&next).map_err(|e| e.to_string())?;
+        std::fs::write(&tmp, bytes)
+            .and_then(|()| std::fs::rename(&tmp, self.dir.join(COMMAND_RULES_FILE)))
+            .map_err(failed)?;
+        self.file = next;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -366,5 +382,23 @@ mod tests {
                 .is_err()
         );
         assert_eq!(rules.list().len(), MAX_RULES);
+    }
+
+    #[test]
+    fn a_damaged_allow_list_is_kept_when_a_new_rule_is_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        // The user's rules, with one character lost at the end.
+        let old = r#"{"next":2,"rules":[{"id":"r1","program":"lint.exe","scope":"any","args":[],"added_at":5}]"#;
+        std::fs::write(dir.path().join(COMMAND_RULES_FILE), old).unwrap();
+        let (rules, warning) = CommandRules::open(dir.path());
+        assert!(warning.unwrap().contains("could not be read"));
+        rules
+            .add(&draft("git", RuleScope::Prefix, &["status"]), 6)
+            .unwrap();
+        let kept = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| std::fs::read_to_string(e.unwrap().path()).ok())
+            .any(|text| text == old);
+        assert!(kept, "the old allow-list is gone");
     }
 }

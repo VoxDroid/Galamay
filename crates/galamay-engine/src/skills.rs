@@ -689,4 +689,71 @@ mod tests {
             "{text}"
         );
     }
+
+    #[test]
+    fn front_matter_may_have_blank_lines_and_one_sided_quotes() {
+        let t = tempfile::tempdir().unwrap();
+        skill(
+            t.path(),
+            "s",
+            "---\n\nname: s\n\ndescription: \"Say hello\n---\nBody.\n",
+        );
+        skill(t.path(), "e", &good("e", "\"\""));
+        skill(t.path(), "tab", &good("tab", "a\tb"));
+        let found = scan_user(t.path());
+        let by = |n: &str| &found.iter().find(|s| s.info.name == n).unwrap().info;
+        assert_eq!(by("s").description, "\"Say hello");
+        for n in ["e", "tab"] {
+            let why = by(n).problem.clone().unwrap();
+            assert!(why.contains("description must be"), "{why}");
+        }
+    }
+
+    #[test]
+    fn what_is_not_a_folder_of_skills_holds_none() {
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("skills");
+        std::fs::write(&file, "x").unwrap();
+        assert!(scan_user(&file).is_empty());
+        assert_eq!(other_files(&t.path().join("gone")), (Vec::new(), false));
+    }
+
+    /// A folder made to point somewhere else, as a link or, on Windows, a
+    /// junction, which needs no right of its own.
+    fn link_folder(at: &Path, to: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(to, at).unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let made = std::process::Command::new("cmd")
+                .args(["/d", "/c", "mklink", "/j"])
+                .arg(at)
+                .arg(to)
+                .stdout(std::process::Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+                .unwrap();
+            assert!(made.success());
+        }
+    }
+
+    #[test]
+    fn a_link_to_nowhere_is_no_skill_and_a_skill_file_cannot_lead_outside() {
+        let t = tempfile::tempdir().unwrap();
+        let skills = t.path().join("skills");
+        let gone = t.path().join("gone");
+        std::fs::create_dir_all(skills.join("s")).unwrap();
+        std::fs::create_dir_all(&gone).unwrap();
+        link_folder(&skills.join("left"), &gone);
+        std::fs::remove_dir(&gone).unwrap();
+        let outside = t.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        link_folder(&skills.join("s").join(SKILL_FILE), &outside);
+        let found = scan_user(&skills);
+        assert_eq!(found.len(), 1, "the dangling link is not listed");
+        let why = found[0].info.problem.clone().unwrap();
+        assert!(why.contains("leads outside"), "{why}");
+    }
 }

@@ -218,11 +218,12 @@ impl Engine {
         let safety_settings = SafetySettings::load(&dir);
         let control_settings = ControlSettings::load(&dir);
         let (rules, rules_warning) = CommandRules::open(&dir);
+        let (web_settings, web_warning) = crate::web::WebSettings::load(&dir);
         let instructions = instructions_for(
             &scopes,
             ai_home.as_deref(),
             &mcp.catalogue(),
-            crate::web::WebSettings::load(&dir).enabled,
+            web_settings.enabled,
             &extra_settings,
         );
         let workstyle = crate::workstyle::WorkStyle::open(&dir, ai_home.clone());
@@ -256,7 +257,7 @@ impl Engine {
             .with_ai_home(ai_home)
             .with_workstyle(workstyle),
         );
-        let web = crate::web::Web::new(crate::web::WebSettings::load(&dir), &cfg.app_version);
+        let web = crate::web::Web::new(web_settings, &cfg.app_version);
         let _ = shared.web.set(web.clone());
         node.set_web_policy(web.policy())?;
         let cfg_elevated = cfg.elevated;
@@ -396,6 +397,7 @@ impl Engine {
             .chain(prompts_warning)
             .chain(commands_warning)
             .chain(hooks_warning)
+            .chain(web_warning)
             .chain(roles_warning)
             .chain(mcp_warning)
             .chain(control_warning)
@@ -803,11 +805,12 @@ impl Engine {
             .ok_or_else(|| {
                 EngineError::Refused("That process is not in the list any more.".into())
             })?;
-        let Some(tab) = p.tab else {
-            return Err(EngineError::Refused(
+        let not_open = || {
+            EngineError::Refused(
                 "The chat that started it is not open, so nothing was sent.".into(),
-            ));
+            )
         };
+        let tab = p.tab.ok_or_else(not_open)?;
         let stands = if p.running {
             "it is still running".to_owned()
         } else if let Some(code) = p.exit_code {
@@ -831,6 +834,10 @@ impl Engine {
         })
         .await?
         .map(|_| ())
+        .map_err(|e| match e {
+            EngineError::UnknownTab(_) => not_open(),
+            e => e,
+        })
     }
 
     /// Gives a command waiting in the foreground `secs` more seconds.

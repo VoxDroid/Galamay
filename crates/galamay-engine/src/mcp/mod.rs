@@ -146,6 +146,9 @@ struct Inner {
     signins: SignIns,
     /// The latest progress each running call's server reported, by token.
     progress: Mutex<HashMap<String, galamay_protocol::wire::CardProgress>>,
+    /// The file of the servers could not be read at the start, so what it
+    /// holds is not in `config`: it is put aside before one is saved.
+    unread: AtomicBool,
 }
 
 /// What a running call reports back while it waits.
@@ -666,7 +669,8 @@ impl Mcp {
         );
         // A file edited by hand may have changed an address. A file that
         // could not be read says nothing about the servers.
-        if warning.is_none() {
+        let unread = warning.is_some();
+        if !unread {
             let _ = signins.retain(&config);
         }
         let warning = match (warning, signin_warning) {
@@ -684,6 +688,7 @@ impl Mcp {
                 changed,
                 signins,
                 progress: Mutex::new(HashMap::new()),
+                unread: AtomicBool::new(unread),
             }),
         };
         for s in &config.servers {
@@ -701,6 +706,10 @@ impl Mcp {
     /// settings changed are connected again; removed ones are ended.
     pub(crate) fn set_config(&self, new: McpConfig) -> Result<(), String> {
         new.check()?;
+        if self.inner.unread.load(Ordering::Relaxed) {
+            McpConfig::put_aside(&self.inner.dir)?;
+            self.inner.unread.store(false, Ordering::Relaxed);
+        }
         new.save(&self.inner.dir)?;
         let old = std::mem::replace(&mut *lock(&self.inner.config), new.clone());
         // A removed server, or one with a new address, loses its sign-in.

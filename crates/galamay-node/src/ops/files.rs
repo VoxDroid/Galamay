@@ -191,6 +191,11 @@ impl Inner {
                     "{shown} starts like a PDF, but no page could be found in it. It may be damaged. It was not read."
                 )));
             }
+            Ok(Err(PdfError::TooLong)) => {
+                return Err(Fail::new(format!(
+                    "{shown} is a PDF that takes too long to read. It was not read."
+                )));
+            }
             Err(_) => {
                 return Err(Fail::new(format!(
                     "{shown} starts like a PDF, but it could not be read. It may be damaged."
@@ -248,7 +253,8 @@ impl Inner {
             )));
         }
         self.taint_for(task, &shown)?;
-        let more_text = end < text.len() || !r.done;
+        // What a limit stopped is not read by asking again.
+        let more_text = end < text.len() || !(r.done || r.stopped.is_some());
         let mut header = format!("{head} This is bytes {offset} to {end} of its text");
         if r.done {
             header.push_str(&format!(" ({} in all)", bytes(total)));
@@ -257,8 +263,10 @@ impl Inner {
             header.push_str(&format!(
                 ". More remains: call fs.read with \"offset\": {end}."
             ));
-        } else {
+        } else if r.done {
             header.push_str(", the end of the text.");
+        } else {
+            header.push('.');
         }
         if let Some(why) = r.stopped {
             header.push_str(&format!(" Reading stopped early: {why}."));

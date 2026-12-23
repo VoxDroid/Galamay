@@ -102,7 +102,7 @@ impl<T: Clone + Serialize + DeserializeOwned> ListStore<T> {
             let unread = self.unread.load(Ordering::Relaxed) && file.exists();
             if unread || read(self.kind, &file).is_err() {
                 // Kept for the user; a failure here must not lose it.
-                std::fs::rename(&file, free_name(dir, self.kind.damaged)).map_err(|e| {
+                put_aside(dir, self.kind.file, self.kind.damaged).map_err(|e| {
                     format!("the damaged file of your {what} could not be put aside ({e})")
                 })?;
             }
@@ -115,6 +115,15 @@ impl<T: Clone + Serialize + DeserializeOwned> ListStore<T> {
         self.unread.store(false, Ordering::Relaxed);
         *list = new;
         Ok(())
+    }
+}
+
+/// Renames `file` in `dir`, which could not be read, so that saving a new one
+/// does not lose what the user had in it. No file is no error.
+pub(crate) fn put_aside(dir: &Path, file: &str, damaged: &str) -> std::io::Result<()> {
+    match std::fs::rename(dir.join(file), free_name(dir, damaged)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        r => r,
     }
 }
 

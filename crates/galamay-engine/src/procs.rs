@@ -474,6 +474,8 @@ struct Log {
     /// Lines up to this one were removed to save space.
     removed_upto: u64,
     problem: Option<String>,
+    /// The user removed its files; the process may start again.
+    cleared: bool,
     header: Vec<String>,
 }
 
@@ -500,6 +502,7 @@ impl Log {
             index: Vec::new(),
             removed_upto: 0,
             problem: None,
+            cleared: false,
             header,
         };
         log.open_segment(1);
@@ -561,7 +564,7 @@ impl Log {
             if self.problem.is_some() {
                 return;
             }
-        } else if e.n % INDEX_EVERY == 0 {
+        } else if e.n.is_multiple_of(INDEX_EVERY) {
             self.index.push((e.n, self.seg, self.seg_bytes));
         }
         let line = e.log_line();
@@ -586,8 +589,18 @@ impl Log {
     }
 
     /// Opens the log again after its end was written, for a process that
-    /// starts again: the lines go on after the old ones, in the same file.
-    fn resume(&mut self) {
+    /// starts again: the lines go on after the old ones, in the same file, or
+    /// from line `next` on in a new one when the old ones were cleared.
+    fn resume(&mut self, next: u64) {
+        if std::mem::take(&mut self.cleared) {
+            self.problem = None;
+            self.segs.clear();
+            self.index.clear();
+            self.removed_upto = next.saturating_sub(1);
+            self.seg += 1;
+            self.open_segment(next);
+            return;
+        }
         if self.problem.is_some() || self.file.is_some() {
             return;
         }
@@ -1002,7 +1015,10 @@ pub(crate) fn child_env(c: &mut std::process::Command) {
 /// a job object on Windows, a process group elsewhere. A program can leave
 /// its group (`setsid` does), so there each also gets a mark in its
 /// environment, which what it starts inherits; the mark is returned.
-pub(crate) fn together(cmd: &mut process_wrap::tokio::TokioCommandWrap) -> String {
+///
+/// With `KillOnDrop` Windows also ends them all when Galamay itself is ended
+/// or crashes, for the job is then closed.
+pub(crate) fn together(cmd: &mut process_wrap::tokio::CommandWrap) -> String {
     static STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let mark = format!(
         "{}-{}-{}",
@@ -1013,17 +1029,11 @@ pub(crate) fn together(cmd: &mut process_wrap::tokio::TokioCommandWrap) -> Strin
     #[cfg(windows)]
     {
         use process_wrap::tokio::{CreationFlags, JobObject};
-        use windows::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
-        // process-wrap 8 takes its wrappers out while it spawns, so
-        // `JobObject` cannot see `CreationFlags` and sets only
-        // CREATE_SUSPENDED, which dropped CREATE_NO_WINDOW: from the desktop
-        // app (no console) a console program then got a visible window.
-        // `CreationFlags` therefore comes after `JobObject` and carries
-        // CREATE_SUSPENDED itself; the job object still resumes the process
-        // once it is in the job. A GUI program still shows its own windows;
-        // the flag only concerns a console.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        // A GUI program still shows its own windows; the flag only concerns
+        // a console, which would flash up from the desktop app.
         cmd.wrap(JobObject);
-        cmd.wrap(CreationFlags(CREATE_NO_WINDOW | CREATE_SUSPENDED));
+        cmd.wrap(CreationFlags(CREATE_NO_WINDOW));
     }
     #[cfg(unix)]
     {
@@ -1072,7 +1082,7 @@ fn end_marked(mark: &str) {
 /// when `end` says so: on Linux and macOS dropping the child alone would end
 /// only the first process of its group.
 pub(crate) struct Together {
-    child: Box<dyn process_wrap::tokio::TokioChildWrapper>,
+    child: Box<dyn process_wrap::tokio::ChildWrapper>,
     end: bool,
     #[cfg(unix)]
     mark: String,
@@ -1084,7 +1094,7 @@ pub(crate) struct Together {
 impl Together {
     #[cfg_attr(windows, allow(unused_variables))]
     pub(crate) fn new(
-        child: Box<dyn process_wrap::tokio::TokioChildWrapper>,
+        child: Box<dyn process_wrap::tokio::ChildWrapper>,
         end: bool,
         mark: String,
     ) -> Self {
@@ -1099,7 +1109,7 @@ impl Together {
     }
 
     /// The first process, to wait for it.
-    pub(crate) fn child(&mut self) -> &mut dyn process_wrap::tokio::TokioChildWrapper {
+    pub(crate) fn child(&mut self) -> &mut dyn process_wrap::tokio::ChildWrapper {
         &mut *self.child
     }
 
@@ -1506,9 +1516,10 @@ impl Procs {
             ];
             let mut kept =
                 old.map(|o| (o.out, o.log, o.cursor, o.news_lines, o.origin, o.restarts));
+            let lines = kept.as_ref().map_or(0, |k| k.0.lines);
             let log = match kept.as_mut().and_then(|k| k.1.take()) {
                 Some(mut l) => {
-                    l.resume();
+                    l.resume(lines + 1);
                     Some(l)
                 }
                 None if kept.is_some() => None,
@@ -1644,7 +1655,7 @@ impl Procs {
         detached: bool,
         shell: Option<&ShellStart>,
     ) -> Result<u32, String> {
-        use process_wrap::tokio::{KillOnDrop, TokioCommandWrap};
+        use process_wrap::tokio::{CommandWrap, KillOnDrop};
         use std::process::Stdio;
 
         let handle = tokio::runtime::Handle::try_current()
@@ -1669,7 +1680,7 @@ impl Procs {
                 .map_err(|e| format!("the terminal's state file could not be created ({e})"))?;
         }
         let mut gave = Vars::new();
-        let mut cmd = TokioCommandWrap::with_new(&run.program, |c| {
+        let mut cmd = CommandWrap::with_new(&run.program, |c| {
             match shell {
                 Some(s) => {
                     c.args(&s.args);
@@ -1884,7 +1895,14 @@ impl Procs {
         let mut offset = 0u64;
         let mut quiet_since = Instant::now();
         loop {
-            let ended = self.lock().procs.get(&n).is_none_or(|p| !p.running());
+            let ended = {
+                let st = self.lock();
+                // Galamay quits and leaves it running.
+                if st.closed {
+                    return;
+                }
+                st.procs.get(&n).is_none_or(|p| !p.running())
+            };
             let mut got = 0usize;
             if let Ok(mut f) = File::open(&path) {
                 if f.seek(SeekFrom::Start(offset)).is_ok() {
@@ -1925,15 +1943,14 @@ impl Procs {
         mut rx: tokio::sync::mpsc::UnboundedReceiver<Control>,
     ) {
         let mut tick = tokio::time::interval(Duration::from_millis(500));
-        let mut rx_open = true;
         let status = loop {
             tokio::select! {
                 s = program.child.inner_mut().wait() => break s.ok(),
-                c = rx.recv(), if rx_open => {
+                c = rx.recv() => {
                     match c {
                         Some(_) => program.end_all(),
-                        // Galamay quit and left it running.
-                        None => rx_open = false,
+                        // Galamay quits and leaves it running.
+                        None => return,
                     }
                 }
                 _ = tick.tick() => {
@@ -3588,6 +3605,7 @@ impl Procs {
         for p in st.procs.values_mut().filter(|p| !p.running()) {
             if let Some(l) = p.log.as_mut() {
                 l.problem = Some("Log cleared.".into());
+                l.cleared = true;
             }
         }
         n
@@ -3649,7 +3667,7 @@ fn thousands(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, d) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(d);
@@ -3775,5 +3793,181 @@ mod tests {
         }));
         assert_eq!(got, vec![600, 601, 602]);
         assert!(log.problem.is_none());
+    }
+
+    fn line(n: u64) -> Entry {
+        Entry {
+            n,
+            err: false,
+            tenths: n,
+            text: format!("line {n}"),
+            cont: false,
+        }
+    }
+
+    fn read(log: &Log, from: u64) -> Vec<u64> {
+        let mut got = Vec::new();
+        assert!(log.scan(from, |e, _| {
+            assert_eq!(e.text, format!("line {}", e.n));
+            got.push(e.n);
+            true
+        }));
+        got
+    }
+
+    #[test]
+    fn old_parts_of_a_long_log_go_and_the_rest_reads_on_across_the_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = Log::create(dir.path().join("t-p1"), vec!["galamay process p1".into()]);
+        // Six parts of ten lines each: a part is full once it holds its share.
+        for n in 1..=60 {
+            if n > 1 && n % 10 == 1 {
+                log.seg_bytes = SEGMENT_BYTES;
+            }
+            log.write(&line(n));
+        }
+        assert!(log.problem.is_none());
+        let files = log.files();
+        assert_eq!(files.len(), SEGMENTS_KEPT, "{files:?}");
+        assert_eq!(log.removed_upto, 20);
+        assert!(!dir.path().join("t-p1.log").exists());
+        assert!(!dir.path().join("t-p1.1.log").exists());
+        assert!(files.iter().all(|f| f.exists()), "{files:?}");
+        assert_eq!(log.path(), dir.path().join("t-p1.5.log"));
+        assert_eq!(read(&log, 21), (21..=60).collect::<Vec<_>>());
+        assert_eq!(read(&log, 39), (39..=60).collect::<Vec<_>>());
+        // What was removed is not read as if it were something else.
+        assert!(!log.scan(5, |_, _| true));
+        // Each part says which part it is.
+        let last = fs::read_to_string(log.path()).unwrap();
+        assert!(
+            last.starts_with("# galamay process p1\n# continued, part 6\n"),
+            "{last}"
+        );
+
+        // A part that is gone from the disk is said to be unreadable.
+        fs::remove_file(dir.path().join("t-p1.3.log")).unwrap();
+        assert!(!log.scan(31, |_, _| true));
+    }
+
+    #[test]
+    fn a_log_goes_on_in_the_same_file_after_its_end_was_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = Log::create(dir.path().join("t-p1"), Vec::new());
+        log.write(&line(1));
+        log.footer("exited with code 0");
+        // Nothing is written to an ended log.
+        log.write(&line(2));
+        log.resume(2);
+        log.resume(2);
+        log.write(&line(2));
+        assert_eq!(read(&log, 1), [1, 2]);
+        let text = fs::read_to_string(log.path()).unwrap();
+        assert!(
+            text.contains("| line 1\n# ended: exited with code 0\no 0.2| line 2\n"),
+            "{text}"
+        );
+        // A line that is damaged is passed over and the numbers hold.
+        fs::write(
+            log.path(),
+            "o 0.1| line 1\n\u{0}\u{0}damaged\no 0.3| line 3\n",
+        )
+        .unwrap();
+        log.index = vec![(1, 0, 0)];
+        assert_eq!(read(&log, 1), [1, 3]);
+    }
+
+    #[test]
+    fn a_log_that_cannot_be_written_says_why_and_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        // The folder is not there.
+        let mut log = Log::create(dir.path().join("no/t-p1"), Vec::new());
+        let why = log.problem.clone().unwrap();
+        assert!(why.starts_with("Log stopped: "), "{why}");
+        log.write(&line(1));
+        log.footer("x");
+        log.resume(2);
+        assert!(!log.scan(1, |_, _| true));
+        assert!(log.files().is_empty());
+
+        // A write that fails: a file open for reading only.
+        let mut log = Log::create(dir.path().join("t-p2"), Vec::new());
+        log.file = Some(File::open(log.path()).unwrap());
+        log.write(&line(1));
+        assert!(log.problem.as_deref().unwrap().starts_with("Log stopped: "));
+        assert!(log.file.is_none());
+
+        // The next part cannot be made: the lines so far stay.
+        let mut log = Log::create(dir.path().join("t-p3"), Vec::new());
+        log.write(&line(1));
+        fs::create_dir(dir.path().join("t-p3.1.log")).unwrap();
+        log.seg_bytes = SEGMENT_BYTES;
+        log.write(&line(2));
+        assert!(log.problem.is_some());
+        assert_eq!(
+            fs::read_to_string(dir.path().join("t-p3.log")).unwrap(),
+            "o 0.1| line 1\n"
+        );
+
+        // The file of an ended log was removed: it is not made anew half empty.
+        let mut log = Log::create(dir.path().join("t-p4"), Vec::new());
+        log.footer("done");
+        fs::remove_file(log.path()).unwrap();
+        log.resume(2);
+        assert!(log.problem.is_some());
+
+        log.fail(&std::io::Error::from(std::io::ErrorKind::StorageFull));
+        assert_eq!(
+            log.problem.as_deref(),
+            Some("Log stopped: the disk is full.")
+        );
+    }
+
+    #[test]
+    fn a_settings_file_that_is_damaged_or_out_of_range_is_named_and_left_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            load_settings(dir.path()),
+            (ProcessSettings::default(), None)
+        );
+        let file = dir.path().join(PROCESS_SETTINGS_FILE);
+        for bad in [
+            "{",
+            "7",
+            "{\"max_wait_secs\": 59}",
+            "{\"max_wait_secs\": 99999}",
+        ] {
+            fs::write(&file, bad).unwrap();
+            let (s, warning) = load_settings(dir.path());
+            assert_eq!(s, ProcessSettings::default(), "{bad}");
+            assert!(warning.unwrap().contains("not valid"), "{bad}");
+            assert_eq!(fs::read_to_string(&file).unwrap(), bad);
+        }
+        fs::write(&file, "{\"on_quit\": \"leave_running\", \"unknown\": 1}").unwrap();
+        let (s, warning) = load_settings(dir.path());
+        assert_eq!((s.on_quit, warning), (OnQuit::LeaveRunning, None));
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        let (s, warning) = load_settings(dir.path());
+        assert_eq!(s, ProcessSettings::default());
+        assert!(warning.unwrap().contains("could not be read"));
+    }
+
+    #[test]
+    fn times_and_numbers_are_said_in_words() {
+        for (secs, said) in [
+            (0, "0 s"),
+            (59, "59 s"),
+            (61, "61 s (1 min 1 s)"),
+            (3_725, "3725 s (1 h 2 min)"),
+        ] {
+            assert_eq!(secs_text(Duration::from_secs(secs)), said);
+        }
+        let short = "x".repeat(10);
+        assert_eq!(cut_body(short.clone()), short);
+        let long = "y".repeat(galamay_node::result_body_limit() + 1);
+        let cut = cut_body(long);
+        assert!(cut.chars().count() <= galamay_node::result_body_limit());
+        assert!(cut.ends_with("proc.read reads the rest."));
     }
 }

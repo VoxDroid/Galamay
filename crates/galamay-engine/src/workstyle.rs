@@ -703,4 +703,167 @@ mod tests {
         assert!(!dir.path().join(USER_FILE).exists());
         assert!(ws.ensure_user_file().unwrap().exists());
     }
+
+    fn label() -> ChatLabel {
+        ChatLabel {
+            chat: "chat1".into(),
+            site: None,
+            site_name: None,
+            title: None,
+            model: None,
+        }
+    }
+
+    #[test]
+    fn without_a_data_folder_there_is_nothing_to_keep_or_give() {
+        let ws = WorkStyle::default();
+        assert!(ws.set_user_instructions("Be brief.").is_err());
+        assert!(ws.ensure_user_file().is_err());
+        assert!(ws.ensure_skills_dir().is_err());
+        assert!(ws.skills().is_empty());
+        let set = ws
+            .set_settings(WorkStyleSettings {
+                project_instructions: false,
+                disabled_skills: Vec::new(),
+            })
+            .unwrap();
+        assert_eq!(ws.settings(), set);
+        let data = tempfile::tempdir().unwrap();
+        let node = Node::open(data.path()).unwrap().0;
+        assert_eq!(ws.skills_list(&node), "No skills are available.");
+        let why = ws.skills_read(&node, "review").unwrap_err();
+        assert!(why.contains("No skills are on."), "{why}");
+        let (said, content) = ws.project_instructions(&node, None, false).unwrap();
+        assert!(said.contains("switched instruction files off") && !content);
+    }
+
+    #[test]
+    fn what_stands_in_the_way_of_keeping_is_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = WorkStyle::open(dir.path(), None);
+        let block = |name: &str| {
+            std::fs::create_dir_all(dir.path().join(name).join("in-the-way")).unwrap();
+        };
+        block(WORKSTYLE_SETTINGS_FILE);
+        let off = WorkStyleSettings {
+            project_instructions: false,
+            disabled_skills: Vec::new(),
+        };
+        assert!(
+            ws.set_settings(off)
+                .unwrap_err()
+                .contains("could not be saved")
+        );
+        assert!(ws.settings().project_instructions, "as it was");
+        block(USER_FILE);
+        let why = ws.set_user_instructions("Be brief.").unwrap_err();
+        assert!(why.contains("could not be saved"), "{why}");
+        let why = ws.set_user_instructions("").unwrap_err();
+        assert!(why.contains("could not be removed"), "{why}");
+        std::fs::write(dir.path().join(SKILLS_FOLDER), "x").unwrap();
+        assert!(
+            ws.ensure_skills_dir()
+                .unwrap_err()
+                .contains("could not be made")
+        );
+        std::fs::remove_dir_all(dir.path().join(USER_FILE)).unwrap();
+        ws.set_user_instructions("").unwrap();
+    }
+
+    #[test]
+    fn skills_that_cannot_be_used_are_counted_and_not_offered() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = WorkStyle::open(dir.path(), None);
+        let data = tempfile::tempdir().unwrap();
+        let node = Node::open(data.path()).unwrap().0;
+        let skills = ws.ensure_skills_dir().unwrap();
+        let add = |name: &str, text: &str| {
+            std::fs::create_dir_all(skills.join(name)).unwrap();
+            std::fs::write(skills.join(name).join(skills::SKILL_FILE), text).unwrap();
+        };
+        add("broken-one", "no front matter");
+        let one = ws.skills_list(&node);
+        assert!(one.contains("1 skill is installed"), "{one}");
+        add("broken-two", "no front matter");
+        let two = ws.skills_list(&node);
+        assert!(two.contains("2 skills are installed"), "{two}");
+        add(
+            "good",
+            "---\nname: good\ndescription: Does good.\n---\nSteps.\n",
+        );
+        let list = ws.skills_list(&node);
+        assert!(
+            list.contains("- good (the user's own): Does good."),
+            "{list}"
+        );
+        assert!(
+            list.contains("2 more skills are switched off or not valid"),
+            "{list}"
+        );
+        std::fs::remove_dir_all(skills.join("broken-two")).unwrap();
+        let list = ws.skills_list(&node);
+        assert!(list.contains("1 more skill is switched off"), "{list}");
+        let why = ws.skills_read(&node, "other").unwrap_err();
+        assert!(why.contains("The skills are: good."), "{why}");
+        let read = ws.skills_read(&node, "good").unwrap();
+        assert!(read.contains("has no other files"), "{read}");
+
+        // A project's skill is named as the project's.
+        let project = tempfile::tempdir().unwrap();
+        let folder = project.path().join(skills::PROJECT_SKILLS).join("build");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join(skills::SKILL_FILE),
+            "---\nname: build\ndescription: Builds.\n---\nSteps.\n",
+        )
+        .unwrap();
+        let scope = node
+            .add_scope(
+                &project.path().to_string_lossy(),
+                galamay_node::Access::Read,
+            )
+            .unwrap();
+        ws.set_roots(&[scope]);
+        let list = ws.skills_list(&node);
+        assert!(list.contains("- build (this project's): Builds."), "{list}");
+        assert!(
+            ws.skills_read(&node, "build")
+                .unwrap()
+                .contains("this project's")
+        );
+    }
+
+    /// The block of a chat stays; only the user's commands are told as they
+    /// are now, and whatever would make the whole too long is left out.
+    #[test]
+    fn a_chats_start_is_kept_and_never_grows_past_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = WorkStyle::open(dir.path(), None);
+        ws.set_user_instructions("Be brief.").unwrap();
+        let base = format!("rules\n{INSTRUCTIONS_END}");
+        let first = ws.text_for_chat(&base, "chat1", &label(), false, "");
+        assert!(first.contains("Be brief."), "{first}");
+        let long = "c".repeat(MAX_INSTRUCTIONS_CHARS);
+        let later = ws.text_for_chat(&base, "chat1", &label(), false, "my.build\n");
+        assert!(later.contains("Be brief.") && later.contains("my.build"));
+        let later = ws.text_for_chat(&base, "chat1", &label(), false, &long);
+        assert!(later.contains("Be brief.") && !later.contains("cccc"));
+
+        // A chat with no room at all gets the plain block, and the app says so.
+        let plain = ws.text_for_chat(&base, "chat2", &label(), false, &long);
+        assert_eq!(plain, base);
+        assert!(ws.uses()[0].skipped[0].contains("too long"));
+        assert!(ws.uses()[0].files.is_empty());
+
+        // A chat without an id is not remembered; only so many are.
+        let count = ws.uses().len();
+        ws.text_for_chat(&base, "", &label(), false, "");
+        assert_eq!(ws.uses().len(), count);
+        for i in 0..CHATS_MAX {
+            ws.text_for_chat(&base, &format!("c{i}"), &label(), false, "");
+        }
+        assert_eq!(ws.uses().len(), CHATS_MAX);
+        // A block without its last line gets the text after it.
+        assert_eq!(splice("rules", "mine"), "rules\nmine");
+    }
 }

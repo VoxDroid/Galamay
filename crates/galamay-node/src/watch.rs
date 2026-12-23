@@ -5,11 +5,13 @@
 //! out (`.git`, `node_modules`, `.galamay/worktrees`, protected names and
 //! Galamay's data folder).
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
 use crate::find::{Walk, walk};
+use crate::paths::entry_order;
 
 /// Most entries one watch looks at; a folder with more is watched only up
 /// to this many, and the watch says so.
@@ -70,6 +72,8 @@ pub struct Snapshot {
     pub truncated: bool,
     /// The watched path was not there.
     pub missing: bool,
+    /// The last entry looked at in a folder with more.
+    end: Option<String>,
 }
 
 impl Snapshot {
@@ -78,10 +82,35 @@ impl Snapshot {
         self.entries.len()
     }
 
+    /// Whether the look went as far as `path`: what comes later in a folder
+    /// too large to be looked at whole may be there or not.
+    fn reached(&self, path: &str) -> bool {
+        self.end
+            .as_deref()
+            .is_none_or(|end| walk_order(path, end).is_le())
+    }
+
     /// Whether it holds none.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+}
+
+/// The order in which a walk comes to two entries: a folder before what is in
+/// it, names in listing order.
+fn walk_order(a: &str, b: &str) -> Ordering {
+    let parts = |p: &str| -> Vec<String> {
+        p.trim_end_matches('/')
+            .split('/')
+            .map(str::to_owned)
+            .collect()
+    };
+    let (a, b) = (parts(a), parts(b));
+    a.iter()
+        .zip(&b)
+        .map(|(x, y)| entry_order(x.as_ref(), y.as_ref()))
+        .find(|o| o.is_ne())
+        .unwrap_or_else(|| a.len().cmp(&b.len()))
 }
 
 fn stamp_of(p: &Path) -> Option<Stamp> {
@@ -133,11 +162,14 @@ pub fn scan(root: &Path, data_dir: &Path, recursive: bool) -> Result<Snapshot, S
         depth: if recursive { 32 } else { 1 },
         all: false,
     };
+    let mut last = String::new();
     walk(root, data_dir, &w, |f| {
         if snap.entries.len() >= WATCH_ENTRIES_MAX {
             snap.truncated = true;
+            snap.end = Some(std::mem::take(&mut last));
             return false;
         }
+        last.clone_from(&f.rel);
         if let Some(s) = stamp_of(&f.path) {
             snap.entries.insert(f.rel.clone(), s);
         }
@@ -148,11 +180,13 @@ pub fn scan(root: &Path, data_dir: &Path, recursive: bool) -> Result<Snapshot, S
 
 /// The changes from `old` to `new`, in the order of their paths. A folder
 /// whose own time changed because something inside it changed is not
-/// reported; what changed inside it is.
+/// reported; what changed inside it is. In a folder too large to be looked at
+/// whole, an entry that only came into view, or went out of it, did not change.
 pub fn diff(old: &Snapshot, new: &Snapshot) -> Vec<Change> {
     let mut out = Vec::new();
     for (path, now) in &new.entries {
         match old.entries.get(path) {
+            None if !old.reached(path) => {}
             None => out.push(Change {
                 path: path.clone(),
                 kind: ChangeKind::Created,
@@ -167,7 +201,7 @@ pub fn diff(old: &Snapshot, new: &Snapshot) -> Vec<Change> {
         }
     }
     for (path, was) in &old.entries {
-        if !new.entries.contains_key(path) {
+        if !new.entries.contains_key(path) && new.reached(path) {
             out.push(Change {
                 path: path.clone(),
                 kind: ChangeKind::Deleted,
@@ -238,5 +272,93 @@ mod tests {
         let g = scan(&f, d.path(), false).unwrap();
         assert!(g.missing && g.is_empty());
         assert_eq!(diff(&t, &g)[0].kind, ChangeKind::Deleted);
+    }
+}
+
+#[cfg(test)]
+mod last_tests {
+    use super::*;
+
+    #[test]
+    fn a_walk_comes_to_a_folder_before_what_is_in_it_and_to_names_in_order() {
+        let d = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        for dir in ["a", "A2", "b.d", "b"] {
+            fs::create_dir(d.path().join(dir)).unwrap();
+            fs::write(d.path().join(dir).join("x"), "").unwrap();
+        }
+        for file in ["a b", "a.txt", "Z", "z10", "z9"] {
+            fs::write(d.path().join(file), "").unwrap();
+        }
+        let mut seen: Vec<String> = Vec::new();
+        let all = Walk {
+            pattern: None,
+            depth: 9,
+            all: true,
+        };
+        walk(d.path(), data.path(), &all, |f| {
+            seen.push(f.rel.clone());
+            true
+        });
+        assert_eq!(seen.len(), 13);
+        for (i, a) in seen.iter().enumerate() {
+            for (j, b) in seen.iter().enumerate() {
+                assert_eq!(walk_order(a, b), i.cmp(&j), "{a} and {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_only_came_into_view_or_went_out_of_it_did_not_change() {
+        let stamp = |len| Stamp {
+            is_dir: false,
+            len,
+            mtime: None,
+        };
+        let look = |names: &[&str], end: Option<&str>| Snapshot {
+            entries: names.iter().map(|n| ((*n).to_owned(), stamp(1))).collect(),
+            truncated: end.is_some(),
+            missing: false,
+            end: end.map(str::to_owned),
+        };
+        let told = |old: &Snapshot, new: &Snapshot| -> Vec<String> {
+            diff(old, new)
+                .iter()
+                .map(|c| format!("{} {}", c.kind.as_str(), c.path))
+                .collect()
+        };
+        let before = look(&["b", "c", "d"], Some("d"));
+        // A new one pushes the last out of view.
+        let more = look(&["a", "b", "c"], Some("c"));
+        assert_eq!(told(&before, &more), ["created a"]);
+        // It goes, and the last comes back into view.
+        assert_eq!(told(&more, &before), ["deleted a"]);
+        // The folder is small enough again.
+        let whole = look(&["b", "d", "e"], None);
+        assert_eq!(told(&before, &whole), ["deleted c"]);
+        assert_eq!(told(&whole, &before), ["created c"]);
+    }
+
+    #[test]
+    fn a_folder_in_the_place_of_a_file_is_a_change() {
+        let d = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let x = d.path().join("x");
+        fs::write(&x, "a file").unwrap();
+        let before = scan(d.path(), data.path(), false).unwrap();
+        fs::remove_file(&x).unwrap();
+        fs::create_dir(&x).unwrap();
+        let after = scan(d.path(), data.path(), false).unwrap();
+        let told: Vec<(String, ChangeKind)> = diff(&before, &after)
+            .into_iter()
+            .map(|c| (c.path, c.kind))
+            .collect();
+        assert_eq!(
+            told,
+            [
+                ("x".to_owned(), ChangeKind::Deleted),
+                ("x/".to_owned(), ChangeKind::Created),
+            ]
+        );
     }
 }

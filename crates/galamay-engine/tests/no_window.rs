@@ -29,7 +29,7 @@ fn every_spawn_in_the_engine_hides_its_window() {
         }
         starters += builds;
         // Each Windows build of a command sets the flag once, by itself or
-        // through `procs::together`, which this file checks below.
+        // through the `together` of its file or of `procs`, checked below.
         let flagged = text.matches(".creation_flags(CREATE_NO_WINDOW)").count()
             + text.matches("together(&mut cmd);").count();
         assert!(
@@ -38,8 +38,10 @@ fn every_spawn_in_the_engine_hides_its_window() {
             f.display()
         );
     }
-    let procs = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/procs.rs"))
-        .unwrap_or_default();
-    assert!(procs.contains("CreationFlags(CREATE_NO_WINDOW)"));
+    for name in ["src/procs.rs", "src/gitrun.rs"] {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(name);
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        assert!(text.contains("CreationFlags(CREATE_NO_WINDOW)"), "{name}");
+    }
     assert!(starters >= 4, "the scan found the engine's spawns");
 }

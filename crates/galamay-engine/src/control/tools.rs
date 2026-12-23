@@ -345,36 +345,12 @@ async fn task(ctx: &ControlCtx, args: &Value) -> Res {
 
 async fn history(ctx: &ControlCtx, args: &Value) -> Res {
     let limit = ranged(args, "limit", 1, 100, 20)?;
+    let most = u32::try_from(limit).unwrap_or(100);
     let node = ctx.node.clone();
-    let rows = tokio::task::spawn_blocking(move || {
-        let mut tasks = node.tasks()?;
-        tasks.sort_by(|a, b| {
-            b.created_at
-                .cmp(&a.created_at)
-                .then_with(|| b.id.cmp(&a.id))
-        });
-        let mut rows = Vec::new();
-        for t in tasks {
-            for e in node.journal(&t.id)? {
-                rows.push((t.id.clone(), e));
-            }
-            if rows.len() >= limit * 2 {
-                break;
-            }
-        }
-        Ok::<_, galamay_node::NodeError>(rows)
-    })
-    .await
-    .map_err(|_| "The engine stopped.".to_owned())?
-    .map_err(|e| sentence(&EngineError::Node(e)))?;
-    let mut rows = rows;
-    rows.sort_by(|a, b| {
-        b.1.created_at
-            .cmp(&a.1.created_at)
-            .then_with(|| b.0.cmp(&a.0))
-            .then_with(|| b.1.step.cmp(&a.1.step))
-    });
-    rows.truncate(limit);
+    let rows = tokio::task::spawn_blocking(move || node.newest_steps(most))
+        .await
+        .map_err(|_| "The engine stopped.".to_owned())?
+        .map_err(|e| sentence(&EngineError::Node(e)))?;
     let out: Vec<Value> = rows
         .iter()
         .map(|(task, e)| {

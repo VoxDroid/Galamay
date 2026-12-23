@@ -1171,3 +1171,113 @@ async fn a_long_list_is_cut_to_the_size_of_a_result_and_a_slow_service_is_stoppe
     let out = call(&web, "web.search", search_args("x")).await;
     assert!(!out.ok && out.text.contains("took longer"), "{}", out.text);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_credential_header_does_not_follow_a_redirect_to_another_host_name() {
+    let (port, seen) = serve(Arc::new(|request, _| {
+        if request.starts_with("GET /start ") {
+            let port = request
+                .split("box.local:")
+                .nth(1)
+                .and_then(|r| r.split('\r').next())
+                .unwrap_or("0");
+            let to = format!("http://www.box.local:{port}/next");
+            reply("302 Found", &[("Location", &to)], b"")
+        } else {
+            reply("200 OK", &[("Content-Type", "text/plain")], b"arrived")
+        }
+    }))
+    .await;
+    let (web, _) = web_with(
+        settings(true),
+        &[
+            ("box.local", &["127.0.0.1"]),
+            ("www.box.local", &["127.0.0.1"]),
+        ],
+    );
+    let args = json!({"method": "GET", "url": format!("http://box.local:{port}/start"),
+        "headers": {"Authorization": "Bearer abc123", "X-Api-Key": "k-1", "X-Plain": "stays"}});
+    let out = call(&web, "http.request", args).await;
+    assert!(out.ok && out.text.contains("arrived"), "{}", out.text);
+    let requests = seen.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    let second = requests[1].to_ascii_lowercase();
+    assert!(second.contains("x-plain: stays"), "{second}");
+    assert!(
+        !second.contains("authorization") && !second.contains("x-api-key"),
+        "{second}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_that_is_no_page_says_what_it_is_instead() {
+    let (port, _) = serve(Arc::new(|request, _| {
+        let path = request.split(' ').nth(1).unwrap_or("");
+        match path {
+            "/gone" => reply(
+                "404 Not Found",
+                &[("Content-Type", "text/html")],
+                b"<p>No such page here.</p>",
+            ),
+            "/broken" => reply("500 Internal Server Error", &[], b""),
+            "/nowhere" => reply("302 Found", &[], b""),
+            "/empty" => html("<html><body></body></html>"),
+            "/picture" => reply("200 OK", &[("Content-Type", "image/png")], &[0u8; 40]),
+            "/film" => reply(
+                "200 OK",
+                &[("Content-Type", "video/mp4")],
+                &vec![0u8; MAX_BODY + 1],
+            ),
+            "/long" => reply(
+                "200 OK",
+                &[("Content-Type", "text/plain")],
+                &vec![b'a'; MAX_BODY + 1],
+            ),
+            _ => reply(
+                "200 OK",
+                &[("Content-Type", "text/plain")],
+                b"a\x00b\x1b[0mc",
+            ),
+        }
+    }))
+    .await;
+    let (web, _) = web_with(settings(true), &[]);
+    let at = |path: &str| format!("http://127.0.0.1:{port}{path}");
+
+    let out = call(&web, "web.fetch", fetch(&at("/gone"))).await;
+    assert!(!out.ok, "{}", out.text);
+    assert!(
+        out.text.starts_with("HTTP 404") && out.text.contains("No such page here."),
+        "{}",
+        out.text
+    );
+    let out = call(&web, "web.fetch", fetch(&at("/broken"))).await;
+    assert!(!out.ok && out.text.starts_with("HTTP 500"), "{}", out.text);
+    let out = call(&web, "web.fetch", fetch(&at("/nowhere"))).await;
+    assert!(
+        out.text.contains("There is no page to read."),
+        "{}",
+        out.text
+    );
+    let out = call(&web, "web.fetch", fetch(&at("/empty"))).await;
+    assert!(out.text.contains("The page has no text."), "{}", out.text);
+
+    let ask = |method: &str, path: &str| json!({"method": method, "url": at(path)});
+    let out = call(&web, "http.request", ask("HEAD", "/long")).await;
+    assert!(out.text.ends_with("There is no body."), "{}", out.text);
+    let out = call(&web, "http.request", ask("GET", "/picture")).await;
+    assert!(
+        out.text.contains("image/png, 40 bytes. It is not shown."),
+        "{}",
+        out.text
+    );
+    let out = call(&web, "http.request", ask("GET", "/film")).await;
+    assert!(out.text.contains("larger than the limit"), "{}", out.text);
+    let out = call(&web, "http.request", ask("GET", "/long")).await;
+    assert!(out.text.contains("or more characters"), "{}", out.text);
+    assert!(out.text.chars().count() <= BODY_CHARS);
+    // Control characters of a body do not reach the chat.
+    let out = call(&web, "http.request", ask("GET", "/control")).await;
+    assert!(out.text.contains("ab[0mc"), "{:?}", out.text);
+    assert!(!out.text.contains('\x1b') && !out.text.contains('\x00'));
+}

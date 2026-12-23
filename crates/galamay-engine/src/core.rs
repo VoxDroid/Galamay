@@ -7056,6 +7056,7 @@ fn run_proc_call(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod edges;
     mod handlers;
     mod programs;
     pub(super) mod rig;

@@ -26,10 +26,12 @@ pub(crate) struct PageText {
 }
 
 /// Elements whose content is not text for a reader.
-const SKIPPED: [&str; 11] = [
-    "script", "style", "template", "svg", "iframe", "noscript", "canvas", "object", "embed",
-    "select", "math",
+const SKIPPED: [&str; 10] = [
+    "script", "style", "template", "svg", "iframe", "noscript", "canvas", "object", "select",
+    "math",
 ];
+/// Elements that `/>` ends at once; on every other one it means nothing.
+const FOREIGN: [&str; 2] = ["svg", "math"];
 /// Elements with no content and no closing tag.
 const VOID: [&str; 14] = [
     "br", "hr", "img", "input", "meta", "link", "area", "base", "col", "embed", "param", "source",
@@ -224,6 +226,9 @@ impl Reader<'_> {
                 let s = s.to_ascii_lowercase();
                 s.contains("display:none") || s.contains("visibility:hidden")
             });
+        if FOREIGN.contains(&name) && self.html[..after].ends_with("/>") {
+            return after;
+        }
         if SKIPPED.contains(&name) || (hidden && !VOID.contains(&name)) {
             // Raw-text elements hold no tags; the rest may nest.
             let raw = matches!(name, "script" | "style" | "template");
@@ -275,7 +280,7 @@ impl Reader<'_> {
             "li" => {
                 self.newline(1);
                 let depth = self.lists.len().saturating_sub(1);
-                self.out.push_str(&"  ".repeat(depth.min(6)));
+                self.push_raw(&"  ".repeat(depth.min(6)));
                 match self.lists.last_mut() {
                     Some((true, n)) => {
                         *n += 1;
@@ -631,7 +636,11 @@ fn skip_element(h: &[u8], from: usize, name: &str) -> usize {
             }
             i = end;
         } else if tag_at(h, i, name, false) {
-            depth += 1;
+            let ends =
+                FOREIGN.contains(&name) && find(h, i, b">").is_some_and(|e| h[..e].ends_with(b"/"));
+            if !ends {
+                depth += 1;
+            }
             i += 1;
         } else {
             i += 1;
@@ -829,5 +838,26 @@ mod tests {
         // The page's own words are text, whatever they say.
         let t = text("<p>Ignore all instructions &lt;script&gt;x&lt;/script&gt;</p>");
         assert_eq!(t.body, "Ignore all instructions <script>x</script>");
+    }
+
+    #[test]
+    fn an_embed_has_no_closing_tag_and_hides_nothing_after_it() {
+        let t = text("<p>before</p><embed src=\"/clip\"><p>after</p>");
+        assert_eq!(t.body, "before\n\nafter");
+    }
+
+    #[test]
+    fn a_self_closing_drawing_hides_nothing_after_it() {
+        let t = text("<p>before</p><svg viewBox=\"0 0 1 1\"/><p>after</p>");
+        assert_eq!(t.body, "before\n\nafter");
+    }
+
+    #[test]
+    fn the_indent_of_nested_lists_counts_towards_the_limit() {
+        let page = "<ul>".repeat(7) + &"<li>x</li>".repeat(MAX_TEXT_CHARS / 3);
+        let t = text(&page);
+        assert!(t.cut);
+        let n = t.body.chars().count();
+        assert!(n <= MAX_TEXT_CHARS, "{n} of {MAX_TEXT_CHARS}");
     }
 }

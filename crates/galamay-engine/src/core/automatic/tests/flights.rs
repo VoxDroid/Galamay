@@ -489,3 +489,207 @@ async fn an_end_that_waited_too_long_is_not_told_late() {
     assert_eq!(tell(&mut r, "chat1"), None);
     assert!(notices(&mut r)[0].contains(NOT_RUNNING));
 }
+
+#[tokio::test]
+async fn a_schedule_is_not_moved_to_a_chat_galamay_does_not_know() {
+    let mut r = Rig::ready();
+    let id = save(&mut r, draft("a")).unwrap();
+    let mut change = draft("b");
+    change.id = Some(id.clone());
+    change.chat = "nowhere".into();
+    let refused = save(&mut r, change).unwrap_err().to_string();
+    assert!(refused.contains("not one Galamay knows"), "{refused}");
+    assert_eq!(r.core.schedule(&id).unwrap().chat.chat, "chat1");
+}
+
+/// Pausing twice keeps a schedule paused, and a one-time message that goes on
+/// before its time is still to be sent.
+#[tokio::test]
+async fn a_one_time_message_that_goes_on_in_time_is_still_due() {
+    let mut r = Rig::ready();
+    let soon = jiff::Timestamp::from_millisecond(r.core.wall() + 3_600_000)
+        .unwrap()
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .strftime("%Y-%m-%dT%H:%M")
+        .to_string();
+    let mut once = draft("d");
+    once.when = When::Once { at: soon };
+    let id = save(&mut r, once).unwrap();
+    pause(&mut r, &id, true).unwrap();
+    pause(&mut r, &id, true).unwrap();
+    assert!(r.core.schedule(&id).unwrap().paused);
+    pause(&mut r, &id, false).unwrap();
+    let s = r.core.schedule(&id).unwrap();
+    assert!(!s.paused && !s.progress.done);
+}
+
+/// The switch stays as it is when it is switched on again, and a chat with
+/// settings of its own takes it without a tab.
+#[tokio::test]
+async fn the_updates_switch_keeps_its_start_and_takes_a_chat_without_a_tab() {
+    let mut r = away();
+    let since = r.core.auto.on_since["chat1"];
+    set_away(&mut r, "chat1", true).unwrap();
+    assert_eq!(r.core.auto.on_since["chat1"], since);
+    r.core
+        .chats
+        .set_level("chat1", None, AccessLevel::Full)
+        .unwrap();
+    set_away(&mut r, "chat1", false).unwrap();
+    r.frame(json!({"type": "chat_closed", "tab": 1}));
+    set_away(&mut r, "chat1", true).unwrap();
+    assert!(r.core.auto.store.data.away.contains_key("chat1"));
+}
+
+/// What the user writes, and what the page answers, in one chat leaves a
+/// message that is on its way to another as it is.
+#[tokio::test]
+async fn one_chat_leaves_a_message_to_another_alone() {
+    let mut r = away();
+    r.chat_ready(2, "chat2");
+    set_away(&mut r, "chat2", true).unwrap();
+    ended(&mut r, 1, "chat1");
+    ended(&mut r, 2, "chat2");
+    let first = tell(&mut r, "chat1").unwrap();
+    let second = tell(&mut r, "chat2").unwrap();
+    assert!(r.core.in_flight(1) && r.core.in_flight(2) && !r.core.in_flight(3));
+    user(&mut r, "I am here.");
+    let spoke: Vec<bool> = r.core.auto.flights.iter().map(|f| f.spoke).collect();
+    assert_eq!(spoke, [true, false]);
+    page(&mut r, &first, None);
+    assert!(!r.core.auto.store.data.unconfirmed.contains("chat1"));
+    assert!(r.core.auto.store.data.unconfirmed.contains("chat2"));
+    let words = second["text"].as_str().unwrap();
+    r.frame(json!({"type": "user_message", "tab": 2, "text": words, "own": true}));
+    assert!(!r.core.auto.store.data.unconfirmed.contains("chat2"));
+}
+
+/// A conversation that still waits for a message keeps waiting under its new
+/// name.
+#[tokio::test]
+async fn a_wait_without_a_mark_follows_a_renamed_chat() {
+    let mut r = Rig::ready();
+    r.core.auto.store.data.unconfirmed.insert("chat1".into());
+    r.core.carry_say("chat1", "chat-new");
+    assert!(r.core.auto.store.data.unconfirmed.contains("chat-new"));
+    assert!(!r.core.auto.store.data.alone.contains_key("chat-new"));
+}
+
+/// The user wrote while the message was on its way and the page never typed
+/// it: it counts for nothing, and the chat is the user's.
+#[tokio::test]
+async fn a_message_the_page_never_typed_counts_for_nothing_after_the_user_wrote() {
+    let mut r = away();
+    ended(&mut r, 1, "chat1");
+    let say = tell(&mut r, "chat1").unwrap();
+    user(&mut r, "I am here.");
+    page(&mut r, &say, Some("composer_not_found"));
+    assert_eq!(r.core.alone(1), None);
+    assert!(r.core.auto.store.data.sent.is_empty());
+    assert!(r.core.auto.store.data.unconfirmed.is_empty());
+}
+
+/// An earlier message may still arrive: a later one that was not typed does
+/// not end the wait for it, and the chat stays Galamay's until then.
+#[tokio::test]
+async fn a_message_not_typed_keeps_the_wait_for_an_earlier_one() {
+    for user_writes in [false, true] {
+        let mut r = Rig::ready();
+        let id = save(&mut r, draft("a")).unwrap();
+        let mut first = run_now(&mut r, &id);
+        said(&mut r).unwrap();
+        r.core.says.clear();
+        r.core.take_answers();
+        assert!(first.try_recv().unwrap().is_err());
+        r.clock.advance(Duration::from_secs(61));
+        let mut second = run_now(&mut r, &id);
+        let say = said(&mut r).unwrap();
+        if user_writes {
+            user(&mut r, "I am here.");
+        }
+        page(&mut r, &say, Some("composer_not_found"));
+        assert!(second.try_recv().unwrap().is_err());
+        assert_eq!(
+            r.core.auto.store.data.unconfirmed.contains("chat1"),
+            !user_writes
+        );
+        assert!(r.core.alone(1).is_some(), "the first may be in the chat");
+    }
+}
+
+/// The schedule was changed while its message was on its way: a page that was
+/// busy does not put the old time back.
+#[tokio::test]
+async fn a_changed_schedule_keeps_its_change_when_the_page_was_busy() {
+    for changed in [false, true] {
+        let mut r = Rig::ready();
+        let id = save(&mut r, draft("a")).unwrap();
+        let start = r.core.schedule(&id).unwrap().progress.clone();
+        r.clock.advance(Duration::from_secs(3_601));
+        r.core.tick_schedules();
+        let say = said(&mut r).unwrap();
+        if changed {
+            let mut change = draft("b");
+            change.id = Some(id.clone());
+            change.when = When::Hours { hours: 5 };
+            save(&mut r, change).unwrap();
+        }
+        let before_answer = r.core.schedule(&id).unwrap().progress.clone();
+        page(&mut r, &say, Some(CHAT_BUSY));
+        let now = r.core.schedule(&id).unwrap().progress.clone();
+        assert_eq!(now, if changed { before_answer } else { start });
+    }
+}
+
+#[tokio::test]
+async fn updates_switched_off_while_a_message_is_out_are_not_counted_back() {
+    let mut r = away();
+    ended(&mut r, 1, "chat1");
+    let say = tell(&mut r, "chat1").unwrap();
+    set_away(&mut r, "chat1", false).unwrap();
+    page(&mut r, &say, Some(CHAT_BUSY));
+    assert!(r.core.auto.store.data.away.is_empty());
+}
+
+/// A time that comes while the schedule's last message is still out does not
+/// send it again, and another schedule of the chat waits its turn.
+#[tokio::test]
+async fn a_schedule_is_not_sent_twice_while_its_message_is_out() {
+    let mut r = Rig::ready();
+    let first = save(&mut r, draft("first")).unwrap();
+    let second = save(&mut r, draft("second")).unwrap();
+    r.clock.advance(Duration::from_secs(3_601));
+    r.core.tick_schedules();
+    let say = said(&mut r).unwrap();
+    assert!(say["text"].as_str().unwrap().ends_with("first"));
+    r.clock.advance(Duration::from_secs(3_601));
+    r.core.tick_schedules();
+    assert_eq!(said(&mut r), None);
+    assert!(r.core.auto.waiting[&second].contains("on its way"));
+    assert!(!r.core.auto.waiting.contains_key(&first));
+    page(&mut r, &say, None);
+    r.clock.advance(Duration::from_secs(61));
+    r.core.tick_schedules();
+    let next = said(&mut r).unwrap();
+    assert!(next["text"].as_str().unwrap().ends_with("first"), "{next}");
+}
+
+/// An extension that takes nothing more: nothing counts as sent, and the
+/// chat is left as it was.
+#[tokio::test]
+async fn a_message_that_cannot_be_queued_counts_nothing() {
+    let mut r = Rig::new();
+    r.connect_with(1, 64);
+    r.chat_ready(1, "chat1");
+    let id = save(&mut r, draft("a")).unwrap();
+    while r.core.session.as_ref().is_some_and(|s| s.tx.capacity() > 0) {
+        r.core.push(Outbound::Text("{}".into()));
+    }
+    let mut answer = run_now(&mut r, &id);
+    r.core.take_answers();
+    let why = answer.try_recv().unwrap().unwrap_err().to_string();
+    assert!(why.contains("could not queue"), "{why}");
+    assert!(r.core.auto.store.data.sent.is_empty());
+    assert!(r.core.auto.store.data.unconfirmed.is_empty());
+    assert_eq!(r.core.alone(1), None);
+}

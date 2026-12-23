@@ -36,6 +36,15 @@ const TIME_MAX: Duration = Duration::from_secs(8);
 const DEPTH_MAX: usize = 24;
 /// Most values read from one object or stream.
 const VALUES_MAX: usize = 200_000;
+/// Most codes of one character map.
+const MAP_MAX: usize = 100_000;
+/// Most bytes of a character map read as the characters of one code (the
+/// PDF standard's own limit).
+const CODE_TEXT_MAX: usize = 512;
+/// Most memory the character maps of all fonts together may take, and what
+/// one code is counted as besides its characters.
+const MAPS_MAX: usize = 64 * 1024 * 1024;
+const CODE_COST: usize = 64;
 /// Most form XObjects entered from one page, and how deep.
 const FORMS_MAX: usize = 50;
 const FORM_DEPTH: usize = 2;
@@ -47,7 +56,13 @@ pub(crate) enum PdfError {
     Encrypted,
     /// It has no page Galamay can find.
     NoPages,
+    /// The time ran out before a page was found.
+    TooLong,
 }
+
+/// Why a reading stopped before the end.
+const STOPPED_LATE: &str = "reading took too long and was stopped";
+const STOPPED_FULL: &str = "the PDF holds more packed data than Galamay unpacks";
 
 /// What was read of a PDF.
 #[derive(Debug)]
@@ -538,28 +553,60 @@ struct Doc<'a> {
     d: &'a [u8],
     objs: HashMap<u32, Entry>,
     unpacked: usize,
+    /// Something was left out because no more may be unpacked.
+    full: bool,
     deadline: Instant,
+    /// Something was left out because the time ran out.
+    cut: bool,
+    /// What the character maps may still take.
+    maps_left: usize,
     stm_cache: HashMap<u32, Rc<Vec<u8>>>,
     fonts: HashMap<u32, Rc<Font>>,
 }
 
+/// What the trailers of a file say. Only this is kept: many trailers may name
+/// the same large data.
+#[derive(Default)]
+struct Trailer {
+    /// The catalog, as the last trailer that names one has it.
+    root: Option<Obj>,
+    encrypted: bool,
+}
+
+impl Trailer {
+    fn take(&mut self, d: Dict) {
+        for (key, value) in d {
+            match key.as_str() {
+                "Root" => self.root = Some(value),
+                "Encrypt" => self.encrypted = true,
+                _ => {}
+            }
+        }
+    }
+}
+
 impl<'a> Doc<'a> {
-    fn late(&self) -> bool {
-        Instant::now() >= self.deadline
+    /// Whether the time ran out. Who asks leaves something out when it did.
+    fn late(&mut self) -> bool {
+        self.cut |= Instant::now() >= self.deadline;
+        self.cut
     }
 
     /// Finds every `N G obj` and the data of the streams that follow.
-    fn index(d: &'a [u8], deadline: Instant) -> (Doc<'a>, Vec<u32>, Vec<Dict>) {
+    fn index(d: &'a [u8], deadline: Instant) -> (Doc<'a>, Vec<u32>, Trailer) {
         let mut doc = Doc {
             d,
             objs: HashMap::new(),
             unpacked: 0,
+            full: false,
             deadline,
+            cut: false,
+            maps_left: MAPS_MAX,
             stm_cache: HashMap::new(),
             fonts: HashMap::new(),
         };
         let mut object_streams = Vec::new();
-        let mut trailers: Vec<Dict> = Vec::new();
+        let mut trailer = Trailer::default();
         let mut i = 0usize;
         let mut count = 0usize;
         while let Some(j) = find(d, i, b"obj") {
@@ -606,7 +653,7 @@ impl<'a> Doc<'a> {
                     Some(Obj::Name(t)) if t == "ObjStm" && stream.is_some() => {
                         object_streams.push(num);
                     }
-                    Some(Obj::Name(t)) if t == "XRef" => trailers.push(dd.clone()),
+                    Some(Obj::Name(t)) if t == "XRef" => trailer.take(dd.clone()),
                     _ => {}
                 }
             }
@@ -627,15 +674,15 @@ impl<'a> Doc<'a> {
         let mut t = 0usize;
         while let Some(j) = find(d, t, b"trailer") {
             t = j + 7;
-            let mut lx = Lex::new(d, t, true);
-            if let Some(Obj::Dict(dd)) = lx.value(0) {
-                trailers.push(dd);
-            }
-            if trailers.len() > 10_000 {
+            if doc.late() {
                 break;
             }
+            let mut lx = Lex::new(d, t, true);
+            if let Some(Obj::Dict(dd)) = lx.value(0) {
+                trailer.take(dd);
+            }
         }
-        (doc, object_streams, trailers)
+        (doc, object_streams, trailer)
     }
 
     /// Makes the objects inside object streams known.
@@ -671,7 +718,10 @@ impl<'a> Doc<'a> {
                 pairs.push((a as u32, b as usize));
             }
             for (num, off) in pairs {
-                let keep = self.objs.get(&num).is_none_or(|x| x.pos < e.pos);
+                let keep = match self.objs.get(&num) {
+                    Some(x) => x.pos < e.pos,
+                    None => self.objs.len() < MAX_OBJECTS,
+                };
                 if keep {
                     self.objs.insert(
                         num,
@@ -691,6 +741,10 @@ impl<'a> Doc<'a> {
     }
 
     fn load(&mut self, num: u32) -> Option<(Obj, Option<(usize, usize)>)> {
+        // One object may be long and be named very often.
+        if self.late() {
+            return None;
+        }
         let e = self.objs.get(&num).copied()?;
         match e.loc {
             Loc::File(off) => {
@@ -730,6 +784,9 @@ impl<'a> Doc<'a> {
     /// The unpacked data of a stream whose dictionary is `dict`.
     fn decode(&mut self, dict: &Dict, span: Option<(usize, usize)>) -> Option<Vec<u8>> {
         let (s, e) = span?;
+        if self.late() {
+            return None;
+        }
         let mut data = self.d.get(s..e)?.to_vec();
         let filters: Vec<String> = match dget(dict, "Filter").map(|f| self.resolve(f)) {
             None | Some(Obj::Null) => Vec::new(),
@@ -740,6 +797,7 @@ impl<'a> Doc<'a> {
                     Obj::Name(n) => Some(n),
                     _ => None,
                 })
+                .take(4)
                 .collect(),
             _ => return None,
         };
@@ -755,14 +813,18 @@ impl<'a> Doc<'a> {
                 }
             }
         }
-        for f in filters.iter().take(4) {
+        for f in &filters {
             data = match f.as_str() {
                 "FlateDecode" | "Fl" => {
                     if self.unpacked >= UNPACKED_MAX {
+                        self.full = true;
                         return None;
                     }
-                    let max = STREAM_MAX.min(UNPACKED_MAX - self.unpacked);
-                    inflate(&data, max)?
+                    let left = UNPACKED_MAX - self.unpacked;
+                    let out = inflate(&data, STREAM_MAX.min(left));
+                    // Too large only because of what was unpacked before.
+                    self.full |= out.is_none() && left < STREAM_MAX;
+                    out?
                 }
                 "ASCIIHexDecode" | "AHx" => ascii_hex(&data),
                 "ASCII85Decode" | "A85" => ascii85(&data),
@@ -772,6 +834,7 @@ impl<'a> Doc<'a> {
         }
         self.unpacked += data.len();
         if self.unpacked > UNPACKED_MAX {
+            self.full = true;
             return None;
         }
         Some(data)
@@ -785,48 +848,66 @@ impl<'a> Doc<'a> {
         self.decode(&dict, span)
     }
 
-    fn catalog_pages(&mut self, trailers: &[Dict]) -> Option<Obj> {
-        let root = trailers
-            .iter()
-            .rev()
-            .find_map(|t| dget(t, "Root").cloned())?;
-        let cat = self.dict_of(&root)?;
-        dget(&cat, "Pages").cloned()
+    fn catalog_pages(&mut self, trailer: &Trailer) -> Option<u32> {
+        let cat = self.dict_of(trailer.root.as_ref()?)?;
+        match dget(&cat, "Pages") {
+            Some(Obj::Ref(n)) => Some(*n),
+            _ => None,
+        }
     }
 
-    /// Every page, in order, with the resources it inherits.
-    fn page_list(&mut self, trailers: &[Dict]) -> (Vec<(u32, Option<Obj>)>, bool) {
-        let mut pages: Vec<(u32, Option<Obj>)> = Vec::new();
+    /// Every page, in order, each with the node of the page tree it inherits
+    /// its resources from, and whether there are more. Only numbers are
+    /// kept: very many pages may name the same large resources.
+    fn page_list(&mut self, trailer: &Trailer) -> (Vec<(u32, Option<u32>)>, bool) {
+        let mut pages: Vec<(u32, Option<u32>)> = Vec::new();
         let mut capped = false;
-        if let Some(root) = self.catalog_pages(trailers) {
+        if let Some(root) = self.catalog_pages(trailer) {
             let mut seen: HashSet<u32> = HashSet::new();
-            let mut stack: Vec<(Obj, Option<Obj>)> = vec![(root, None)];
+            let mut stack: Vec<(u32, Option<u32>)> = vec![(root, None)];
             let mut nodes = 0usize;
-            while let Some((node, inherited)) = stack.pop() {
+            while let Some((n, inherited)) = stack.pop() {
                 nodes += 1;
-                if nodes > MAX_PAGE_NODES || self.late() {
+                if nodes > MAX_PAGE_NODES {
+                    capped = true;
                     break;
                 }
-                let Obj::Ref(n) = node else { continue };
+                if self.late() {
+                    break;
+                }
                 if !seen.insert(n) {
                     continue;
                 }
                 let Some((Obj::Dict(d), _)) = self.load(n) else {
                     continue;
                 };
-                let res = dget(&d, "Resources").cloned().or(inherited);
                 match dget(&d, "Kids").map(|k| self.resolve(k)) {
                     Some(Obj::Arr(kids)) => {
-                        for k in kids.into_iter().rev() {
-                            stack.push((k, res.clone()));
+                        let from = match dget(&d, "Resources") {
+                            Some(_) => Some(n),
+                            None => inherited,
+                        };
+                        let mut below: Vec<(u32, Option<u32>)> = kids
+                            .iter()
+                            .filter_map(|k| match k {
+                                Obj::Ref(k) => Some((*k, from)),
+                                _ => None,
+                            })
+                            .collect();
+                        if stack.len() + below.len() > MAX_PAGE_NODES {
+                            // What comes after these is not visited any more.
+                            capped = true;
+                            stack.clear();
                         }
+                        below.reverse();
+                        stack.append(&mut below);
                     }
                     _ => {
                         if pages.len() >= MAX_PAGES {
                             capped = true;
                             break;
                         }
-                        pages.push((n, res));
+                        pages.push((n, inherited));
                     }
                 }
             }
@@ -868,10 +949,15 @@ struct Font {
 }
 
 impl Font {
-    fn decode(&self, s: &[u8], unreadable: &mut bool) -> String {
+    /// The characters of `s`, left there once they are `room` bytes: every
+    /// code may stand for a long text.
+    fn decode(&self, s: &[u8], room: usize, unreadable: &mut bool) -> String {
         let mut out = String::new();
         if self.wide {
             for pair in s.chunks(2) {
+                if out.len() >= room {
+                    break;
+                }
                 let code = pair.iter().fold(0u32, |a, &b| a << 8 | u32::from(b));
                 match self.map.get(&code) {
                     Some(t) => out.push_str(t),
@@ -882,6 +968,9 @@ impl Font {
             return out;
         }
         for &b in s {
+            if out.len() >= room {
+                break;
+            }
             if let Some(t) = self.map.get(&u32::from(b)) {
                 out.push_str(t);
             } else if let Some(Some(c)) = self.table.get(usize::from(b)) {
@@ -1077,6 +1166,24 @@ fn utf16(units: &[u8]) -> String {
         .collect()
 }
 
+/// Whether a character may stand in the text of a page.
+fn printable(c: &char) -> bool {
+    matches!(c, '\n' | '\t') || !c.is_control()
+}
+
+/// Adds the characters `units` for `code`, unless the map or all maps
+/// together (`left`) are full.
+fn map_code(map: &mut HashMap<u32, String>, left: &mut usize, code: u32, units: &[u8]) -> bool {
+    if map.len() >= MAP_MAX || *left == 0 {
+        return false;
+    }
+    let units = &units[..units.len().min(CODE_TEXT_MAX)];
+    let text: String = utf16(units).chars().filter(printable).collect();
+    *left = left.saturating_sub(text.len() + CODE_COST);
+    map.insert(code, text);
+    true
+}
+
 fn code_of(bytes: &[u8]) -> u32 {
     bytes
         .iter()
@@ -1085,8 +1192,7 @@ fn code_of(bytes: &[u8]) -> u32 {
 }
 
 /// Reads a `ToUnicode` map: the characters for the codes of a font.
-fn parse_cmap(data: &[u8], map: &mut HashMap<u32, String>) -> usize {
-    const MAP_MAX: usize = 100_000;
+fn parse_cmap(data: &[u8], map: &mut HashMap<u32, String>, left: &mut usize) -> usize {
     let mut lx = Lex::new(data, 0, false);
     let mut code_len = 0usize;
     while let Some(tok) = lx.value(0) {
@@ -1105,9 +1211,7 @@ fn parse_cmap(data: &[u8], map: &mut HashMap<u32, String>) -> usize {
                     let Some(Obj::Str(dst)) = lx.value(0) else {
                         break;
                     };
-                    if map.len() < MAP_MAX {
-                        map.insert(code_of(&src), utf16(&dst));
-                    }
+                    map_code(map, left, code_of(&src), &dst);
                 }
             }
             "beginbfrange" => {
@@ -1118,11 +1222,9 @@ fn parse_cmap(data: &[u8], map: &mut HashMap<u32, String>) -> usize {
                     let (lo, hi) = (code_of(&lo), code_of(&hi));
                     let span = hi.saturating_sub(lo).min(65_535);
                     match lx.value(0) {
-                        Some(Obj::Str(dst)) => {
+                        Some(Obj::Str(mut dst)) => {
+                            dst.truncate(CODE_TEXT_MAX);
                             for i in 0..=span {
-                                if map.len() >= MAP_MAX {
-                                    break;
-                                }
                                 let mut u = dst.clone();
                                 let n = u.len();
                                 if n >= 2 {
@@ -1131,15 +1233,15 @@ fn parse_cmap(data: &[u8], map: &mut HashMap<u32, String>) -> usize {
                                     u[n - 2] = (v >> 8) as u8;
                                     u[n - 1] = (v & 0xFF) as u8;
                                 }
-                                map.insert(lo.saturating_add(i), utf16(&u));
+                                if !map_code(map, left, lo.saturating_add(i), &u) {
+                                    break;
+                                }
                             }
                         }
                         Some(Obj::Arr(items)) => {
                             for (i, it) in items.iter().enumerate().take(65_536) {
                                 if let Obj::Str(dst) = it {
-                                    if map.len() < MAP_MAX {
-                                        map.insert(lo.saturating_add(i as u32), utf16(dst));
-                                    }
+                                    map_code(map, left, lo.saturating_add(i as u32), dst);
                                 }
                             }
                         }
@@ -1178,7 +1280,7 @@ impl Doc<'_> {
         let has_map = match dget(dict, "ToUnicode").cloned() {
             Some(tu) => match self.stream_of(&tu) {
                 Some(data) => {
-                    let code_len = parse_cmap(&data, &mut f.map);
+                    let code_len = parse_cmap(&data, &mut f.map, &mut self.maps_left);
                     if code_len == 1 {
                         f.wide = false;
                     }
@@ -1210,7 +1312,7 @@ impl Doc<'_> {
                 Obj::Num(n) => code = (*n).max(0.0) as usize,
                 Obj::Name(g) => {
                     if let Some(slot) = table.get_mut(code) {
-                        *slot = glyph(g);
+                        *slot = glyph(g).filter(printable);
                     }
                     code += 1;
                 }
@@ -1259,18 +1361,12 @@ impl Reader<'_, '_> {
     }
 
     fn show(&mut self, bytes: &[u8]) {
-        if self.out.len() >= PAGE_TEXT_MAX {
-            return;
-        }
         let Some(font) = self.font.clone() else {
             return;
         };
-        let text = font.decode(bytes, &mut self.unreadable);
-        for c in text.chars() {
-            if c == '\n' || c == '\t' || !c.is_control() {
-                self.out.push(c);
-            }
-        }
+        let room = PAGE_TEXT_MAX.saturating_sub(self.out.len());
+        let text = font.decode(bytes, room, &mut self.unreadable);
+        self.out.push_str(&text);
     }
 
     fn run(&mut self, content: &[u8], resources: &Dict, depth: usize) {
@@ -1369,6 +1465,9 @@ impl Reader<'_, '_> {
     }
 
     fn form(&mut self, name: &str, resources: &Dict, depth: usize) {
+        if self.doc.late() {
+            return;
+        }
         let Some(xo) = dget(resources, "XObject").cloned() else {
             return;
         };
@@ -1441,19 +1540,29 @@ fn tidy(text: &str) -> String {
 /// Reads the text of `data` page by page until at least `need` bytes of text
 /// are held (or the PDF ends, or a limit is reached).
 pub(crate) fn extract(data: &[u8], need: usize) -> Result<PdfText, PdfError> {
-    let deadline = Instant::now() + TIME_MAX;
-    let (mut doc, object_streams, trailers) = Doc::index(data, deadline);
-    if trailers.iter().any(|t| dget(t, "Encrypt").is_some()) {
+    extract_until(data, need, Instant::now() + TIME_MAX)
+}
+
+fn extract_until(data: &[u8], need: usize, deadline: Instant) -> Result<PdfText, PdfError> {
+    let (mut doc, object_streams, trailer) = Doc::index(data, deadline);
+    if trailer.encrypted {
         return Err(PdfError::Encrypted);
     }
     doc.open_object_streams(&object_streams);
-    let (pages, capped) = doc.page_list(&trailers);
+    let (pages, capped) = doc.page_list(&trailer);
     if pages.is_empty() {
-        return Err(PdfError::NoPages);
+        return Err(if doc.cut {
+            PdfError::TooLong
+        } else {
+            PdfError::NoPages
+        });
     }
+    // The resources pages inherit, of the node they were last read from.
+    let mut above: (u32, Rc<Dict>) = (0, Rc::default());
     let mut result = PdfText {
         pages: pages.len(),
-        pages_capped: capped,
+        // Out of time, there may be more than were found.
+        pages_capped: capped || doc.cut,
         text: String::new(),
         done: true,
         stopped: None,
@@ -1485,7 +1594,7 @@ pub(crate) fn extract(data: &[u8], need: usize) -> Result<PdfText, PdfError> {
         }
         if reader.doc.late() {
             result.done = false;
-            result.stopped = Some("reading took too long and was stopped");
+            result.stopped = Some(STOPPED_LATE);
             break;
         }
         reader.out.clear();
@@ -1495,12 +1604,15 @@ pub(crate) fn extract(data: &[u8], need: usize) -> Result<PdfText, PdfError> {
         let Some((Obj::Dict(page), _)) = reader.doc.load(*num) else {
             continue;
         };
-        let resources = match dget(&page, "Resources")
-            .cloned()
-            .or_else(|| inherited.clone())
-        {
-            Some(r) => reader.doc.dict_of(&r).unwrap_or_default(),
-            None => Dict::new(),
+        let resources = match (dget(&page, "Resources"), inherited) {
+            (Some(r), _) => Rc::new(reader.doc.dict_of(r).unwrap_or_default()),
+            (None, Some(n)) => {
+                if above.0 != *n {
+                    above = (*n, Rc::new(reader.doc.resources_of(*n)));
+                }
+                above.1.clone()
+            }
+            (None, None) => Rc::default(),
         };
         let mut content: Vec<u8> = Vec::new();
         let parts = match dget(&page, "Contents").cloned() {
@@ -1529,12 +1641,32 @@ pub(crate) fn extract(data: &[u8], need: usize) -> Result<PdfText, PdfError> {
             result.text.push_str(&page_text);
             result.text.push_str("\n\n");
         }
+        // The page is not whole, and nothing after it would be.
+        if reader.doc.cut || reader.doc.full {
+            result.done = false;
+            result.stopped = Some(if reader.doc.cut {
+                STOPPED_LATE
+            } else {
+                STOPPED_FULL
+            });
+            break;
+        }
     }
     result.unreadable = reader.unreadable;
     Ok(result)
 }
 
 impl Doc<'_> {
+    /// The resources of node `n` of the page tree.
+    fn resources_of(&mut self, n: u32) -> Dict {
+        let Some((Obj::Dict(node), _)) = self.load(n) else {
+            return Dict::new();
+        };
+        dget(&node, "Resources")
+            .and_then(|r| self.dict_of(r))
+            .unwrap_or_default()
+    }
+
     /// Like [`Doc::resolve`], but a reference to a stream stays a reference
     /// (so the stream can be unpacked), and a reference to an array is
     /// followed.
@@ -2178,5 +2310,636 @@ mod feature_tests {
         assert!(!r.done && r.stopped.is_none());
         assert_eq!(r.pages, 40);
         assert!(!r.text.contains("page text 39"));
+    }
+
+    fn far() -> Instant {
+        Instant::now() + Duration::from_secs(600)
+    }
+
+    /// Catalog, page tree, one page, its content (object 4) and the font
+    /// (object 5); more objects are written after the trailer by the caller.
+    fn one_page(content: &[u8]) -> Vec<u8> {
+        page(stream("", content), PLAIN, "", vec![])
+    }
+
+    fn define(data: &mut Vec<u8>, number: u32, body: &[u8]) {
+        data.extend_from_slice(format!("\n{number} 0 obj\n").as_bytes());
+        data.extend_from_slice(body);
+        data.extend_from_slice(b"\nendobj\n");
+    }
+
+    #[test]
+    fn a_key_without_a_value_does_not_lose_the_dictionary() {
+        let data = pdf(
+            &[
+                o("<< /Type /Catalog /Pages 2 0 R /Dangling >>"),
+                o("<< /Type /Pages /Kids [3 0 R] >>"),
+                o("<< /Type /Page /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Last >>"),
+                stream("", SHOW),
+                o(PLAIN),
+            ],
+            "",
+        );
+        assert_eq!(read(&data), "packed");
+    }
+
+    #[test]
+    fn a_name_written_with_hash_escapes_is_the_same_name() {
+        let data = pdf(
+            &[
+                o("<< /Type /Catalog /Pages 2 0 R >>"),
+                o("<< /Type /Pages /Kids [3 0 R] >>"),
+                o(
+                    "<< /Type /Page /Contents 4 0 R /Resources << /Font << /F#31 5 0 R /G#zz 5 0 R >> >> >>",
+                ),
+                stream("", b"BT /F1 9 Tf (one) Tj /G#23zz 9 Tf ( two) Tj ET"),
+                o(PLAIN),
+            ],
+            "",
+        );
+        assert_eq!(read(&data), "one two");
+    }
+
+    #[test]
+    fn a_name_is_cut_after_128_bytes_and_the_file_is_still_read() {
+        let long = "k".repeat(300);
+        let mut lx = Lex::new(long.as_bytes(), 0, false);
+        assert_eq!(lx.name().len(), 128);
+        let data = pdf(
+            &[
+                o("<< /Type /Catalog /Pages 2 0 R >>"),
+                o("<< /Type /Pages /Kids [3 0 R] >>"),
+                o(&format!(
+                    "<< /{long} 1 /Type /Page /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>"
+                )),
+                stream("", SHOW),
+                o(PLAIN),
+            ],
+            "",
+        );
+        assert_eq!(read(&data), "packed");
+    }
+
+    #[test]
+    fn a_string_cut_off_by_the_end_of_the_file_does_not_harm_the_rest() {
+        let mut data = one_page(SHOW);
+        data.extend_from_slice(b"\n9 0 obj\n(cut off\\");
+        assert_eq!(read(&data), "packed");
+    }
+
+    #[test]
+    fn no_string_grows_past_what_a_stream_may_hold() {
+        let mut literal = vec![b'a'; STREAM_MAX + 100];
+        literal[0] = b'(';
+        let mut lx = Lex::new(&literal, 0, false);
+        let Some(Obj::Str(s)) = lx.value(0) else {
+            panic!("a string");
+        };
+        assert_eq!(s.len(), STREAM_MAX + 1);
+        let hex = vec![b'4'; 2 * STREAM_MAX + 100];
+        assert_eq!(ascii_hex(&hex).len(), STREAM_MAX + 1);
+    }
+
+    #[test]
+    fn what_a_filter_unpacks_is_cut_at_the_stream_limit() {
+        let zeros = vec![b'z'; STREAM_MAX / 4 + 100];
+        assert_eq!(ascii85(&zeros).len(), STREAM_MAX + 4);
+        let runs = [129u8, b'a'].repeat(STREAM_MAX / 128 + 100);
+        assert_eq!(run_length(&runs).len(), STREAM_MAX + 128);
+        // A last group of five is whole, and a lone last letter says nothing.
+        assert_eq!(ascii85(b"!!!!!"), [0, 0, 0, 0]);
+        assert_eq!(ascii85(b"!!!!!!"), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn the_line_end_after_stream_and_a_length_elsewhere_are_understood() {
+        for head in [
+            "<< /Length 26 >>\nstream\r\n",
+            "<< /Length 26 >>\nstream\r",
+            "<< /Length 6 0 R >>\nstream\r\n",
+        ] {
+            let mut content = head.as_bytes().to_vec();
+            content.extend_from_slice(SHOW);
+            content.extend_from_slice(b"\r\nendstream");
+            let data = page(content, PLAIN, "", vec![o("26")]);
+            assert_eq!(read(&data), "packed", "{head:?}");
+        }
+    }
+
+    #[test]
+    fn an_object_written_again_later_in_the_file_replaces_the_earlier_one() {
+        let mut data = one_page(b"BT /F1 9 Tf (before the change) Tj ET");
+        define(
+            &mut data,
+            4,
+            &stream("", b"BT /F1 9 Tf (after the change) Tj ET"),
+        );
+        assert_eq!(read(&data), "after the change");
+    }
+
+    /// An object stream that holds objects `numbers`, each with its body.
+    fn object_stream(objects: &[(u32, &str)]) -> Vec<u8> {
+        let mut head = String::new();
+        let mut body = String::new();
+        for (n, b) in objects {
+            head.push_str(&format!("{n} {} ", body.len()));
+            body.push_str(b);
+            body.push(' ');
+        }
+        stream(
+            &format!("/Type /ObjStm /N {} /First {}", objects.len(), head.len()),
+            format!("{head}{body}").as_bytes(),
+        )
+    }
+
+    #[test]
+    fn a_later_definition_beats_the_one_in_an_object_stream() {
+        let mut data = one_page(SHOW);
+        define(
+            &mut data,
+            10,
+            &object_stream(&[(5, "<< /Type /Font /Subtype /Type0 >>")]),
+        );
+        // Without the later definition the font in the stream would win, and
+        // its text could not be read.
+        assert!(!extract(&data, usize::MAX).unwrap().any_text);
+        define(&mut data, 5, PLAIN.as_bytes());
+        assert_eq!(read(&data), "packed");
+    }
+
+    #[test]
+    fn an_object_stream_whose_number_is_used_again_is_passed_over() {
+        let mut data = one_page(SHOW);
+        define(&mut data, 10, &object_stream(&[(4, "<< /Nothing true >>")]));
+        define(&mut data, 10, b"5");
+        define(&mut data, 11, b"<< /Type /ObjStm /N 1 /First 4 >>");
+        assert_eq!(read(&data), "packed");
+    }
+
+    #[test]
+    fn the_last_trailer_that_names_a_catalog_counts_however_many_there_are() {
+        // Two pages whose order in the tree is the reverse of their numbers.
+        let objects = [
+            o("<< /Type /Catalog /Pages 2 0 R >>"),
+            o("<< /Type /Pages /Kids [5 0 R 3 0 R] >>"),
+            o("<< /Type /Page /Contents 4 0 R /Resources << /Font << /F1 7 0 R >> >> >>"),
+            stream("", b"BT /F1 9 Tf (low number) Tj ET"),
+            o("<< /Type /Page /Contents 6 0 R /Resources << /Font << /F1 7 0 R >> >> >>"),
+            stream("", b"BT /F1 9 Tf (high number) Tj ET"),
+            o(PLAIN),
+        ];
+        let body = |trailers: usize| {
+            let mut data = b"%PDF-1.5\n".to_vec();
+            for (i, body) in objects.iter().enumerate() {
+                define(&mut data, i as u32 + 1, body);
+            }
+            data.extend_from_slice("trailer\n<< >>\n".repeat(trailers).as_bytes());
+            data.extend_from_slice(b"trailer\n<< /Root 1 0 R >>\n");
+            data
+        };
+        for trailers in [10, 10_001] {
+            let r = extract(&body(trailers), usize::MAX).unwrap();
+            assert!(
+                r.text.starts_with("--- page 1 ---\nhigh number"),
+                "{}",
+                r.text
+            );
+        }
+        // Without one, pages come by number.
+        let mut data = body(1);
+        data.truncate(data.len() - "/Root 1 0 R >>\n".len());
+        let r = extract(&data, usize::MAX).unwrap();
+        assert!(
+            r.text.starts_with("--- page 1 ---\nlow number"),
+            "{}",
+            r.text
+        );
+    }
+
+    #[test]
+    fn past_its_time_nothing_more_is_read() {
+        let mut data = one_page(SHOW);
+        define(&mut data, 10, &object_stream(&[(20, "<< /Type /Page >>")]));
+        let past = Instant::now();
+        let (doc, streams, _) = Doc::index(&data, past);
+        assert!(doc.objs.is_empty() && streams.is_empty());
+
+        let (mut doc, streams, trailers) = Doc::index(&data, far());
+        assert_eq!(streams, [10]);
+        doc.deadline = past;
+        doc.open_object_streams(&streams);
+        assert!(!doc.objs.contains_key(&20));
+        // Neither through the page tree nor by looking at every object.
+        assert!(doc.page_list(&trailers).0.is_empty());
+        assert!(doc.page_list(&Trailer::default()).0.is_empty());
+        assert!(doc.cut);
+
+        // A page's content is left in the middle.
+        let font = Doc::index(&data, far()).0.font(&Obj::Ref(5));
+        let mut reader = Reader {
+            doc: &mut doc,
+            out: String::new(),
+            font,
+            last_y: None,
+            unreadable: false,
+            forms: 0,
+        };
+        reader.run("(x) Tj ".repeat(2_000).as_bytes(), &Dict::new(), 0);
+        assert_eq!(reader.out.len(), 511);
+    }
+
+    #[test]
+    fn past_the_most_objects_no_more_are_indexed() {
+        let mut data = one_page(b"BT /F1 9 Tf (kept) Tj ET");
+        for n in 0..MAX_OBJECTS {
+            data.extend_from_slice(format!("{} 0 obj 1 endobj\n", n + 100).as_bytes());
+        }
+        define(&mut data, 4, &stream("", b"BT /F1 9 Tf (too late) Tj ET"));
+        let (mut doc, _, _) = Doc::index(&data, far());
+        // Five objects of the page and the filler up to the limit.
+        assert_eq!(doc.objs.len(), MAX_OBJECTS);
+        let text = doc.stream_of(&Obj::Ref(4)).unwrap();
+        assert!(String::from_utf8_lossy(&text).contains("kept"));
+    }
+
+    #[test]
+    fn a_page_tree_with_too_many_nodes_is_left_there() {
+        let junk = format!("<< /Kids [{}] >>", "9 0 R ".repeat(160_000));
+        let data = pdf(
+            &[
+                o("<< /Type /Catalog /Pages 2 0 R >>"),
+                o("<< /Kids [3 0 R 4 0 R 5 0 R 6 0 R] >>"),
+                o("<< /Type /Page >>"),
+                o(&junk),
+                o(&junk),
+                o("<< /Type /Page >>"),
+            ],
+            "",
+        );
+        let (mut doc, _, trailers) = Doc::index(&data, far());
+        let (pages, capped) = doc.page_list(&trailers);
+        let numbers: Vec<u32> = pages.iter().map(|p| p.0).collect();
+        assert_eq!(numbers, [3]);
+        assert!(capped, "there may be more");
+    }
+
+    #[test]
+    fn more_pages_than_are_counted_are_said_to_be_at_least_that_many() {
+        let many = MAX_PAGES as u32 + 1;
+        let kids: String = (0..many).map(|i| format!("{} 0 R ", i + 3)).collect();
+        // Once through a page tree, once without one.
+        for tree in [true, false] {
+            let mut data = b"%PDF-1.5\n".to_vec();
+            if tree {
+                define(&mut data, 1, b"<< /Type /Catalog /Pages 2 0 R >>");
+                define(&mut data, 2, format!("<< /Kids [{kids}] >>").as_bytes());
+                data.extend_from_slice(b"trailer\n<< /Root 1 0 R >>\n");
+            }
+            for i in 0..many {
+                define(&mut data, i + 3, b"<</Type/Page>>");
+            }
+            let (mut doc, _, trailers) = Doc::index(&data, far());
+            let (pages, capped) = doc.page_list(&trailers);
+            assert_eq!(pages.len(), MAX_PAGES, "tree: {tree}");
+            assert!(capped, "tree: {tree}");
+        }
+    }
+
+    #[test]
+    fn a_character_map_holds_no_more_than_a_hundred_thousand_codes() {
+        let cmap = "2 beginbfrange <000000> <00FFFF> <0041> <010000> <01FFFF> <0041> endbfrange \
+            1 beginbfchar <030000> <0058> endbfchar \
+            1 beginbfrange <040000> <040001> [<0059> <005A>] endbfrange";
+        let mut map = HashMap::new();
+        parse_cmap(cmap.as_bytes(), &mut map, &mut MAPS_MAX.clone());
+        assert_eq!(map.len(), 100_000);
+        for code in [0x3_0000, 0x4_0000, 0x4_0001] {
+            assert!(!map.contains_key(&code), "{code:x}");
+        }
+    }
+
+    #[test]
+    fn a_font_that_cannot_be_loaded_shows_nothing_and_a_broken_one_what_it_can() {
+        let shown = |font: &str| {
+            let data = page(stream("", SHOW), font, "", vec![]);
+            extract(&data, usize::MAX).unwrap()
+        };
+        // Not a dictionary at all.
+        assert!(!shown("42").any_text);
+        // A map that is no stream: a simple font keeps its encoding, a
+        // composite one has nothing left and that is said.
+        let r = shown("<< /Type /Font /Subtype /Type1 /ToUnicode 99 0 R >>");
+        assert!(r.text.contains("packed") && !r.unreadable, "{}", r.text);
+        let r = shown("<< /Type /Font /Subtype /Type0 /ToUnicode /Identity-H >>");
+        assert!(!r.any_text && r.unreadable);
+        // An encoding without differences, and one that is nonsense.
+        for font in [
+            "<< /Type /Font /Encoding << /BaseEncoding /WinAnsiEncoding >> >>",
+            "<< /Type /Font /Encoding 7 >>",
+        ] {
+            assert!(shown(font).text.contains("packed"), "{font}");
+        }
+    }
+
+    #[test]
+    fn no_more_than_twenty_thousand_fonts_are_kept() {
+        let mut data = b"%PDF-1.5\n".to_vec();
+        for n in 1..=20_001 {
+            define(&mut data, n, b"<< /Type /Font >>");
+        }
+        let (mut doc, _, _) = Doc::index(&data, far());
+        for n in 1..=20_001 {
+            assert!(doc.font(&Obj::Ref(n)).is_some(), "{n}");
+        }
+        assert_eq!(doc.fonts.len(), 20_000);
+    }
+
+    #[test]
+    fn spaces_come_only_between_words() {
+        assert_eq!(
+            text_of("BT /F1 9 Tf [-300 (a) -300 -300 (b ) -300 (c)] TJ ET"),
+            "a b c"
+        );
+        // A move that goes back on the same line, and a quote operator with
+        // no string.
+        assert_eq!(text_of("BT /F1 9 Tf (a) Tj -30 0 Td (b) Tj ET"), "ab");
+        assert_eq!(text_of("BT /F1 9 Tf (a) Tj 7 ' (b) Tj ET"), "a\nb");
+    }
+
+    #[test]
+    fn a_page_takes_no_more_strings_once_it_is_full() {
+        let line = "x".repeat(1_000);
+        let mut content = format!("BT /F1 9 Tf [{}", format!("({line})").repeat(1_100));
+        content.push_str("(never)] TJ ET");
+        let got = text_of(&content);
+        assert!(!got.contains("never"));
+        assert!(got.len() < PAGE_TEXT_MAX + 1_000, "{}", got.len());
+    }
+
+    #[test]
+    fn line_breaks_and_tabs_of_a_map_are_kept_and_empty_lines_are_joined() {
+        let cmap = "3 beginbfchar <41> <000A> <42> <0009> <43> <0001> endbfchar";
+        let r = mapped(cmap, "(xAAAAyBCz)", "Type1");
+        assert_eq!(r.text, "--- page 1 ---\nx\n\ny\tz\n\n");
+    }
+
+    #[test]
+    fn operands_without_an_end_are_dropped_and_reading_goes_on() {
+        let content = format!(
+            "BT /F1 9 Tf (first) {}(junk) Tj (good) Tj ET",
+            "0 ".repeat(600)
+        );
+        assert_eq!(text_of(&content), "good");
+    }
+
+    #[test]
+    fn no_more_than_fifty_forms_are_drawn_on_one_page() {
+        let data = page(
+            stream("", "/Fm Do ".repeat(60).as_bytes()),
+            PLAIN,
+            "/XObject << /Fm 6 0 R >>",
+            vec![stream("/Subtype /Form", b"BT /F1 9 Tf (again) Tj ET")],
+        );
+        assert_eq!(read(&data).matches("again").count(), FORMS_MAX);
+    }
+
+    #[test]
+    fn two_numbers_are_a_reference_only_when_r_stands_alone() {
+        let mut lx = Lex::new(b"[1 0 RG 2 123456 R 5 0 R]", 0, true);
+        let Some(Obj::Arr(items)) = lx.value(0) else {
+            panic!("an array");
+        };
+        let seen: Vec<String> = items.iter().map(|i| format!("{i:?}")).collect();
+        assert_eq!(
+            seen,
+            [
+                "Num(1.0)",
+                "Num(0.0)",
+                "Op(\"RG\")",
+                "Num(2.0)",
+                "Num(123456.0)",
+                "Op(\"R\")",
+                "Ref(5)"
+            ]
+        );
+    }
+
+    #[test]
+    fn all_unpacked_data_together_has_a_limit() {
+        let data = page(
+            stream("/Filter /Fl", &zlib(SHOW)),
+            PLAIN,
+            "",
+            vec![stream("", SHOW)],
+        );
+        let (mut doc, _, _) = Doc::index(&data, far());
+        for n in [4, 6] {
+            doc.unpacked = 0;
+            assert!(doc.stream_of(&Obj::Ref(n)).is_some(), "{n}");
+        }
+        // Nothing is left for a packed stream.
+        doc.unpacked = UNPACKED_MAX;
+        assert!(doc.stream_of(&Obj::Ref(4)).is_none());
+        // A stream as it stands counts too.
+        doc.unpacked = UNPACKED_MAX - 3;
+        assert!(doc.stream_of(&Obj::Ref(6)).is_none());
+    }
+
+    #[test]
+    fn no_part_is_added_once_a_page_is_larger_than_a_stream_may_be() {
+        let part = |word: &str| {
+            let mut content = format!("BT /F1 9 Tf ({word}) Tj ET").into_bytes();
+            content.resize(9 << 20, b' ');
+            stream("/Filter /Fl", &zlib(&content))
+        };
+        let data = pdf(
+            &[
+                o("<< /Type /Catalog /Pages 2 0 R >>"),
+                o("<< /Type /Pages /Kids [3 0 R] >>"),
+                o(
+                    "<< /Type /Page /Contents [4 0 R 5 0 R 6 0 R] /Resources << /Font << /F1 7 0 R >> >> >>",
+                ),
+                part("first"),
+                part("second"),
+                part("third"),
+                o(PLAIN),
+            ],
+            "",
+        );
+        assert_eq!(read(&data), "first\nsecond");
+    }
+
+    #[test]
+    fn a_reading_that_takes_too_long_is_stopped_and_said() {
+        // Every page names resources that take long to read.
+        let pages = 4_000;
+        let kids: String = (0..pages).map(|i| format!("{} 0 R ", i + 10)).collect();
+        let mut data = b"%PDF-1.5\n".to_vec();
+        define(&mut data, 1, b"<< /Type /Catalog /Pages 2 0 R >>");
+        define(&mut data, 2, format!("<< /Kids [{kids}] >>").as_bytes());
+        define(
+            &mut data,
+            3,
+            format!("<< /Pad [{}] >>", "0 ".repeat(199_000)).as_bytes(),
+        );
+        for i in 0..pages {
+            define(&mut data, i + 10, b"<< /Type /Page /Resources 3 0 R >>");
+        }
+        data.extend_from_slice(b"trailer\n<< /Root 1 0 R >>\n");
+        let r = extract(&data, usize::MAX).unwrap();
+        assert_eq!(r.pages, pages as usize);
+        assert!(!r.done);
+        assert_eq!(r.stopped, Some("reading took too long and was stopped"));
+        assert!(r.text.starts_with("--- page 1 ---\n"), "{}", r.text);
+    }
+
+    #[test]
+    fn the_time_limit_holds_for_trailers_too() {
+        let mut data = one_page(SHOW);
+        data.extend_from_slice("%trailer<<\n".repeat(60_000).as_bytes());
+        let started = Instant::now();
+        assert_eq!(extract(&data, usize::MAX).unwrap_err(), PdfError::TooLong);
+        let took = started.elapsed();
+        assert!(took < TIME_MAX + Duration::from_secs(4), "{took:?}");
+    }
+
+    #[test]
+    fn the_time_limit_holds_for_a_list_of_filters_too() {
+        let filters = format!("/Filter [{}]", "6 0 R ".repeat(3_000));
+        let list = o(&format!("[{}]", "0 ".repeat(199_000)));
+        let data = page(stream(&filters, SHOW), PLAIN, "", vec![list]);
+        let started = Instant::now();
+        let _ = extract(&data, usize::MAX);
+        let took = started.elapsed();
+        assert!(took < TIME_MAX + Duration::from_secs(4), "{took:?}");
+    }
+
+    #[test]
+    fn a_page_the_time_ran_out_on_is_never_called_whole() {
+        // The only page: what it draws takes longer than there is time for.
+        let mut content = b"BT /F1 9 Tf (first) Tj ET ".to_vec();
+        content.extend_from_slice("/None Do ".repeat(90_000).as_bytes());
+        let junk = o(&format!("<< /Pad [{}] >>", "0 ".repeat(199_000)));
+        let data = pdf(
+            &[
+                o("<< /Type /Catalog /Pages 2 0 R >>"),
+                o("<< /Type /Pages /Kids [3 0 R] >>"),
+                o(
+                    "<< /Type /Page /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject 6 0 R >> >>",
+                ),
+                stream("", &content),
+                o(PLAIN),
+                junk,
+            ],
+            "",
+        );
+        let soon = Instant::now() + Duration::from_secs(2);
+        let r = extract_until(&data, usize::MAX, soon).unwrap();
+        assert!(r.text.contains("first"), "{}", r.text);
+        assert!(!r.done);
+        assert_eq!(r.stopped, Some(STOPPED_LATE));
+        assert!(soon.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
+    fn a_pdf_that_unpacks_to_more_than_is_unpacked_says_so() {
+        let mut content = b"BT /F1 9 Tf (word) Tj ET".to_vec();
+        content.resize(15 << 20, b' ');
+        let packed = stream("/Filter /Fl", &zlib(&content));
+        let kids: String = (0..10).map(|i| format!("{} 0 R ", 10 + 2 * i)).collect();
+        let mut data = b"%PDF-1.5\n".to_vec();
+        define(&mut data, 1, b"<< /Type /Catalog /Pages 2 0 R >>");
+        let tree = format!("<< /Kids [{kids}] /Resources << /Font << /F1 3 0 R >> >> >>");
+        define(&mut data, 2, tree.as_bytes());
+        define(&mut data, 3, PLAIN.as_bytes());
+        for i in 0..10 {
+            let page = format!("<< /Type /Page /Contents {} 0 R >>", 11 + 2 * i);
+            define(&mut data, 10 + 2 * i, page.as_bytes());
+            define(&mut data, 11 + 2 * i, &packed);
+        }
+        data.extend_from_slice(b"trailer\n<< /Root 1 0 R >>\n");
+        let r = extract_until(&data, usize::MAX, far()).unwrap();
+        // Eight times 15 MiB fit; the ninth page is not said to be empty
+        // without a word of why.
+        assert_eq!(r.text.matches("word").count(), 8);
+        assert_eq!((r.pages, r.done), (10, false));
+        assert_eq!(r.stopped, Some(STOPPED_FULL));
+        assert!(!r.text.contains("page 10"), "{}", r.text);
+    }
+
+    #[test]
+    fn many_objects_at_one_place_take_no_memory_each() {
+        // An object stream of 200 kB in which every number names the same
+        // page with the same large resources.
+        let object = format!(
+            "<< /Type /Page /Resources << /Pad [{}] >> >>",
+            "0 ".repeat(90_000)
+        );
+        let pairs: String = (0..90_000).map(|i| format!("{} 0 ", i + 10)).collect();
+        let dict = format!("/Type /ObjStm /N 90000 /First {}", pairs.len());
+        let mut data = b"%PDF-1.5\n".to_vec();
+        define(
+            &mut data,
+            1,
+            &stream(&dict, format!("{pairs}{object}").as_bytes()),
+        );
+        let (mut doc, streams, trailer) = Doc::index(&data, far());
+        doc.open_object_streams(&streams);
+        assert_eq!(doc.objs.len(), 90_001);
+        doc.deadline = Instant::now() + Duration::from_secs(2);
+        let (pages, _) = doc.page_list(&trailer);
+        assert!(!pages.is_empty());
+        assert!(pages.iter().all(|p| p.1.is_none()));
+    }
+
+    #[test]
+    fn object_streams_name_no_more_objects_than_are_indexed() {
+        let part = |from: usize| {
+            let pairs: String = (0..99_000).map(|i| format!("{} 0 ", from + i)).collect();
+            let dict = format!("/Type /ObjStm /N 99000 /First {}", pairs.len());
+            stream(&dict, format!("{pairs}1").as_bytes())
+        };
+        let mut data = b"%PDF-1.5\n".to_vec();
+        for i in 0..5 {
+            define(&mut data, i + 1, &part(100 + 99_000 * i as usize));
+        }
+        let (mut doc, streams, _) = Doc::index(&data, far());
+        doc.open_object_streams(&streams);
+        assert_eq!(doc.objs.len(), MAX_OBJECTS);
+    }
+
+    #[test]
+    fn all_character_maps_together_have_a_limit() {
+        let cmap = format!(
+            "1 beginbfrange <0000> <FFFF> <{}> endbfrange",
+            "0058".repeat(256)
+        );
+        let mut left = 100_000;
+        let mut first = HashMap::new();
+        parse_cmap(cmap.as_bytes(), &mut first, &mut left);
+        assert_eq!(left, 0);
+        assert!((300..400).contains(&first.len()), "{}", first.len());
+        let mut second = HashMap::new();
+        parse_cmap(cmap.as_bytes(), &mut second, &mut left);
+        assert!(second.is_empty());
+    }
+
+    #[test]
+    fn a_character_map_cannot_make_a_page_larger_than_a_page_may_be() {
+        let cmap = format!("1 beginbfchar <41> <{}> endbfchar", "0058".repeat(2_000));
+        let r = mapped(&cmap, &format!("({})", "A".repeat(2_000)), "Type1");
+        assert!(r.text.len() <= PAGE_TEXT_MAX + 1_000, "{}", r.text.len());
+    }
+
+    #[test]
+    fn a_range_of_a_character_map_takes_no_more_than_the_text_may_be() {
+        let cmap = format!(
+            "1 beginbfrange <0000> <03E7> <{}> endbfrange",
+            "0058".repeat(5_000)
+        );
+        let mut map = HashMap::new();
+        parse_cmap(cmap.as_bytes(), &mut map, &mut MAPS_MAX.clone());
+        let held: usize = map.values().map(String::len).sum();
+        assert!(held <= TEXT_MAX, "{held}");
     }
 }

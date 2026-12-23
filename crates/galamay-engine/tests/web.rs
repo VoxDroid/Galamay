@@ -353,7 +353,7 @@ async fn the_settings_are_the_users_alone_checked_kept_and_recorded() {
     std::fs::write(env.data.path().join("web-settings.json"), b"{ not json").unwrap();
     env.restart().await;
     let s = env.engine().web_settings();
-    assert!(!s.allow_local && s.read_hosts.is_empty() && s.write_hosts.is_empty());
+    assert!(!s.enabled && !s.allow_local && s.read_hosts.is_empty() && s.write_hosts.is_empty());
     env.stop().await;
 }
 

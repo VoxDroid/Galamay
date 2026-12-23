@@ -132,13 +132,24 @@ impl WebSettings {
         }
     }
 
-    /// Reads the settings, or the defaults. An entry in a list that is not
-    /// a host name is left out (fail closed: a list only ever allows).
-    pub(crate) fn load(dir: &Path) -> WebSettings {
-        let raw: WebSettings = std::fs::read(dir.join(WEB_SETTINGS_FILE))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+    /// Reads the settings, or the defaults when there is no file. One that
+    /// cannot be read leaves the web tools off and gives a warning, for the
+    /// user may have switched them off. An entry in a list that is not a host
+    /// name is left out (fail closed: a list only ever allows).
+    pub(crate) fn load(dir: &Path) -> (WebSettings, Option<String>) {
+        let raw = match std::fs::read(dir.join(WEB_SETTINGS_FILE)) {
+            Ok(b) => serde_json::from_slice::<WebSettings>(&b).ok(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(WebSettings::default()),
+            Err(_) => None,
+        };
+        let warning = raw.is_none().then(|| {
+            "The web settings file could not be read, so the web tools are off. Set them again in Settings."
+                .to_owned()
+        });
+        let raw = raw.unwrap_or(WebSettings {
+            enabled: false,
+            ..WebSettings::default()
+        });
         let keep = |list: &[String]| -> Vec<String> {
             let mut out: Vec<String> = Vec::new();
             for e in list.iter().take(HOSTS_MAX) {
@@ -154,7 +165,7 @@ impl WebSettings {
         // where a search says so; else it would block every later change.
         let unused_and_bad = raw.search_source == SearchChoice::Duckduckgo
             && parse_searxng_url(raw.searxng_url.trim()).is_err();
-        WebSettings {
+        let kept = WebSettings {
             enabled: raw.enabled,
             allow_local: raw.allow_local,
             read_hosts: keep(&raw.read_hosts),
@@ -165,7 +176,8 @@ impl WebSettings {
             } else {
                 raw.searxng_url
             },
-        }
+        };
+        (kept, warning)
     }
 
     /// Writes the settings: a temporary file, then a rename.
@@ -184,15 +196,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_defaults_allow_the_tools_but_no_local_address_and_no_host() {
+    fn the_defaults_allow_the_tools_and_a_damaged_file_leaves_them_off() {
         let dir = tempfile::tempdir().unwrap();
-        let s = WebSettings::load(dir.path());
+        let s = WebSettings::load(dir.path()).0;
         assert!(s.enabled && !s.allow_local);
         assert!(s.read_hosts.is_empty() && s.write_hosts.is_empty());
         std::fs::write(dir.path().join(WEB_SETTINGS_FILE), "garbage").unwrap();
-        assert_eq!(WebSettings::load(dir.path()), WebSettings::default());
+        // The user may have switched them off: they stay off until set again.
+        let (s, warning) = WebSettings::load(dir.path());
+        assert!(!s.enabled && !s.allow_local && s.read_hosts.is_empty());
+        assert!(warning.unwrap().contains("web tools are off"));
         std::fs::write(dir.path().join(WEB_SETTINGS_FILE), "{}").unwrap();
-        assert_eq!(WebSettings::load(dir.path()), WebSettings::default());
+        assert_eq!(WebSettings::load(dir.path()).0, WebSettings::default());
     }
 
     #[test]
@@ -208,7 +223,7 @@ mod tests {
         let c = s.cleaned().unwrap();
         assert_eq!(c.read_hosts, ["docs.rs"]);
         c.save(dir.path()).unwrap();
-        assert_eq!(WebSettings::load(dir.path()), c);
+        assert_eq!(WebSettings::load(dir.path()).0, c);
         std::fs::write(
             dir.path().join(WEB_SETTINGS_FILE),
             r#"{"read_hosts": ["127.0.0.1", "localhost", "docs.rs", 5], "write_hosts": ["10.0.0.1"]}"#,
@@ -221,7 +236,7 @@ mod tests {
             r#"{"read_hosts": ["127.0.0.1", "localhost", "docs.rs"], "write_hosts": ["10.0.0.1"]}"#,
         )
         .unwrap();
-        let l = WebSettings::load(dir.path());
+        let l = WebSettings::load(dir.path()).0;
         assert_eq!(l.read_hosts, ["docs.rs"]);
         assert!(l.write_hosts.is_empty());
         assert!(
@@ -247,7 +262,7 @@ mod tests {
         assert_eq!(c.searxng_url, "https://search.example.org/sx");
         assert!(matches!(c.search(), SearchSource::Searxng(_)));
         c.save(dir.path()).unwrap();
-        assert_eq!(WebSettings::load(dir.path()), c);
+        assert_eq!(WebSettings::load(dir.path()).0, c);
         // SearXNG with no address, or one that cannot be used, is refused.
         for bad in [
             "",
@@ -287,7 +302,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            WebSettings::load(dir.path()).search(),
+            WebSettings::load(dir.path()).0.search(),
             SearchSource::SearxngMissing
         );
         // An unused address that cannot be used is dropped when read.
@@ -296,20 +311,20 @@ mod tests {
             r#"{"searxng_url": "nonsense"}"#,
         )
         .unwrap();
-        assert_eq!(WebSettings::load(dir.path()), WebSettings::default());
+        assert_eq!(WebSettings::load(dir.path()).0, WebSettings::default());
         // An older file has the default source, and the rest of it is kept.
         std::fs::write(
             dir.path().join(WEB_SETTINGS_FILE),
             r#"{"enabled": false, "allow_local": true, "read_hosts": ["docs.rs"]}"#,
         )
         .unwrap();
-        let old = WebSettings::load(dir.path());
+        let old = WebSettings::load(dir.path()).0;
         assert!(!old.enabled && old.allow_local);
         assert_eq!(old.read_hosts, ["docs.rs"]);
         assert_eq!(old.search(), SearchSource::Duckduckgo);
         std::fs::write(dir.path().join(WEB_SETTINGS_FILE), r#"{"enabled": true}"#).unwrap();
         assert_eq!(
-            WebSettings::load(dir.path()).search(),
+            WebSettings::load(dir.path()).0.search(),
             SearchSource::Duckduckgo
         );
     }

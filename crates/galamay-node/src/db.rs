@@ -470,7 +470,7 @@ impl Db {
     /// The journal rows of commands that never ended, in any task.
     pub fn open_run_rows(&self) -> Result<Vec<Row>, NodeError> {
         Ok(self
-            .rows("tool = ?1 AND status = 'done'", "proc.run")?
+            .rows("WHERE tool = ?1 AND status = 'done' ORDER BY task, step", &"proc.run")?
             .into_iter()
             .filter(|r| matches!(&r.record, OpRecord::Run { end, .. } if end.as_ref().is_none_or(|e| e.left_running)))
             .collect())
@@ -674,11 +674,12 @@ impl Db {
         Ok(())
     }
 
-    fn rows(&self, where_sql: &str, arg: &str) -> Result<Vec<Row>, NodeError> {
+    /// The rows `rest` picks and orders, with `arg` for its `?1`.
+    fn rows(&self, rest: &str, arg: &dyn rusqlite::ToSql) -> Result<Vec<Row>, NodeError> {
         let sql = format!(
             "SELECT id, task, step, call_id, tool, status, summary, data, progress, note,
                     created_at, updated_at, allowed_by, chat
-             FROM journal WHERE {where_sql} ORDER BY task, step"
+             FROM journal {rest}"
         );
         let mut st = self.conn.prepare(&sql)?;
         let raw = st.query_map(params![arg], |r| {
@@ -731,11 +732,16 @@ impl Db {
     }
 
     pub fn rows_with_status(&self, status: StepStatus) -> Result<Vec<Row>, NodeError> {
-        self.rows("status = ?1", status.as_str())
+        self.rows("WHERE status = ?1 ORDER BY task, step", &status.as_str())
     }
 
     pub fn task_rows(&self, task: &str) -> Result<Vec<Row>, NodeError> {
-        self.rows("task = ?1", task)
+        self.rows("WHERE task = ?1 ORDER BY task, step", &task)
+    }
+
+    /// The newest rows of all tasks, the newest first.
+    pub fn newest_rows(&self, most: u32) -> Result<Vec<Row>, NodeError> {
+        self.rows("ORDER BY id DESC LIMIT ?1", &most)
     }
 
     pub fn tasks(&self) -> Result<Vec<TaskInfo>, NodeError> {

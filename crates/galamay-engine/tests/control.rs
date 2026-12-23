@@ -2539,3 +2539,86 @@ async fn no_control_tool_makes_or_changes_a_hook() {
     assert!(env.engine().hooks().is_empty());
     env.stop().await;
 }
+
+#[tokio::test]
+async fn history_is_newest_first_across_tasks_and_masking_off_leaves_chat_text_as_it_is() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+    env.engine()
+        .set_safety_settings(SafetySettings {
+            mask_secrets: false,
+            ..SafetySettings::default()
+        })
+        .await
+        .unwrap();
+    let ctl = start(&env, false).await;
+    let write = |id: &str| {
+        let path = env.at(&format!("{id}.txt"));
+        json!({"id": id, "tool": "fs.write", "args": {"path": path, "content": "x"}})
+    };
+    let (a, b, last) = (write("first"), write("second"), write("third"));
+    let mut c = env.ready(1).await;
+    c.step(1, 1, json!([a])).await;
+    // The journal keeps whole seconds.
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    c.chat_ready(2).await;
+    c.step(2, 1, json!([b])).await;
+    c.step(2, 2, json!([last])).await;
+    let h = ctl
+        .tool("galamay_history", json!({"limit": 1}))
+        .await
+        .unwrap();
+    let entries = h["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{h}");
+    assert!(
+        entries[0]["paths"][0]
+            .as_str()
+            .unwrap()
+            .ends_with("third.txt"),
+        "{h}"
+    );
+
+    // Made here, so that no scanner takes the file for one with a key in it.
+    let typed: &str = &format!(
+        "token sk-{}{}",
+        "abcdefghijklmnopqrstuvwxyz", "0123456789ABCD"
+    );
+    c.reply(1, 2, typed).await;
+    c.sync().await;
+    let r = ctl
+        .tool("galamay_chat_read", json!({"tab": 1}))
+        .await
+        .unwrap();
+    assert_eq!(r["page_assistant_text"], typed, "{r}");
+    env.stop().await;
+}
+
+/// A task that began long ago may hold the newest step of all.
+#[tokio::test]
+async fn history_shows_the_newest_step_also_when_it_belongs_to_the_oldest_task() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+    let ctl = start(&env, false).await;
+    let write = |id: &str| {
+        let path = env.at(&format!("{id}.txt"));
+        json!({"id": id, "tool": "fs.write", "args": {"path": path, "content": "x"}})
+    };
+    let (a, b, third, last) = (write("one"), write("two"), write("three"), write("latest"));
+    let mut c = env.ready(1).await;
+    c.step(1, 1, json!([a])).await;
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    c.chat_ready(2).await;
+    c.step(2, 1, json!([b])).await;
+    c.step(2, 2, json!([third])).await;
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    c.step(1, 2, json!([last])).await;
+    let h = ctl
+        .tool("galamay_history", json!({"limit": 1}))
+        .await
+        .unwrap();
+    env.stop().await;
+    let path = h["entries"][0]["paths"][0].as_str().unwrap().to_owned();
+    assert!(path.ends_with("latest.txt"), "{h}");
+}

@@ -460,3 +460,39 @@ async fn the_extension_names_no_tab_or_task_of_a_program() {
         None
     );
 }
+
+/// A connection that goes away while its call runs: the call is told so, and
+/// the end of the step finds no one to tell.
+#[tokio::test]
+async fn a_connection_that_ends_while_its_call_runs_is_told_so() {
+    let (mut r, s) = connected();
+    let id = write(&mut r, &s, 1, "a.txt");
+    let task = task_of(&mut r);
+    until_approving(&mut r, &task).await;
+    let (release, released) = channel::<()>();
+    let (held, is_held) = channel();
+    let gate = r.core.gate.clone();
+    let other = std::thread::spawn(move || {
+        let _gate = gate.lock().unwrap();
+        held.send(()).unwrap();
+        released.recv().unwrap();
+    });
+    is_held.recv().unwrap();
+    allow(&mut r, &task);
+    let Started::Call { answer: got, .. } = wait(&mut r, &s, &id, 0) else {
+        panic!("the call is not known")
+    };
+    r.core.program_close(&s, "gone");
+    let said = got.borrow().clone().expect("no answer");
+    assert!(said.failed);
+    assert!(
+        said.text.contains("ended before the call did"),
+        "{}",
+        said.text
+    );
+    release.send(()).unwrap();
+    other.join().unwrap();
+    drive(&mut r, |r| r.core.tasks[&task].batch.is_none()).await;
+    assert!(list(&mut r).is_empty());
+    assert!(!r.root.path().join("a.txt").exists());
+}

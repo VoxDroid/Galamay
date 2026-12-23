@@ -45,7 +45,24 @@ pub(crate) enum Note {
     Closed(String),
 }
 
-type Waiting = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
+type Waiting = Arc<Mutex<Waits>>;
+
+/// The requests that wait for an answer.
+#[derive(Default)]
+struct Waits {
+    open: HashMap<u64, oneshot::Sender<Result<Value, String>>>,
+    /// Why no answer can come any more: every later request fails with it.
+    ended: Option<String>,
+}
+
+/// Fails every request that waits, and those still to come.
+fn end_waits(waiting: &Waiting, why: &str) {
+    let mut w = lock(waiting);
+    w.ended = Some(why.to_owned());
+    for (_, tx) in w.open.drain() {
+        let _ = tx.send(Err(why.to_owned()));
+    }
+}
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -106,6 +123,10 @@ struct Http {
     auth: Arc<Auth>,
     session: Mutex<Option<hyper::header::HeaderValue>>,
     version: Mutex<Option<hyper::header::HeaderValue>>,
+    /// The parameters of `initialize`, to start another session with.
+    hello: Mutex<Option<Value>>,
+    /// Held while a session the server forgot is started again.
+    renewing: tokio::sync::Mutex<()>,
     /// The HTTP status of the last answer that was not a success.
     refused: std::sync::atomic::AtomicU16,
     /// Where messages go on the older HTTP transport, as the server's event
@@ -205,7 +226,7 @@ fn take_in_one(
             let Some(id) = id.as_u64() else {
                 return;
             };
-            let Some(tx) = lock(waiting).remove(&id) else {
+            let Some(tx) = lock(waiting).open.remove(&id) else {
                 return;
             };
             let answer = match (m.remove("result"), m.remove("error")) {
@@ -262,7 +283,7 @@ impl Client {
         notes: mpsc::UnboundedSender<Note>,
         auth: Arc<Auth>,
     ) -> Result<(Client, ServerHello), String> {
-        let waiting: Waiting = Arc::new(Mutex::new(HashMap::new()));
+        let waiting: Waiting = Waiting::default();
         let (outbox, outbox_rx) = mpsc::unbounded_channel::<Value>();
         let mut socket_task = None;
         let conn = match transport {
@@ -319,6 +340,9 @@ impl Client {
             "capabilities": {},
             "clientInfo": {"name": "Galamay", "version": app_version}
         });
+        if let Conn::Http(h) = &client.conn {
+            *lock(&h.hello) = Some(who.clone());
+        }
         let hello = match client.request("initialize", who.clone(), &notes).await {
             Ok(h) => h,
             Err(e) => {
@@ -413,12 +437,18 @@ impl Client {
     ) -> Result<(u64, oneshot::Receiver<Result<Value, String>>), String> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
-        lock(&self.waiting).insert(id, tx);
+        {
+            let mut w = lock(&self.waiting);
+            if let Some(why) = &w.ended {
+                return Err(why.clone());
+            }
+            w.open.insert(id, tx);
+        }
         let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         match &self.conn {
             Conn::Stdio { .. } | Conn::WebSocket => {
                 if self.outbox.send(msg).is_err() {
-                    lock(&self.waiting).remove(&id);
+                    lock(&self.waiting).open.remove(&id);
                     return Err(self.closed_reason());
                 }
             }
@@ -436,7 +466,7 @@ impl Client {
                         Ok(()) => "the server ended its answer without a result".to_string(),
                         Err(e) => e,
                     };
-                    if let Some(tx) = lock(&waiting).remove(&id) {
+                    if let Some(tx) = lock(&waiting).open.remove(&id) {
                         let _ = tx.send(Err(why));
                     }
                 });
@@ -447,7 +477,7 @@ impl Client {
 
     /// Stops waiting for request `id` and tells the server.
     pub(crate) fn cancel(&self, id: u64, reason: &str) {
-        lock(&self.waiting).remove(&id);
+        lock(&self.waiting).open.remove(&id);
         self.notify(
             "notifications/cancelled",
             json!({"requestId": id, "reason": reason}),
@@ -480,7 +510,7 @@ struct Forget<'a> {
 
 impl Drop for Forget<'_> {
     fn drop(&mut self) {
-        lock(self.waiting).remove(&self.id);
+        lock(self.waiting).open.remove(&self.id);
     }
 }
 
@@ -499,7 +529,7 @@ fn spawn(
     cwd: Option<&str>,
     env: &std::collections::BTreeMap<String, String>,
 ) -> Result<Spawned, String> {
-    use process_wrap::tokio::{KillOnDrop, TokioCommandWrap};
+    use process_wrap::tokio::{CommandWrap, KillOnDrop};
     use std::process::Stdio;
 
     // The path is also the first word of the command line, and `cmd.exe` takes
@@ -509,7 +539,7 @@ fn spawn(
     } else {
         program.to_owned()
     };
-    let mut cmd = TokioCommandWrap::with_new(&program, |c| {
+    let mut cmd = CommandWrap::with_new(&program, |c| {
         c.args(args);
         if let Some(d) = cwd {
             c.current_dir(d);
@@ -600,9 +630,7 @@ async fn read_lines(
             cut(&tail.join(" | "), 800)
         )
     };
-    for (_, tx) in lock(&waiting).drain() {
-        let _ = tx.send(Err(why.clone()));
-    }
+    end_waits(&waiting, &why);
     let _ = notes.send(Note::Closed(why));
 }
 
@@ -700,9 +728,7 @@ async fn open_stream(
                 }
             }
         };
-        for (_, tx) in lock(&waiting).drain() {
-            let _ = tx.send(Err(why.clone()));
-        }
+        end_waits(&waiting, &why);
         let _ = notes.send(Note::Closed(why));
     });
     let reader = Reader(task.abort_handle());
@@ -1053,12 +1079,25 @@ async fn run_socket(
     // request made from now on fails by itself instead of waiting for an
     // answer that cannot come.
     rx.close();
-    for (_, tx) in lock(&waiting).drain() {
-        let _ = tx.send(Err(why.clone()));
-    }
+    end_waits(&waiting, &why);
     let _ = notes.send(Note::Closed(why));
     // Answers a close request, when there is one; no wait for more.
     let _ = tokio::time::timeout(std::time::Duration::from_secs(1), socket.close(None)).await;
+}
+
+/// The answer, when it is a success.
+fn answered(
+    resp: hyper::Response<hyper::body::Incoming>,
+) -> Result<hyper::Response<hyper::body::Incoming>, String> {
+    let status = resp.status();
+    if status.is_success() {
+        return Ok(resp);
+    }
+    Err(format!(
+        "the server answered HTTP {}{}",
+        status.as_u16(),
+        refusal(status.as_u16())
+    ))
 }
 
 impl Http {
@@ -1085,6 +1124,8 @@ impl Http {
             auth,
             session: Mutex::new(None),
             version: Mutex::new(None),
+            hello: Mutex::new(None),
+            renewing: tokio::sync::Mutex::new(()),
             refused: std::sync::atomic::AtomicU16::new(0),
             endpoint: Mutex::new(None),
         })
@@ -1142,7 +1183,59 @@ impl Http {
         Ok(resp)
     }
 
+    /// Posts one message. A server that was restarted no longer knows the
+    /// session (404): another one is started and the message posted again.
     async fn send(&self, msg: &Value) -> Result<hyper::Response<hyper::body::Incoming>, String> {
+        let had = lock(&self.session).clone();
+        let resp = self.send_once(msg).await?;
+        let Some(had) = had.filter(|_| resp.status() == hyper::StatusCode::NOT_FOUND) else {
+            return answered(resp);
+        };
+        self.renew(&had)
+            .await
+            .map_err(|e| format!("the server ended the session and gave no other one ({e})"))?;
+        answered(self.send_once(msg).await?)
+    }
+
+    /// Starts another session in place of `old`, unless that is done.
+    async fn renew(&self, old: &hyper::header::HeaderValue) -> Result<(), String> {
+        let _one = self.renewing.lock().await;
+        {
+            let mut session = lock(&self.session);
+            if session.as_ref() != Some(old) {
+                return Ok(());
+            }
+            *session = None;
+        }
+        let started = self.initialize_again().await;
+        if started.is_err() {
+            // The next request finds it unknown again, and tries again.
+            *lock(&self.session) = Some(old.clone());
+        }
+        started
+    }
+
+    async fn initialize_again(&self) -> Result<(), String> {
+        let who = lock(&self.hello).clone();
+        let hello = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": who});
+        let resp = answered(self.send_once(&hello).await?)?;
+        let (waiting, (tx, rx)) = (Waiting::default(), oneshot::channel());
+        lock(&waiting).open.insert(0, tx);
+        // Nothing else is expected before the session is open.
+        let (outbox, _) = mpsc::unbounded_channel();
+        let (notes, _) = mpsc::unbounded_channel();
+        self.read_answer(resp, &hello, &waiting, &outbox, &notes)
+            .await?;
+        end_waits(&waiting, "the server ended its answer without a result");
+        rx.await.map_err(|e| e.to_string())??;
+        let ready = json!({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}});
+        answered(self.send_once(&ready).await?).map(drop)
+    }
+
+    async fn send_once(
+        &self,
+        msg: &Value,
+    ) -> Result<hyper::Response<hyper::body::Incoming>, String> {
         let resp = self.authorized(|token| self.build(msg, token)).await?;
         if let Some(s) = resp.headers().get("mcp-session-id") {
             if s.len() <= 256 && s.to_str().is_ok() {
@@ -1152,16 +1245,6 @@ impl Http {
         let status = resp.status();
         if !status.is_success() {
             self.refused.store(status.as_u16(), Ordering::Relaxed);
-        }
-        if status == hyper::StatusCode::NOT_FOUND && lock(&self.session).is_some() {
-            return Err("the server ended the session".into());
-        }
-        if !status.is_success() {
-            return Err(format!(
-                "the server answered HTTP {}{}",
-                status.as_u16(),
-                refusal(status.as_u16())
-            ));
         }
         Ok(resp)
     }
@@ -1182,10 +1265,27 @@ impl Http {
         outbox: &mpsc::UnboundedSender<Value>,
         notes: &mpsc::UnboundedSender<Note>,
     ) -> Result<(), String> {
+        let before = lock(&self.session).clone();
         let resp = self.send(msg).await?;
+        if before.is_some() && *lock(&self.session) != before {
+            // It was restarted, maybe as another version with other tools.
+            let _ = notes.send(Note::ListChanged);
+        }
         if lock(&self.endpoint).is_some() {
             return Ok(());
         }
+        self.read_answer(resp, msg, waiting, outbox, notes).await
+    }
+
+    /// Reads every message of the answer to `msg`.
+    async fn read_answer(
+        &self,
+        resp: hyper::Response<hyper::body::Incoming>,
+        msg: &Value,
+        waiting: &Waiting,
+        outbox: &mpsc::UnboundedSender<Value>,
+        notes: &mpsc::UnboundedSender<Note>,
+    ) -> Result<(), String> {
         let kind = resp
             .headers()
             .get(hyper::header::CONTENT_TYPE)
@@ -1237,7 +1337,7 @@ impl Http {
 fn waiting_for(waiting: &Waiting, msg: &Value) -> bool {
     msg.get("id")
         .and_then(Value::as_u64)
-        .is_some_and(|id| lock(waiting).contains_key(&id))
+        .is_some_and(|id| lock(waiting).open.contains_key(&id))
 }
 
 /// Server-sent events, split from the bytes as they come.
@@ -2133,11 +2233,11 @@ mod tests {
 
     #[test]
     fn requests_from_the_server_are_refused_and_answers_delivered() {
-        let waiting: Waiting = Arc::new(Mutex::new(HashMap::new()));
+        let waiting: Waiting = Waiting::default();
         let (out_tx, mut out_rx) = mpsc::unbounded_channel();
         let (note_tx, mut note_rx) = mpsc::unbounded_channel();
         let (tx, mut rx) = oneshot::channel();
-        lock(&waiting).insert(7, tx);
+        lock(&waiting).open.insert(7, tx);
         take_in(
             json!([
                 {"jsonrpc": "2.0", "id": "s1", "method": "sampling/createMessage", "params": {}},
@@ -2155,5 +2255,220 @@ mod tests {
         assert_eq!(reply["error"]["code"], -32601);
         assert_eq!(note_rx.try_recv().unwrap(), Note::ListChanged);
         assert_eq!(rx.try_recv().unwrap().unwrap(), json!({"ok": true}));
+    }
+
+    /// Run as a server program by the test below: answers `initialize`,
+    /// reads the note that follows, and ends.
+    #[test]
+    fn mcp_server_that_ends_after_initialize() {
+        if std::env::var("GALAMAY_ENDING_STUB").as_deref() != Ok("1") {
+            return;
+        }
+        use std::io::{BufRead as _, Write as _};
+        let mut lines = std::io::stdin().lock().lines();
+        let first: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+        let answer = json!({"jsonrpc": "2.0", "id": first["id"], "result": {
+            "protocolVersion": PROTOCOL_VERSION,
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "ending", "version": "1"}
+        }});
+        let mut out = std::io::stdout().lock();
+        // The first line ends what the test harness has printed so far.
+        writeln!(out, "\n{answer}").unwrap();
+        out.flush().unwrap();
+        let _ = lines.next();
+        std::process::exit(0);
+    }
+
+    #[tokio::test]
+    async fn a_server_program_that_ended_fails_the_next_request_at_once() {
+        let program = std::env::current_exe().unwrap();
+        let transport = Transport::Stdio {
+            program: program.to_string_lossy().into_owned(),
+            args: [
+                "mcp::client::tests::mcp_server_that_ends_after_initialize",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            cwd: None,
+            env: std::collections::BTreeMap::from([(
+                "GALAMAY_ENDING_STUB".to_owned(),
+                "1".to_owned(),
+            )]),
+        };
+        let (notes, mut notes_rx) = mpsc::unbounded_channel();
+        let (client, _) = Client::connect(&transport, "1.0", notes.clone())
+            .await
+            .unwrap();
+        // The end of the program is noticed before anything more is asked.
+        while !matches!(notes_rx.recv().await.unwrap(), Note::Closed(_)) {}
+        let why = fails_soon(&client, "tools/list", &notes).await;
+        assert!(why.contains("closed") || why.contains("ended"), "{why}");
+    }
+
+    /// A streamable HTTP server that was restarted: the first session it
+    /// gave is unknown to it now (404), a new `initialize` gets a new one.
+    async fn restarted_server() -> u16 {
+        use tokio::io::AsyncReadExt as _;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let sessions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
+                let sessions = sessions.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    let (head, msg) = loop {
+                        let n = sock.read(&mut chunk).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+                            continue;
+                        };
+                        let head = String::from_utf8_lossy(&buf[..i]).to_lowercase();
+                        if let Ok(msg) = serde_json::from_slice::<Value>(&buf[i + 4..]) {
+                            break (head, msg);
+                        }
+                    };
+                    let id = msg["id"].clone();
+                    let mut extra = String::new();
+                    let (status, result) = match msg["method"].as_str() {
+                        Some("initialize") => {
+                            let n = sessions.fetch_add(1, Ordering::SeqCst) + 1;
+                            extra = format!("Mcp-Session-Id: s-{n}\r\n");
+                            (
+                                "200 OK",
+                                Some(json!({
+                                    "protocolVersion": "2025-03-26",
+                                    "capabilities": {"tools": {}},
+                                    "serverInfo": {"name": "web", "version": "2"}
+                                })),
+                            )
+                        }
+                        _ if head.contains("mcp-session-id: s-1") => ("404 Not Found", None),
+                        Some("tools/list") => ("200 OK", Some(json!({"tools": []}))),
+                        _ => ("202 Accepted", None),
+                    };
+                    let body = result.map_or_else(String::new, |r| {
+                        json!({"jsonrpc": "2.0", "id": id, "result": r}).to_string()
+                    });
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn a_session_the_server_forgot_is_started_again() {
+        let port = restarted_server().await;
+        let (notes, mut notes_rx) = mpsc::unbounded_channel();
+        let transport = Transport::Http {
+            url: format!("http://127.0.0.1:{port}/mcp"),
+            headers: Default::default(),
+        };
+        let (client, _) = Client::connect(&transport, "1.0", notes.clone())
+            .await
+            .unwrap();
+        // The first call finds the session gone, and another one is started.
+        let first = client.request("tools/list", json!({}), &notes).await;
+        assert!(first.is_ok(), "{first:?}");
+        let second = client.request("tools/list", json!({}), &notes).await;
+        assert!(second.is_ok(), "{second:?}");
+        // Once, the tools it has now are asked for; the end is not reported.
+        assert_eq!(notes_rx.try_recv(), Ok(Note::ListChanged));
+        assert!(notes_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_damaged_message_of_a_server_answers_nobody_else() {
+        let waiting: Waiting = Default::default();
+        let (outbox, mut sent) = mpsc::unbounded_channel();
+        let (notes, mut seen) = mpsc::unbounded_channel();
+        let ask = |id: u64| {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            lock(&waiting).open.insert(id, tx);
+            rx
+        };
+        let (mut first, mut second) = (ask(1), ask(2));
+        let take = |v: Value| take_in(v, &waiting, &outbox, &notes);
+        // Not an object, an id of another kind, an id nobody waits for.
+        for odd in [
+            json!("text"),
+            json!(7),
+            json!([["nested"]]),
+            json!({"jsonrpc": "2.0"}),
+            json!({"id": "1", "result": {}}),
+            json!({"id": -1, "result": {}}),
+            json!({"id": 9, "result": {}}),
+        ] {
+            take(odd);
+        }
+        assert!(first.try_recv().is_err() && second.try_recv().is_err());
+        take(json!([{"id": 1}, {"id": 2, "error": {"code": 3}}]));
+        let e = first.try_recv().unwrap().unwrap_err();
+        assert!(e.contains("without a result"), "{e}");
+        let e = second.try_recv().unwrap().unwrap_err();
+        assert!(e.ends_with("no reason given"), "{e}");
+        let mut third = ask(3);
+        take(json!({"id": 3, "error": {"message": format!("a\nb{}", "x".repeat(600))}}));
+        let e = third.try_recv().unwrap().unwrap_err();
+        assert!(
+            e.contains("a b") && e.ends_with('\u{2026}') && e.chars().count() < 560,
+            "{e}"
+        );
+
+        // A request of the server is refused, a ping answered.
+        take(json!({"id": "p", "method": "ping"}));
+        take(json!({"id": 5, "method": "sampling/createMessage"}));
+        assert_eq!(sent.try_recv().unwrap()["result"], json!({}));
+        assert_eq!(sent.try_recv().unwrap()["error"]["code"], -32601);
+
+        // Progress is read only when it is well formed.
+        for bad in [
+            json!(null),
+            json!({}),
+            json!({"progressToken": "t"}),
+            json!({"progressToken": true, "progress": 1}),
+            json!({"progressToken": "t".repeat(65), "progress": 1}),
+            json!({"progressToken": "t", "progress": -1}),
+            json!({"progressToken": "t", "progress": "1"}),
+        ] {
+            take(json!({"method": "notifications/progress", "params": bad}));
+        }
+        take(json!({"method": "notifications/progress"}));
+        take(json!({"method": "notifications/other"}));
+        assert!(seen.try_recv().is_err());
+        take(json!({"method": "notifications/progress",
+                    "params": {"progressToken": 4, "progress": 2.5, "total": "no", "message": " "}}));
+        match seen.try_recv().unwrap() {
+            Note::Progress { token, progress } => {
+                assert_eq!(token, "4");
+                assert_eq!(
+                    (progress.done, progress.total, progress.message),
+                    (2, None, None)
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        for list in ["resources", "prompts"] {
+            take(json!({"method": format!("notifications/{list}/list_changed")}));
+            assert!(matches!(seen.try_recv().unwrap(), Note::ListChanged));
+        }
     }
 }

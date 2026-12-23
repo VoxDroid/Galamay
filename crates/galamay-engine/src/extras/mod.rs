@@ -934,4 +934,135 @@ mod tests {
         assert!(r.body.contains("git version 2.40.0"), "{}", r.body);
         assert!(r.body.contains("not found: python, cargo"), "{}", r.body);
     }
+
+    /// A screen whose parts fail as the test says.
+    struct Awkward {
+        /// Why no single window can be taken here, if so.
+        unsupported: Option<&'static str>,
+        /// What the capture of a window gives.
+        window: Result<(u32, u32), &'static str>,
+    }
+
+    impl ScreenSource for Awkward {
+        fn screen_count(&self) -> Result<u32, String> {
+            Ok(1)
+        }
+        fn capture_screen(&self, _: u32) -> Result<RawImage, String> {
+            Err("the screen is locked".into())
+        }
+        fn windows(&self) -> Result<Vec<WindowChoice>, String> {
+            Ok(vec![WindowChoice {
+                id: 3,
+                title: "Plain title".into(),
+                app: String::new(),
+            }])
+        }
+        fn capture_window(&self, _: u32) -> Result<RawImage, String> {
+            let (width, height) = self.window?;
+            Ok(RawImage {
+                width,
+                height,
+                rgba: vec![128; (width * height * 4) as usize],
+            })
+        }
+        fn windows_unsupported(&self) -> Option<String> {
+            self.unsupported.map(str::to_owned)
+        }
+    }
+
+    fn awkward(screen: Awkward) -> ExtraState {
+        ExtraState::new(ExtraBackends {
+            screen: Arc::new(screen),
+            ..ExtraBackends::default()
+        })
+    }
+
+    fn refused(s: &ExtraState, target: Value) -> String {
+        let args = map(serde_json::json!({ "target": target }));
+        s.prepare("t:1:c1", "screen.capture", &args).err().unwrap()
+    }
+
+    #[test]
+    fn a_picture_that_cannot_be_taken_says_why() {
+        let s = awkward(Awkward {
+            unsupported: Some("only the whole screen can be taken here"),
+            window: Err("it is minimised"),
+        });
+        // Without a target it is the first screen.
+        let why = s
+            .prepare("t:1:c1", "screen.capture", &Map::new())
+            .err()
+            .unwrap();
+        assert!(
+            why.contains("could not take the picture: the screen is locked"),
+            "{why}"
+        );
+        assert_eq!(
+            refused(&s, "window".into()),
+            "Only the whole screen can be taken here."
+        );
+        let why = s.choose_window("t:1:c1", 3).err().unwrap();
+        assert!(why.contains("of that window: it is minimised"), "{why}");
+        assert!(s.choose_window("t:1:c1", 4).err().unwrap().contains("gone"));
+        assert_eq!(sentence("done already."), "Done already.");
+
+        let empty = awkward(Awkward {
+            unsupported: None,
+            window: Ok((0, 0)),
+        });
+        let why = empty.choose_window("t:1:c1", 3).err().unwrap();
+        assert!(why.contains("could not prepare the picture"), "{why}");
+
+        let gone = ExtraState::new(ExtraBackends::unavailable());
+        let why = gone.choose_window("t:1:c1", 3).err().unwrap();
+        assert!(why.contains("could not list the windows"), "{why}");
+        assert!(gone.windows().is_err());
+    }
+
+    #[test]
+    fn a_large_window_is_scaled_down_and_said_so_and_a_nameless_program_is_left_out() {
+        let s = awkward(Awkward {
+            unsupported: None,
+            window: Ok((5_000, 40)),
+        });
+        let p = s.choose_window("t:1:c1", 3).unwrap();
+        assert_eq!(p.image.unwrap().what, "Plain title");
+        let r = s.run("t:1:c1", "screen.capture", &Value::Null, &[]);
+        assert!(r.ok && r.file.is_some());
+        assert!(r.body.contains("scaled down from 5000 by 40"), "{}", r.body);
+    }
+
+    #[test]
+    fn what_cannot_be_run_or_kept_fails_with_its_reason() {
+        let (b, clip, _) = backends();
+        let s = ExtraState::new(b);
+        let long = "x".repeat(CLIPBOARD_MAX_CHARS + 1);
+        for args in [
+            serde_json::json!({}),
+            serde_json::json!({"text": ""}),
+            serde_json::json!({ "text": long }),
+        ] {
+            assert!(!s.run("t:1:c1", "clipboard.write", &args, &[]).ok);
+        }
+        assert_eq!(clip.writes.load(Ordering::SeqCst), 0);
+        assert!(
+            s.prepare("t:1:c1", "sys.info", &Map::new())
+                .unwrap()
+                .is_none()
+        );
+        assert!(!s.run("t:1:c1", "no.such", &Value::Null, &[]).ok);
+        // Nothing is reached by the backends that stand in for none.
+        let none = ExtraState::new(ExtraBackends::default());
+        let info = none.run("t:1:c1", "sys.info", &Value::Null, &[]);
+        assert!(
+            info.ok && info.body.contains("not found: "),
+            "{}",
+            info.body
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(EXTRA_TOOLS_FILE).join("in-the-way")).unwrap();
+        let why = save(dir.path(), &ExtraTools::default()).unwrap_err();
+        assert!(why.contains("could not be saved"), "{why}");
+    }
 }

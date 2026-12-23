@@ -1400,3 +1400,124 @@ async fn the_users_commands_are_offered_and_run_as_proc_run_does() {
     assert!(!failed && text.contains("hello there"), "{text}");
     env.stop().await;
 }
+
+// ---- what goes wrong -------------------------------------------------------------
+
+#[tokio::test]
+async fn a_token_that_cannot_be_kept_keeps_the_server_from_starting() {
+    let env = Env::new().await;
+    let token = env.data.path().join(TOOL_SERVER_TOKEN_FILE);
+    std::fs::create_dir_all(token.join("in the way")).unwrap();
+    let status = env.engine().set_tool_server(true).await.unwrap();
+    assert!(status.enabled && status.url.is_none(), "{status:?}");
+    let why = status.problem.unwrap();
+    assert!(why.starts_with("The tool server did not start"), "{why}");
+    assert!(env.engine().tool_server_token().await.is_err());
+    assert!(env.engine().new_tool_server_token().await.is_err());
+    // What stands where the token belongs is removed: switching it on works.
+    std::fs::remove_dir_all(&token).unwrap();
+    let status = env.engine().set_tool_server(true).await.unwrap();
+    assert!(
+        status.url.is_some() && status.problem.is_none(),
+        "{status:?}"
+    );
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn switching_it_as_it_is_and_asking_another_port_needlessly_change_nothing() {
+    let env = Env::new().await;
+    let off = env.engine().set_tool_server(false).await.unwrap();
+    assert!(!off.enabled && off.url.is_none() && off.problem.is_none());
+    assert_eq!(env.engine().new_tool_server_port().await.unwrap().url, None);
+    let first = start(&env).await;
+    let again = env.engine().set_tool_server(true).await.unwrap();
+    assert_eq!(port_of(&again.url.unwrap()), first.port);
+    let same = env.engine().new_tool_server_port().await.unwrap();
+    assert_eq!(port_of(&same.url.unwrap()), first.port);
+    env.stop().await;
+}
+
+/// The switch and the port are kept first: what cannot be kept is not done.
+#[tokio::test]
+async fn a_switch_or_a_port_that_cannot_be_saved_is_refused() {
+    let mut env = Env::new().await;
+    let settings = env.data.path().join(TOOL_SERVER_SETTINGS_FILE);
+    std::fs::create_dir_all(settings.join("in the way")).unwrap();
+    assert!(env.engine().set_tool_server(true).await.is_err());
+    assert!(env.engine().tool_server().url.is_none());
+    std::fs::remove_dir_all(&settings).unwrap();
+
+    let first = start(&env).await;
+    env.engine.take().unwrap().stop().await;
+    let squatter = std::net::TcpListener::bind(("127.0.0.1", first.port)).unwrap();
+    env.restart().await;
+    std::fs::remove_file(&settings).unwrap();
+    std::fs::create_dir_all(settings.join("in the way")).unwrap();
+    assert!(env.engine().new_tool_server_port().await.is_err());
+    let status = env.engine().tool_server();
+    assert!(status.port_taken && status.url.is_none(), "{status:?}");
+    drop(squatter);
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn requests_that_name_no_connection_or_miss_a_part_are_answered_so() {
+    let env = env_with_files().await;
+    let server = start(&env).await;
+    let p = server.connect("editor").await;
+    let note = |method: &str, params: Value| {
+        json!({"jsonrpc": "2.0", "method": method, "params": params}).to_string()
+    };
+    let ready = note("notifications/initialized", json!({}));
+    // A notification is taken with or without a connection, but not for one
+    // that does not exist.
+    assert_eq!(
+        server.send("POST", None, ready.as_bytes()).await.status,
+        202
+    );
+    let session = Some(p.session.as_str());
+    assert_eq!(
+        server.send("POST", session, ready.as_bytes()).await.status,
+        202
+    );
+    assert_eq!(
+        server
+            .send("POST", Some("nobody"), ready.as_bytes())
+            .await
+            .status,
+        404
+    );
+    for params in [json!({}), json!({"requestId": {"a": 1}})] {
+        let cancel = note("notifications/cancelled", params);
+        assert_eq!(
+            server.send("POST", session, cancel.as_bytes()).await.status,
+            202
+        );
+    }
+    assert_eq!(server.send("DELETE", None, b"").await.status, 400);
+    assert_eq!(server.send("DELETE", Some("nobody"), b"").await.status, 404);
+    let unread = server.send("POST", session, b"{ not json").await;
+    assert_eq!(unread.status, 400);
+    assert_eq!(unread.json()["error"]["code"], -32700);
+
+    let error = |r: Resp| r.json()["error"]["code"].clone();
+    assert_eq!(error(p.raw("tools/call", json!({})).await), -32602);
+    assert_eq!(
+        error(
+            p.raw("tools/call", json!({"name": "fs_read", "arguments": [1]}))
+                .await
+        ),
+        -32602
+    );
+    assert_eq!(
+        error(p.raw("tools/call", json!({"name": "no_such_tool"})).await),
+        -32602
+    );
+    assert_eq!(error(p.raw("resources/list", json!({})).await), -32601);
+    let (why, failed) = p.call("galamay_wait", json!({})).await;
+    assert!(failed && why.contains("`id`"), "{why}");
+    // The connection is as it was.
+    assert_eq!(p.raw("ping", json!({})).await.status, 200);
+    env.stop().await;
+}

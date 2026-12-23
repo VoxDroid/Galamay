@@ -256,6 +256,60 @@ forgets the settings it does not know.
 - On Windows, commands, processes and tool servers kept running when Galamay
   crashed or was ended from the Task Manager. They now end with it, except
   processes you set to be left running.
+- Files could be lost when Galamay was cut off while it moved or deleted
+  something to another drive, or undid that, and something was written or linked
+  at either place before the next start. The next start now copies nothing back
+  and removes from the old place only what is the same at the new one; what
+  stays there is named. Nothing is removed when the drive is not connected, or
+  when another one is there under the same name.
+- A file edited at its new place while a move to another drive was still
+  removing the old one could be lost. The edit now stays, the old version is put
+  back, and the AI is told that the file is at both places.
+- An undo that could not put back what it had set aside now says where it is.
+- Reading a notebook or a database did not count as reading content, though it
+  should: a change you had allowed for the whole task then ran without asking
+  again.
+- `git.commit` asks again when a path of it leads to another file than the one
+  the approval named, and `fs.restore` waits for the next message when the same
+  message changes its file, because the approval showed another version.
+- The browser profiles of Chromium browsers installed as a snap or Flatpak on
+  Linux are now protected like the others.
+- `fs.zip` left out folders it could not read, and what lay deeper than 32
+  folders, without a word. It now refuses the first and packs the second.
+- An approval showed the command of a `.cmd` or `.bat` program with other quotes
+  than it ran with when an argument held a `+` or ended in a `\`.
+- A small PDF made to do harm could keep Galamay busy for minutes or fill the
+  computer's memory, although reading was meant to stop after 8 seconds. The
+  limits now hold for every part of a PDF, and a page that was cut off by one
+  is no longer called whole.
+- The history a connected program reads left out new steps of an older task
+  once newer tasks had enough of them.
+- In a folder too large to be watched whole, a file that was still there could
+  be told as deleted, or an old one as new.
+- "Try again" on the start screen dropped a setting that could not be saved,
+  though Galamay had said it would hold until it quits.
+- The end of a PDF whose text is longer than its file could not be read, text
+  after many pages of pictures was not found, and a damaged PDF could stop the
+  call that read it.
+- `fs.search` counted an empty line after the last line break of a file, a patch
+  that added an empty file with ` b/` in its name made one with a wrong name,
+  and `sqlite.query` said that there are no rows when it was asked for those
+  after the last one.
+- A damaged file no longer costs you your settings: the lists of tool servers and
+  of command rules and the task lists are put aside under another name before a
+  new one is saved, and with a damaged file of web settings the web tools stay
+  off until you set them again. Before, they were on again.
+- Tool servers: when a server has forgotten the session, Galamay starts a new
+  one and sends the call once more. When a server's program ends, waiting calls
+  end at once with the reason.
+- The log of a process that is started again shows its new lines, and Galamay
+  quits at once when processes are left running.
+- A web request that is redirected to another port of the same host no longer
+  takes its credential headers there.
+- The git tools end after their time limit, too, when git left a program running
+  behind it.
+- The text of a web page no longer ends at an `<embed>` or an empty `<svg/>`, and
+  lists in it keep their levels.
 
 ## [0.3.0] - 2026-12-17
 

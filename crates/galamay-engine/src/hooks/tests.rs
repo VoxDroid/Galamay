@@ -701,3 +701,163 @@ async fn a_hook_whose_program_is_gone_or_reachable_does_not_run() {
     let ran = run_one(&h, Vec::new(), &grants, &Stops::default()).await;
     assert!(matches!(ran.ended, Ended::NotRun(_)), "{ran:?}");
 }
+
+#[test]
+fn every_text_of_a_hook_has_its_bounds() {
+    let ok = hook("a", &shell());
+    let bad = |h: SavedHook| check(&[h]).unwrap_err();
+    let with_program = |program: String| SavedHook {
+        program,
+        ..ok.clone()
+    };
+    assert!(bad(with_program("  ".into())).contains("program"));
+    assert!(bad(with_program(format!("/{}", "x".repeat(MAX_PROGRAM)))).contains("longer"));
+    assert!(bad(with_program("/a\tb".into())).contains("one line"));
+    for folder in ["", "/a\nb"] {
+        let why = bad(SavedHook {
+            folder: Some(folder.into()),
+            ..ok.clone()
+        });
+        assert!(why.contains("folder"), "{why}");
+    }
+    let why = bad(SavedHook {
+        args: vec![String::new(); MAX_ARGS + 1],
+        ..ok.clone()
+    });
+    assert!(why.contains("arguments"), "{why}");
+    let why = bad(SavedHook {
+        args: vec!["x".repeat(MAX_ARG + 1)],
+        ..ok.clone()
+    });
+    assert!(why.contains("argument"), "{why}");
+}
+
+#[test]
+fn only_a_hook_that_is_on_and_runs_before_may_refuse() {
+    let off = SavedHook {
+        enabled: false,
+        ..hook("a", &shell())
+    };
+    let after = SavedHook {
+        when: HookWhen::After,
+        ..hook("b", &shell())
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = Hooks::open(dir.path());
+    store.set(vec![off.clone(), after]).unwrap();
+    let runner = HookRunner::new(store);
+    assert!(!runner.may_refuse());
+    let request = Request::new("c", "fs.write", json!({"path": "/work/a"}));
+    assert!(!runner.wants("t", &request));
+    // Changing a guard that was off takes nothing away.
+    let changed = SavedHook {
+        tools: vec!["fs.delete".into()],
+        ..off.clone()
+    };
+    assert!(!changes(&[off], &[changed]).1);
+}
+
+/// A data folder that cannot be looked through may hold a list that was put
+/// aside, so nothing is run.
+#[test]
+fn a_data_folder_that_cannot_be_listed_counts_as_a_lost_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a-file");
+    fs::write(&file, "x").unwrap();
+    let (store, warning) = Hooks::open(&file);
+    assert!(warning.unwrap().contains("hooks.damaged.json"));
+    assert!(store.lost().is_some());
+}
+
+/// What the AI is told when the guard did not get to say yes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guard_that_is_slow_broken_or_stopped_refuses_the_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut late, marker) = slow(dir.path(), "late");
+    late.timeout_secs = 1;
+    let data = tempfile::tempdir().unwrap();
+    let plain = data.path().join("plain.txt");
+    fs::write(&plain, "not a program").unwrap();
+    let broken = hook("broken", &plain.to_string_lossy());
+    let request = Request::new("c", "fs.write", json!({"path": "/work/a"}));
+    for (h, words) in [
+        (late.clone(), "did not finish within 1 s"),
+        (broken, "could not run"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = Hooks::open(dir.path());
+        store.set(vec![h]).unwrap();
+        let runner = HookRunner::new(store);
+        runner.begin("t", batch(Some(Vec::new())));
+        let request = request.clone();
+        let answer = tokio::task::spawn_blocking(move || {
+            runner.before("t", &request, &CallPlace::default())
+        })
+        .await
+        .unwrap();
+        let why = answer.refusal.clone().unwrap();
+        assert!(why.contains(words), "{why}");
+        assert!(why.contains("Nothing was run"), "{why}");
+        assert!(!answer.tainted, "it said nothing");
+        assert!(
+            answer.notes[0].contains("the call was not run"),
+            "{answer:?}"
+        );
+    }
+
+    // Stopped before the guard was started, and while it ran.
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = Hooks::open(dir.path());
+    late.timeout_secs = 30;
+    store.set(vec![late]).unwrap();
+    let runner = Arc::new(HookRunner::new(store));
+    let before = batch(Some(Vec::new()));
+    before.stop.store(true, Ordering::SeqCst);
+    runner.begin("t", before);
+    let answer = runner.before("t", &request, &CallPlace::default());
+    assert_eq!(answer.refusal.as_deref(), Some(STOPPED));
+    assert!(answer.notes.is_empty(), "nothing was started: {answer:?}");
+
+    let during = batch(Some(Vec::new()));
+    let stop = during.stop.clone();
+    runner.begin("t", during);
+    let running = runner.clone();
+    let asked = request.clone();
+    let answer =
+        tokio::task::spawn_blocking(move || running.before("t", &asked, &CallPlace::default()));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    stop.store(true, Ordering::SeqCst);
+    let answer = answer.await.unwrap();
+    let why = answer.refusal.clone().unwrap();
+    assert!(why.contains("was stopped while"), "{why}");
+    assert!(
+        answer.notes[0].contains("was stopped with the call"),
+        "{answer:?}"
+    );
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(!marker.exists());
+}
+
+#[test]
+fn outside_the_engine_no_guard_runs_and_so_the_call_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = Hooks::open(dir.path());
+    store.set(vec![hook("guard", &shell())]).unwrap();
+    let runner = HookRunner::new(store);
+    runner.begin("t", batch(Some(Vec::new())));
+    let request = Request::new("c", "fs.write", json!({"path": "/work/a"}));
+    let answer = runner.before("t", &request, &CallPlace::default());
+    assert!(answer.refusal.unwrap().contains("could not run"));
+    assert!(
+        answer.notes[0].contains("not running"),
+        "{:?}",
+        answer.notes
+    );
+    // Bookkeeping is never held up.
+    let own = Request::new("c", "todo.write", json!({}));
+    assert!(!runner.wants("t", &own));
+    assert_eq!(
+        runner.before("t", &own, &CallPlace::default()),
+        BeforeAnswer::default()
+    );
+}

@@ -1537,4 +1537,88 @@ mod tests {
         assert!(p.promote(CONN, T0).unwrap().is_some());
         assert!(p.lock_status(T0).is_none());
     }
+
+    #[test]
+    fn what_is_printed_of_a_code_or_a_pairing_holds_no_secret() {
+        let (_d, mut p) = fresh();
+        let code = p.start(T0).unwrap();
+        let a = begin(&mut p, T0).unwrap();
+        for said in [format!("{a:?}"), format!("{:?}", p.active)] {
+            assert!(!said.contains(&code), "{said}");
+        }
+        p.complete(a.serial, CONN, ORIGIN, [0xab; 32], T0).unwrap();
+        let said = format!("{:?}", p.active);
+        assert!(!said.contains(&code) && !said.contains("abab"), "{said}");
+        p.promote(CONN, T0).unwrap();
+        let said = format!("{:?}", p.record);
+        assert!(said.contains("<hidden>"), "{said}");
+        assert!(!said.contains("171") && !said.contains("abab"), "{said}");
+    }
+
+    #[test]
+    fn a_wait_is_said_in_whole_seconds_or_minutes_rounded_up() {
+        for (wait, said) in [
+            (Duration::from_millis(1), "1 second"),
+            (Duration::from_secs(1), "1 second"),
+            (Duration::from_millis(1_001), "2 seconds"),
+            (Duration::from_secs(59), "59 seconds"),
+            (Duration::from_secs(60), "1 minute"),
+            (Duration::from_secs(61), "2 minutes"),
+        ] {
+            assert_eq!(wait_text(wait), said);
+        }
+    }
+
+    #[test]
+    fn a_name_that_cannot_be_shown_is_refused_and_a_record_that_cannot_be_saved_is_said() {
+        let (dir, mut p) = fresh();
+        assert!(!p.rename(Some("Laptop")).unwrap());
+        p.note_session("1.0", 5).unwrap();
+        pair(&mut p, [3; 32]);
+        for bad in ["a\nb".to_owned(), "x".repeat(PAIRING_NAME_MAX_CHARS + 1)] {
+            assert!(p.rename(Some(&bad)).is_err(), "{bad:?}");
+        }
+        assert!(p.rename(Some("  Laptop  ")).unwrap());
+        p.note_session(&"9".repeat(100), 7).unwrap();
+        let d = p.details().unwrap();
+        assert_eq!(d.name.as_deref(), Some("Laptop"));
+        assert!(p.rename(Some("   ")).unwrap());
+        assert_eq!(p.details().unwrap().name, None);
+        // The record's place is taken by a folder: the change is reported as
+        // not saved.
+        let file = p.path.clone();
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        let e = p.rename(Some("Desk")).unwrap_err().to_string();
+        assert!(e.contains("could not be"), "{e}");
+        let (again, warning) = Pairing::load(dir.path());
+        assert!(again.paired_origin().is_none());
+        assert!(warning.unwrap().contains("could not be read"));
+    }
+
+    #[test]
+    fn a_record_that_is_not_whole_is_never_taken_as_a_pairing() {
+        let good = serde_json::json!({
+            "version": RECORD_VERSION, "origin": ORIGIN, "link_key": hex(&[1; 32]),
+        });
+        assert!(matches!(
+            parse_record(good.to_string().as_bytes()),
+            Loaded::Record(_)
+        ));
+        for (field, value) in [
+            ("version", serde_json::json!(99)),
+            ("origin", serde_json::json!("https://example.com")),
+            ("origin", serde_json::json!(7)),
+            ("link_key", serde_json::json!("abc")),
+            ("link_key", serde_json::json!("z".repeat(64))),
+        ] {
+            let mut bad = good.clone();
+            bad[field] = value.clone();
+            assert!(
+                matches!(parse_record(bad.to_string().as_bytes()), Loaded::Damaged),
+                "{field} {value}"
+            );
+        }
+        assert!(matches!(parse_record(b"{"), Loaded::Damaged));
+    }
 }

@@ -1225,29 +1225,45 @@ impl Node {
             .db
             .task_rows(task)?
             .into_iter()
-            .map(|r| JournalEntry {
-                class: match &r.record {
-                    crate::db::OpRecord::Run { class, .. } => class.clone(),
-                    _ => None,
-                },
-                step: r.step,
-                call_id: r.call_id,
-                tool: r.tool,
-                status: r.status,
-                summary: r.summary,
-                paths: r
-                    .record
-                    .paths()
-                    .into_iter()
-                    .map(|p| display(Path::new(p)))
-                    .collect(),
-                note: r.note,
-                allowed_by: r.allowed_by,
-                chat: r.chat,
-                created_at: r.created_at,
-                updated_at: r.updated_at,
-            })
+            .map(JournalEntry::from)
             .collect())
+    }
+
+    /// The newest journal rows of all tasks, the newest first, each with its
+    /// task.
+    pub fn newest_steps(&self, most: u32) -> Result<Vec<(String, JournalEntry)>, NodeError> {
+        let rows = self.lock()?.db.newest_rows(most)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| (r.task.clone(), JournalEntry::from(r)))
+            .collect())
+    }
+}
+
+impl From<crate::db::Row> for JournalEntry {
+    fn from(r: crate::db::Row) -> Self {
+        JournalEntry {
+            class: match &r.record {
+                crate::db::OpRecord::Run { class, .. } => class.clone(),
+                _ => None,
+            },
+            step: r.step,
+            call_id: r.call_id,
+            tool: r.tool,
+            status: r.status,
+            summary: r.summary,
+            paths: r
+                .record
+                .paths()
+                .into_iter()
+                .map(|p| display(Path::new(p)))
+                .collect(),
+            note: r.note,
+            allowed_by: r.allowed_by,
+            chat: r.chat,
+            created_at: r.created_at,
+            updated_at: r.updated_at,
+        }
     }
 }
 

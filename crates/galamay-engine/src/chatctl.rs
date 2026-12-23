@@ -1447,4 +1447,261 @@ mod tests {
             PlanReply::Fail(_)
         ));
     }
+
+    /// A file that names no default level means full access, and one that
+    /// cannot be read at all counts as damaged.
+    #[test]
+    fn a_record_without_a_default_is_full_and_one_that_cannot_be_read_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(CHAT_ACCESS_FILE);
+        std::fs::write(&file, "{\"chats\":{}}").unwrap();
+        let (c, w) = ChatControls::open(dir.path(), None);
+        assert!(w.is_none());
+        assert_eq!(c.default_level(), AccessLevel::Full);
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        let (c, w) = ChatControls::open(dir.path(), None);
+        assert!(w.unwrap().contains("could not be read"));
+        assert_eq!(c.default_level(), AccessLevel::ReadOnly);
+        // What the app logs shows nothing of the chats.
+        assert_eq!(format!("{c:?}"), "ChatControls { .. }");
+        assert_eq!(format!("{:?}", c.view()), "ChatGuard { .. }");
+    }
+
+    #[test]
+    fn a_question_in_plan_mode_is_refused_with_its_reason() {
+        let c = ChatControls::in_memory();
+        c.set_plan("a", None, true).unwrap();
+        let k = c.ceiling_of("a");
+        assert!(!k.allows("chat.ask", &serde_json::Value::Null));
+        assert!(k.allows("chat.list", &serde_json::Value::Null));
+        assert!(
+            k.refusal("chat.ask")
+                .contains("no question goes to another chat")
+        );
+    }
+
+    /// A second question never gives the asked chat more than the first left.
+    #[test]
+    fn a_later_question_never_raises_what_an_earlier_one_left() {
+        let c = ChatControls::in_memory();
+        c.set_level("asker", None, AccessLevel::ReadWrite).unwrap();
+        c.set_plan("asker", None, true).unwrap();
+        c.set_group("asker", None, ToolGroup::Web, false).unwrap();
+        let strict = c.ceiling_of("asker");
+        assert!(c.lend("b", None, strict, "chat-1").unwrap().is_none());
+        let loose = c.ceiling_of("free");
+        let was = c.lend("b", Some(label("b")), loose, "chat-2").unwrap();
+        assert!(was.is_some_and(|l| l.from == "chat-1"));
+        let k = c.ceiling_of("b");
+        assert!(k.plan && k.lent);
+        assert_eq!(k.access, AccessLevel::ReadOnly);
+        assert!(k.off.has(ToolGroup::Web));
+        assert!(k.refusal("proc.run").contains("asked by another chat"));
+        assert_eq!(c.lent_to("b").unwrap().from, "chat-2");
+        // A chat that was asked and never set up is not in the user's list
+        // of chats with settings, and is gone once given back.
+        assert!(!c.has_record("b"));
+        assert!(c.give_back("b"));
+        assert!(!c.give_back("b"));
+        assert!(!lock(&c.0).saved.chats.contains_key("b"));
+        c.take_back("nobody", None);
+        assert!(c.carry("nobody", "c", None).is_ok());
+        assert!(!lock(&c.0).saved.chats.contains_key("c"));
+        assert!(c.lend("", None, loose, "chat-1").is_err());
+        // Settings of the user's own stay when the chat is given back.
+        c.set_level("d", Some(label("d")), AccessLevel::Full)
+            .unwrap();
+        c.lend("d", None, strict, "chat-1").unwrap();
+        assert!(c.give_back("d"));
+        assert_eq!(c.level_of("d"), AccessLevel::Full);
+        assert_eq!(c.kept_label("d"), Some(label("d")));
+    }
+
+    /// The record holds a limited number of chats: a chat that is in it can
+    /// still be changed, a new one is refused.
+    #[test]
+    fn no_more_chats_than_the_record_holds_get_settings_of_their_own() {
+        let c = ChatControls::in_memory();
+        for n in 0..CHATS_MAX {
+            c.set_level(&format!("chat{n}"), None, AccessLevel::ReadWrite)
+                .unwrap();
+        }
+        let role = crate::Role {
+            name: "Reader".into(),
+            words: "Only read.".into(),
+            access: AccessLevel::ReadOnly,
+            off: Vec::new(),
+        };
+        let by = c.ceiling_of("chat0");
+        for refused in [
+            c.lend("new", None, by, "chat-1").map(|_| None),
+            c.set_level("new", None, AccessLevel::ReadOnly),
+            c.set_group("new", None, ToolGroup::Web, false),
+            c.set_role("new", None, Some(&role)),
+            c.set_plan("new", None, true),
+        ] {
+            let why = refused.unwrap_err();
+            assert!(
+                why.contains("already have") || why.contains("have settings"),
+                "{why}"
+            );
+        }
+        assert!(matches!(
+            c.view().enter_plan("new", &label("new")),
+            PlanReply::Fail(_)
+        ));
+        assert!(c.set_level("chat0", None, AccessLevel::ReadOnly).is_ok());
+        assert!(c.set_group("chat0", None, ToolGroup::Web, false).is_ok());
+        assert!(c.set_role("chat1", None, Some(&role)).is_ok());
+        assert!(c.set_plan("chat2", None, true).is_ok());
+        assert!(!c.has_record("new"));
+    }
+
+    /// The record cannot be written: what tightens holds for this run with a
+    /// note, what loosens is refused.
+    #[test]
+    fn a_record_that_cannot_be_written_takes_only_what_tightens() {
+        let dir = tempfile::tempdir().unwrap();
+        let (c, _) = ChatControls::open(dir.path(), None);
+        c.set_default(AccessLevel::ReadWrite).unwrap();
+        c.set_group("a", None, ToolGroup::Web, false).unwrap();
+        c.set_group("a", None, ToolGroup::Git, false).unwrap();
+        std::fs::remove_file(dir.path().join(CHAT_ACCESS_FILE)).unwrap();
+        std::fs::create_dir_all(dir.path().join(CHAT_ACCESS_FILE).join("x")).unwrap();
+        assert!(
+            c.set_default(AccessLevel::Full)
+                .unwrap_err()
+                .contains("not changed")
+        );
+        // Switched back on: refused. Off: it holds, and the user is told.
+        let why = c.set_group("a", None, ToolGroup::Web, true).unwrap_err();
+        assert!(why.contains("tools stay off"), "{why}");
+        let note = c.set_group("a", None, ToolGroup::Computer, false).unwrap();
+        assert!(note.unwrap().contains("until Galamay is closed"));
+        assert_eq!(c.set_group("a", None, ToolGroup::Computer, false), Ok(None));
+        let loose = crate::Role {
+            name: "All".into(),
+            words: String::new(),
+            access: AccessLevel::Full,
+            off: Vec::new(),
+        };
+        let why = c.set_role("a", None, Some(&loose)).unwrap_err();
+        assert!(why.contains("nothing was changed"), "{why}");
+        let strict = crate::Role {
+            name: "Read".into(),
+            words: "Read.".into(),
+            access: AccessLevel::ReadOnly,
+            off: vec![ToolGroup::Web, ToolGroup::Git, ToolGroup::Computer],
+        };
+        let note = c.set_role("a", None, Some(&strict)).unwrap();
+        assert!(note.unwrap().contains("The role holds"));
+        assert_eq!(c.level_of("a"), AccessLevel::ReadOnly);
+        // Plan mode that is not on: switching it off changes nothing loose.
+        let note = c.set_plan("b", None, false).unwrap();
+        assert!(note.unwrap().contains("until Galamay is closed"));
+    }
+
+    #[test]
+    fn a_role_taken_away_from_a_chat_with_nothing_else_leaves_no_record() {
+        let c = ChatControls::in_memory();
+        let role = crate::Role {
+            name: "Reader".into(),
+            words: "Only read.".into(),
+            access: AccessLevel::ReadOnly,
+            off: vec![ToolGroup::Web],
+        };
+        assert!(c.set_role("", None, Some(&role)).is_err());
+        assert!(c.set_group("", None, ToolGroup::Web, false).is_err());
+        c.set_role("a", Some(label("a")), Some(&role)).unwrap();
+        assert_eq!(c.words_of("a"), "Only read.");
+        let rows = c.list(&[label("a"), label("")]);
+        assert_eq!(rows.len(), 1, "a tab without a chat id is not listed");
+        assert_eq!(rows[0].role.as_deref(), Some("Reader"));
+        c.set_role("a", None, None).unwrap();
+        assert!(!c.has_record("a"));
+        assert_eq!(c.words_of("a"), "");
+        // A connected program's settings go with it; a chat's stay.
+        c.set_level("a", None, AccessLevel::ReadOnly).unwrap();
+        c.forget("a");
+        assert!(c.has_record("a"));
+        // A chat without a name is listed by its id.
+        assert_eq!(c.list(&[])[0].chat.chat, "a");
+    }
+
+    #[test]
+    fn a_damaged_record_takes_no_role() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(CHAT_ACCESS_FILE), "no").unwrap();
+        let (c, _) = ChatControls::open(dir.path(), None);
+        assert!(c.set_role("a", None, None).is_err());
+        assert!(c.set_group("a", None, ToolGroup::Web, false).is_err());
+    }
+
+    /// Plans of two chats wait in the order they came; a plan that was
+    /// answered is not answered again, a rejection without a note says so,
+    /// and closing the engine ends the wait.
+    #[test]
+    fn plans_are_answered_once_and_end_with_the_engine() {
+        let c = ChatControls::in_memory();
+        let v = c.view();
+        let submit = |chat: &'static str| {
+            c.set_plan(chat, None, true).unwrap();
+            let v = v.clone();
+            thread::spawn(move || text(v.submit_plan(chat, &label(chat), "1. Read.", &[])))
+        };
+        let waiting = |n: usize| {
+            for _ in 0..500 {
+                if c.pending_plans().len() == n {
+                    return c.pending_plans();
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            panic!("no plan");
+        };
+        let first = submit("a");
+        waiting(1);
+        let second = submit("b");
+        let plans = waiting(2);
+        assert_eq!(plans[0].chat.chat, "a");
+        c.answer_plan("a", plans[0].seq, false, None).unwrap();
+        assert!(
+            first
+                .join()
+                .unwrap()
+                .contains("did not approve your plan. Plan mode")
+        );
+        let late = c.answer_plan("a", plans[0].seq, true, None).unwrap_err();
+        assert!(late.contains("already answered"), "{late}");
+        c.close();
+        assert!(second.join().unwrap().contains("stopped"));
+    }
+
+    /// Approval ends plan mode first: when that cannot be written, the plan
+    /// goes on waiting.
+    #[test]
+    fn a_plan_stays_waiting_when_plan_mode_cannot_be_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let (c, _) = ChatControls::open(dir.path(), None);
+        c.set_plan("a", None, true).unwrap();
+        let v = c.view();
+        let waits = thread::spawn(move || text(v.submit_plan("a", &label("a"), "1.", &[])));
+        let mut seq = None;
+        for _ in 0..500 {
+            seq = c.pending_plans().first().map(|p| p.seq);
+            if seq.is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let file = dir.path().join(CHAT_ACCESS_FILE);
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("x")).unwrap();
+        let why = c.answer_plan("a", seq.unwrap(), true, None).unwrap_err();
+        assert!(why.contains("plan mode was not ended"), "{why}");
+        assert_eq!(c.pending_plans().len(), 1);
+        assert!(c.ceiling_of("a").plan);
+        c.close();
+        waits.join().unwrap();
+    }
 }

@@ -1329,4 +1329,64 @@ mod tests {
         assert_eq!(e.code, None);
         assert!(started.elapsed() < Duration::from_secs(10));
     }
+
+    /// The program the next test starts: it takes its time only when asked
+    /// to by that test.
+    #[test]
+    fn takes_its_time_when_asked() {
+        if std::env::args().any(|a| a == "take-your-time") {
+            std::thread::sleep(Duration::from_secs(30));
+        }
+    }
+
+    #[test]
+    fn the_real_runner_ends_a_program_that_takes_too_long() {
+        let me = std::env::current_exe().unwrap();
+        let args: Vec<OsString> = [
+            "extras::grab::tests::takes_its_time_when_asked",
+            "--exact",
+            "--skip",
+            "take-your-time",
+        ]
+        .iter()
+        .map(OsString::from)
+        .collect();
+        let started = Instant::now();
+        let exit = SystemRunner
+            .run(&me, &args, Duration::from_millis(500))
+            .unwrap();
+        assert!(exit.timed_out, "it ran on");
+        assert_eq!(exit.code, None);
+        assert!(started.elapsed() < Duration::from_secs(20));
+    }
+
+    #[test]
+    fn a_change_to_every_programs_environment_reaches_a_screenshot_program() {
+        let env = program_env(
+            [(OsString::from("LANG"), OsString::from("C"))],
+            vec![
+                (OsString::from("LANG"), Some(OsString::from("en_GB"))),
+                (OsString::from("OTHER"), Some(OsString::from("x"))),
+            ],
+        );
+        assert_eq!(env.get(&OsString::from("LANG")).unwrap(), "en_GB");
+        assert!(!env.contains_key(&OsString::from("OTHER")), "not kept");
+    }
+
+    #[test]
+    fn what_is_no_folder_and_no_small_picture_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a-file");
+        std::fs::write(&file, "x").unwrap();
+        let why = PrivateDir::new(&file).map(|_| ()).unwrap_err();
+        assert!(why.contains("no private folder could be made"), "{why}");
+        let big = dir.path().join("big.png");
+        std::fs::File::create(&big)
+            .unwrap()
+            .set_len(FILE_MAX + 1)
+            .unwrap();
+        let why = read_picture(&big).map(|_| ()).unwrap_err().why;
+        assert!(why.contains("too large"), "{why}");
+        assert_eq!(count_displays(br#"{"SPDisplaysDataType": 1}"#), None);
+    }
 }

@@ -478,3 +478,132 @@ async fn a_chat_that_left_the_list_takes_its_questions_along() {
     assert!(refusal(&mut answer).contains("left the app's list"));
     assert!(r.core.auto.store.data.takes.is_empty());
 }
+
+/// A chat with settings of its own takes a switch without a tab, and keeps
+/// its name while it still takes work.
+#[tokio::test]
+async fn a_chat_without_a_tab_takes_a_switch_and_keeps_its_name_for_the_other() {
+    let mut r = two();
+    r.core
+        .chats
+        .set_level("chat2", None, AccessLevel::Full)
+        .unwrap();
+    r.frame(json!({"type": "chat_closed", "tab": 2}));
+    switch(&mut r, "chat2", false, true).unwrap();
+    let name = r.core.chat_short_name("chat2");
+    switch(&mut r, "chat2", false, false).unwrap();
+    assert!(name.is_some());
+    assert_eq!(r.core.chat_short_name("chat2"), name, "it takes work");
+}
+
+/// A chat that takes work itself is not in its own list, and a chat that was
+/// asked a question is busy though it could be typed into.
+#[tokio::test]
+async fn the_list_leaves_out_the_asking_chat_and_calls_an_asked_chat_busy() {
+    let mut r = two();
+    switch(&mut r, "chat1", true, true).unwrap();
+    let text = list(&mut r, "chat1").unwrap();
+    assert!(
+        text.lines().skip(1).all(|l| l.starts_with("chat-2")),
+        "{text}"
+    );
+    let (_, mut answer, say) = asked(&mut r);
+    page(&mut r, &say, None);
+    assert!(answer.try_recv().unwrap().is_ok());
+    r.clock.advance(Duration::from_secs(61));
+    assert!(list(&mut r, "chat1").unwrap().ends_with(": busy"));
+}
+
+/// The reply in the asked chat may come before the page has said that the
+/// question was typed: the asking AI is told it was asked all the same.
+#[tokio::test]
+async fn an_answer_that_overtakes_the_delivery_is_kept() {
+    let mut r = two();
+    let (_, mut answer, say) = asked(&mut r);
+    r.core.question_heard(2);
+    r.core.question_reply(2, "Two files.", true);
+    page(&mut r, &say, None);
+    assert!(answer.try_recv().unwrap().unwrap().contains("q1"));
+    assert!(words(&mut answer_of(&mut r, "q1", None)).contains("Two files."));
+}
+
+/// Only the chat that was asked and the tab the question went into end it.
+#[tokio::test]
+async fn other_chats_and_tabs_leave_a_question_as_it_is() {
+    let mut r = two();
+    r.chat_ready(3, "chat3");
+    let (_, mut answer, say) = asked(&mut r);
+    page(&mut r, &say, None);
+    assert!(answer.try_recv().unwrap().is_ok());
+    // A reply, a closed tab, a changed chat and an ended task elsewhere.
+    r.core.question_reply(3, "Not an answer.", true);
+    r.core.question_tab_gone(3);
+    r.core.question_chat_changed(3, "chat3", None);
+    let other = r.core.new_task(3).unwrap();
+    r.core.question_task_over(&other, "was stopped");
+    assert!(r.core.helpers.busy_for_another("chat2"));
+    assert!(words(&mut answer_of(&mut r, "q1", Some(0))).contains("has not answered"));
+}
+
+#[tokio::test]
+async fn a_waiting_question_outlives_another_task() {
+    let mut r = two();
+    r.chat_ready(3, "chat3");
+    r.frame(json!({"type": "chat_ready", "tab": 2, "provider": "chatgpt", "chat": "chat2", "state": "busy"}));
+    let task = r.core.new_task(1).unwrap();
+    let mut answer = ask(&mut r, &task, "x");
+    let other = r.core.new_task(3).unwrap();
+    r.core.question_task_over(&other, "was stopped");
+    assert!(answer.try_recv().is_err(), "it still waits");
+}
+
+/// The chat that asked leaves the app's list: its question ends.
+#[tokio::test]
+async fn a_question_ends_when_the_asking_chat_left_the_list() {
+    let mut r = two();
+    r.frame(json!({"type": "chat_ready", "tab": 2, "provider": "chatgpt", "chat": "chat2", "state": "busy"}));
+    let task = r.core.new_task(1).unwrap();
+    let mut answer = ask(&mut r, &task, "x");
+    r.core.tabs.remove(&1);
+    r.core.helper_tick();
+    assert!(refusal(&mut answer).contains("left the app's list"));
+}
+
+fn ended_question(r: &Rig, n: usize, to: &str) -> Question {
+    Question {
+        id: format!("q{n}"),
+        task: "t".into(),
+        asker: "chat1".into(),
+        asker_label: ChatLabel::default(),
+        from: "chat-1".into(),
+        to: to.into(),
+        name: "chat-2".into(),
+        text: String::new(),
+        ceiling: r.core.chats.ceiling_of("chat1"),
+        reply: None,
+        state: State::Ended("over".into()),
+        at: r.core.now(),
+        wall: r.core.wall(),
+    }
+}
+
+/// A question that is still being typed keeps its place until the page has
+/// said what became of it, however many ended after it.
+#[tokio::test]
+async fn a_question_still_to_be_answered_is_not_forgotten() {
+    let mut r = two();
+    let (task, mut answer, say) = asked(&mut r);
+    r.core.question_task_over(&task, "was stopped");
+    for n in 2..=(KEPT_MAX + 2) {
+        let q = ended_question(&r, n, "chat3");
+        r.core.helpers.questions.push(q);
+    }
+    // The newest of another chat does not name who asked this one.
+    r.core.helpers.questions[0].asker_label.title = Some("Mine".into());
+    let who = r.core.asked_by(2).unwrap();
+    assert!(who.contains("\"Mine\""), "{who}");
+    r.core.helper_tick();
+    assert_eq!(r.core.helpers.questions[0].id, "q1");
+    page(&mut r, &say, None);
+    assert!(refusal(&mut answer).contains("but it ended"));
+}
