@@ -47,7 +47,7 @@ const BATCH_SPECIAL: &[char] = &[
 /// One argument as the Microsoft C runtime splits command lines, quoted
 /// when it holds a space or tab or is empty (the rules the Rust runtime
 /// writes arguments by).
-fn push_arg(out: &mut String, arg: &str, quote: bool) {
+pub(crate) fn push_arg(out: &mut String, arg: &str, quote: bool) {
     if quote {
         out.push('"');
     }

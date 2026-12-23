@@ -97,6 +97,17 @@ forgets the settings it does not know.
 
 ### Fixed
 
+- The risk shown for a command was too low for a number of command lines, and in
+  Auto a rule you had made could let some of them run without asking. Deleting
+  commands inside a PowerShell method call, a comment, a cmd block or a shell's
+  arithmetic, behind options such as `xargs -I` or `kubectl -n`, and downloads run
+  through `eval` or `bash <(...)`, are now `dangerous`. A program Galamay does not
+  know is never taken for a harmless PowerShell command because of its name, and
+  a variable set in front of a command asks unless it is known to be harmless.
+  `rm version` is no longer taken for a question about the version, printing a
+  variable such as `$GITHUB_TOKEN` asks, and a line made to take very long to
+  read can no longer stall or stop Galamay. Some common harmless lines, such as
+  `git config user.name` and `Where-Object { … }`, no longer ask.
 - Qwen: a result of more than about 10,000 characters no longer stops the task.
   The site keeps only the start of so long a message in its page, and Galamay
   took it as not sent.
