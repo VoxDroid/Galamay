@@ -496,3 +496,12 @@ async fn a_connection_that_ends_while_its_call_runs_is_told_so() {
     assert!(list(&mut r).is_empty());
     assert!(!r.root.path().join("a.txt").exists());
 }
+
+/// Taking back a request that was never made leaves the calls as they are.
+#[tokio::test]
+async fn taking_back_an_unknown_request_changes_nothing() {
+    let (mut r, s) = connected();
+    write(&mut r, &s, 1, "a.txt");
+    cancel(&mut r, &s, 99);
+    assert_eq!(list(&mut r).len(), 1);
+}

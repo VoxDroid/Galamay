@@ -463,8 +463,15 @@ const REPLACE_FILES_READ_MAX: u64 = 20_000;
 /// Most bytes one `fs.replace` reads to find what it changes.
 const REPLACE_BYTES_READ_MAX: u64 = 256 * 1024 * 1024;
 
-/// The text of `old` replaced in `text`, with the number of replacements.
-fn replace_in(text: &str, re: Option<&regex::Regex>, old: &str, new: &str) -> (String, u64) {
+/// The text of `old` replaced in `text`, with the number of replacements;
+/// `any_case` ignores the letter case of a plain `old`.
+fn replace_in(
+    text: &str,
+    re: Option<&regex::Regex>,
+    any_case: bool,
+    old: &str,
+    new: &str,
+) -> (String, u64) {
     match re {
         Some(re) => {
             let n = re.find_iter(text).count() as u64;
@@ -479,6 +486,9 @@ fn replace_in(text: &str, re: Option<&regex::Regex>, old: &str, new: &str) -> (S
             } else {
                 (old.to_string(), new.to_string())
             };
+            if any_case {
+                return replace_any_case(text, &old, &new);
+            }
             let n = text.matches(old.as_str()).count() as u64;
             if n == 0 {
                 return (text.to_string(), 0);
@@ -486,6 +496,57 @@ fn replace_in(text: &str, re: Option<&regex::Regex>, old: &str, new: &str) -> (S
             (text.replace(old.as_str(), &new), n)
         }
     }
+}
+
+/// A letter without its case. The dotless i stays another letter than i.
+fn without_case(c: char) -> char {
+    fn one(mut it: impl Iterator<Item = char>, c: char) -> char {
+        match (it.next(), it.next()) {
+            (Some(x), None) => x,
+            _ => c,
+        }
+    }
+    if c.is_ascii() {
+        return c.to_ascii_lowercase();
+    }
+    if c == '\u{131}' {
+        return c;
+    }
+    let up = one(c.to_uppercase(), c);
+    one(up.to_lowercase(), up)
+}
+
+/// [`replace_in`] for a plain text (not empty) in any letter case. The time
+/// is linear in both texts (Knuth, Morris and Pratt).
+fn replace_any_case(text: &str, old: &str, new: &str) -> (String, u64) {
+    let want: Vec<char> = old.chars().map(without_case).collect();
+    // How much of the start of `want` still fits when the next one does not.
+    let step = |back: &[usize], mut k: usize, c: char| {
+        while k > 0 && want[k] != c {
+            k = back[k - 1];
+        }
+        if want[k] == c { k + 1 } else { 0 }
+    };
+    let mut back = vec![0; want.len()];
+    for i in 1..want.len() {
+        back[i] = step(&back, back[i - 1], want[i]);
+    }
+    let (mut out, mut kept, mut n, mut k) = (String::new(), 0, 0, 0);
+    for (at, c) in text.char_indices() {
+        k = step(&back, k, without_case(c));
+        if k == want.len() {
+            let end = at + c.len_utf8();
+            let start = text[..end]
+                .char_indices()
+                .nth_back(want.len() - 1)
+                .map_or(0, |(i, _)| i);
+            out.push_str(&text[kept..start]);
+            out.push_str(new);
+            (kept, n, k) = (end, n + 1, 0);
+        }
+    }
+    out.push_str(&text[kept..]);
+    (out, n)
 }
 
 /// Whether the text a call would write holds the text that stands in for a
@@ -2433,16 +2494,8 @@ impl Inner {
         let shown = display(root);
         let re = if regex {
             Some(tools::build_regex(old, ignore_case, "fs.replace")?)
-        } else if ignore_case {
-            Some(tools::build_regex(&regex::escape(old), true, "fs.replace")?)
         } else {
             None
-        };
-        // A plain text taken literally: no `$` group references.
-        let new_text = if !regex && ignore_case {
-            new.replace('$', "$$")
-        } else {
-            new.to_string()
         };
         let mut found = ReplaceFound {
             files: Vec::new(),
@@ -2452,7 +2505,7 @@ impl Inner {
         let meta = fs::metadata(root)
             .map_err(|e| format!("Could not look at {shown}: {}.", crate::text::io_text(&e)))?;
         let grow = |found: &mut ReplaceFound, p: &Path, text: &str| -> Result<(), String> {
-            let (changed, n) = replace_in(text, re.as_ref(), old, &new_text);
+            let (changed, n) = replace_in(text, re.as_ref(), ignore_case, old, new);
             if n == 0 || changed == text {
                 return Ok(());
             }
@@ -3439,6 +3492,52 @@ mod auto_run_tests {
         ] {
             assert_eq!(at(p), None, "{p}");
         }
+    }
+}
+
+#[cfg(test)]
+mod any_case_tests {
+    use super::*;
+
+    fn done(text: &str, old: &str, new: &str) -> (String, u64) {
+        replace_in(text, None, true, old, new)
+    }
+
+    #[test]
+    fn a_plain_text_is_replaced_in_any_letter_case() {
+        assert_eq!(done("One oNe two", "ONE", "$1"), ("$1 $1 two".into(), 2));
+        assert_eq!(done("nothing here", "one", "x"), ("nothing here".into(), 0));
+        // What fits only in part does not hide the place that fits.
+        assert_eq!(done("aabaabaAC-", "AABAAC", "x"), ("aabx-".into(), 1));
+        assert_eq!(done("aaaaa", "AA", "b"), ("bba".into(), 2));
+        // Letters of more than one byte, and of another length in lower case.
+        assert_eq!(
+            done("x\u{c4}\u{d6}y", "\u{e4}\u{f6}", "-"),
+            ("x-y".into(), 1)
+        );
+        assert_eq!(done("\u{212a}m", "KM", "mile"), ("mile".into(), 1));
+        assert_eq!(
+            done("\u{3bf}\u{3c2}", "\u{39f}\u{3a3}", "x"),
+            ("x".into(), 1)
+        );
+        // Letters that only look alike stay as they are.
+        assert_eq!(done("\u{131}\u{130}", "i", "x").1, 0);
+        assert_eq!(done("stra\u{df}e", "STRASSE", "x").1, 0);
+    }
+
+    #[test]
+    fn the_line_ends_of_the_file_are_kept() {
+        let (text, n) = done("Two\r\nLines\r\nend\r\n", "two\nlines", "one\nor two");
+        assert_eq!((text.as_str(), n), ("one\r\nor two\r\nend\r\n", 1));
+    }
+
+    #[test]
+    fn a_long_text_that_nearly_fits_everywhere_takes_no_long_time() {
+        let text = "a".repeat(1_000_000);
+        let old = format!("{}b", "A".repeat(99_999));
+        let started = std::time::Instant::now();
+        assert_eq!(done(&text, &old, "x").1, 0);
+        assert!(started.elapsed().as_secs() < 20);
     }
 }
 

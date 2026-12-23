@@ -14,18 +14,18 @@ use super::super::*;
 use super::handlers::break_node;
 use super::rig::{Rig, fwd};
 
-fn answer<T>(r: &mut Rig, make: impl FnOnce(oneshot::Sender<T>) -> Api) -> T {
+pub(super) fn answer<T>(r: &mut Rig, make: impl FnOnce(oneshot::Sender<T>) -> Api) -> T {
     let (reply, mut got) = oneshot::channel();
     r.core.on_api(make(reply));
     got.try_recv().expect("no answer")
 }
 
-fn call(id: &str, tool: &str, args: Value) -> Value {
+pub(super) fn call(id: &str, tool: &str, args: Value) -> Value {
     json!({"id": id, "tool": tool, "args": args})
 }
 
 /// The granted folder with commands on, in Manual mode.
-fn with_commands() -> Rig {
+pub(super) fn with_commands() -> Rig {
     let mut r = Rig::ready();
     r.grant();
     let dir = fwd(r.root.path());
@@ -34,7 +34,7 @@ fn with_commands() -> Rig {
     r
 }
 
-fn bypass(r: &mut Rig) {
+pub(super) fn bypass(r: &mut Rig) {
     r.core
         .set_mode(ApprovalMode::Bypass, ModeSource::App, None)
         .unwrap();
@@ -50,7 +50,7 @@ fn line(text: &str) -> (&'static str, Vec<String>) {
     }
 }
 
-fn run_line(r: &Rig, id: &str, text: &str) -> Value {
+pub(super) fn run_line(r: &Rig, id: &str, text: &str) -> Value {
     let (program, args) = line(text);
     call(
         id,
@@ -60,18 +60,18 @@ fn run_line(r: &Rig, id: &str, text: &str) -> Value {
 }
 
 /// The results typed into the chat; the page takes them.
-async fn results(r: &mut Rig) -> Value {
+pub(super) async fn results(r: &mut Rig) -> Value {
     let st = r.message("send_text").await;
     r.frame(json!({"type": "delivery", "re": st["id"], "ok": true}));
     st
 }
 
-async fn text(r: &mut Rig) -> String {
+pub(super) async fn text(r: &mut Rig) -> String {
     results(r).await["text"].as_str().unwrap().to_owned()
 }
 
 /// The result of the call `id`, header and body.
-fn result_of(text: &str, id: &str) -> String {
+pub(super) fn result_of(text: &str, id: &str) -> String {
     let start = text
         .find(&format!("[result id={id} "))
         .unwrap_or_else(|| panic!("no result for {id} in {text}"));
@@ -79,7 +79,7 @@ fn result_of(text: &str, id: &str) -> String {
     rest[..rest.find("[/result]").unwrap()].to_owned()
 }
 
-fn decided(r: &Rig, task: &str, call_id: &str) -> DecidedCall {
+pub(super) fn decided(r: &Rig, task: &str, call_id: &str) -> DecidedCall {
     let c = r.core.tasks[task]
         .batch
         .as_ref()
@@ -110,7 +110,7 @@ fn always(
 }
 
 /// The same, with the user's allow-list kept in the data folder.
-fn with_rules() -> Rig {
+pub(super) fn with_rules() -> Rig {
     let mut r = with_commands();
     let rules = crate::rules::CommandRules::open(r.data.path()).0;
     r.core = r.core.with_rules(rules);
@@ -124,7 +124,7 @@ fn end_processes(r: &mut Rig) {
     }
 }
 
-fn refused(e: Result<impl std::fmt::Debug, EngineError>) -> String {
+pub(super) fn refused(e: Result<impl std::fmt::Debug, EngineError>) -> String {
     e.unwrap_err().to_string()
 }
 
@@ -805,7 +805,7 @@ async fn a_plan_outside_plan_mode_or_a_stop_of_nothing_is_an_error() {
 }
 
 /// Tab 1 may ask `chat2`, and Bypass runs what is planned.
-fn askers() -> Rig {
+pub(super) fn askers() -> Rig {
     let mut r = Rig::ready();
     r.chat_ready(2, "chat2");
     r.core.set_chat_switch("chat1".into(), false, true).unwrap();
@@ -814,7 +814,7 @@ fn askers() -> Rig {
     r
 }
 
-fn ask() -> Value {
+pub(super) fn ask() -> Value {
     call(
         "q1",
         "chat.ask",

@@ -327,6 +327,13 @@ forgets the settings it does not know.
   takes its credential headers there.
 - The git tools end after their time limit, too, when git left a program running
   behind it.
+- `fs.replace` with letter case ignored refused a long text, and found nothing
+  over a line break in a file with Windows line breaks.
+- Coloured code on a web page was read without its line breaks.
+- When a picture of the screen could not be offered, a change after it in the
+  same step was not offered either, and the AI was told you did not allow it.
+- After a move to another drive was cut off, a finished copy was not named when a
+  file of the original could not be read.
 - The text of a web page no longer ends at an `<embed>` or an empty `<svg/>`, and
   lists in it keep their levels.
 

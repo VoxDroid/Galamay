@@ -344,7 +344,6 @@ fn a_folder_whose_file_cannot_be_read_is_left_at_both_places() {
 
 #[cfg(windows)]
 #[test]
-#[ignore = "fault: a finished copy is not named when a file of the original cannot be read"]
 fn a_copy_that_cannot_be_compared_is_still_named() {
     let c = Case::new();
     c.file("a/f", "x");
@@ -406,5 +405,116 @@ fn a_step_that_cannot_be_read_or_settled_stops_the_start() {
             let e: NodeError = Node::open(&c.data).map(|_| ()).unwrap_err();
             assert!(e.to_string().contains(says), "{status}: {e}");
         }
+    }
+}
+
+/// A copy that is found where one was being made is named, in the trash for a
+/// delete and at the old place for its undo, and nothing is removed.
+#[test]
+fn a_copy_left_by_a_delete_or_its_undo_is_named() {
+    let c = Case::new();
+    c.file("a", "x");
+    c.file("bin/a", "x");
+    c.row(
+        "pending",
+        &delete(&c, false, json!(null)),
+        copying(&c, false),
+    );
+    expect(
+        &c,
+        StepStatus::Failed,
+        "may still be at the new place",
+        &["a=x", "bin/", "bin/a=x"],
+    );
+
+    let c = Case::new();
+    c.file("a", "x");
+    c.file("bin/a", "x");
+    c.row(
+        "undoing",
+        &delete(&c, false, json!(null)),
+        copying(&c, false),
+    );
+    expect(
+        &c,
+        StepStatus::Done,
+        "may still be at the original place",
+        &["a=x", "bin/", "bin/a=x"],
+    );
+}
+
+/// Once the removal of a set-aside folder has started, what is left of it
+/// goes too, though it no longer holds what was extracted.
+#[test]
+fn a_removal_of_an_extracted_folder_that_had_started_is_finished() {
+    let c = Case::new();
+    c.file("aside/f", "what is left");
+    let r = json!({"op": "extract", "path": c.p("out"), "temp": c.p("temp"),
+                   "fingerprint": null});
+    c.row(
+        "undoing",
+        &r.to_string(),
+        Some(
+            json!({"stage": "aside", "aside": c.p("aside"), "temp": null,
+                    "removing": true}),
+        ),
+    );
+    let (status, note) = c.start();
+    assert_eq!(status, StepStatus::Undone, "{note}");
+    assert_eq!(c.listing(), Vec::<String>::new(), "{note}");
+}
+
+/// A drive that is not there may hold the copy that was being made: it is
+/// named.
+#[test]
+fn a_copy_on_a_drive_that_is_away_is_still_named() {
+    let c = Case::new();
+    c.file("a", "x");
+    let r = json!({"op": "move", "from": c.p("a"), "to": c.p("b"), "is_dir": false,
+                   "case_rename": false, "fingerprint": null});
+    c.row(
+        "pending",
+        &r.to_string(),
+        Some(json!({"stage": "copying", "temp": c.p("gone/temp"), "back": false})),
+    );
+    let (status, note) = c.start();
+    assert_eq!(status, StepStatus::Failed, "{note}");
+    assert!(note.contains("may still be at the new place"), "{note}");
+    assert!(note.contains("gone/temp"), "{note}");
+    assert_eq!(c.listing(), ["a=x"]);
+}
+
+/// The source is removed after a copy only when both places are known to be
+/// the ones Galamay worked on.
+#[cfg(windows)]
+#[test]
+fn a_source_is_kept_when_either_place_is_not_the_one_worked_on() {
+    for unknown in ["src", "dst"] {
+        let c = Case::new();
+        c.file("a", "x");
+        c.file("b", "x");
+        let id = |name: &str| match file_id::get_file_id(c.path(name)).unwrap() {
+            file_id::FileId::HighRes {
+                volume_serial_number,
+                file_id,
+            } => format!("winx:{volume_serial_number}:{file_id}"),
+            file_id::FileId::LowRes {
+                volume_serial_number,
+                file_index,
+            } => format!("win:{volume_serial_number}:{file_index}"),
+            file_id::FileId::Inode { .. } => unreachable!(),
+        };
+        let mut progress = json!({"stage": "copied", "src": id("a"), "dst": id("b")});
+        progress[unknown] = if unknown == "src" {
+            json!(null)
+        } else {
+            json!("winx:1:1")
+        };
+        let r = json!({"op": "move", "from": c.p("a"), "to": c.p("b"), "is_dir": false,
+                       "case_rename": false, "fingerprint": null});
+        c.row("pending", &r.to_string(), Some(progress));
+        let (_, note) = c.start();
+        assert!(note.contains("may not be what"), "{unknown}: {note}");
+        assert_eq!(c.listing(), ["a=x", "b=x"], "{unknown}: {note}");
     }
 }

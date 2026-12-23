@@ -65,11 +65,13 @@ fn content_listing(root: &Path) -> std::io::Result<Vec<(String, String)>> {
     Ok(out)
 }
 
-fn identical(a: &Path, b: &Path, is_dir: bool) -> bool {
+/// Whether what is at both places may be the same: also when a part of it
+/// cannot be read now.
+fn may_be_same(a: &Path, b: &Path, is_dir: bool) -> bool {
     if is_dir {
-        matches!((content_listing(a), content_listing(b)), (Ok(x), Ok(y)) if x == y)
+        !matches!((content_listing(a), content_listing(b)), (Ok(x), Ok(y)) if x != y)
     } else {
-        matches!((hash_file(a), hash_file(b)), (Ok(x), Ok(y)) if x == y)
+        !matches!((hash_file(a), hash_file(b)), (Ok(x), Ok(y)) if x != y)
     }
 }
 
@@ -164,7 +166,7 @@ fn reloc_recover(src: &Path, dst: &Path, is_dir: bool, progress: Option<&Progres
                 drop_reservation();
             }
             let copy = if *back { dst } else { temp };
-            let left = if exists(dst) && (*back || !exists(src) || identical(src, dst, is_dir)) {
+            let left = if exists(dst) && (*back || !exists(src) || may_be_same(src, dst, is_dir)) {
                 Some(crate::paths::display(dst))
             } else {
                 (exists(copy) || is_away(copy)).then(|| crate::paths::display(copy))

@@ -21,7 +21,8 @@ use std::time::Duration;
 
 use galamay_node::{
     Approval, JournalEntry, Node, NodeError, Outcome, Planned, ProcCall, Remember as NodeRemember,
-    Request, Status, StepStatus, UndoReport, Verdict, reads_only, skipped_outcome,
+    Request, ScreenTarget, Status, StepStatus, UndoReport, Verdict, parse_screen_target,
+    reads_only, skipped_outcome,
 };
 use galamay_protocol::parse::{Call, ParseOutcome, parse_reply};
 use galamay_protocol::text::{format_error_message, reply_too_large_message};
@@ -2271,7 +2272,7 @@ impl Core {
                             Err(why) => {
                                 card_update = Some((CardStatus::Blocked, Some(why.clone())));
                                 c.refused = Some(why);
-                                if blocked_before.is_none() {
+                                if change && blocked_before.is_none() {
                                     blocked_before = Some(c.call.id.as_str().to_owned());
                                 }
                             }
@@ -2302,7 +2303,7 @@ impl Core {
                                 let why = "Galamay could not show this call for approval as it would run, so it was not run.".to_owned();
                                 card_update = Some((CardStatus::Blocked, Some(why.clone())));
                                 c.refused = Some(why);
-                                if blocked_before.is_none() {
+                                if change && blocked_before.is_none() {
                                     blocked_before = Some(c.call.id.as_str().to_owned());
                                 }
                             }
@@ -2602,11 +2603,10 @@ impl Core {
                 "That call is not a waiting request for a picture of a window.".into(),
             ));
         };
-        if c.preview
-            .as_ref()
-            .and_then(|p| p.extra.as_ref())
-            .is_none_or(|x| x.image.is_none() && !x.choose_window)
-        {
+        // What the call asks for, not what is shown: once a window was
+        // chosen the preview holds a picture, as one of a screen does.
+        let target = c.call.args.get("target").and_then(|t| t.as_str());
+        if target.map(parse_screen_target) != Some(Ok(ScreenTarget::Window)) {
             return Err(EngineError::Refused(
                 "That call asked for a screen, not a window.".into(),
             ));
@@ -7057,6 +7057,7 @@ fn run_proc_call(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     mod edges;
+    mod edges2;
     mod handlers;
     mod programs;
     pub(super) mod rig;

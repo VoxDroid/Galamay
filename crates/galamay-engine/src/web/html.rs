@@ -74,6 +74,8 @@ struct Reader<'a> {
     title: Option<String>,
     /// Open `<pre>` elements: whitespace is kept inside.
     pre: u32,
+    /// Nothing came yet after the last `<pre>`: a line break here is no text.
+    pre_opened: bool,
     /// The open lists: ordered or not, and how many items so far.
     lists: Vec<(bool, u32)>,
     /// The link being read: its address and its text so far.
@@ -99,6 +101,7 @@ pub(crate) fn to_text(html: &str, base: &Url) -> PageText {
         cut: false,
         title: None,
         pre: 0,
+        pre_opened: false,
         lists: Vec::new(),
         link: None,
         space: false,
@@ -268,6 +271,7 @@ impl Reader<'_> {
             "pre" => {
                 self.newline(2);
                 self.pre += 1;
+                self.pre_opened = true;
             }
             "blockquote" => {
                 self.newline(2);
@@ -357,8 +361,9 @@ impl Reader<'_> {
         let decoded = decode(raw);
         if self.pre > 0 && self.link.is_none() {
             let s: String = decoded.chars().filter(|c| *c != '\r').collect();
-            let s = s.strip_prefix('\n').unwrap_or(&s).to_owned();
-            self.push_raw(&s);
+            let first = std::mem::take(&mut self.pre_opened);
+            let s = s.strip_prefix('\n').filter(|_| first).unwrap_or(&s);
+            self.push_raw(s);
             return;
         }
         if decoded.starts_with(char::is_whitespace) {
@@ -861,3 +866,6 @@ mod tests {
         assert!(n <= MAX_TEXT_CHARS, "{n} of {MAX_TEXT_CHARS}");
     }
 }
+
+#[cfg(test)]
+mod rest_tests;
