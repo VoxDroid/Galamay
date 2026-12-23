@@ -17,7 +17,8 @@ const MARKER: &str = "portable.txt";
 /// Where the window's own browser data goes, inside the folder.
 const WEBVIEW: &str = "webview";
 
-/// The portable copy's folder, or `None` for an installed copy.
+/// The portable copy's folder, or `None` for an installed copy, which on macOS
+/// is every one: there is no portable copy for it.
 pub fn folder() -> Option<PathBuf> {
     // Both installers mark the program they carry.
     if bundle_type().is_some() {
@@ -68,14 +69,14 @@ mod tests {
             assert_eq!(webview_folder(), None);
             return;
         }
-        // On macOS the temporary folder has two names.
-        let real = |p: PathBuf| std::fs::canonicalize(p).unwrap();
+        if cfg!(target_os = "macos") {
+            assert_eq!((folder(), webview_folder()), (None, None));
+            return;
+        }
         let exe = std::env::current_exe().unwrap();
-        let dir = real(exe.parent().unwrap().to_path_buf());
-        assert_eq!(folder().map(real), Some(dir.clone()));
-        let browser = webview_folder().unwrap();
-        assert!(browser.ends_with(WEBVIEW));
-        assert_eq!(real(browser.parent().unwrap().to_path_buf()), dir);
+        let dir = exe.parent().unwrap();
+        assert_eq!(folder().as_deref(), Some(dir));
+        assert_eq!(webview_folder(), Some(dir.join(WEBVIEW)));
     }
 
     #[test]
