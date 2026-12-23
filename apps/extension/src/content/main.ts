@@ -130,7 +130,7 @@ function run(spec: ProviderSpec): void {
       cap.state(state);
       const shown = shownState(state);
       chip.siteState(shown);
-      post({ k: 'state', ...adapter.conv(), state: shown, problems: adapter.problems(), notes: adapter.notes() });
+      post({ k: 'state', ...adapter.told(), state: shown, problems: adapter.problems(), notes: adapter.notes() });
       routeChecked();
       // A page that cannot be read, or a reply that stopped moving.
       if (state === 'error' || state === 'needs_user') probeSelf();
@@ -138,7 +138,7 @@ function run(spec: ProviderSpec): void {
     onChatChanged: (previous, next, carried) => {
       cap.forget();
       chip.siteState(shownState(adapter.state()));
-      post({ k: 'state', ...adapter.conv(), state: shownState(adapter.state()), problems: adapter.problems(), notes: adapter.notes() });
+      post({ k: 'state', ...adapter.told(), state: shownState(adapter.state()), problems: adapter.problems(), notes: adapter.notes() });
       routeChecked();
       // The title on the page is the new chat's: told again once it holds.
       titles.reset();
@@ -150,16 +150,16 @@ function run(spec: ProviderSpec): void {
       // The user spoke: what Galamay sent last is no longer the last word in the chat.
       // A message the app sent by itself is not the user speaking.
       if (own !== true) cap.forget();
-      report({ k: 'user_message', ...adapter.conv(), text, turn, ...(own === true ? { own } : {}) });
+      report({ k: 'user_message', ...adapter.told(), text, turn, ...(own === true ? { own } : {}) });
     },
-    onExpect: (turn) => report({ k: 'expect', ...adapter.conv(), turn }),
+    onExpect: (turn) => report({ k: 'expect', ...adapter.told(), turn }),
     // A reply over the limit is not carried further than this page: only its length is.
     onDone: (reply) => {
       // A reply came for the last message: it went through, and is never typed again.
       cap.replyCame();
       report({
         k: 'assistant_done',
-        ...adapter.conv(),
+        ...adapter.told(),
         turn: reply.turn,
         text: reply.text.length > REPLY_MAX_CHARS ? null : reply.text,
         chars: reply.text.length,
@@ -173,7 +173,7 @@ function run(spec: ProviderSpec): void {
     },
     onUnreadCode: (turn) => {
       cap.replyCame();
-      report({ k: 'reply_unread', ...adapter.conv(), turn });
+      report({ k: 'reply_unread', ...adapter.told(), turn });
     },
     onInstructionsDelivered: (record) => report({ k: 'instructions_delivered', chatId: record.chatId, hash: record.hash }),
     // The chat judged to be another one: the record that the block went into it is taken back.
@@ -195,11 +195,22 @@ function run(spec: ProviderSpec): void {
       post({ k: 'resend', at: w?.at ?? null, attempt: w?.attempt ?? 0, of: w?.of ?? 0 });
       // The page's own state shows again when the wait is over.
       chip.siteState(shownState(adapter.state()));
-      post({ k: 'state', ...adapter.conv(), state: shownState(adapter.state()), problems: adapter.problems(), notes: adapter.notes() });
+      post({ k: 'state', ...adapter.told(), state: shownState(adapter.state()), problems: adapter.problems(), notes: adapter.notes() });
     },
   });
 
-  const engage = new Engagement(adapter, window, (on, chatId, remember) => post({ k: 'in_use', on, chatId, remember }));
+  const engaged = {
+    setActive: (on: boolean): void => adapter.setActive(on),
+    // Not an id that is still being judged: that chat may be another one, which nobody chose.
+    chatId: (): string | null => adapter.told().chatId,
+    get offError(): string {
+      return adapter.offError;
+    },
+    set offError(words: string) {
+      adapter.offError = words;
+    },
+  };
+  const engage = new Engagement(engaged, window, (on, chatId, remember) => post({ k: 'in_use', on, chatId, remember }));
 
   function post(m: ContentToBg): void {
     if (port === null) {
@@ -224,6 +235,8 @@ function run(spec: ProviderSpec): void {
   // The conversation's title, from the page's own title without the site's name; told once it has
   // held still for 1.5 s (src/content/title.ts). The background passes it on only for a chat Galamay is used in.
   setInterval(() => {
+    // While the id is being judged the title may be another chat's; it is told once that is over.
+    if (adapter.told().chatId !== adapter.chatId()) return;
     // No chat id in the address: a new chat, with no title yet whatever the page is called (src/shared/client.ts).
     const title = titles.look(pageTitle(document.title, titleNames, titleRules, spec.chatIdPattern !== undefined, adapter.chatId()), Date.now());
     if (title !== null) post({ k: 'title', title });
@@ -462,7 +475,7 @@ function run(spec: ProviderSpec): void {
     try {
       const hello: ContentToBg = {
         k: 'hello',
-        ...adapter.conv(),
+        ...adapter.told(),
         state: shownState(adapter.state()),
         problems: adapter.problems(),
         notes: adapter.notes(),

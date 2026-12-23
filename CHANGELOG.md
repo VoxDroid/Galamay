@@ -108,6 +108,15 @@ forgets the settings it does not know.
   variable such as `$GITHUB_TOKEN` asks, and a line made to take very long to
   read can no longer stall or stop Galamay. Some common harmless lines, such as
   `git config user.name` and `Where-Object { … }`, no longer ask.
+- Opening a saved chat from a new chat that had no address yet: Galamay could
+  take it for the same chat for a few seconds, or for good, and then type
+  results of the first chat into it, take its last reply for the answer it
+  waited for, or count it as chosen. Until it is clear which chat it is,
+  nothing is typed, sent, read or told to the app. The same holds when you
+  change the chat while a text or a file goes in: nothing more is tried there,
+  only Galamay's own text and files are taken out again, and what you had
+  typed yourself comes back without the instructions.
+- With "Only when I ask", a new chat that got its address stays in use.
 - Qwen: a result of more than about 10,000 characters no longer stops the task.
   The site keeps only the start of so long a message in its page, and Galamay
   took it as not sent.

@@ -34,6 +34,8 @@ export interface AttachEnv {
   press?(el: HTMLElement): boolean;
   /** Where the site's own parts are looked for beyond the composer: the page shown now, else the document. */
   root?(): ParentNode;
+  /** The page went on to another chat: nothing more is put in, and only what names one of the files is taken out. */
+  gone?(): boolean;
 }
 
 export interface AttachTimes {
@@ -193,8 +195,9 @@ export async function attachGeneric(env: AttachEnv, files: readonly File[], time
   /** Takes out what a way added: the site's remove control on each new file element, and any typed text. */
   const removeAdded = async (scope: Element, before: Seen): Promise<void> => {
     const clicked = new Set<Element>();
+    const elsewhere = env.gone?.() === true;
     // Image previews are looked at only when an image was attached: others there are not of this attempt.
-    const added = [...files.flatMap((f) => naming(scope, f)), ...(files.some(isImage) ? previews(scope) : [])];
+    const added = [...files.flatMap((f) => naming(scope, f)), ...(files.some(isImage) && !elsewhere ? previews(scope) : [])];
     for (const el of added) {
       let box: Element | null = el;
       for (let up = 0; up < 4 && box && box !== scope; up++, box = box.parentElement) {
@@ -212,10 +215,12 @@ export async function attachGeneric(env: AttachEnv, files: readonly File[], time
       }
     }
     if (clicked.size > 0) await sleep(times.pollMs * 3);
-    if (env.readComposer() !== before.text) await env.clearComposer();
+    if (!elsewhere && env.readComposer() !== before.text) await env.clearComposer();
   };
 
+  const gone = (): boolean => env.gone?.() === true;
   for (const way of ['input', 'paste', 'drop'] as const) {
+    if (gone()) break;
     const composer = env.composer();
     if (!composer) break;
     const scope = scopeOf(composer);
@@ -260,6 +265,13 @@ export async function attachGeneric(env: AttachEnv, files: readonly File[], time
     let result: 'taken' | 'refused' | 'typed' | 'none' = 'none';
     let said: string | null;
     for (;;) {
+      if (gone()) {
+        watch.disconnect();
+        toastWatch.disconnect();
+        const now = env.composer();
+        if (now !== null) await removeAdded(scopeOf(now), before);
+        return { ok: false, tried, refusal: null };
+      }
       said = refusal(before);
       if (said !== null) {
         result = 'refused';

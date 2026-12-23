@@ -344,10 +344,10 @@ export class Tab {
   constructor(provider: ProviderSpec = spec) {
     // main.ts: every event goes out with the conversation the page shows at that moment.
     this.adapter = new ChatAdapter(provider, window, {
-      onUserMessage: (text, turn) => this.content({ k: 'user_message', ...this.adapter.conv(), text, turn }),
-      onExpect: (turn) => this.content({ k: 'expect', ...this.adapter.conv(), turn }),
-      onDone: (r) => this.content({ k: 'assistant_done', ...this.adapter.conv(), turn: r.turn, text: r.text }),
-      onChatChanged: () => this.content({ k: 'state', ...this.adapter.conv() }),
+      onUserMessage: (text, turn) => this.content({ k: 'user_message', ...this.adapter.told(), text, turn }),
+      onExpect: (turn) => this.content({ k: 'expect', ...this.adapter.told(), turn }),
+      onDone: (r) => this.content({ k: 'assistant_done', ...this.adapter.told(), turn: r.turn, text: r.text }),
+      onChatChanged: () => this.content({ k: 'state', ...this.adapter.told() }),
       onInstructionsUndone: (chatId) => this.undone.push(chatId),
       onState: (state) => this.states.push(state),
     });

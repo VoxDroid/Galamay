@@ -8,7 +8,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ATTACH_WORDS } from '../../src/background/attachments.ts';
-import { PROBLEM_HOLD_MS, type ChatAdapter } from '../../src/content/adapter.ts';
+import { ID_BLANK_MS, PROBLEM_HOLD_MS, type ChatAdapter } from '../../src/content/adapter.ts';
 import { mockProvider } from '../../src/providers/mock.ts';
 import type { ProviderSpec } from '../../src/providers/spec.ts';
 import { $, adapterFor, addUser, box, el, finishReply, openPage, reply, sendButton, startReply, type Seen } from './adapter-page.ts';
@@ -287,7 +287,7 @@ describe('the page changes while Galamay types', () => {
     expect(await next).toEqual({ ok: true });
   });
 
-  it('files that were still uploading are taken out again, and nothing is sent', async () => {
+  it('files that were still uploading are taken out again by their name, and nothing else is touched or sent', async () => {
     class Transfer {
       readonly files: File[] = [];
       readonly items = { add: (f: File): void => void this.files.push(f) };
@@ -301,7 +301,7 @@ describe('the page changes while Galamay types', () => {
         setTimeout(() => {
           const b = el('button');
           b.addEventListener('click', gone);
-          $('#banners').append(el('div', { class: 'file' }, b));
+          $('#banners').append(el('div', { class: 'file' }, el('span', { text: 'a.txt' }), b));
         }, 3000),
       );
       const sent = a.send(TEXT, 'k', [new File(['x'], 'a.txt')]);
@@ -349,7 +349,10 @@ describe('the page changes while Galamay types', () => {
     await tick(200);
     history.replaceState(null, '', '/c/new1');
     sendButton().disabled = false;
+    // The address may be another chat's, still loading: nothing is pressed until that is ruled out.
     await tick(1000);
+    expect(box().value).toBe(TEXT);
+    await tick(ID_BLANK_MS);
     expect(await sent).toEqual({ ok: true });
   });
 
