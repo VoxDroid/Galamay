@@ -24,6 +24,8 @@ import {
   heldDecisions,
   holdApprovalRefresh,
   releaseApprovalRefresh,
+  lockSeen,
+  watchLock,
   removeTree,
   rowFor,
   launch,
@@ -504,15 +506,20 @@ describe('Galamay, from first start to undo', () => {
     ext.user(6, 'Actually, use another name');
     await byTestId(b, 'withdrawn');
     await shots(b, '20-approvals-withdrawn');
+    await watchLock(b, 'second.txt');
     ext.calls(6, 2, [{ id: 'c1', tool: 'fs.write', args: { path: at('second.txt'), content: '2' } }]);
     g = await groupFor(b, 'Actually, use another name');
     const card = g.$('[data-call="c1"]');
     await until('the new card', async () => (await card.getText()).includes('second.txt'));
-    expect(await card.getAttribute('data-armed')).toBe('false');
     // A new card, not the old one with new text.
     expect(await b.$$('[data-old]').length).toBe(0);
-    const fresh = card.$('[data-testid="allow"]');
-    expect(await fresh.isEnabled()).toBe(false);
+    // Locked when it appeared, and for the whole delay: told by the page itself, since a look from here can come after it.
+    await until('the new card to unlock', async () => (await lockSeen(b)).some((x) => x.allow));
+    const seen = await lockSeen(b);
+    expect(seen[0]).toMatchObject({ armed: 'false', allow: false });
+    // `ARM_DELAY_MS` in src/lib/approval.ts is 700.
+    const unlocked = seen.find((x) => x.allow || x.armed === 'true');
+    expect((unlocked?.at ?? 0) - (seen[0]?.at ?? 0)).toBeGreaterThan(600);
     await answer(b, g, 'c1', 'allow');
     await until('second.txt', () => existsSync(path.join(dirs.root, 'second.txt')));
     expect(existsSync(path.join(dirs.root, 'first.txt'))).toBe(false);

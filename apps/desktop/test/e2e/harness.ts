@@ -623,6 +623,33 @@ export async function releaseApprovalRefresh(browser: Browser): Promise<void> {
   });
 }
 
+/** What the page saw of a request's lock: when, and whether it could be allowed. */
+export interface LockSeen {
+  at: number;
+  armed: string | null;
+  allow: boolean;
+}
+
+/** Lets the page note each change of the lock on the request whose card holds `text`, from the moment the card appears. */
+export async function watchLock(browser: Browser, text: string): Promise<void> {
+  await browser.execute((words: string) => {
+    const seen: LockSeen[] = [];
+    (window as unknown as { __gmLock?: LockSeen[] }).__gmLock = seen;
+    new MutationObserver(() => {
+      const card = [...document.querySelectorAll('[data-testid="approval-call"]')].find((c) => c.textContent.includes(words));
+      if (!card) return;
+      const allow = card.querySelector<HTMLButtonElement>('[data-testid="allow"]');
+      const now = { at: performance.now(), armed: card.getAttribute('data-armed'), allow: allow !== null && !allow.disabled };
+      const last = seen.at(-1);
+      if (last?.armed !== now.armed || last.allow !== now.allow) seen.push(now);
+    }).observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+  }, text);
+}
+
+export async function lockSeen(browser: Browser): Promise<LockSeen[]> {
+  return browser.execute(() => (window as unknown as { __gmLock?: LockSeen[] }).__gmLock ?? []);
+}
+
 /** The browser extension's side of the link, link version 3. */
 export class Extension {
   private ws: WebSocket;
