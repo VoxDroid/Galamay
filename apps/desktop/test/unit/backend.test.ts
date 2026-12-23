@@ -32,7 +32,7 @@ const read = (file: string): string => readFileSync(path.join(APP, file), 'utf8'
  */
 function declared(): Map<string, string[]> {
   const out = new Map<string, string[]>();
-  const command = /#\[tauri::command(\(rename_all = "snake_case"\))?\]\s*(?:#\[[^\]]*\]\s*)*pub (?:async )?fn (\w+)\(([^{]*?)\)\s*(?:->|\{)/gs;
+  const command = /#\[tauri::command(\(rename_all = "snake_case"\))?\]\s*(?:#\[[^\]]*\]\s*)*pub (?:async )?fn (\w+)(?:<\w+: Runtime>)?\(([^{]*?)\)\s*(?:->|\{)/gs;
   const camel = (n: string): string => n.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase());
   const sources = readdirSync(path.join(APP, 'src')).filter((f) => f.endsWith('.rs'));
   for (const m of sources.flatMap((f) => [...read(`src/${f}`).matchAll(command)])) {

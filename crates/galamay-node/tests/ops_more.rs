@@ -355,6 +355,7 @@ fn git_shows_no_content_when_its_reading_cannot_be_recorded() {
 fn a_command_or_a_server_call_the_journal_cannot_record_is_not_handed_over() {
     let mut e = Env::new();
     e.node.set_commands(&e.p(""), true).unwrap();
+    #[cfg(windows)]
     let run = req(
         "c1",
         "proc.run",

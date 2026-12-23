@@ -11,8 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use common::*;
 use galamay_node::{
-    Access, Approval, BeforeAnswer, CallHooks, CallPlace, Node, NodeOptions, Outcome, Request,
-    Status, Verdict,
+    Access, Approval, BeforeAnswer, CallHooks, CallPlace, Node, Outcome, Request, Status, Verdict,
 };
 use galamay_protocol::wire::ChatLabel;
 use serde_json::json;
@@ -294,9 +293,9 @@ fn a_data_folder_or_a_folder_to_grant_whose_path_is_not_text_is_refused() {
     fs::create_dir(&odd).unwrap();
     let why = Node::open(&odd).map(|_| ()).unwrap_err().to_string();
     assert!(why.contains("not valid Unicode"), "{why}");
-    let opts = NodeOptions {
+    let opts = galamay_node::NodeOptions {
         home: Some(odd),
-        ..NodeOptions::default()
+        ..galamay_node::NodeOptions::default()
     };
     let (node, _) = Node::open_with(tmp.path().join("data"), opts).unwrap();
     let why = node

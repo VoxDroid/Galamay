@@ -75,6 +75,7 @@ fn hold(p: &Path) -> fs::File {
         .unwrap()
 }
 
+#[cfg(windows)]
 type Held = Arc<Mutex<Option<fs::File>>>;
 
 #[test]
