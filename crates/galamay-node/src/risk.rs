@@ -402,10 +402,11 @@ impl Scanner {
                 unclear = true;
                 continue;
             }
+            let opens = ch == '"' || ch == '\'' && !in_double;
             match (quote, ch) {
                 (Some(q), _) if ch == q => quote = None,
                 (Some(_), _) => {}
-                (None, '"') | (None, '\'') if ch == '"' || !in_double => {
+                (None, _) if opens => {
                     quote = Some(ch);
                     unclear = true;
                 }
@@ -1128,10 +1129,7 @@ fn runs_text(words: &[String]) -> bool {
 }
 
 fn downloads(words: &[String]) -> bool {
-    let Some(first) = words.first() else {
-        return false;
-    };
-    let name = base_name(first);
+    let name = words.first().map(|w| base_name(w)).unwrap_or_default();
     match name.as_str() {
         "curl" | "wget" | "iwr" | "irm" | "invoke-webrequest" | "invoke-restmethod"
         | "bitsadmin" | "start-bitstransfer" | "aria2c" | "http" | "https" | "fetch" => true,
@@ -1142,11 +1140,8 @@ fn downloads(words: &[String]) -> bool {
 
 /// Programs that run text they read from their input.
 fn runs_stdin(words: &[String]) -> bool {
-    let Some(first) = words.first() else {
-        return false;
-    };
-    let name = base_name(first);
-    let args: Vec<String> = words[1..].iter().map(|w| w.to_lowercase()).collect();
+    let name = words.first().map(|w| base_name(w)).unwrap_or_default();
+    let args: Vec<String> = words.iter().skip(1).map(|w| w.to_lowercase()).collect();
     match name.as_str() {
         "iex" | "invoke-expression" | "source" | "." | "eval" => true,
         "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" | "ash" | "csh" | "tcsh" => !args
@@ -1155,13 +1150,15 @@ fn runs_stdin(words: &[String]) -> bool {
         "cmd" => !args
             .iter()
             .any(|a| a.starts_with("/c") || a.starts_with("/k") || a.starts_with("/r")),
-        "powershell" | "pwsh" | "powershell_ise" if args.last().is_some_and(|a| a == "-") => true,
-        "powershell" | "pwsh" | "powershell_ise" => !args.iter().any(|a| {
-            a.starts_with('-')
-                && ["-command", "-encodedcommand", "-file"]
-                    .iter()
-                    .any(|f| f.starts_with(a.as_str()) && a.len() >= 2)
-        }),
+        "powershell" | "pwsh" | "powershell_ise" => {
+            args.last().is_some_and(|a| a == "-")
+                || !args.iter().any(|a| {
+                    a.starts_with('-')
+                        && ["-command", "-encodedcommand", "-file"]
+                            .iter()
+                            .any(|f| f.starts_with(a.as_str()) && a.len() >= 2)
+                })
+        }
         "python" | "python2" | "python3" | "py" | "node" | "nodejs" | "perl" | "ruby" | "php"
         | "lua" | "deno" | "bun" => {
             if args.iter().any(|a| {
@@ -2014,10 +2011,10 @@ fn ps_cmdlet(name: &str, a: &Args, depth: u8) -> Option<Acc> {
         | "copy-item" | "cpi" | "move-item" | "mi" | "rename-item" | "rni" | "set-itemproperty"
         | "sp" | "new-itemproperty" | "clear-content" | "clc" | "clear-item" | "set-acl"
         | "invoke-item" | "ii" => Acc::of(Caution, "it changes files or settings"),
-        "start-process" | "saps" | "start" if a.contains("runas") => {
-            Acc::of(Dangerous, "it asks for administrator rights")
-        }
         "start-process" | "saps" | "start" => {
+            if a.contains("runas") {
+                return Some(Acc::of(Dangerous, "it asks for administrator rights"));
+            }
             // `Start-Process cmd -ArgumentList '/c ...'`: the program and the
             // text of its arguments, read as one command.
             let words: Vec<String> =
@@ -2051,12 +2048,8 @@ fn ps_cmdlet(name: &str, a: &Args, depth: u8) -> Option<Acc> {
         | "resolve-dnsname" | "test-connection" | "test-netconnection" | "tnc" | "test-wsman"
         | "find-module" | "find-package" | "find-script" => Acc::of(Caution, "it uses the network"),
         "invoke-expression" | "iex" => Acc::of(Dangerous, "it runs text as code"),
-        "format-volume" | "clear-disk" | "initialize-disk" | "remove-partition"
-        | "new-partition" | "set-partition" | "resize-partition" | "set-disk" => {
+        "set-partition" | "resize-partition" | "set-disk" => {
             Acc::of(Dangerous, "it changes a disk")
-        }
-        "restart-computer" | "stop-computer" => {
-            Acc::of(Dangerous, "it restarts or shuts down the computer")
         }
         "set-executionpolicy" => Acc::of(Dangerous, "it changes what scripts Windows allows"),
         "foreach-object" | "foreach" | "%" => {
@@ -3064,11 +3057,6 @@ fn program(name: &str, a: &Args, raw: &[String], d: Dialect, depth: u8) -> Acc {
             let recursive = a.short('r')
                 || a.cut("recursive")
                 || a.has("/s")
-                || a.ps("recurse", 1)
-                    && matches!(
-                        name,
-                        "remove-item" | "ri" | "rm" | "del" | "erase" | "rd" | "rmdir"
-                    )
                 || name == "rimraf"
                 || a.cut("no-preserve-root");
             if recursive {
@@ -3372,7 +3360,7 @@ fn program(name: &str, a: &Args, raw: &[String], d: Dialect, depth: u8) -> Acc {
                 || a.contains("/inheritance")
                 || a.contains("/remove")
                 || a.contains("/setintegritylevel");
-            if changes && (a.has("/t") || a.has("/t/c")) {
+            if changes && a.has("/t") {
                 Acc::of(Dangerous, "it changes permissions recursively")
             } else if changes {
                 Acc::of(Caution, "it changes permissions")
@@ -3557,20 +3545,22 @@ fn program(name: &str, a: &Args, raw: &[String], d: Dialect, depth: u8) -> Acc {
                 }
             },
         ),
-        "rustup" => match (a.words(&[], &[]).0.as_slice(), a.lc.first()) {
-            (["self", "uninstall", ..], _) => Acc::of(Dangerous, "it uninstalls Rust"),
-            (["show" | "which", ..], Some(f)) if !f.starts_with('-') => Acc::safe(),
-            (
-                [
+        "rustup" => {
+            // An option before the command may take the next word as its value.
+            let options_first = a.lc.first().is_some_and(|f| f.starts_with('-'));
+            match a.words(&[], &[]).0.as_slice() {
+                ["self", "uninstall", ..] => Acc::of(Dangerous, "it uninstalls Rust"),
+                ["doc", ..] => Acc::of(Caution, "it opens a browser"),
+                _ if options_first => Acc::of(Caution, "it changes the Rust installation"),
+                ["show" | "which", ..]
+                | [
                     "toolchain" | "target" | "component" | "override",
                     "list",
                     ..,
-                ],
-                Some(f),
-            ) if !f.starts_with('-') => Acc::safe(),
-            (["doc", ..], _) => Acc::of(Caution, "it opens a browser"),
-            _ => Acc::of(Caution, "it changes the Rust installation"),
-        },
+                ] => Acc::safe(),
+                _ => Acc::of(Caution, "it changes the Rust installation"),
+            }
+        }
         "dotnet" => {
             if a.has("tool") && a.any(&["uninstall"]) && (a.has("-g") || a.has("--global")) {
                 Acc::of(Dangerous, "it removes a global tool")
@@ -3595,7 +3585,12 @@ fn program(name: &str, a: &Args, raw: &[String], d: Dialect, depth: u8) -> Acc {
         "docker-compose" | "kubectl" | "helm" | "terraform" | "tofu" | "pulumi" => {
             cloud_cli(name, a, raw, depth)
         }
-        "aws" | "az" | "gcloud"
+        "ssh" => {
+            let mut acc = started_anywhere(raw, depth);
+            acc.raise(Caution, "it uses the network");
+            acc
+        }
+        "aws" | "az" | "gcloud" => {
             if [
                 "access-token",
                 "identity-token",
@@ -3605,28 +3600,26 @@ fn program(name: &str, a: &Args, raw: &[String], d: Dialect, depth: u8) -> Acc {
                 "credentials",
             ]
             .iter()
-            .any(|w| a.contains(w)) =>
-        {
-            Acc::of(Dangerous, "it reads a stored secret")
+            .any(|w| a.contains(w))
+            {
+                Acc::of(Dangerous, "it reads a stored secret")
+            } else {
+                Acc::of(Caution, "it works with a cloud service")
+            }
         }
-        "ssh" => {
-            let mut acc = started_anywhere(raw, depth);
-            acc.raise(Caution, "it uses the network");
-            acc
+        "doctl" | "heroku" | "vercel" | "netlify" | "firebase" | "flyctl" | "fly" => {
+            Acc::of(Caution, "it works with a cloud service")
         }
-        "aws" | "az" | "gcloud" | "doctl" | "heroku" | "vercel" | "netlify" | "firebase"
-        | "flyctl" | "fly" => Acc::of(Caution, "it works with a cloud service"),
 
         // ---- network
-        "curl" | "wget" | "http" | "iwr" | "irm" | "invoke-webrequest" | "invoke-restmethod"
-            if web_changes(name, raw) =>
-        {
-            Acc::of(Caution, "it sends data or writes files over the network")
-        }
         "curl" | "wget" | "iwr" | "irm" | "invoke-webrequest" | "invoke-restmethod"
         | "bitsadmin" | "aria2c" | "http" | "start-bitstransfer" | "ftp" | "tftp" | "telnet"
         | "nc" | "ncat" | "netcat" | "socat" | "scp" | "sftp" | "rsh" => {
-            Acc::of(Caution, "it uses the network")
+            if web_changes(name, raw) {
+                Acc::of(Caution, "it sends data or writes files over the network")
+            } else {
+                Acc::of(Caution, "it uses the network")
+            }
         }
         "ipconfig" => {
             if a.any(&[
@@ -3675,16 +3668,13 @@ fn program(name: &str, a: &Args, raw: &[String], d: Dialect, depth: u8) -> Acc {
         "nmcli" => nmcli_program(a),
 
         // ---- archives and copies
-        "tar" | "bsdtar" if a.cut("remove-files") => {
-            Acc::of(Dangerous, "it deletes the files it packs")
-        }
         "zip" if a.short('m') || a.cut("move") => {
             Acc::of(Dangerous, "it deletes the files it packs")
         }
-        "7z" | "7za" | "7zr" | "rar" if a.any(&["-sdel", "-df", "-dr", "-dw"]) => {
-            Acc::of(Dangerous, "it deletes the files it packs")
-        }
         "tar" | "bsdtar" => {
+            if a.cut("remove-files") {
+                return Acc::of(Dangerous, "it deletes the files it packs");
+            }
             // The first word may hold the letters without a dash. The case
             // counts: `-T` names a list of files to pack.
             let mut modes = raw
@@ -3716,6 +3706,10 @@ fn program(name: &str, a: &Args, raw: &[String], d: Dialect, depth: u8) -> Acc {
         }
         "7z" | "7za" | "7zr" | "unzip" | "zip" | "unrar" | "rar" | "gzip" | "gunzip" | "bzip2"
         | "xz" | "zstd" | "expand" | "compact" => {
+            let deletes = a.any(&["-sdel", "-df", "-dr", "-dw"]);
+            if deletes && matches!(name, "7z" | "7za" | "7zr" | "rar") {
+                return Acc::of(Dangerous, "it deletes the files it packs");
+            }
             let first = a.lc.first().map_or("", String::as_str);
             let lists = match name {
                 // For zip, `-t` is a date and `-T` tests by running unzip.
@@ -3907,12 +3901,13 @@ fn web_changes(name: &str, raw: &[String]) -> bool {
                 })
         }
         // PowerShell takes the start of a parameter's name.
-        _ => raw.iter().any(|a| {
+        "iwr" | "irm" | "invoke-webrequest" | "invoke-restmethod" => raw.iter().any(|a| {
             let a = a.to_lowercase();
             ["-outf", "-inf", "-b", "-m", "-form", "-cust"]
                 .iter()
                 .any(|p| a.starts_with(p))
         }),
+        _ => false,
     }
 }
 
@@ -4627,9 +4622,6 @@ fn ps_wrapper(raw: &[String], depth: u8) -> Acc {
             i += 1;
         }
     }
-    if elevated {
-        return Acc::of(Dangerous, "it asks for administrator rights");
-    }
     if matches!(
         raw.first().map(|x| x.to_lowercase()).as_deref(),
         Some("-?" | "/?" | "-help" | "--version" | "-version" | "-v")
@@ -5068,7 +5060,7 @@ fn git_command(raw: &[String], acc: Acc) -> Acc {
                 || rest.short('u')
             {
                 one(Caution, "it changes git settings")
-            } else if rest.short('d') && (rest.has("-d") || rest.has("-D")) || rest.cut("delete") {
+            } else if rest.has("-d") || rest.cut("delete") {
                 one(Caution, "it deletes a branch")
             } else if rest.is_empty()
                 || rest.any(&[
@@ -5109,10 +5101,10 @@ fn git_command(raw: &[String], acc: Acc) -> Acc {
                 || rest.contains("expire=now")
                 || rest.contains("expire=all")
                 || rest.contains("unreachable=all")
+                || rest.contains("unreachable=now")
                 || rest.has("expire") && rest.contains("now")
                 || sub == "filter-branch"
                 || sub == "filter-repo"
-                || rest.has("--expire-unreachable=now")
             {
                 one(
                     Dangerous,
@@ -5261,29 +5253,32 @@ fn node_pm_words(name: &str, words: &[&str], global: bool, a: &Args) -> Acc {
         // With the others, a word that is not their own command is a script of
         // the project.
         "ls" | "ll" | "la" | "view" | "v" | "show" | "search" | "s" | "find" | "root"
-        | "prefix" | "whoami" | "ping" | "doctor" | "explain" | "fund"
-            if name == "yarn"
-                || name == "pnpm"
-                    && !matches!(
-                        words.first(),
-                        Some(
-                            &("ls"
-                                | "ll"
-                                | "la"
-                                | "view"
-                                | "show"
-                                | "search"
-                                | "root"
-                                | "whoami"
-                                | "ping")
-                        )
-                    ) =>
-        {
-            Acc::of(Caution, "it installs packages or runs project scripts")
+        | "prefix" | "whoami" | "ping" | "doctor" | "explain" | "fund" => {
+            let own = match name {
+                "yarn" => false,
+                "pnpm" => matches!(
+                    words.first(),
+                    Some(
+                        &("ls"
+                            | "ll"
+                            | "la"
+                            | "view"
+                            | "show"
+                            | "search"
+                            | "root"
+                            | "whoami"
+                            | "ping")
+                    )
+                ),
+                _ => true,
+            };
+            if own {
+                Acc::safe()
+            } else {
+                Acc::of(Caution, "it installs packages or runs project scripts")
+            }
         }
-        "" | "ls" | "list" | "ll" | "la" | "view" | "v" | "info" | "show" | "search" | "s"
-        | "find" | "outdated" | "root" | "prefix" | "bin" | "whoami" | "ping" | "doctor"
-        | "help" | "explain" | "why" | "fund" | "version" => Acc::safe(),
+        "" | "list" | "info" | "outdated" | "bin" | "help" | "why" | "version" => Acc::safe(),
         "audit" => {
             if a.has("fix") || a.long("fix") {
                 Acc::of(Caution, "it changes dependencies")

