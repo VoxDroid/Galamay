@@ -18,5 +18,13 @@ export default defineConfig({
     // The status chip imports its styles as strings (?inline); the tests check them.
     css: true,
     testTimeout: 60_000,
+    // `pnpm coverage`: every source file counts, also one no test loads.
+    coverage: {
+      provider: 'v8',
+      include: ['src/**/*.{ts,svelte}'],
+      exclude: ['**/*.d.ts'],
+      reporter: ['text-summary', 'json-summary', 'json'],
+      reportsDirectory: 'coverage',
+    },
   },
 });

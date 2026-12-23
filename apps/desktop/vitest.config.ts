@@ -9,5 +9,13 @@ export default defineConfig({
     environment: 'jsdom',
     setupFiles: ['test/unit/setup.ts'],
     testTimeout: 30_000,
+    // `pnpm coverage`: every source file counts, also one no test loads.
+    coverage: {
+      provider: 'v8',
+      include: ['src/**/*.{ts,svelte}'],
+      exclude: ['**/*.d.ts'],
+      reporter: ['text-summary', 'json-summary', 'json'],
+      reportsDirectory: 'coverage',
+    },
   },
 });

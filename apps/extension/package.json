@@ -10,6 +10,7 @@
     "typecheck": "pnpm assets && tsc --noEmit -p tsconfig.json && svelte-check --tsconfig ./tsconfig.json --fail-on-warnings --threshold warning",
     "lint": "pnpm assets && eslint . --max-warnings 0",
     "test": "pnpm assets && vitest run",
+    "coverage": "pnpm assets && vitest run --coverage",
     "build": "node scripts/build.ts --mode production",
     "build:dev": "node scripts/build.ts --mode development",
     "build:firefox": "node scripts/build.ts --mode production --target firefox",

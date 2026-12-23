@@ -11,6 +11,9 @@ Thumbs.db
 !.env.example
 /test-results/
 /playwright-report/
+/coverage/
+/apps/*/coverage/
+/i18n/coverage/
 *.blend1
 
 # Signing keys never belong here (docs/releasing.md)

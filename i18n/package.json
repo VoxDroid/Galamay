@@ -8,7 +8,8 @@
   "scripts": {
     "extract": "node scripts/extract.ts",
     "check": "node scripts/check.ts",
-    "test": "vitest run"
+    "test": "vitest run",
+    "coverage": "vitest run --coverage"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

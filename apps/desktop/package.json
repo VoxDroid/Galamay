@@ -14,6 +14,7 @@
     "lint": "pnpm assets && eslint . --max-warnings 0",
     "check:emoji": "node scripts/check-emoji.ts",
     "test": "pnpm assets && vitest run",
+    "coverage": "pnpm assets && vitest run --coverage",
     "rust:fmt": "cargo fmt -p galamay-desktop -- --check",
     "rust:clippy": "cargo clippy -p galamay-desktop --all-targets -- -D warnings",
     "rust:test": "cargo test -p galamay-desktop",
