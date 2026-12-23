@@ -525,7 +525,15 @@ export class LinkClient {
     if (this.running) return this.running;
     if (this.isReady) return;
     if (this.retryTimer !== null) return; // a retry is already scheduled
-    const stored = await this.o.pairing.load();
+    let stored: Awaited<ReturnType<typeof this.o.pairing.load>>;
+    try {
+      stored = await this.o.pairing.load();
+    } catch (e) {
+      // Not the same as not paired: the pairing is there and could not be read now. Tried again like an app not found.
+      this.o.log(`could not read the pairing: ${String(e)}`);
+      if (!this.busy()) this.scheduleRetry('nothing');
+      return;
+    }
     const keys = sessionKeys(stored);
     this.onlyUnconfirmed = keys !== null && keys.key === null;
     if (keys === null) {

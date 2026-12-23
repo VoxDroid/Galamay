@@ -9,6 +9,7 @@
 import { ATTACH_WORDS, AttachError, fetchAll, type AskPart, type Part } from './attachments.ts';
 import { PACING_SPREAD, Pacer, pacingFor, pacingMs } from './pacing.ts';
 import { PROVIDERS, BUILD_KIND } from '#providers';
+import { keepNewest } from '../shared/keep-newest.ts';
 import { siteList } from '../shared/sites.ts';
 import { LinkClient, type LinkStatus, type PairingStore, type SocketLike } from './link.ts';
 import {
@@ -291,19 +292,13 @@ const bgTrace = new TabTraces();
 function sentForTab(id: string | null, tab: number): string | null {
   if (id !== null) {
     sentFor.set(id, tab);
-    if (sentFor.size > 300) {
-      const oldest = sentFor.keys().next();
-      if (!oldest.done) sentFor.delete(oldest.value);
-    }
+    keepNewest(sentFor, 300);
   }
   return id;
 }
 function track(id: string, r: Request): void {
   requests.set(id, r);
-  if (requests.size > 500) {
-    const oldest = requests.keys().next();
-    if (!oldest.done) requests.delete(oldest.value);
-  }
+  keepNewest(requests, 500);
 }
 
 const count = (n: number): string => n.toLocaleString('en');
@@ -515,7 +510,7 @@ function lookForApp(): void {
   const now = Date.now();
   if (now - lookedAt < LOOK_GAP_MS) return;
   lookedAt = now;
-  link.reconnectNow().catch((e: unknown) => log(`could not look for the app: ${String(e)}`));
+  void link.reconnectNow();
 }
 
 /** Whether Galamay works in this tab: in every chat, or in this one because the user chose it; never on a site switched off. */
@@ -787,8 +782,8 @@ function onSay(engineId: string, tab: number, text: string, chat?: string, now =
   if (!contentPorts.has(tab)) return reply(engineId, false, 'tab_not_available');
   if (now && sayWaits(tab, t.provider)) return reply(engineId, false, 'chat_busy');
   pacer.run(t.provider, () => {
-    // A new session meanwhile: the app that asked is gone.
-    if (link.sessionGeneration !== gen) return false;
+    // No session, or a new one meanwhile: the app that asked is gone, and nothing is typed for it any more.
+    if (!link.isReady || link.sessionGeneration !== gen) return false;
     // The tab went on to another conversation: the message is not for that one.
     const page = state.tabs[String(tab)];
     if (chat !== undefined && page?.chat !== chat) {
@@ -1419,10 +1414,7 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
         bgTrace.add(tab, `bg assistant_done turn=${m.turn} sent=${id !== null} why=${id !== null ? 'ok' : 'link_down'}`);
         if (id !== null) {
           replies.set(id, tab);
-          if (replies.size > 200) {
-            const oldest = replies.keys().next();
-            if (!oldest.done) replies.delete(oldest.value);
-          }
+          keepNewest(replies, 200);
         }
       }
       break;
@@ -1790,7 +1782,11 @@ accessKeeper.started();
 
 chrome.tabs.onRemoved.addListener((tab) => {
   void ready.then(() => {
-    contentPorts.delete(tab);
+    // The browser may tell of the closed tab before the page's connection ends: its sends are settled here then.
+    if (contentPorts.delete(tab)) {
+      pageLeft(tab);
+      forgetPage(tab);
+    }
     const timer = closeTimers.get(tab);
     if (timer !== undefined) clearTimeout(timer);
     closeTimers.delete(tab);

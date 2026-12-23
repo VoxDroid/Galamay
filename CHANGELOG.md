@@ -107,6 +107,13 @@ forgets the settings it does not know.
 - A message sent for a connected program into a chat page that was still
   loading, and then went to the background, goes out once the page is shown.
   Before, its text stayed in the message box.
+- A chat tab closed while Galamay typed a result into it could leave that
+  result without an answer to the app, when the browser told of the closed tab
+  first. It is now always answered.
+- When the browser's storage could not be read for a moment, the extension
+  stopped looking for the app for up to half a minute. It now tries again.
+- A message a connected program asked for, still waiting for its turn, is no
+  longer typed into the chat once the app has been closed.
 - On a slow computer a chat site may show your message minutes after you sent
   it. Galamay now still knows it as yours and reads the reply. Before, it
   waited 15 seconds, and the AI's request was left lying there without a word.

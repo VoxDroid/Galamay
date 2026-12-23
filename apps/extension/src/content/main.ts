@@ -17,6 +17,7 @@ import { greet } from './greet.ts';
 import { ModelWatch } from './model.ts';
 import { TITLE_LOOK_MS, TitleWatch } from './title.ts';
 import { CHIP_FONT_PATH, CHIP_MARK_PATHS } from '../shared/assets.ts';
+import { keepNewest } from '../shared/keep-newest.ts';
 import { REPLY_MAX_CHARS, type AdapterState, type SiteMode } from '../shared/protocol.ts';
 
 /** How often the page looks at whether its tab is in the background and at the site's mode (a change of the tab's visibility is looked at at once). */
@@ -315,10 +316,7 @@ function run(spec: ProviderSpec): void {
         const list = pendingFiles.get(m.key) ?? [];
         list[m.index] = fileOf(m.name, m.mime, m.b64);
         pendingFiles.set(m.key, list);
-        if (pendingFiles.size > 4) {
-          const oldest = pendingFiles.keys().next();
-          if (!oldest.done) pendingFiles.delete(oldest.value);
-        }
+        keepNewest(pendingFiles, 4);
         break;
       }
       case 'file_gone':
@@ -368,10 +366,7 @@ function run(spec: ProviderSpec): void {
           // Only results that may have typed are final; the others may be retried.
           if (r.ok || !notTyped(r.error)) {
             results.set(key, result);
-            if (results.size > 200) {
-              const oldest = results.keys().next();
-              if (!oldest.done) results.delete(oldest.value);
-            }
+            keepNewest(results, 200);
           }
           post({ k: 'delivery', rid, key, ...result });
           // The site may refuse it for a speed limit: then it is typed again after a wait.
