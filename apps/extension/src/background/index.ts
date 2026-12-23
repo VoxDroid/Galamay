@@ -1085,6 +1085,7 @@ function onSendText(engineId: string, tab: number, task: string, seq: number, te
     return;
   }
   state.sendLog[key] = { tab, status: 'pending', ok: false, at: Date.now() };
+  const chat = state.tabs[String(tab)]?.chat;
   pruneSendLog(state);
   // The record must be stored before typing starts, so neither a worker restart nor a
   // browser restart can lose it. If it cannot be stored, nothing is typed.
@@ -1100,9 +1101,15 @@ function onSendText(engineId: string, tab: number, task: string, seq: number, te
         // Galamay's messages on one site keep the gap the user set (Settings); the user's own are never held.
         pacer.run(state.tabs[String(tab)]?.provider ?? '', () => {
           if (state.sendLog[key]?.status !== 'pending') return false; // settled while it waited (the page left)
+          const page = state.tabs[String(tab)];
+          // The user opened another chat while it waited: results of one chat never go into another.
+          if (page === undefined || page.chat !== chat) {
+            settleSend(key, false, 'chat_changed');
+            return false;
+          }
           const handed =
             files.every((f, index) => toTab(tab, { k: 'file', key, index, name: f.name, mime: f.mime, b64: f.b64 })) &&
-            toTab(tab, files.length > 0 ? { k: 'send_text', rid: crypto.randomUUID(), key, text, task, files: files.length } : { k: 'send_text', rid: crypto.randomUUID(), key, text, task });
+            toTab(tab, { k: 'send_text', rid: crypto.randomUUID(), key, text, task, session: page.session, ...(files.length > 0 ? { files: files.length } : {}) });
           if (handed) {
             markSend(typingIn, tab, key, true);
             changed();

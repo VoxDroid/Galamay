@@ -107,6 +107,12 @@ forgets the settings it does not know.
 - A message sent for a connected program into a chat page that was still
   loading, and then went to the background, goes out once the page is shown.
   Before, its text stayed in the message box.
+- Results of one chat can no longer end up in another. When you opened another
+  chat in the same tab in the seconds before Galamay sent its results (longer
+  with files or while the site was slow), they were sent into the chat you had
+  opened. Now nothing is sent there, and the text is taken out of the message
+  box. A connected program's message was told as sent in that case, and stayed
+  in the box; it is now told that the chat changed.
 - A chat tab closed while Galamay typed a result into it could leave that
   result without an answer to the app, when the browser told of the closed tab
   first. It is now always answered.

@@ -338,6 +338,8 @@ function run(spec: ProviderSpec): void {
       }
       case 'send_text': {
         const { rid, key } = m;
+        // The conversation it is for: it may wait here for a free chat, and the user may open another one meanwhile.
+        const session = m.session ?? adapter.conv().session;
         // The background never sends a key twice; this page refuses to type one twice anyway.
         if (typing.has(key)) return;
         const earlier = results.get(key);
@@ -357,7 +359,7 @@ function run(spec: ProviderSpec): void {
         const ready = files.filter((f) => f !== undefined);
         // A busy chat (the AI replying, text in the message box): held a few seconds, else `chat_busy` and the app sends it again.
         void holds.deliver(m.task ?? key, key, {
-          send: () => adapter.send(m.text, key, ready),
+          send: () => adapter.send(m.text, key, ready, false, session),
           isFree: () => adapter.isFree(),
           held: (on) => post({ k: 'held', key, on }),
         }).then((r) => {
@@ -372,7 +374,7 @@ function run(spec: ProviderSpec): void {
           // The site may refuse it for a speed limit: then it is typed again after a wait.
           if (r.ok) cap.sent({ text: m.text, key, files: ready });
           // A send that failed for a reason on the page, not because Galamay is off or the chat is busy.
-          if (!r.ok && r.error !== SWITCHED_OFF && r.error !== NOT_IN_USE && r.error !== 'chat_busy') probeSelf();
+          if (!r.ok && r.error !== SWITCHED_OFF && r.error !== NOT_IN_USE && r.error !== 'chat_busy' && r.error !== 'chat_changed') probeSelf();
         });
         break;
       }

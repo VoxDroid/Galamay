@@ -36,6 +36,7 @@ import { ATTACH_TIMES, WAY_WORDS, attachGeneric, type AttachTimes } from './atta
 
 /** How long a send waits for the send button while its files upload. */
 const UPLOAD_WAIT_MS = 60_000;
+import { keepNewest } from '../shared/keep-newest.ts';
 import { ATTACHMENTS_MAX } from '../shared/protocol.ts';
 import type { AdapterState, SavedPrompt } from '../shared/protocol.ts';
 import { expandPrompt, fillPrompt } from '../shared/prompts.ts';
@@ -305,6 +306,8 @@ interface Intent {
   block: string | null;
   /** Typed for a message the app sent by itself: not the user's act. */
   own?: true;
+  /** The page showed the message: it was sent. Being dropped from the list says nothing (another chat was opened). */
+  seen?: true;
   /** A send the site has taken but not drawn yet: the intent is not dropped as old before this time. */
   keepUntil?: number;
 }
@@ -1633,10 +1636,13 @@ export class ChatAdapter {
 
   /**
    * Types `text` into the composer and sends it. Calls run one after another.
-   * `key` names the send (task and seq) the text belongs to.
+   * `key` names the send (task and seq) the text belongs to. `session` is
+   * the conversation it is meant for (`conv().session`, by default the one
+   * shown when this is called): results of one chat never go into another, so
+   * when the page has moved on the answer is `chat_changed` and nothing is sent.
    */
-  send(text: string, key: string | null = null, files: readonly File[] = [], resend = false): Promise<SendResult> {
-    const run = this.sendChain.then(async () => this.sendResult(await this.sendNow(text, key, files, resend)));
+  send(text: string, key: string | null = null, files: readonly File[] = [], resend = false, session = this.sessionToken): Promise<SendResult> {
+    const run = this.sendChain.then(async () => this.sendResult(await this.sendNow(text, key, files, resend, session)));
     this.sendChain = run.catch(() => undefined);
     return run;
   }
@@ -2090,13 +2096,14 @@ export class ChatAdapter {
     return r;
   }
 
-  private async sendNow(text: string, key: string | null, files: readonly File[], resend: boolean): Promise<SendResult> {
+  private async sendNow(text: string, key: string | null, files: readonly File[], resend: boolean, session: string): Promise<SendResult> {
     if (!this.started) return { ok: false, error: 'adapter_stopped' };
     if (!this.on) return { ok: false, error: this.offError };
+    if (this.moved(session)) return { ok: false, error: 'chat_changed' };
     this.typing++;
     this.unmatched = new Set();
     try {
-      return this.sendEnded(await this.typeAndSend(text, key, files, resend));
+      return this.sendEnded(await this.typeAndSend(text, key, files, resend, session));
     } finally {
       this.unmatched = null;
       this.sendWatch = null;
@@ -2201,7 +2208,13 @@ export class ChatAdapter {
     await this.waitFor(() => this.filesShown() === 0, 1000);
   }
 
-  private async typeAndSend(text: string, key: string | null, files: readonly File[], resend: boolean): Promise<SendResult> {
+  /** Whether the page has gone on to another conversation than `session`, looked at now. A new chat that gets its id is the same one. */
+  private moved(session: string): boolean {
+    this.evaluate();
+    return this.sessionToken !== session;
+  }
+
+  private async typeAndSend(text: string, key: string | null, files: readonly File[], resend: boolean, session: string): Promise<SendResult> {
     // The user's page file may be in the box, where the site need not show it: held like a box the user is typing in.
     if (this.pageFileWaiting()) return { ok: false, error: 'composer_not_empty' };
     const state = this.state();
@@ -2224,15 +2237,15 @@ export class ChatAdapter {
       if (why !== null) return { ok: false, error: why };
       // From here on the files' own cards are expected; only more of them mean the text became one.
       this.attachBase = this.attachmentCount();
-      const r = await this.typeOwn(composer, text, key, true);
+      const r: SendResult = this.moved(session) ? { ok: false, error: 'chat_changed' } : await this.typeOwn(composer, text, key, session, true);
       if (!r.ok) await this.attachedRemove?.();
       this.attachedRemove = null;
       return r;
     }
-    return this.typeOwn(composer, text, key);
+    return this.typeOwn(composer, text, key, session);
   }
 
-  private async typeOwn(composer: Element, text: string, key: string | null, withFiles = false): Promise<SendResult> {
+  private async typeOwn(composer: Element, text: string, key: string | null, session: string, withFiles = false): Promise<SendResult> {
 
     const started = Date.now();
     // From here on the text is Galamay's own, whichever way it goes out.
@@ -2259,8 +2272,14 @@ export class ChatAdapter {
     }
     // With files, the send button may stay off while they upload.
     const canSend = await this.waitFor(() => isSent() || this.enabled(this.sendEl()), withFiles ? UPLOAD_WAIT_MS : 3000);
+    const moved = this.moved(session);
     // Sent meanwhile (the user pressed Enter on it): that is this send, and it went out once.
     if (isSent()) return { ok: true };
+    if (moved) {
+      if (this.composerHolds(text)) await this.clearComposer();
+      forget();
+      return { ok: false, error: 'chat_changed' };
+    }
     const now = this.one(this.spec.composer.selector);
     const holds = now !== null && normalize(this.readComposer(now)) === normalize(text);
     if (!holds) {
@@ -2283,8 +2302,11 @@ export class ChatAdapter {
     this.trace.add('send pressed n=1');
     this.watchSend(started, null);
     this.press(btn);
-    if (await this.pressUntilSent(own)) return { ok: true };
-    return (await this.sentWhenShown(own)) ? { ok: true } : notSent();
+    if (await this.pressUntilSent(own, session)) return { ok: true };
+    if (await this.sentWhenShown(own, session)) return { ok: true };
+    // Pressed, and the user opened another chat with the text still in the box: it does not stay there.
+    if (this.moved(session) && this.composerHolds(text)) await this.clearComposer();
+    return notSent();
   }
 
   /**
@@ -2295,7 +2317,7 @@ export class ChatAdapter {
    * the box is pressed again. Not when the page drew a message it could not
    * match, nor once Galamay is switched off or lets the page go.
    */
-  private async sentWhenShown(own: OwnText): Promise<boolean> {
+  private async sentWhenShown(own: OwnText, session: string): Promise<boolean> {
     const parked = (): boolean =>
       this.isHidden() && !own.sent && this.started && this.on && !this.drewAnother();
     if (!parked()) return false;
@@ -2307,7 +2329,7 @@ export class ChatAdapter {
         if (own.sent) return true;
         if (this.isHidden()) continue;
         this.trace.add('send looked at again, tab shown');
-        if (await this.pressLoop(own)) return true;
+        if (await this.pressLoop(own, session)) return true;
       }
       return own.sent;
     } finally {
@@ -2323,8 +2345,8 @@ export class ChatAdapter {
    * on, the button is pressed again, at most `SEND_PRESSES` times in all. Text
    * that went out empties the composer, so a press never sends twice.
    */
-  private async pressUntilSent(own: { readonly text: string; readonly sent: boolean }): Promise<boolean> {
-    if (await this.pressLoop(own)) return true;
+  private async pressUntilSent(own: { readonly text: string; readonly sent: boolean }, session: string): Promise<boolean> {
+    if (await this.pressLoop(own, session)) return true;
     // The site may have taken it and not drawn it yet: waited for longer (`SEND_TAKEN_WAIT_MS`).
     return this.waitTaken(() => own.sent);
   }
@@ -2363,7 +2385,7 @@ export class ChatAdapter {
     return this.waitFor(sent, Math.max(0, w.started + SEND_TAKEN_WAIT_MS - Date.now()));
   }
 
-  private async pressLoop(own: { readonly text: string; readonly sent: boolean }): Promise<boolean> {
+  private async pressLoop(own: { readonly text: string; readonly sent: boolean }, session: string): Promise<boolean> {
     const end = Date.now() + 10_000;
     for (let press = 1; ; press++) {
       const wait = Math.min(SEND_REPRESS_MS, end - Date.now());
@@ -2371,7 +2393,7 @@ export class ChatAdapter {
       if (Date.now() >= end) return own.sent;
       const btn = this.sendEl();
       // In a background tab a press may be waiting in the page for the tab to be shown: a second one could send twice.
-      if (this.isHidden() || press >= SEND_PRESSES || !this.composerHolds(own.text) || this.generating() || !this.enabled(btn)) {
+      if (this.moved(session) || this.isHidden() || press >= SEND_PRESSES || !this.composerHolds(own.text) || this.generating() || !this.enabled(btn)) {
         return this.waitFor(() => own.sent, Math.max(0, end - Date.now()));
       }
       this.trace.add(`send pressed n=${press + 1}`);
@@ -2794,11 +2816,12 @@ export class ChatAdapter {
     const dropIntent = (): void => {
       if (intent !== null) this.intents = this.intents.filter((i) => i !== intent);
     };
+    const session = this.sessionToken;
     const started = Date.now();
     const usersBefore = this.all(this.spec.userMessage).length;
     // Seen sent: the page's detection took the intent (in use), or the message shows on the page (not in use).
     const sent = (): boolean => {
-      if (intent !== null) return !this.intents.includes(intent);
+      if (intent !== null) return intent.seen === true;
       const users = this.all(this.spec.userMessage);
       const last = users.at(-1);
       return users.length > usersBefore && last !== undefined && this.showsText(last, text);
@@ -2844,7 +2867,7 @@ export class ChatAdapter {
       if (await this.waitFor(sent, 10_000)) return { ok: true };
       return (await this.waitTaken(sent)) ? { ok: true } : notSent();
     }
-    if (to !== undefined && !this.shows(to)) {
+    if (this.moved(session) || (to !== undefined && !this.shows(to))) {
       if (!(await this.clearComposer())) this.keepUnsentSay(text);
       dropIntent();
       return { ok: false, error: 'chat_changed' };
@@ -2861,7 +2884,7 @@ export class ChatAdapter {
     this.watchSend(started, intent);
     this.press(btn);
     const press = { text: typed, get sent(): boolean { return sent(); } };
-    return (await this.pressUntilSent(press)) ? { ok: true } : notSent();
+    return (await this.pressUntilSent(press, session)) ? { ok: true } : notSent();
   }
 
   /**
@@ -2881,7 +2904,7 @@ export class ChatAdapter {
     this.typing++;
     this.trace.add('say looked at again, tab shown');
     try {
-      const done = await this.pressLoop({ text: held.text, get sent(): boolean { return held.sent(); } });
+      const done = await this.pressLoop({ text: held.text, get sent(): boolean { return held.sent(); } }, held.conv.session);
       // Hidden again before it went out: the next time it is shown.
       if (!done && this.isHidden() && this.composerHolds(held.text)) {
         if (held.intent !== null) held.intent.keepUntil = Number.POSITIVE_INFINITY;
@@ -3324,20 +3347,14 @@ export class ChatAdapter {
     const id = this.msgId(el);
     if (id === null || this.seenIds.has(id)) return;
     this.seenIds.add(id);
-    if (this.seenIds.size > SEEN_IDS_MAX) {
-      const oldest = this.seenIds.values().next();
-      if (!oldest.done) this.seenIds.delete(oldest.value);
-    }
+    keepNewest(this.seenIds, SEEN_IDS_MAX);
   }
 
   /** Adds to a set of what was seen; the oldest goes when it is full. */
   private remember(set: Set<string>, value: string): void {
     if (set.has(value)) return;
     set.add(value);
-    if (set.size > SEEN_IDS_MAX) {
-      const oldest = set.values().next();
-      if (!oldest.done) set.delete(oldest.value);
-    }
+    keepNewest(set, SEEN_IDS_MAX);
   }
 
   /** Everything shown now is history. */
@@ -3455,6 +3472,7 @@ export class ChatAdapter {
     if (intent === undefined) return false;
     this.unwatchLate(el);
     this.seenSent(el);
+    intent.seen = true;
     this.intents = this.intents.filter((i) => i !== intent);
     // What a `say` left in the box, sent later: Galamay's words, not the user's writing.
     if (this.takeUnsentSay(intent.text)) intent.own = true;

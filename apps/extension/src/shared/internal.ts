@@ -299,8 +299,11 @@ export type BgToContent =
   | { k: 'instructions'; text: string }
   /** Highest turns used in conversations, for one the page just opened. */
   | { k: 'turns'; turns: Record<string, number> }
-  /** `files`: how many `file` messages for this `key` came just before; they go into the composer first. */
-  | { k: 'send_text'; rid: string; key: string; text: string; files?: number; task?: string }
+  /**
+   * `files`: how many `file` messages for this `key` came just before; they go into the composer first.
+   * `session`: the conversation the text is for (`Conv.session`); the page types it into no other.
+   */
+  | { k: 'send_text'; rid: string; key: string; text: string; files?: number; task?: string; session?: string }
   /** One checked file of the send `key` (`index` from 0), as standard base64; sent one by one to keep each message small. */
   | { k: 'file'; key: string; index: number; name: string; mime: string; b64: string }
   /** The user's "Attach a page": put this text file into the message box. Nothing is typed or sent. */
@@ -1002,8 +1005,16 @@ export function parseBgToContent(x: unknown): BgToContent | null {
     case 'send_text':
       if (!(isStr(x['rid'], 128) && isStr(x['key'], MAX_KEY) && isStr(x['text']))) return null;
       if (x['task'] !== undefined && !isStr(x['task'], 64)) return null;
+      if (x['session'] !== undefined && !isStr(x['session'], 128)) return null;
       {
-        const send = { k: 'send_text' as const, rid: x['rid'], key: x['key'], text: x['text'], ...(typeof x['task'] === 'string' ? { task: x['task'] } : {}) };
+        const send = {
+          k: 'send_text' as const,
+          rid: x['rid'],
+          key: x['key'],
+          text: x['text'],
+          ...(typeof x['task'] === 'string' ? { task: x['task'] } : {}),
+          ...(typeof x['session'] === 'string' ? { session: x['session'] } : {}),
+        };
         if (x['files'] === undefined) return send;
         return typeof x['files'] === 'number' && Number.isInteger(x['files']) && x['files'] >= 1 && x['files'] <= ATTACHMENTS_MAX ? { ...send, files: x['files'] } : null;
       }
