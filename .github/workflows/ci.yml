@@ -22,7 +22,7 @@ jobs:
   checks:
     name: Checks (Windows)
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:

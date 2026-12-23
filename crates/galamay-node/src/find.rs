@@ -10,8 +10,9 @@ use crate::paths::{display, entry_order, fold, is_within, sensitive_in_names};
 use crate::text::{cut_shown_end, quote, shown_os, thousands};
 use crate::tools::RESULT_BODY_CHARS;
 
-/// Most entries one walk looks at.
-pub(crate) const WALK_LIMIT: usize = 100_000;
+/// Most entries one walk looks at (fewer in this crate's own unit tests, so
+/// that a folder past it is made quickly).
+pub(crate) const WALK_LIMIT: usize = if cfg!(test) { 2_000 } else { 100_000 };
 /// Folders not looked inside unless the call asks for everything.
 const SKIPPED_FOLDERS: &[&str] = &[".git", "node_modules"];
 /// Most characters of one relative path in a result.
@@ -483,5 +484,35 @@ mod tests {
         assert!(!name_matches("a*b*c", "aXXbYY"));
         assert!(!name_matches("?", ""));
         assert!(!name_matches("*.rs", "main.rs.bak"));
+    }
+
+    #[test]
+    fn a_walk_that_stops_early_says_that_entries_may_be_missing() {
+        let d = tempfile::tempdir().unwrap();
+        let everything = Walk {
+            pattern: None,
+            depth: 2,
+            all: false,
+        };
+        let mut seen = 0;
+        let mut look = |_: &Found| {
+            seen += 1;
+            true
+        };
+        for i in 0..WALK_LIMIT {
+            std::fs::create_dir(d.path().join(format!("f{i}"))).unwrap();
+        }
+        let data = d.path().join("no-data-folder");
+        let whole = walk(d.path(), &data, &everything, &mut look);
+        assert!(!whole.stopped && whole.notes().is_empty());
+        std::fs::create_dir(d.path().join("f0/more")).unwrap();
+        let cut = walk(d.path(), &data, &everything, &mut look);
+        assert!(cut.stopped);
+        assert_eq!(seen, 2 * WALK_LIMIT);
+        let notes = cut.notes();
+        assert!(
+            notes[0].contains("stopped after 2,000 entries"),
+            "{notes:?}"
+        );
     }
 }
