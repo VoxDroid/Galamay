@@ -113,6 +113,8 @@ forgets the settings it does not know.
   opened. Now nothing is sent there, and the text is taken out of the message
   box. A connected program's message was told as sent in that case, and stayed
   in the box; it is now told that the chat changed.
+- A message a site had taken by itself, and was already answering, could be told
+  as not sent when the page stood still. It is now told as sent once it shows.
 - A chat tab closed while Galamay typed a result into it could leave that
   result without an answer to the app, when the browser told of the closed tab
   first. It is now always answered.
