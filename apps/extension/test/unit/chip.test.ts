@@ -141,10 +141,15 @@ describe('status chip', () => {
     chip.siteState('ready');
     expect(top()).toBe('72px');
     // A button the site draws late is seen as well.
-    vi.advanceTimersByTime(600);
+    vi.advanceTimersByTime(60_000);
     there = banner;
-    vi.advanceTimersByTime(1900);
+    chip.keepClear();
     expect(top()).toBe('132px');
+    there = null;
+    chip.keepClear();
+    expect(top()).toBe('72px');
+    there = banner;
+    chip.keepClear();
     chip.dispose();
     vi.useRealTimers();
   });

@@ -105,8 +105,8 @@ type Box = Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'>;
 export const CHIP_NOTICE_GAP = 8;
 /** A notice taller than this is a page or a dialog, not a line at the top: the chip stays where it is. */
 const NOTICE_MAX_HEIGHT = 200;
-/** A site may slide its notice in, or draw its header late: the place is read again after each of these. */
-const PLACE_AGAIN_MS = [500, 2500] as const;
+/** A site may slide its notice in: the place is read again after this. What a slow page draws later, `keepClear` sees. */
+const PLACE_AGAIN_MS = 500;
 
 /** The top that puts the chip just below a notice it would cover, or null: the chip stays in its own place. */
 export function chipTopBelow(chip: Box, notice: Box): number | null {
@@ -147,7 +147,7 @@ export class StatusChip {
   private site: AdapterState | null = null;
   private fileHeld = false;
   private readonly avoid: (() => Element | null) | undefined;
-  private again: ReturnType<typeof setTimeout>[] = [];
+  private again: ReturnType<typeof setTimeout> | null = null;
   /** The extension was reloaded, updated or removed under this page: only a reload of the page brings Galamay back. */
   private left = false;
   private watching = false;
@@ -200,12 +200,17 @@ export class StatusChip {
     this.place();
     if (this.avoid === undefined) return;
     this.stopPlacing();
-    this.again = PLACE_AGAIN_MS.map((ms) => setTimeout(() => this.place(), ms));
+    this.again = setTimeout(() => this.place(), PLACE_AGAIN_MS);
   }
 
   private stopPlacing(): void {
-    for (const t of this.again) clearTimeout(t);
-    this.again = [];
+    if (this.again !== null) clearTimeout(this.again);
+    this.again = null;
+  }
+
+  /** Called every few seconds: a page may draw what the chip has to stay off, or take it away, at any time. */
+  keepClear(): void {
+    this.place();
   }
 
   /** The chip's own place, or just below what the site shows there (`avoid`). */

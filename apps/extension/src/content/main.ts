@@ -236,7 +236,10 @@ function run(spec: ProviderSpec): void {
     pageSent = now;
     post({ k: 'page', ...now });
   }
-  setInterval(lookPage, PAGE_LOOK_MS);
+  setInterval(() => {
+    lookPage();
+    if (!adapter.isHidden()) chip.keepClear();
+  }, PAGE_LOOK_MS);
   document.addEventListener('visibilitychange', lookPage);
 
   function onMessage(raw: unknown): void {
