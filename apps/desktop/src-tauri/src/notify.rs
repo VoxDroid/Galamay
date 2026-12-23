@@ -306,4 +306,42 @@ mod tests {
         assert!(!should_notify(&last, 0, true, true));
         assert!(should_notify(&last, 1, true, true));
     }
+
+    #[test]
+    fn counted_words_must_be_given_for_every_count() {
+        for spoil in [
+            (|w| {
+                w.waiting.pop();
+            }) as fn(&mut NativeWords),
+            |w| w.running.push("one more".into()),
+            |w| w.running[99] = String::new(),
+            |w| w.schedule = String::new(),
+            |w| {
+                w.modes = (0..17).map(|n| (n.to_string(), "x".into())).collect();
+            },
+            |w| {
+                w.modes.insert("auto".into(), "a\u{7}b".into());
+            },
+        ] {
+            let mut w = words();
+            spoil(&mut w);
+            assert!(matches!(w.check(), Err(AppError::Invalid(_))));
+        }
+        let mut w = words();
+        w.open = "x".repeat(MAX_WORDS);
+        assert!(w.check().is_ok(), "the longest that is taken");
+    }
+
+    #[test]
+    fn a_mode_with_no_word_is_left_out_of_the_tooltip() {
+        let w = words();
+        assert_eq!(
+            tray_tip(1, Some(ApprovalMode::Auto), 0, Some(&w)),
+            "1 offen"
+        );
+        // Words that were never checked give an empty line, not a panic.
+        let mut empty = words();
+        empty.waiting.clear();
+        assert_eq!(text(3, Some(&empty)), "");
+    }
 }

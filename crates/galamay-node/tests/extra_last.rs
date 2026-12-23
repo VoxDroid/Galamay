@@ -5,7 +5,7 @@
 mod common;
 
 use common::*;
-use galamay_node::{Approval, ExtraTools, Outcome, Status, StepStatus};
+use galamay_node::{Approval, ExtraTools, Node, Outcome, Status, StepStatus};
 use serde_json::json;
 
 fn run_clipboard_read(e: &Env) -> (Outcome, bool) {
@@ -40,19 +40,32 @@ fn reading_the_clipboard_is_journaled_and_marks_the_task_as_having_read() {
 }
 
 /// A journal that refuses to mark the task.
-fn refuse_the_mark(e: &Env) {
-    let c = rusqlite::Connection::open(e.data.join("journal.db")).unwrap();
+fn env_that_refuses_the_mark() -> Env {
+    let e = Env::new();
+    // Only one program at a time has the journal open.
+    let Env {
+        node, data, opts, ..
+    } = e;
+    drop(node);
+    let c = rusqlite::Connection::open(data.join("journal.db")).unwrap();
     c.execute_batch(
         "CREATE TRIGGER no_mark BEFORE UPDATE OF tainted ON tasks \
          BEGIN SELECT RAISE(ABORT, 'no mark'); END",
     )
     .unwrap();
+    drop(c);
+    let (node, _) = Node::open_with(&data, opts.clone()).unwrap();
+    Env {
+        node,
+        data,
+        opts,
+        ..e
+    }
 }
 
 #[test]
 fn a_clipboard_read_that_cannot_be_recorded_is_not_run() {
-    let e = Env::new();
-    refuse_the_mark(&e);
+    let e = env_that_refuses_the_mark();
     let (o, handed_over) = run_clipboard_read(&e);
     assert_eq!(o.status, Status::Error, "{}", o.body);
     assert!(o.body.contains("did not run it"), "{}", o.body);
@@ -60,10 +73,8 @@ fn a_clipboard_read_that_cannot_be_recorded_is_not_run() {
 }
 
 #[test]
-#[ignore = "fault: a call that is refused because the task cannot be marked leaves its journal row pending"]
 fn a_call_that_was_not_run_is_not_left_waiting_in_the_history() {
-    let e = Env::new();
-    refuse_the_mark(&e);
+    let e = env_that_refuses_the_mark();
     run_clipboard_read(&e);
     let rows = e.node.journal("t").unwrap();
     assert!(

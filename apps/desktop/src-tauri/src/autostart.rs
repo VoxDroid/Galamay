@@ -415,4 +415,39 @@ mod tests {
         );
         assert!(t.contains("<string>{label}</string>"), "{t}");
     }
+
+    #[test]
+    fn the_entry_starts_this_program_with_the_given_arguments() {
+        let a = Autostart::new(
+            "Galamay (no entry has this name)",
+            &["--autostart".to_owned()],
+        );
+        let command = a.command.as_deref().unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let name = exe.file_name().unwrap().to_str().unwrap();
+        assert!(command.contains(name), "{command}");
+        assert!(command.contains("--autostart"), "{command}");
+        // Only asked: the system has no entry of that name.
+        assert!(!a.is_on());
+    }
+
+    /// A program whose own location cannot be written as text has no command
+    /// to register. Nothing is written for it, and the user is told. The
+    /// same through the window's command.
+    #[test]
+    fn a_copy_with_no_command_line_cannot_be_turned_on() {
+        use tauri::Manager as _;
+        let app = tauri::test::mock_app();
+        app.manage(Autostart {
+            name: "Galamay (no entry has this name)".to_owned(),
+            command: None,
+        });
+        let e = crate::commands::set_start_at_login(app.state(), true).unwrap_err();
+        assert!(
+            e.to_string()
+                .starts_with("The system did not let Galamay add itself"),
+            "{e}"
+        );
+        assert!(!app.state::<Autostart>().is_on());
+    }
 }

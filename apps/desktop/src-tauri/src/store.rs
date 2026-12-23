@@ -206,6 +206,26 @@ pub struct PrefsFile {
     path: PathBuf,
     /// The current values.
     pub prefs: Prefs,
+    /// The values as the file last had them.
+    kept: Prefs,
+    /// A change of the values could not be saved.
+    unsaved: bool,
+}
+
+/// `file` with every value that differs between `before` and `now`, as `now`
+/// has it.
+fn with_changes(before: &Prefs, now: &Prefs, file: Prefs) -> Prefs {
+    let fields = |p: &Prefs| match serde_json::to_value(p) {
+        Ok(serde_json::Value::Object(m)) => m,
+        _ => serde_json::Map::new(),
+    };
+    let (before, mut out) = (fields(before), fields(&file));
+    for (name, value) in fields(now) {
+        if before.get(&name) != Some(&value) {
+            out.insert(name, value);
+        }
+    }
+    serde_json::from_value(serde_json::Value::Object(out)).unwrap_or(file)
 }
 
 impl PrefsFile {
@@ -213,9 +233,12 @@ impl PrefsFile {
     pub fn open(dir: &Path) -> Self {
         let path = dir.join(PREFS_FILE);
         let first = !path.exists();
+        let prefs: Prefs = load(&path);
         let mut p = Self {
-            prefs: load(&path),
+            kept: prefs.clone(),
+            prefs,
             path,
+            unsaved: false,
         };
         if first {
             // Versions before there were languages wrote this file only once
@@ -225,19 +248,67 @@ impl PrefsFile {
                 p.prefs.language = english();
             }
             p.save();
+            // Nothing the user set.
+            p.unsaved = false;
+            p.kept = p.prefs.clone();
         }
         p
     }
 
+    /// Reads the file again. A change the user made that could not be saved
+    /// holds until Galamay quits, so it is put into what the file has, which
+    /// may be more than could be read before.
+    pub fn look_again(&mut self, dir: &Path) {
+        let mut again = Self::open(dir);
+        if self.unsaved {
+            again.prefs = with_changes(&self.kept, &self.prefs, again.prefs);
+            again.save();
+        }
+        *self = again;
+    }
+
     /// Saves the current values. Returns whether that worked.
-    pub fn save(&self) -> bool {
-        save(&self.path, &self.prefs).is_ok()
+    pub fn save(&mut self) -> bool {
+        self.unsaved = save(&self.path, &self.prefs).is_err();
+        if !self.unsaved {
+            self.kept = self.prefs.clone();
+        }
+        !self.unsaved
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_change_held_back_does_not_cost_the_settings_that_could_not_be_read() {
+        let d = tempfile::tempdir().unwrap();
+        let (file, away) = (d.path().join(PREFS_FILE), d.path().join("away"));
+        let mut first = PrefsFile::open(d.path());
+        first.prefs.start_in_tray = true;
+        first.prefs.language = Some("de".to_owned());
+        assert!(first.save());
+        // The file cannot be read when Galamay starts, nor written later.
+        fs::rename(&file, &away).unwrap();
+        fs::create_dir(&file).unwrap();
+        let mut p = PrefsFile::open(d.path());
+        assert!(!p.prefs.start_in_tray);
+        p.prefs.close_window = CloseWindow::Tray;
+        assert!(!p.save());
+        // Still not: the change holds.
+        p.look_again(d.path());
+        assert_eq!(p.prefs.close_window, CloseWindow::Tray);
+        // The user repaired it.
+        fs::remove_dir(&file).unwrap();
+        fs::rename(&away, &file).unwrap();
+        p.look_again(d.path());
+        for p in [p, PrefsFile::open(d.path())] {
+            assert_eq!(p.prefs.close_window, CloseWindow::Tray);
+            assert!(p.prefs.start_in_tray);
+            assert_eq!(p.prefs.language.as_deref(), Some("de"));
+        }
+    }
 
     #[test]
     fn a_damaged_prefs_file_is_set_aside() {
@@ -251,7 +322,7 @@ mod tests {
     #[test]
     fn a_new_install_follows_the_system_language_and_an_older_one_stays_english() {
         let d = tempfile::tempdir().unwrap();
-        let p = PrefsFile::open(d.path());
+        let mut p = PrefsFile::open(d.path());
         assert_eq!(p.prefs.language, None);
         assert!(p.save());
         assert_eq!(PrefsFile::open(d.path()).prefs.language, None);
@@ -332,5 +403,28 @@ mod tests {
         let p = PrefsFile::open(d.path());
         assert_eq!(p.prefs.close_window, CloseWindow::Ask);
         assert!(!d.path().join(format!("{PREFS_FILE}.damaged")).exists());
+    }
+
+    #[test]
+    fn looking_again_reads_the_file_when_no_change_waits_to_be_saved() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join(PREFS_FILE);
+        let tmp = d.path().join(format!("{PREFS_FILE}.tmp"));
+        // The first save of a new installation fails: a folder is where the
+        // temporary file goes. The user has set nothing.
+        fs::create_dir(&tmp).unwrap();
+        let mut p = PrefsFile::open(d.path());
+        assert!(!file.exists());
+        fs::remove_dir(&tmp).unwrap();
+        fs::write(&file, br#"{"close_window":"quit"}"#).unwrap();
+        p.look_again(d.path());
+        assert_eq!(p.prefs.close_window, CloseWindow::Quit);
+        // The same after a change that was saved.
+        p.prefs.close_window = CloseWindow::Tray;
+        assert!(p.save());
+        fs::write(&file, br#"{"start_in_tray":true}"#).unwrap();
+        p.look_again(d.path());
+        assert_eq!(p.prefs.close_window, CloseWindow::Ask);
+        assert!(p.prefs.start_in_tray);
     }
 }

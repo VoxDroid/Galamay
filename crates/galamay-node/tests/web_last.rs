@@ -60,6 +60,15 @@ fn arguments_that_are_no_object_and_an_empty_header_name_are_refused() {
     )
     .unwrap_err();
     assert!(e.contains("header"), "{e}");
+    let e = parse_call(
+        "http.request",
+        &json!({"method": "GET", "url": "https://docs.example", "headers": {"h".repeat(65): "v"}}),
+    )
+    .unwrap_err();
+    assert!(e.contains("header"), "{e}");
+    // No arguments at all is read as none, so the address is what is missing.
+    let e = parse_call("web.fetch", &serde_json::Value::Null).unwrap_err();
+    assert!(e.contains("url"), "{e}");
 }
 
 #[test]

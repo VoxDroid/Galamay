@@ -47,7 +47,7 @@ impl Inner {
             arguments: note,
             end: None,
         };
-        let (_, step) = self.begin(task, r, summary, &rec, None)?;
+        // First, so that a failure leaves no row of a call that never ran.
         if crate::tools::taints(&tool) {
             self.db.set_tainted(task).map_err(|e| {
                 Fail::new(format!(
@@ -55,6 +55,7 @@ impl Inner {
                 ))
             })?;
         }
+        let (_, step) = self.begin(task, r, summary, &rec, None)?;
         self.external_starts.push(crate::types::ExternalStart {
             task: task.to_string(),
             call_id: r.id.clone(),

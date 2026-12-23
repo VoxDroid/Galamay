@@ -401,3 +401,317 @@ fn only<T>(r: Result<(Outcome, Option<T>), NodeError>) -> Outcome {
     assert!(start.is_none());
     o
 }
+
+// ---- folders that moved, vanished or cannot be looked at ----------------------
+
+/// A node whose only grants are these folders below `outside`.
+fn granted(folders: &[(&str, Access)]) -> Env {
+    let e = Env::new();
+    assert!(e.node.remove_scope(&e.p("")).unwrap());
+    for (rel, access) in folders {
+        fs::create_dir_all(e.outside.join(rel)).unwrap();
+        e.node.add_scope(&e.o(rel), *access).unwrap();
+    }
+    e
+}
+
+#[test]
+fn a_grant_from_an_older_format_that_is_no_folder_matches_nothing() {
+    let e = Env::new();
+    fs::write(e.outside.join("file"), "x").unwrap();
+    let file = e.outside.join("file").to_string_lossy().into_owned();
+    let e = with_journal(
+        e,
+        &format!(
+            "DELETE FROM grants;
+             INSERT INTO grants(ident, path, access, added_at) VALUES(NULL, '{file}', 'read', 1);
+             INSERT INTO grants(ident, path, access, added_at) VALUES(NULL, '.', 'read_write', 1);"
+        ),
+    );
+    assert_eq!(e.node.scopes().unwrap().len(), 2);
+    let here = std::env::current_dir().unwrap().join("Cargo.toml");
+    let here = here.to_string_lossy().replace('\\', "/");
+    for path in [e.o("file"), here] {
+        let p = e.plan("t", &[req("s", "fs.stat", json!({"path": path}))]);
+        assert_eq!(
+            p[0].verdict,
+            galamay_node::Verdict::Blocked,
+            "{}",
+            p[0].reason
+        );
+    }
+}
+
+#[test]
+fn what_cannot_be_a_folder_is_not_asked_about_for_removal() {
+    let e = Env::new();
+    fails(e.node.scope_removal("relative/path"), "full path");
+    fails(e.node.remove_scope_report("relative/path"), "full path");
+    fails(e.node.scope_removal_notice("relative/path"), "full path");
+    fails(e.node.set_commands("relative/path", true), "full path");
+}
+
+#[test]
+fn removing_a_read_grant_that_nothing_would_make_writable_needs_no_warning() {
+    // Standing alone, and there.
+    let e = granted(&[("r", Access::Read)]);
+    assert_eq!(e.node.scope_removal_notice(&e.o("r")).unwrap(), None);
+    // Gone, with no folder Galamay may change.
+    fs::remove_dir(e.outside.join("r")).unwrap();
+    assert_eq!(e.node.scope_removal_notice(&e.o("r")).unwrap(), None);
+    // Gone, with one: it may be in there, unseen.
+    fs::create_dir(e.outside.join("w")).unwrap();
+    e.node.add_scope(&e.o("w"), Access::ReadWrite).unwrap();
+    let w = e.node.scope_removal_notice(&e.o("r")).unwrap().unwrap();
+    assert!(w.contains("becomes writable"), "{w}");
+}
+
+#[test]
+fn a_new_folder_where_a_changeable_grant_vanished_is_refused_without_the_read_warning() {
+    let e = granted(&[("g", Access::ReadWrite)]);
+    fs::remove_dir(e.outside.join("g")).unwrap();
+    fs::create_dir(e.outside.join("g")).unwrap();
+    let why = e
+        .node
+        .add_scope(&e.o("g"), Access::ReadWrite)
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("Remove that grant first"), "{why}");
+    assert!(!why.contains("makes it writable"), "{why}");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_folder_that_cannot_be_listed_does_not_end_the_search_for_a_moved_grant() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let e = granted(&[("outer", Access::ReadWrite), ("g", Access::Read)]);
+    fs::create_dir_all(e.outside.join("outer/locked")).unwrap();
+    fs::create_dir_all(e.outside.join("outer/sub")).unwrap();
+    fs::rename(e.outside.join("g"), e.outside.join("outer/sub/g")).unwrap();
+    // FILE_FLAG_BACKUP_SEMANTICS opens folders.
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .custom_flags(0x0200_0000)
+        .open(e.outside.join("outer/locked"))
+        .unwrap();
+    let report = e.node.scope_removal(&e.o("g")).unwrap();
+    drop(held);
+    assert!(
+        report.message.contains("only updates the list"),
+        "{}",
+        report.message
+    );
+}
+
+/// The search goes through 100,000 entries and no more (`FIND_LIMIT`), so
+/// that removing a grant cannot take for ever.
+#[test]
+fn a_moved_grant_is_searched_for_only_so_far() {
+    let e = granted(&[("outer", Access::ReadWrite), ("g", Access::Read)]);
+    let many = e.outside.join("outer/a");
+    fs::create_dir(&many).unwrap();
+    for i in 0..100_000 {
+        fs::File::create(many.join(i.to_string())).unwrap();
+    }
+    fs::create_dir(many.join("z")).unwrap();
+    fs::rename(e.outside.join("g"), many.join("z/g")).unwrap();
+    let report = e.node.scope_removal(&e.o("g")).unwrap();
+    assert!(
+        report.message.contains("could not find the folder"),
+        "{}",
+        report.message
+    );
+}
+
+/// A folder name the system allows and no text can hold, and the short name
+/// Windows gives it, by which a link can still be made to it.
+#[cfg(windows)]
+fn unwritable_name() -> (std::ffi::OsString, &'static str) {
+    use std::os::windows::ffi::OsStringExt;
+    let mut name: Vec<u16> = "odd".encode_utf16().collect();
+    name.push(0xd800);
+    name.extend(" name".encode_utf16());
+    (std::ffi::OsString::from_wide(&name), "ODDNAM~1")
+}
+
+#[cfg(windows)]
+#[test]
+fn a_folder_whose_name_is_not_unicode_is_not_stored() {
+    let (name, short) = unwritable_name();
+    // Granted through a link to it.
+    let e = Env::new();
+    fs::create_dir(e.outside.join(&name)).unwrap();
+    // A drive that gives no short names leaves no way to type this folder.
+    if !e.outside.join(short).is_dir() {
+        return;
+    }
+    dir_link(&e.outside.join("way"), &e.outside.join(short));
+    fails(
+        e.node.add_scope(&e.o("way"), Access::Read),
+        "not valid Unicode",
+    );
+
+    // Renamed to such a name after it was granted: the old one stays listed.
+    let e = granted(&[("g", Access::Read)]);
+    fs::rename(e.outside.join("g"), e.outside.join(&name)).unwrap();
+    dir_link(&e.outside.join("way"), &e.outside.join(short));
+    let call = req("s", "fs.list", json!({"path": e.o("way")}));
+    e.plan("t", std::slice::from_ref(&call));
+    let listed = &e.node.scopes().unwrap()[0].path;
+    assert!(listed.ends_with("/g"), "{listed}");
+}
+
+#[test]
+fn a_renamed_grant_seen_by_two_calls_is_listed_once() {
+    let e = granted(&[("g", Access::Read)]);
+    fs::rename(e.outside.join("g"), e.outside.join("h")).unwrap();
+    let stat = |id: &str| req(id, "fs.stat", json!({"path": e.o("h")}));
+    e.plan("t", &[stat("a"), stat("b")]);
+    let listed = e.node.scopes().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].path.ends_with("/h"), "{}", listed[0].path);
+}
+
+// ---- what runs is what was shown ----------------------------------------------
+
+#[test]
+fn a_call_is_not_run_when_the_task_cannot_be_read() {
+    let e = Env::new();
+    e.node.record_note("t", "note", "n").unwrap();
+    let e = with_journal(
+        e,
+        "ALTER TABLE tasks RENAME TO kept;
+         CREATE VIEW tasks AS SELECT * FROM kept WHERE abs(-9223372036854775807 - 1) > 0;",
+    );
+    let call = req("c", "fs.write", json!({"path": e.p("a"), "content": "a"}));
+    let out = e
+        .node
+        .execute("t", &[call], &[Approval::allow_once("c")])
+        .unwrap();
+    assert_eq!(out[0].status, Status::Error, "{}", out[0].body);
+    assert!(
+        out[0].body.starts_with("Nothing was run: "),
+        "{}",
+        out[0].body
+    );
+    assert!(!e.sp("a").exists());
+}
+
+#[test]
+fn commands_switched_off_after_the_preview_are_not_run() {
+    for approvals in [vec![Approval::allow_once("r")], Vec::new()] {
+        let e = Env::new();
+        let run = command(&e);
+        e.plan("t", std::slice::from_ref(&run));
+        e.node.set_commands(&e.p(""), false).unwrap();
+        let (o, start) = e.node.execute_run("t", &run, &approvals).unwrap();
+        assert!(start.is_none());
+        assert_eq!(o.status, Status::Blocked, "{}", o.body);
+        assert!(o.body.contains("Commands are off"), "{}", o.body);
+    }
+}
+
+#[test]
+fn a_rule_of_the_allow_list_without_a_mode_lets_nothing_run() {
+    let e = Env::new();
+    let run = command(&e);
+    e.plan("t", std::slice::from_ref(&run));
+    let mut yes = Approval::allow_once("r");
+    yes.rule = Some(("id".into(), "words".into()));
+    let (o, start) = e.node.execute_run("t", &run, &[yes]).unwrap();
+    assert!(start.is_none());
+    assert_eq!(o.status, Status::Error, "{}", o.body);
+}
+
+#[test]
+fn a_program_that_is_another_one_than_shown_is_not_started() {
+    let e = Env::new();
+    let name = if cfg!(windows) { "tool.exe" } else { "tool" };
+    for folder in ["one", "two"] {
+        fs::create_dir(e.outside.join(folder)).unwrap();
+        let program = e.outside.join(folder).join(name);
+        fs::write(&program, "never started by the node").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    let way = e.outside.join("way");
+    dir_link(&way, &e.outside.join("one"));
+    e.node.set_commands(&e.p(""), true).unwrap();
+    e.node.set_elevated(false).unwrap();
+    let run = req(
+        "r",
+        "proc.run",
+        json!({"program": format!("{}/{name}", e.o("way")), "args": [], "cwd": e.p("")}),
+    );
+    let shown = e.plan("t", std::slice::from_ref(&run));
+    assert_eq!(
+        shown[0].verdict,
+        galamay_node::Verdict::NeedsApproval,
+        "{}",
+        shown[0].reason
+    );
+    fs::remove_dir(&way).unwrap();
+    dir_link(&way, &e.outside.join("two"));
+    let (o, start) = e
+        .node
+        .execute_run("t", &run, &[Approval::allow_once("r")])
+        .unwrap();
+    assert!(start.is_none(), "{}", o.body);
+    assert_eq!(o.status, Status::Blocked, "{}", o.body);
+    assert!(o.body.contains("no longer"), "{}", o.body);
+}
+
+/// Hooks that only remember what they were told of each call.
+#[derive(Default)]
+struct Told(std::sync::Mutex<Vec<galamay_node::CallPlace>>);
+
+impl galamay_node::CallHooks for Told {
+    fn wants(&self, _: &str, _: &Request) -> bool {
+        true
+    }
+    fn before(
+        &self,
+        _: &str,
+        _: &Request,
+        place: &galamay_node::CallPlace,
+    ) -> galamay_node::BeforeAnswer {
+        self.0.lock().unwrap().push(place.clone());
+        galamay_node::BeforeAnswer::default()
+    }
+    fn halted(&self, _: &str, _: &Request) -> Option<String> {
+        None
+    }
+    fn ran(&self, _: &str, _: &Request, _: &galamay_node::CallPlace) {}
+}
+
+#[test]
+fn hooks_are_told_the_program_that_input_is_typed_into() {
+    let e = Env::new();
+    command(&e);
+    let told = Arc::new(Told::default());
+    e.node.set_call_hooks(told.clone());
+    let mut typed = req("w", "proc.write", json!({"id": "p1", "text": "yes"}));
+    typed.context = Some(galamay_node::CallContext::Input {
+        instance: 1,
+        program: e.outside.join("tool"),
+        args: vec!["-i".into()],
+        cwd: e.scope.clone(),
+        pending: String::new(),
+    });
+    e.plan("t", std::slice::from_ref(&typed));
+    let (o, _) = e
+        .node
+        .execute_input("t", &typed, &[Approval::allow_once("w")])
+        .unwrap();
+    let told = told.0.lock().unwrap();
+    let run = told
+        .first()
+        .and_then(|p| p.run.clone())
+        .unwrap_or_else(|| panic!("{}", o.body));
+    assert_eq!(run.args, ["-i"]);
+    assert!(told[0].paths.contains(&run.cwd), "{:?}", told[0]);
+}

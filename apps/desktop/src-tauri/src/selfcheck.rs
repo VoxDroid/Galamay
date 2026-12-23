@@ -329,4 +329,141 @@ mod tests {
         assert_eq!(l.state, CheckState::Problem);
         assert!(l.detail.starts_with(&format!("{gone} is not there.")));
     }
+
+    #[test]
+    fn a_folder_in_the_way_of_the_check_file_is_reported_as_a_problem() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::create_dir(t.path().join(CHECK_FILE)).unwrap();
+        let l = storage(t.path());
+        assert_eq!(l.state, CheckState::Problem);
+        assert!(l.detail.contains("could not write"), "{}", l.detail);
+        assert!(t.path().join(CHECK_FILE).is_dir(), "left as it was");
+    }
+
+    #[test]
+    fn a_file_left_by_a_stopped_check_does_not_make_the_next_one_fail() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::write(t.path().join(CHECK_FILE), b"left").unwrap();
+        assert_eq!(storage(t.path()).state, CheckState::Ok);
+        assert!(!t.path().join(CHECK_FILE).exists());
+    }
+
+    #[test]
+    fn a_connected_extension_that_names_no_version_is_fine() {
+        let l = extension(true, true, None, "0.2.0");
+        assert_eq!(l.state, CheckState::Ok);
+    }
+
+    fn answer(ok: bool) -> Option<ProbeReport> {
+        Some(ProbeReport {
+            tab: 1,
+            provider: "chatgpt".into(),
+            ok,
+            checks: Vec::new(),
+            busy: false,
+            composer_chars: 0,
+            took_ms: 1,
+            at_ms: 1,
+        })
+    }
+
+    #[test]
+    fn the_page_line_names_the_first_page_that_does_not_work() {
+        let asked = |answers: &[(&str, Option<ProbeReport>)]| {
+            let answers: Vec<_> = answers
+                .iter()
+                .map(|(s, r)| ((*s).to_owned(), r.clone()))
+                .collect();
+            pages(true, &answers)
+        };
+        assert_eq!(pages(false, &[]).state, CheckState::Todo);
+        assert!(asked(&[]).detail.starts_with("No chat"));
+        let one = asked(&[("A", answer(true))]);
+        assert_eq!(one.state, CheckState::Ok);
+        assert!(one.detail.starts_with("1 chat is open"), "{}", one.detail);
+        let two = asked(&[("A", answer(true)), ("B", answer(true))]);
+        assert!(two.detail.starts_with("2 chats are open"), "{}", two.detail);
+        // A page that looks wrong is named before one that said nothing.
+        let wrong = asked(&[("Silent", None), ("Changed", answer(false))]);
+        assert_eq!(wrong.state, CheckState::Problem);
+        assert!(wrong.detail.contains("page of Changed"), "{}", wrong.detail);
+        let silent = asked(&[("A", answer(true)), ("Silent", None)]);
+        assert_eq!(silent.state, CheckState::Problem);
+        assert!(
+            silent.detail.contains("Silent did not answer"),
+            "{}",
+            silent.detail
+        );
+    }
+
+    #[tokio::test]
+    async fn more_than_one_folder_that_is_gone_is_counted() {
+        let t = tempfile::tempdir().unwrap();
+        let at = |n: &str| t.path().join(n).display().to_string();
+        let l = folders(vec![at("a"), at("b"), at("c")]).await;
+        assert_eq!(l.state, CheckState::Problem);
+        assert!(
+            l.detail.contains("The same goes for 2 more."),
+            "{}",
+            l.detail
+        );
+        let here = t.path().display().to_string();
+        let both = folders(vec![here.clone(), here]).await;
+        assert_eq!(both.detail, "2 folders can be opened.");
+    }
+
+    /// A folder that another program holds so that nobody else may list it.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_folder_that_cannot_be_listed_is_named() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        // FILE_FLAG_BACKUP_SEMANTICS, which opens a folder.
+        const FOLDER: u32 = 0x0200_0000;
+        let t = tempfile::tempdir().unwrap();
+        let held = t.path().join("held");
+        std::fs::create_dir(&held).unwrap();
+        let _hold = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .custom_flags(FOLDER)
+            .open(&held)
+            .unwrap();
+        let path = held.display().to_string();
+        let l = folders(vec![path.clone()]).await;
+        assert_eq!(l.state, CheckState::Problem);
+        assert!(
+            l.detail.starts_with(&format!("{path} cannot be opened.")),
+            "{}",
+            l.detail
+        );
+    }
+
+    /// The one thread that opens folders is taken, so the folder is never
+    /// looked at, as on a drive that hangs.
+    #[test]
+    fn a_folder_that_does_not_answer_is_named_after_the_wait() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().display().to_string();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let begun = std::time::Instant::now();
+        let l = runtime.block_on(async {
+            let busy = tokio::task::spawn_blocking(move || held.recv());
+            let l = folders(vec![path.clone()]).await;
+            release.send(()).unwrap();
+            let _ = busy.await;
+            l
+        });
+        assert!(begun.elapsed() >= FOLDERS_WAIT);
+        assert_eq!(l.state, CheckState::Problem);
+        assert!(
+            l.detail.starts_with(&format!("{path} does not answer.")),
+            "{}",
+            l.detail
+        );
+    }
 }

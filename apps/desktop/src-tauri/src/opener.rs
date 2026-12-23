@@ -101,4 +101,34 @@ mod tests {
             assert!(!super::plain_web_address(bad), "{bad}");
         }
     }
+
+    #[test]
+    fn an_address_that_is_not_a_web_address_opens_nothing() {
+        for bad in ["file:///c", "https://a b", "C:\\x", ""] {
+            match super::open_address(bad) {
+                Err(crate::error::AppError::Failed(m)) => {
+                    assert!(m.contains("not a web address"), "{m}");
+                }
+                other => panic!("{bad:?}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_program_that_does_not_start_is_told_to_the_user() {
+        let cmd = std::process::Command::new("galamay-test-no-such-program");
+        let e = super::start(cmd, "the page").unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "Galamay could not open the page: the system's own program for it did not start."
+        );
+    }
+
+    #[test]
+    fn a_program_that_starts_is_success() {
+        // This test program, asked only to name its tests: it opens nothing.
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--list", "no-test-has-this-name"]);
+        assert!(super::start(cmd, "the page").is_ok());
+    }
 }

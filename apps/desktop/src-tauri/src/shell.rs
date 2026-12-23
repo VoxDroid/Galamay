@@ -69,6 +69,103 @@ mod offscreen_tests {
     }
 }
 
+#[cfg(test)]
+mod switch_tests {
+    use super::*;
+
+    const CHILD: &str = "GALAMAY_TEST_SHELL_CHILD";
+
+    /// Does nothing in a usual run: the tests below start this test program
+    /// again with a data folder given to it, which cannot be done to a
+    /// running test.
+    #[test]
+    fn inside_a_process_with_a_data_folder() {
+        let Ok(expect) = std::env::var(CHILD) else {
+            return;
+        };
+        let (folder, off) = expect.split_once('|').unwrap();
+        let folder = (!folder.is_empty()).then(|| PathBuf::from(folder));
+        assert_eq!(given_data_dir(), folder);
+        assert_eq!(offscreen(), off == "off");
+        if off == "off" {
+            // A test run shows no notification, so this returns at once.
+            crate::notify::show_text("com.example.galamay.test", "1".into(), || {
+                unreachable!("nothing was shown, so nothing was clicked")
+            });
+        }
+    }
+
+    /// Runs the test above with these variables and arguments.
+    fn run(expect: &str, vars: &[(&str, &str)], args: &[&str]) {
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args([
+            "shell::switch_tests::inside_a_process_with_a_data_folder",
+            "--exact",
+        ])
+        .env_remove(DATA_DIR_ENV)
+        .env_remove(OFFSCREEN_ENV)
+        .env(CHILD, expect)
+        .envs(vars.iter().copied());
+        if !args.is_empty() {
+            cmd.arg("--").args(args);
+        }
+        let out = cmd.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}");
+    }
+
+    #[test]
+    fn a_data_folder_is_taken_from_the_argument_and_then_from_the_variable() {
+        run("from-variable|on", &[(DATA_DIR_ENV, "from-variable")], &[]);
+        run(
+            "from-argument|on",
+            &[(DATA_DIR_ENV, "from-variable")],
+            &["--data-dir=from-argument"],
+        );
+        // An empty variable gives none, and then the test switch is not
+        // obeyed either.
+        run("|on", &[(DATA_DIR_ENV, ""), (OFFSCREEN_ENV, "1")], &[]);
+    }
+
+    #[test]
+    fn a_window_test_shows_nothing_on_the_screen() {
+        run(
+            "from-variable|off",
+            &[(DATA_DIR_ENV, "from-variable"), (OFFSCREEN_ENV, "1")],
+            &[],
+        );
+    }
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::allowed;
+
+    #[test]
+    fn only_the_apps_own_pages_load_in_the_window() {
+        let ok = |u: &str| allowed(&tauri::Url::parse(u).unwrap());
+        assert!(ok("tauri://localhost/index.html"));
+        assert!(ok("http://tauri.localhost/index.html"));
+        assert!(ok("https://tauri.localhost/"));
+        for other in [
+            "https://example.org/",
+            "http://tauri.localhost.example.org/",
+            "http://example.org/?tauri.localhost",
+            "file:///C:/x.html",
+            "data:text/html,x",
+            "https://localhost:5179/",
+            "http://localhost:5180/",
+            "http://localhost/",
+            "http://127.0.0.1:5179/",
+            "ftp://tauri.localhost/",
+        ] {
+            assert!(!ok(other), "{other}");
+        }
+        // The page of a running `pnpm dev` loads in a debug build only.
+        assert_eq!(ok("http://localhost:5179/"), cfg!(debug_assertions));
+    }
+}
+
 /// The data folder when one was given: `--data-dir=`, then
 /// `GALAMAY_DATA_DIR`.
 fn given_data_dir() -> Option<PathBuf> {

@@ -2245,4 +2245,49 @@ mod tests {
         assert!(node.scopes().unwrap().is_empty());
         node.add_scope(&display(&dir), Access::ReadWrite).unwrap();
     }
+
+    #[test]
+    fn a_folder_that_cannot_be_identified_is_said_to_be_unknown_wherever_grants_are_changed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let base = PathBuf::from(display_raw_for_test(&base));
+        let outer = base.join("outer");
+        let inner = outer.join("inner");
+        fs::create_dir_all(&inner).unwrap();
+        let data = base.join("data");
+        let refusing = |under: &Path, run: &dyn Fn()| {
+            paths::test_hook::fail_under(Some(fs::canonicalize(under).unwrap()));
+            run();
+            paths::test_hook::fail_under(None);
+        };
+
+        // Galamay's own folder cannot be told apart from others: no start.
+        fs::create_dir(&data).unwrap();
+        refusing(&data, &|| {
+            let e = Node::open(&data).map(|_| ()).unwrap_err();
+            assert!(matches!(e, NodeError::DataDir { .. }), "{e}");
+        });
+
+        let (node, _) = Node::open(&data).unwrap();
+        node.add_scope(&display(&outer), Access::ReadWrite).unwrap();
+        refusing(&inner, &|| {
+            let e = node.add_scope(&display(&inner), Access::Read).unwrap_err();
+            assert!(e.to_string().contains("could not read the identity"), "{e}");
+        });
+        node.add_scope(&display(&inner), Access::Read).unwrap();
+
+        // What removing the read-only grant would leave cannot be checked.
+        refusing(&outer, &|| {
+            let notice = node.scope_removal_notice(&display(&inner)).unwrap();
+            let notice = notice.unwrap();
+            assert!(notice.contains("could not check"), "{notice}");
+            let r = node.scope_removal(&display(&inner)).unwrap();
+            assert!(r.message.contains("could still do there"), "{}", r.message);
+        });
+        refusing(&outer, &|| {
+            let r = node.remove_scope_report(&display(&inner)).unwrap();
+            assert!(r.message.contains("may still do there"), "{}", r.message);
+        });
+        assert_eq!(node.scopes().unwrap().len(), 1);
+    }
 }

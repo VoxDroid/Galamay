@@ -51,4 +51,42 @@ mod tests {
         std::fs::write(dir.path().join(MARKER), "").unwrap();
         assert_eq!(folder_of(&exe).as_deref(), Some(dir.path()));
     }
+
+    #[test]
+    fn a_path_with_no_folder_above_it_is_not_portable() {
+        assert_eq!(folder_of(Path::new("")), None);
+    }
+
+    const COPY: &str = "GALAMAY_TEST_PORTABLE_COPY";
+
+    /// Does nothing in a usual run: the test below starts a copy of this test
+    /// program that has the marker file beside it.
+    #[test]
+    fn inside_a_portable_copy() {
+        if std::env::var_os(COPY).is_none() {
+            assert_eq!(folder(), None, "a build folder is not a portable copy");
+            assert_eq!(webview_folder(), None);
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let dir = exe.parent().unwrap();
+        assert_eq!(folder().as_deref(), Some(dir));
+        assert_eq!(webview_folder(), Some(dir.join(WEBVIEW)));
+    }
+
+    #[test]
+    fn a_copy_with_the_file_beside_it_keeps_its_browser_data_in_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let here = std::env::current_exe().unwrap();
+        let copy = dir.path().join(here.file_name().unwrap());
+        std::fs::copy(&here, &copy).unwrap();
+        std::fs::write(dir.path().join(MARKER), "").unwrap();
+        let out = std::process::Command::new(&copy)
+            .args(["portable::tests::inside_a_portable_copy", "--exact"])
+            .env(COPY, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}");
+    }
 }

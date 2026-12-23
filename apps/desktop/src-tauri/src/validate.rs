@@ -341,4 +341,20 @@ lines"
             Some("C:/Users/me".into())
         );
     }
+
+    #[test]
+    fn the_edges_of_ids_and_home_folders() {
+        assert!(call_id("c_1-a").is_ok());
+        assert!(call_id(&"c".repeat(MAX_CALL_CHARS)).is_ok());
+        assert!(call_id(&"c".repeat(MAX_CALL_CHARS + 1)).is_err());
+        assert!(call_id("").is_err());
+        assert!(rule_id("r").is_err());
+        assert!(rule_id("r1").is_ok());
+        assert!(rule_id(&format!("r{}", "1".repeat(16))).is_err());
+        assert_eq!(folder_path("~").ok(), Some("~".into()));
+        assert_eq!(
+            folder_path("~\\Documents").ok(),
+            Some("~\\Documents".into())
+        );
+    }
 }

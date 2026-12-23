@@ -286,7 +286,7 @@ impl AppCore {
             engine: EngineView::Starting,
         });
         // The file may have been unreadable before the folder was fixed.
-        *lock(&self.prefs) = PrefsFile::open(&self.data_dir);
+        lock(&self.prefs).look_again(&self.data_dir);
         let mut cfg = EngineConfig::new(&self.data_dir);
         cfg.port = self.opts.port;
         cfg.node_options = self.opts.node_options.clone();
@@ -1830,5 +1830,90 @@ mod tests {
     fn rows_show_the_start_in_seconds() {
         let rows = history_rows(vec![task("a", 1_700_000_000_900)], &[], &HashSet::new());
         assert_eq!(rows[0].started_at, 1_700_000_000);
+    }
+
+    fn live(id: &str, chat: &str) -> LiveTask {
+        LiveTask {
+            task: id.into(),
+            tab: 7,
+            state: TaskState::Paused,
+            reason: Some("waiting for you".into()),
+            goal: "goal".into(),
+            steps: 1,
+            chat: galamay_engine::ChatLabel {
+                chat: chat.into(),
+                ..Default::default()
+            },
+            activity: galamay_engine::Activity {
+                kind: galamay_engine::ActivityKind::Running,
+                text: "Working.".into(),
+                why: None,
+            },
+            access: AccessLevel::Full,
+            plan: false,
+        }
+    }
+
+    #[test]
+    fn a_live_task_brings_its_newer_state_and_an_empty_chat_takes_none_away() {
+        let mut recorded = task("a", 1_000);
+        recorded.chat = Some(galamay_engine::ChatLabel {
+            chat: "kept".into(),
+            ..Default::default()
+        });
+        let row = |label: &str| {
+            history_rows(vec![recorded.clone()], &[live("a", label)], &HashSet::new()).remove(0)
+        };
+        let unnamed = row("");
+        assert!(unnamed.live);
+        assert_eq!(unnamed.state, HistoryState::Paused);
+        assert_eq!(unnamed.reason.as_deref(), Some("waiting for you"));
+        assert_eq!(unnamed.tab, Some(7));
+        assert_eq!(unnamed.chat.unwrap().chat, "kept");
+        assert_eq!(row("now").chat.unwrap().chat, "now");
+    }
+
+    #[tokio::test]
+    async fn closing_the_window_waits_while_the_engine_is_starting_or_stopping() {
+        let data = tempfile::tempdir().unwrap();
+        let core = AppCore::new(data.path(), CoreOptions::default());
+        let slot = core.slot.write().await;
+        assert!(core.engine_may_be_running());
+        drop(slot);
+    }
+
+    #[tokio::test]
+    async fn a_window_that_fell_behind_is_told_to_read_everything_again() {
+        let data = tempfile::tempdir().unwrap();
+        let core = AppCore::new(data.path(), CoreOptions::default());
+        let mut seen = core.subscribe();
+        let (tx, rx) = broadcast::channel(2);
+        for _ in 0..5 {
+            tx.send(EngineEvent::ChatsChanged {}).unwrap();
+        }
+        drop(tx);
+        forward(Arc::downgrade(&core), rx).await;
+        assert!(matches!(seen.try_recv(), Ok(UiEvent::Resync)));
+        for _ in 0..2 {
+            assert!(matches!(seen.try_recv(), Ok(UiEvent::Engine { .. })));
+        }
+        assert!(seen.try_recv().is_err());
+    }
+
+    /// The forwarding ends with the app, with events still coming.
+    #[tokio::test]
+    async fn events_after_the_app_is_gone_end_the_forwarding() {
+        let data = tempfile::tempdir().unwrap();
+        let gone = Arc::downgrade(&AppCore::new(data.path(), CoreOptions::default()));
+        for behind in [false, true] {
+            let (tx, rx) = broadcast::channel(1);
+            tx.send(EngineEvent::ChatsChanged {}).unwrap();
+            if behind {
+                tx.send(EngineEvent::ChatsChanged {}).unwrap();
+            }
+            // The sender stays, so only the missing app can end it.
+            forward(gone.clone(), rx).await;
+            drop(tx);
+        }
     }
 }

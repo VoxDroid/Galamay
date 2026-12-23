@@ -19,6 +19,8 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 mod autostart;
+#[cfg(test)]
+mod command_tests;
 mod commands;
 pub mod core;
 pub mod error;

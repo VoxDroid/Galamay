@@ -291,6 +291,10 @@ forgets the settings it does not know.
   made. It now says what happened, and the next start settles the step.
 - A patch that adds an empty file before the changes of another one left the
   empty file out without a word.
+- A patch that added a line to a file of one line without a line break gave the
+  file Windows line breaks.
+- A command or a call to a tool server that was not run because the journal
+  could not be written stayed in History as if it still waited.
 - In a notebook that has a field twice, `notebook.edit` changed the one that is
   not used.
 - "Try again" on the start screen dropped a setting that could not be saved,

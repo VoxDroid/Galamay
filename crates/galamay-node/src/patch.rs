@@ -489,11 +489,8 @@ pub(crate) fn apply(old: &str, fp: &FilePatch, name: &str) -> Result<Applied, St
         .map(|l| l.text.as_str())
         .collect();
     let mut next_added = 0usize;
-    let all_crlf = !lines.is_empty()
-        && lines
-            .iter()
-            .filter(|l| !l.end.is_empty())
-            .all(|l| l.end == "\r\n");
+    let mut ends = lines.iter().map(|l| l.end).filter(|e| !e.is_empty());
+    let all_crlf = ends.next() == Some("\r\n") && ends.all(|e| e == "\r\n");
     let fallback_end = if all_crlf { "\r\n" } else { "\n" };
     let mut cursor = 0usize;
     let mut shift: isize = 0;
@@ -1017,7 +1014,6 @@ mod last_tests {
     }
 
     #[test]
-    #[ignore = "fault: a file with no line break at all gets Windows line breaks when a patch adds a line"]
     fn a_file_without_any_line_break_does_not_get_windows_ones() {
         let files = parse("--- a/f\n+++ b/f\n@@ -1 +1,2 @@\n a\n+b\n").unwrap();
         assert_eq!(apply("a", &files[0], "f").unwrap().text, "a\nb\n");

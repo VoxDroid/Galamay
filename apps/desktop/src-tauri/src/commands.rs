@@ -980,3 +980,35 @@ pub async fn open_process_log(core: Core<'_>, task: String, step: u32) -> Result
     let file = core.process_log(&task, step).await?;
     crate::opener::open(&file, "the log")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn events_reach_the_window_that_listens_and_go_nowhere_before_one_does() {
+        let hub = Hub::default();
+        assert!(!hub.has_listener());
+        hub.send(UiEvent::Resync);
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        *hub.channel.lock().unwrap() = Some(Channel::new(move |body| {
+            tx.send(body.deserialize::<serde_json::Value>().unwrap())
+                .unwrap();
+            Ok(())
+        }));
+        assert!(hub.has_listener());
+        hub.send(UiEvent::ShowApprovals);
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            serde_json::json!({"kind": "show_approvals"})
+        );
+        assert!(rx.try_recv().is_err(), "what was sent before is not kept");
+    }
+
+    #[test]
+    fn a_folder_location_may_be_as_long_as_the_system_takes() {
+        assert!(path_len_ok(&"a".repeat(MAX_PATH_CHARS)).is_ok());
+        assert!(path_len_ok(&"a".repeat(MAX_PATH_CHARS + 1)).is_err());
+    }
+}

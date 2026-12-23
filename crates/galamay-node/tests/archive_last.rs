@@ -312,6 +312,7 @@ fn two_folders_that_cannot_be_read_are_said_in_the_plural() {
         );
     }
     let o = zip_to(&e, &["top"], "out.zip");
+    drop(held);
     refused(&e, &o, "2 folders in");
     assert!(o.body.contains("what they hold"), "{}", o.body);
 }

@@ -2995,7 +2995,11 @@ mod feature_tests {
             let mut content = format!("<< /Length {length} >>\nstream\n").into_bytes();
             content.extend_from_slice(SHOW);
             content.extend_from_slice(b"\nendstream");
-            assert_eq!(read(&page(content, PLAIN, "", vec![])), "packed", "{length}");
+            assert_eq!(
+                read(&page(content, PLAIN, "", vec![])),
+                "packed",
+                "{length}"
+            );
         }
     }
 
@@ -3006,7 +3010,10 @@ mod feature_tests {
             define(
                 &mut data,
                 9,
-                &stream(&format!("/Type /ObjStm {numbers}"), b"4 0 (in place of the page)"),
+                &stream(
+                    &format!("/Type /ObjStm {numbers}"),
+                    b"4 0 (in place of the page)",
+                ),
             );
             assert_eq!(read(&data), "packed", "{numbers}");
         }
@@ -3040,18 +3047,21 @@ mod feature_tests {
     }
 
     #[test]
-    fn one_node_with_more_children_than_are_visited_says_there_are_more_pages() {
-        let kids = "3 0 R ".repeat(MAX_PAGE_NODES + 1);
+    fn a_node_whose_children_do_not_fit_beside_those_waiting_ends_the_walk() {
+        let junk = "9 0 R ".repeat(190_000);
         let data = pdf(
             &[
                 o("<< /Type /Catalog /Pages 2 0 R >>"),
-                o(&format!("<< /Kids [{kids}] >>")),
-                o("<< /Type /Page >>"),
+                // The first child of the root has many of its own, the first
+                // of which has as many again.
+                o(&format!("<< /Kids [3 0 R {junk}] >>")),
+                o(&format!("<< /Kids [{junk}] >>")),
             ],
             "",
         );
         let (mut doc, _, trailer) = Doc::index(&data, far());
-        let (_, capped) = doc.page_list(&trailer);
+        let (pages, capped) = doc.page_list(&trailer);
+        assert!(pages.is_empty());
         assert!(capped);
     }
 
@@ -3095,7 +3105,11 @@ mod feature_tests {
         all.extend((0..30).map(|_| o("<< /Type /Page /Contents 3 0 R >>")));
         let r = extract(&pdf(&all, ""), usize::MAX).unwrap();
         assert!(!r.done);
-        assert!(r.stopped.is_some_and(|w| w.contains("4 MiB")), "{:?}", r.stopped);
+        assert!(
+            r.stopped.is_some_and(|w| w.contains("4 MiB")),
+            "{:?}",
+            r.stopped
+        );
         assert!(r.text.len() < TEXT_MAX + 300_000, "{}", r.text.len());
     }
 }

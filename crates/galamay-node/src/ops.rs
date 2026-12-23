@@ -1161,12 +1161,13 @@ impl Inner {
                     .to_string(),
             ),
         };
-        let (_, step) = self.begin(task, r, summary, &rec, None)?;
+        // First, so that a failure leaves no row of a call that never ran.
         self.db.set_tainted(task).map_err(|e| {
             Fail::new(format!(
                 "Galamay could not record this command in its journal, so it did not run it. {e}"
             ))
         })?;
+        let (_, step) = self.begin(task, r, summary, &rec, None)?;
         let allowed_by = self.allowing.clone().unwrap_or(AllowedBy::User);
         self.run_starts.push(crate::types::RunStart {
             task: task.to_string(),
@@ -1204,12 +1205,13 @@ impl Inner {
             arguments: shown,
             end: None,
         };
-        let (_, step) = self.begin(task, r, summary, &rec, None)?;
+        // First, so that a failure leaves no row of a call that never ran.
         self.db.set_tainted(task).map_err(|e| {
             Fail::new(format!(
                 "Galamay could not record this call in its journal, so it did not send it. {e}"
             ))
         })?;
+        let (_, step) = self.begin(task, r, summary, &rec, None)?;
         self.external_starts.push(crate::types::ExternalStart {
             task: task.to_string(),
             call_id: r.id.clone(),
