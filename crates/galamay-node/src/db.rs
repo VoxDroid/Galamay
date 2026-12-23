@@ -150,6 +150,16 @@ pub(crate) enum OpRecord {
 }
 
 impl OpRecord {
+    /// The same record, with the fingerprint of the moved item if it has none.
+    pub(crate) fn fingerprinted(mut self, read: impl FnOnce() -> Option<String>) -> Self {
+        if let OpRecord::Move { fingerprint, .. } | OpRecord::Delete { fingerprint, .. } = &mut self
+            && fingerprint.is_none()
+        {
+            *fingerprint = read();
+        }
+        self
+    }
+
     /// The record as the journal keeps it. A worktree is kept as a note that
     /// carries it: 0.3.0 reads every row of a task at once and knows no
     /// worktrees, so it could undo nothing of a task that used one.
@@ -217,8 +227,15 @@ pub(crate) enum Progress {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         back: bool,
     },
-    /// The copy is complete and verified; the source is being removed.
-    Copied,
+    /// The copy is complete and verified; the source is being removed. Only
+    /// these two, by their identities, may still be compared and removed at a
+    /// later start: another drive may be there by then under the same name.
+    Copied {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        src: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dst: Option<String>,
+    },
     /// Undo moved the file aside to `aside`; `temp` is a restore in progress.
     Aside {
         aside: String,

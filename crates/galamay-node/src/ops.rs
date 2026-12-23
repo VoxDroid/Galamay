@@ -2008,10 +2008,17 @@ impl Inner {
             let _ = durable::set_read_only(dst, true);
         }
         sync_dir(parent);
-        if let Err(e) = self
-            .db
-            .update(id, status, rec, Some(&Progress::Copied), None)
-        {
+        let id_of = |p: &Path| crate::paths::identity(p).ok();
+        let copied = Progress::Copied {
+            src: id_of(src),
+            dst: id_of(dst),
+        };
+        // With the fingerprint in the journal the step can be undone also when
+        // the drive is not there at the start after a crash.
+        let known = rec
+            .clone()
+            .fingerprinted(|| crate::hash::fingerprint(dst, is_dir).ok());
+        if let Err(e) = self.db.update(id, status, &known, Some(&copied), None) {
             // The copy is complete and identical; take it back so the journal
             // and the disk agree.
             let _ = durable::take_away(dst, &made);

@@ -453,7 +453,7 @@ fn a_link_from_the_new_place_to_the_old_one_loses_nothing() {
         assert_eq!(e.sp("from/a.txt").exists(), whole);
         assert_eq!(fs::read_to_string(e.sp("from/sub/b.txt")).unwrap(), "BBB");
         let says = if whole {
-            "Its copy at the other place is gone"
+            "Its copy is not at the other place now"
         } else {
             "left at the old place, too"
         };
@@ -599,11 +599,11 @@ fn a_cut_off_while_a_move_is_taken_back_leaves_the_item_at_its_old_place() {
             notes.contains("Everything is still at the original place."),
             "{notes}"
         );
-        assert_eq!(e.sp("to").exists(), !what.is_empty(), "{what}: {notes}");
-        assert_eq!(
-            notes.contains("left at the new place, too"),
-            !what.is_empty(),
-            "{notes}"
+        // What is left of the copy is only named.
+        assert!(e.sp("to/sub/b.txt").exists());
+        assert!(
+            notes.contains("may still be at the new place"),
+            "{what}: {notes}"
         );
         if what == "edited" {
             assert_eq!(fs::read_to_string(e.sp("to/sub/b.txt")).unwrap(), "edited");
@@ -611,30 +611,135 @@ fn a_cut_off_while_a_move_is_taken_back_leaves_the_item_at_its_old_place() {
     }
 }
 
+/// A folder `near/from` whose move to `far/to`, or whose deletion, was cut off.
+#[cfg(windows)]
+fn between_drives(point: Checkpoint, tool: &str) -> Env {
+    let (e, at) = crashing_env(true);
+    fs::create_dir_all(e.sp("near/from")).unwrap();
+    fs::create_dir_all(e.sp("far")).unwrap();
+    fs::write(e.sp("near/from/a.txt"), "AAA").unwrap();
+    let args = if tool == "fs.move" {
+        json!({"from": e.p("near/from"), "to": e.p("far/to")})
+    } else {
+        json!({"path": e.p("near/from")})
+    };
+    cut_off(&e, &at, point, tool, args);
+    e
+}
+
 #[cfg(windows)]
 #[test]
-fn a_step_whose_place_cannot_be_reached_waits_for_a_later_start() {
-    for away in ["far", "near"] {
-        let (e, at) = crashing_env(true);
-        fs::create_dir_all(e.sp("near/from")).unwrap();
-        fs::create_dir_all(e.sp("far")).unwrap();
-        fs::write(e.sp("near/from/a.txt"), "AAA").unwrap();
-        let args = json!({"from": e.p("near/from"), "to": e.p("far/to")});
-        cut_off(&e, &at, Checkpoint::Copied, "fs.move", args);
+fn a_move_whose_drive_is_away_is_settled_and_can_be_undone_when_it_is_back() {
+    // Nothing at all is there, or another drive that has the same folder.
+    for (away, other) in [("far", false), ("near", false), ("far", true)] {
+        let e = between_drives(Checkpoint::Copied, "fs.move");
         let (dir, aside) = (e.sp(away), e.sp("unplugged"));
-        let (e, notes) = restarted(e, || fs::rename(&dir, &aside).unwrap());
-        assert!(notes.contains("cannot be reached now"), "{notes}");
-        assert_eq!(status_of(&e.node, 1).0, StepStatus::Pending, "{notes}");
+        let (e, notes) = restarted(e, || {
+            fs::rename(&dir, &aside).unwrap();
+            if other {
+                fs::create_dir(&dir).unwrap();
+            }
+        });
+        let says = if other {
+            "Its copy is not at the other place now"
+        } else {
+            "cannot be reached now, so what is still at the old place"
+        };
+        assert!(notes.contains(says), "{notes}");
+        assert_eq!(status_of(&e.node, 1).0, StepStatus::Done, "{notes}");
         assert_eq!(anywhere(&e, "AAA"), 2);
         let report = e.node.undo("t", Some(1)).unwrap();
-        assert!(report.failed[0].reason.contains("is not finished"));
-        // It is there again: the move is finished and can be undone.
-        let (e, notes) = restarted(e, || fs::rename(&aside, &dir).unwrap());
-        assert!(notes.contains("the move was completed"), "{notes}");
-        assert_eq!(anywhere(&e, "AAA"), 1);
+        assert_eq!(report.failed.len(), 1);
+
+        if other {
+            fs::remove_dir(&dir).unwrap();
+        }
+        fs::rename(&aside, &dir).unwrap();
+        let report = e.node.undo("t", Some(1)).unwrap();
+        let why = &report.failed[0].reason;
+        assert!(why.contains("omething is at the original place"), "{why}");
+        fs::rename(e.sp("near/from"), e.sp("near/old")).unwrap();
         assert_eq!(e.node.undo("t", Some(1)).unwrap().restored, 1);
         assert!(e.sp("near/from/a.txt").exists());
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn what_the_user_copied_there_by_hand_is_never_taken_for_the_copy() {
+    // Stopped while it was still copying: the original stays, whatever is at
+    // the new place by the next start.
+    let e = between_drives(Checkpoint::CopyChunk, "fs.move");
+    let (from, to) = (e.sp("near/from"), e.sp("far/to"));
+    let (e, notes) = restarted(e, || {
+        fs::create_dir(&to).unwrap();
+        fs::copy(from.join("a.txt"), to.join("a.txt")).unwrap();
+    });
+    assert_eq!(anywhere(&e, "AAA"), 2);
+    assert!(notes.contains("still at the original place"), "{notes}");
+    assert!(notes.contains("may still be at the new place"), "{notes}");
+    assert_eq!(status_of(&e.node, 1).0, StepStatus::Failed);
+    assert_no_temps(&e.scope);
+}
+
+#[cfg(windows)]
+#[test]
+fn another_drive_with_the_same_folder_keeps_it() {
+    for tool in ["fs.delete", "fs.move"] {
+        let e = between_drives(Checkpoint::Copied, tool);
+        let (near, aside) = (e.sp("near"), e.sp("unplugged"));
+        let (e, notes) = restarted(e, || {
+            fs::rename(&near, &aside).unwrap();
+            fs::create_dir_all(near.join("from")).unwrap();
+            fs::write(near.join("from/a.txt"), "AAA").unwrap();
+        });
+        assert_eq!(anywhere(&e, "AAA"), 3, "{notes}");
+        assert!(
+            notes.contains("it may not be what Galamay was moving"),
+            "{notes}"
+        );
+        assert_eq!(status_of(&e.node, 1).0, StepStatus::Done);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_single_file_whose_drive_is_away_is_still_at_its_place() {
+    let (e, at) = crashing_env(true);
+    fs::create_dir(e.sp("far")).unwrap();
+    fs::write(e.sp("plan.txt"), "a year of work").unwrap();
+    let args = json!({"from": e.p("plan.txt"), "to": e.p("far/plan.txt")});
+    cut_off(&e, &at, Checkpoint::Copied, "fs.move", args);
+    let (far, aside) = (e.sp("far"), e.sp("unplugged"));
+    let (e, notes) = restarted(e, || fs::rename(&far, &aside).unwrap());
+    assert!(notes.contains("may still be at the new place"), "{notes}");
+    assert_eq!(status_of(&e.node, 1).0, StepStatus::Failed);
+    assert_eq!(anywhere(&e, "a year of work"), 2);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_new_file_at_the_old_place_is_not_taken_for_the_one_on_the_drive_that_is_away() {
+    let (e, at) = crashing_env(true);
+    fs::create_dir(e.sp("far")).unwrap();
+    fs::write(e.sp("plan.txt"), "a year of work").unwrap();
+    let args = json!({"from": e.p("plan.txt"), "to": e.p("far/plan.txt")});
+    cut_off(&e, &at, Checkpoint::Applied, "fs.move", args);
+    let (far, aside, plan) = (e.sp("far"), e.sp("unplugged"), e.sp("plan.txt"));
+    let (e, notes) = restarted(e, || {
+        fs::rename(&far, &aside).unwrap();
+        fs::write(&plan, "a new plan").unwrap();
+    });
+    assert!(notes.contains("cannot be reached now"), "{notes}");
+    assert_eq!(status_of(&e.node, 1).0, StepStatus::Done);
+    assert_eq!(anywhere(&e, "a new plan"), 1);
+    fs::remove_file(e.sp("plan.txt")).unwrap();
+    fs::rename(e.sp("unplugged"), e.sp("far")).unwrap();
+    assert_eq!(e.node.undo("t", Some(1)).unwrap().restored, 1);
+    assert_eq!(
+        fs::read_to_string(e.sp("plan.txt")).unwrap(),
+        "a year of work"
+    );
 }
 
 #[cfg(windows)]
@@ -662,10 +767,10 @@ fn an_undo_cut_off_while_it_is_taken_back_says_what_is_in_the_way() {
     crash_while_undoing(&e, step);
     held.lock().unwrap().clear();
     let (e, notes) = restarted(e, || {});
-    assert!(notes.contains("Move that away"), "{notes}");
+    assert!(notes.contains("Move it away"), "{notes}");
     assert_eq!(status_of(&e.node, step).0, StepStatus::Done);
     assert_eq!(fs::read_to_string(e.sp("from/mine.txt")).unwrap(), "new");
-    assert_eq!(anywhere(&e, "BBB"), 1);
+    assert_eq!(anywhere(&e, "BBB"), 2);
     fs::rename(e.sp("from"), e.sp("moved away")).unwrap();
     assert_eq!(e.node.undo("t", Some(step)).unwrap().restored, 1);
     assert_eq!(fs::read_to_string(e.sp("from/a.txt")).unwrap(), "AAA");
@@ -769,13 +874,13 @@ fn a_partly_removed_copy_is_never_taken_for_the_item() {
                 fs::create_dir(&dir).unwrap();
             }
         });
-        let (status, words) = if gone {
-            (StepStatus::Failed, "could not be found at either place")
+        let words = if gone {
+            "Check the folders and Galamay's trash. A copy, or a part of one, may still be"
         } else {
-            (StepStatus::Pending, "cannot be reached now")
+            "still at the original place"
         };
         assert!(notes.contains(words), "{notes}");
-        assert_eq!(status_of(&e.node, 1).0, status, "{notes}");
+        assert_eq!(status_of(&e.node, 1).0, StepStatus::Failed, "{notes}");
         assert_eq!(fs::read_to_string(e.sp("to/sub/b.txt")).unwrap(), "BBB");
     }
 }

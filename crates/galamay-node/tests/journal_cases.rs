@@ -214,9 +214,31 @@ fn a_move_that_was_open_is_judged_by_where_the_item_is() {
                     d.file("b/s/f", "x");
                     (moving(d, true), copying(d))
                 },
+                status: FAILED,
+                note: "may still be at the new place",
+                left: &["a/", "a/s/", "a/s/f=x", "b/", "b/s/", "b/s/f=x"],
+            },
+            Case {
+                name: "copied by an earlier version, at both places",
+                setup: |d| {
+                    d.file("a", "x");
+                    d.file("b", "x");
+                    (moving(d, false), copied())
+                },
                 status: DONE,
-                note: "the move was completed",
-                left: &["b/", "b/s/", "b/s/f=x"],
+                note: "it may not be what Galamay was moving",
+                left: &["a=x", "b=x"],
+            },
+            Case {
+                name: "copied, neither, and the fingerprint is known",
+                setup: |d| {
+                    let mut r = moving(d, false);
+                    r["fingerprint"] = json!(sha("x"));
+                    (r, copied())
+                },
+                status: DONE,
+                note: "could not be found at either place",
+                left: &[],
             },
             Case {
                 name: "copied, only the source",
