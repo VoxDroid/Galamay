@@ -6,6 +6,7 @@
   import type { AppState } from '../lib/state.svelte.ts';
   import Mark from '../lib/components/Mark.svelte';
   import { onWindows } from '../lib/text.ts';
+  import { tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -38,25 +39,25 @@
 <div class="notice raised reach" role="alertdialog" aria-modal="true" aria-labelledby="close-title" aria-describedby="close-text" data-testid="close-notice">
   <div class="head">
     <Mark size={32} />
-    <h2 id="close-title" class="display d1">Keep Galamay running?</h2>
+    <h2 id="close-title" class="display d1">{tr('Keep Galamay running?')}</h2>
   </div>
   <p id="close-text">
-    Galamay can keep running in the tray, {onWindows() ? 'at the bottom right of the screen' : 'among the small icons at the edge of the screen'},
-    so your browser stays connected and requests from a chat can still reach you. Open the window again from the tray icon, or by starting
-    Galamay again. To stop it completely, choose Quit Galamay in the icon's menu.
+    {onWindows()
+      ? tr("Galamay can keep running in the tray, at the bottom right of the screen, so your browser stays connected and requests from a chat can still reach you. Open the window again from the tray icon, or by starting Galamay again. To stop it completely, choose Quit Galamay in the icon's menu.")
+      : tr("Galamay can keep running in the tray, among the small icons at the edge of the screen, so your browser stays connected and requests from a chat can still reach you. Open the window again from the tray icon, or by starting Galamay again. To stop it completely, choose Quit Galamay in the icon's menu.")}
   </p>
   <label class="remember sm">
     <input type="checkbox" bind:checked={remember} disabled={busy} data-testid="close-remember" />
-    <span>Remember my choice and stop asking. You can change it in Settings, under Window and startup.</span>
+    <span>{tr('Remember my choice and stop asking. You can change it in Settings, under Window and startup.')}</span>
   </label>
   <div class="actions">
     <button type="button" class="btn btn-ink" data-testid="close-hide" bind:this={keep} disabled={busy} onclick={() => void app.answerClose('hide', remember)}
-      >Keep running in the tray</button
+      >{tr('Keep running in the tray')}</button
     >
     <button type="button" class="btn btn-outline" data-testid="close-quit" disabled={busy} onclick={() => void app.answerClose('quit', remember)}
-      >Quit Galamay</button
+      >{tr('Quit Galamay')}</button
     >
-    <button type="button" class="text-btn cancel" data-testid="close-cancel" disabled={busy} onclick={cancel}>Cancel</button>
+    <button type="button" class="text-btn cancel" data-testid="close-cancel" disabled={busy} onclick={cancel}>{tr('Cancel')}</button>
   </div>
 </div>
 

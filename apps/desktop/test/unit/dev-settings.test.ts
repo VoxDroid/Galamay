@@ -26,13 +26,13 @@ describe('Folder notes: whether the notes go to the AI at the start of a new cha
     expect(text(byTestId(target, 'notes-in-new-chats-help'))).toContain('marked as your notes');
     click(box);
     await settle();
-    expect(backend.setSafetySettings).toHaveBeenLastCalledWith({ mask_secrets: true, notes_in_new_chats: false });
-    expect(app.safetySettings).toEqual({ mask_secrets: true, notes_in_new_chats: false });
+    expect(backend.setSafetySettings).toHaveBeenLastCalledWith({ mask_secrets: true, notes_in_new_chats: false, pause_on_model_change: false });
+    expect(app.safetySettings).toEqual({ mask_secrets: true, notes_in_new_chats: false, pause_on_model_change: false });
     expect(box.checked).toBe(false);
     // Turning it on asks nothing, and masking stays as it was.
     click(box);
     await settle();
-    expect(backend.setSafetySettings).toHaveBeenLastCalledWith({ mask_secrets: true, notes_in_new_chats: true });
+    expect(backend.setSafetySettings).toHaveBeenLastCalledWith({ mask_secrets: true, notes_in_new_chats: true, pause_on_model_change: false });
     expect(box.checked).toBe(true);
   });
 
@@ -75,7 +75,7 @@ describe('Safety: masking values that look like secrets', () => {
     click(byTestId(target, 'mask-off-confirm-yes'));
     await settle();
     expect(backend.setSafetySettings).toHaveBeenCalledTimes(1);
-    expect(backend.setSafetySettings).toHaveBeenLastCalledWith({ mask_secrets: false, notes_in_new_chats: true });
+    expect(backend.setSafetySettings).toHaveBeenLastCalledWith({ mask_secrets: false, notes_in_new_chats: true, pause_on_model_change: false });
     expect(target.querySelector('[data-testid="mask-off-confirm"]')).toBeNull();
     expect(box.checked).toBe(false);
     expect(app.safetySettings?.mask_secrets).toBe(false);
@@ -84,7 +84,7 @@ describe('Safety: masking values that look like secrets', () => {
     click(box);
     await settle();
     expect(target.querySelector('[data-testid="mask-off-confirm"]')).toBeNull();
-    expect(backend.setSafetySettings).toHaveBeenLastCalledWith({ mask_secrets: true, notes_in_new_chats: true });
+    expect(backend.setSafetySettings).toHaveBeenLastCalledWith({ mask_secrets: true, notes_in_new_chats: true, pause_on_model_change: false });
     expect(box.checked).toBe(true);
   });
 
@@ -159,7 +159,7 @@ describe('For developers: the control server', () => {
     expect(send.disabled).toBe(true);
     expect(send.closest('label')?.textContent).toContain('Allow sending messages into chats');
     expect(text(byTestId(target, 'control-send-help'))).toBe(
-      'A program can then type a message into a chat as if you had typed it, at most one every 10 seconds per chat and 30 an hour. Use it only with a program you trust, on chats you do not mind it writing in.',
+      'A program can then type a message into a chat as if you had typed it, at most one every 10 seconds per chat, and 30 an hour in all chats together. Use it only with a program you trust, on chats you do not mind it writing in.',
     );
     expect(target.querySelector('[data-testid="control-endpoint"]')).toBeNull();
     expect(target.textContent).not.toContain(TOKEN);
@@ -541,5 +541,29 @@ describe('The check of a chat site', () => {
 
   it('has the words of the brief', () => {
     expect(SITE_CHECK_WORDS.warning).toBe(WARNING);
+  });
+});
+
+describe('The chosen model', () => {
+  it('pausing on a change is off by default, and the box saves the choice', async () => {
+    const { app, backend } = await started();
+    const { target } = render(SettingsScreen, { app });
+    const box = byTestId<HTMLInputElement>(target, 'pause-on-model-change');
+    expect(box.checked).toBe(false);
+    expect(box.closest('label')?.textContent).toContain('Pause the task when the model changes');
+    click(box);
+    await settle();
+    expect(backend.setSafetySettings).toHaveBeenLastCalledWith({ mask_secrets: true, notes_in_new_chats: true, pause_on_model_change: true });
+    expect(box.checked).toBe(true);
+  });
+
+  it('is shown with the chat of a task on Status and in the task', async () => {
+    const chat = chatLabel({ model: 'Fast' });
+    const task = row({ live: true, state: 'running', tab: 4, chat });
+    const { app } = await started(snapshot({ history: [task] }));
+    const status = render(StatusScreen, { app, go: () => undefined }).target;
+    expect(byTestId(status, 'chat-model').textContent).toBe('Model: Fast');
+    const detail = render(TaskDetail, { app, row: task }).target;
+    expect(text(byTestId(detail, 'task-model'))).toBe(', model Fast');
   });
 });

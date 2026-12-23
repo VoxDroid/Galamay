@@ -24,11 +24,13 @@ export const hex = (c: string): string => `\\u{${(c.codePointAt(0) ?? 0).toStrin
  * characters (Cf: direction controls, zero-width space, non-joiner and
  * joiner, word joiner, the byte order mark, soft hyphen, tags), line and
  * paragraph separators, the blank-looking letters U+115F, U+1160, U+3164,
- * U+FFA0 and U+2800, and an unpaired surrogate (Cs), which is no character
+ * U+FFA0 and U+2800, every other character Unicode says to draw as nothing
+ * (the variation selectors, but see `keepsForm`), and an unpaired surrogate
+ * (Cs), which is no character
  * at all. In prose, line breaks and tabs are kept for layout and handled
  * apart.
  */
-const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\u{115F}\u{1160}\u{3164}\u{FFA0}\u{2800}]/u;
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u{2800}]/u;
 
 /**
  * What the engine and the node write as an escape in their own text
@@ -36,12 +38,26 @@ const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\u{115F}\u{1160}\u{3164}\u{FFA0}\
  * or later in a row), and a part of a name that is not valid Unicode, from
  * `\u{D800}` to `\u{DFFF}`.
  */
-const ENGINE_HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{M}\u{115F}\u{1160}\u{3164}\u{FFA0}\u{2800}]/u;
+const ENGINE_HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{M}\p{Default_Ignorable_Code_Point}\u{2800}]/u;
 
 /** An escape as the engine writes it. */
 const ENGINE_ESCAPE = /(\\u\{[0-9A-Fa-f]{1,6}\})/;
 
 const MARK = /\p{M}/u;
+
+/** A symbol that has an emoji form: an emoji that is not a letter. */
+const SYMBOL = /^(?!\p{L})\p{Emoji}$/u;
+const KEYCAP_BASE = /^[0-9#*]$/;
+
+/**
+ * Whether `c`, between `before` and `after`, is a variation selector that is
+ * shown as it is: the one U+FE0E or U+FE0F directly after a symbol with an
+ * emoji form, which picks how that symbol is drawn; after a digit, `#` or `*`
+ * only in a keycap (U+20E3 follows). The same rule as the engine's.
+ */
+function keepsForm(before: string | undefined, c: string, after: string | undefined): boolean {
+  return (c === '\uFE0E' || c === '\uFE0F') && before !== undefined && SYMBOL.test(before) && (!KEYCAP_BASE.test(before) || after === '\u20E3');
+}
 
 /** More than this many combining marks in a row are escaped. */
 const MAX_MARKS = 3;
@@ -118,14 +134,22 @@ type Mode = 'path' | 'prose' | 'raw';
 function units(s: string, mode: Mode): Piece[] {
   const out: Piece[] = [];
   let marks = 0;
-  const push = (c: string, fromEngine: boolean): void => {
+  const chars: [string, boolean][] = [];
+  s.split(ENGINE_ESCAPE).forEach((part, i) => {
+    const c = i % 2 === 1 ? engineEscaped(part) : null;
+    if (c !== null) chars.push([c, true]);
+    else for (const ch of part) chars.push([ch, false]);
+  });
+  // A neighbour as it stands in the text; an escape of the engine's is no symbol.
+  const plain = (i: number): string | undefined => (chars[i]?.[1] === false ? chars[i][0] : undefined);
+  chars.forEach(([c, fromEngine], i) => {
     if (mode !== 'path' && (c === '\n' || c === '\t') && !fromEngine) {
       marks = 0;
       out.push({ text: c, escape: false });
       return;
     }
     if (mode === 'prose' && c === '\r' && !fromEngine) return;
-    if (fromEngine || HIDDEN.test(c)) {
+    if (fromEngine || (HIDDEN.test(c) && !keepsForm(plain(i - 1), c, plain(i + 1)))) {
       marks = 0;
       out.push({ text: hex(c), escape: true });
     } else if (MARK.test(c)) {
@@ -135,11 +159,6 @@ function units(s: string, mode: Mode): Piece[] {
       marks = 0;
       out.push({ text: c, escape: false });
     }
-  };
-  s.split(ENGINE_ESCAPE).forEach((part, i) => {
-    const c = i % 2 === 1 ? engineEscaped(part) : null;
-    if (c !== null) push(c, true);
-    else for (const ch of part) push(ch, false);
   });
   return markBackslashes(out);
 }

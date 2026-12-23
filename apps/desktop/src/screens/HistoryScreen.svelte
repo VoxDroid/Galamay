@@ -12,10 +12,11 @@
   import TaskDetail from './TaskDetail.svelte';
   import Confirm from '../lib/components/Confirm.svelte';
   import { refocus } from '../lib/focus.ts';
-  import { STEP_LOOK, TASK_LOOK, plural, when } from '../lib/text.ts';
+  import { STEP_LOOK, TASK_LOOK, when } from '../lib/text.ts';
   import ChatName from '../lib/components/ChatName.svelte';
   import { sitesIn } from '../lib/chat.ts';
   import { ANY_SITE, filterHistory, statesIn, type SiteFilter, type StateFilter } from '../lib/history.ts';
+  import { say, tr, trn } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -63,37 +64,37 @@
 </script>
 
 <section aria-labelledby="history-title" class="screen">
-  <h1 id="history-title" class="display d2">History</h1>
+  <h1 id="history-title" class="display d2">{tr('History')}</h1>
 
   {#if app.recovery.steps.length > 0 && !app.recoveryDismissed}
     <div class="recovery raised" data-testid="recovery">
-      <p class="lg strong">Galamay was closed while it was changing files.</p>
+      <p class="lg strong">{tr('Galamay was closed while it was changing files.')}</p>
       <p class="sm">
-        When it started again it checked each change that was under way and finished the record. Here is what it found.
-        You can undo these tasks if the result is not what you wanted.
+        {tr('When it started again it checked each change that was under way and finished the record. Here is what it found. You can undo these tasks if the result is not what you wanted.')}
       </p>
-      {#if recoveryError}<Alert kind="failed" text={recoveryError} ondismiss={() => (recoveryError = null)} />{/if}
+      {#if recoveryError}<Alert kind="failed" text={say(recoveryError)} ondismiss={() => (recoveryError = null)} />{/if}
       {#each recoveredTasks as task (task)}
         {@const goal = app.task(task)?.goal}
         {@const from = app.task(task)}
         <div class="rec-task">
           <p class="strong">
-            {#if goal}<SafeText value={goal} max={200} oneLine />{:else}A task without a recorded request{/if}
+            {#if goal}<SafeText value={goal} max={200} oneLine />{:else}{tr('A task without a recorded request')}{/if}
           </p>
           {#if from?.chat}<p class="xs"><ChatName chat={from.chat} tab={from.tab ?? null} testid="recovery-chat" /></p>{/if}
           <ul class="rec-steps">
             {#each app.recovery.steps.filter((s) => s.task === task) as s (s.step)}
               <li class="sm">
                 <Chip look={STEP_LOOK[s.status]} />
-                <span class="untrusted"><SafeText value={s.summary} max={200} oneLine /></span>
-                <span class="muted untrusted"><SafeText value={s.note} max={300} /></span>
+                <span class="untrusted"><SafeText value={say(s.summary)} max={200} oneLine /></span>
+                <span class="muted untrusted"><SafeText value={s.tool.startsWith('mcp.') ? s.note : say(s.note)} max={300} /></span>
               </li>
             {/each}
           </ul>
           {#if askingUndo === task}
             <Confirm
-              question="Undo this task?"
-              confirmLabel="Undo this task"
+              question={tr('Undo this task?')}
+              confirmLabel={tr('Undo this task')}
+              cancelLabel={tr('Keep the changes')}
               changesFiles
               busy={app.busy.has(`undo:${task}`)}
               testid="recovered-undo-confirm"
@@ -103,8 +104,7 @@
                 refocus(() => undoButtons[task]);
               }}
             >
-              Galamay puts the files back as they were before this task, newest change first. A file that was changed again
-              since is left alone and listed in the report. An undo cannot itself be undone.
+              {tr('Galamay puts the files back as they were before this task, newest change first. A file that was changed again since is left alone and listed in the report. An undo cannot itself be undone.')}
             </Confirm>
           {:else}
             <button
@@ -113,55 +113,55 @@
               data-testid="recovered-undo"
               bind:this={undoButtons[task]}
               disabled={app.busy.has(`undo:${task}`)}
-              onclick={() => (askingUndo = task)}><Glyph name="undo" size={16} /> Undo this task</button
+              onclick={() => (askingUndo = task)}><Glyph name="undo" size={16} /> {tr('Undo this task')}</button
             >
           {/if}
         </div>
       {/each}
       <div>
-        <button type="button" class="text-btn sm" onclick={() => (app.recoveryDismissed = true)}>Dismiss</button>
+        <button type="button" class="text-btn sm" onclick={() => (app.recoveryDismissed = true)}>{tr('Dismiss')}</button>
       </div>
     </div>
   {/if}
 
   {#if app.history.length === 0}
     <div class="empty" data-testid="no-history">
-      <p class="display d3">Nothing has happened yet.</p>
-      <p class="lg muted">Every task an AI chat runs through Galamay is listed here, with each change it made and a way to undo it.</p>
+      <p class="display d3">{tr('Nothing has happened yet.')}</p>
+      <p class="lg muted">{tr('Every task an AI chat runs through Galamay is listed here, with each change it made and a way to undo it.')}</p>
     </div>
   {:else}
-    <div class="filter" role="search" aria-label="Filter the history">
+    <div class="filter" role="search" aria-label={tr('Filter the history')}>
       <label class="field">
-        <span class="muted sm">Find</span>
-        <input type="text" class="words find" data-testid="history-find" placeholder="Words in the request, the reason or the chat's title" autocomplete="off" spellcheck="false" bind:value={words} oninput={refilter} />
+        <span class="muted sm">{tr('Find')}</span>
+        <input type="text" class="words find" data-testid="history-find" placeholder={tr("Words in the request, the reason or the chat's title")} autocomplete="off" spellcheck="false" bind:value={words} oninput={refilter} />
       </label>
       <label class="field">
-        <span class="muted sm">State</span>
+        <span class="muted sm">{tr('State')}</span>
         <span class="select"><select data-testid="history-state" bind:value={stateFilter} onchange={refilter}>
-          <option value="all">Any state</option>
+          <option value="all">{tr('Any state')}</option>
           {#each states as s (s.state)}
             <option value={s.state}>{TASK_LOOK[s.state].word} ({s.count})</option>
           {/each}
         </select></span>
       </label>
       <label class="field">
-        <span class="muted sm">Site</span>
+        <span class="muted sm">{tr('Site')}</span>
         <span class="select"><select data-testid="history-site" bind:value={siteFilter} onchange={refilter}>
-          <option value={ANY_SITE}>Any site</option>
+          <option value={ANY_SITE}>{tr('Any site')}</option>
           {#each sites as s (s.site)}
             <option value={s.site}>{s.name} ({s.count})</option>
           {/each}
         </select></span>
       </label>
       {#if filtering}
-        <button type="button" class="text-btn sm" data-testid="history-clear" onclick={clearFilter}>Clear</button>
+        <button type="button" class="text-btn sm" data-testid="history-clear" onclick={clearFilter}>{tr('Clear')}</button>
       {/if}
     </div>
     <p class="muted sm" data-testid="history-count" role="status">
       {#if filtering}
-        {matching.length === 0 ? 'No task matches.' : `${String(matching.length)} of ${plural(app.history.length, 'task', 'tasks')}, newest first.`}
+        {matching.length === 0 ? tr('No task matches.') : trn(app.history.length, '{shown} of {n} task, newest first.', '{shown} of {n} tasks, newest first.', { shown: String(matching.length) })}
       {:else}
-        {plural(app.history.length, 'task', 'tasks')}, newest first.
+        {trn(app.history.length, '{n} task, newest first.', '{n} tasks, newest first.')}
       {/if}
     </p>
     <ol class="list" data-testid="history-list">
@@ -171,16 +171,16 @@
           <button type="button" class="row-btn" aria-expanded={open === row.task} onclick={() => toggle(row.task)}>
             <span class="time faint xs">{when(row.started_at)}</span>
             <span class="goal">
-              {#if row.goal}<SafeText value={row.goal} max={180} oneLine />{:else}<span class="muted">No request was recorded</span>{/if}
+              {#if row.goal}<SafeText value={row.goal} max={180} oneLine />{:else}<span class="muted">{tr('No request was recorded')}</span>{/if}
               {#if row.chat || row.tab != null}
                 <span class="from xs"><ChatName chat={row.chat} tab={row.tab ?? null} testid="history-chat" /></span>
               {/if}
               <span class="counts faint xs">
-                {#if row.steps === 0}no file changes{:else}{plural(row.steps, 'step', 'steps')}{#if row.undone > 0}, {row.undone} undone{/if}{/if}
-                {#if row.recovered}, interrupted by a crash{/if}
+                {#if row.steps === 0}{tr('no file changes')}{:else}{trn(row.steps, '{n} step', '{n} steps')}{#if row.undone > 0}{tr(', {undone} undone', { undone: String(row.undone) })}{/if}{/if}
+                {#if row.recovered}{tr(', interrupted by a crash')}{/if}
               </span>
               {#if row.reason && row.state !== 'done'}
-                <span class="reason muted sm" data-testid="history-reason"><SafeText value={row.reason} max={200} oneLine /></span>
+                <span class="reason muted sm" data-testid="history-reason"><SafeText value={say(row.reason)} max={200} oneLine /></span>
               {/if}
             </span>
             <Chip {look} />
@@ -195,7 +195,7 @@
     {#if matching.length > shown}
       <div>
         <button type="button" class="btn btn-outline" data-testid="show-more" onclick={() => (shown += PAGE)}
-          >Show {Math.min(PAGE, matching.length - shown)} more</button
+          >{trn(Math.min(PAGE, matching.length - shown), 'Show {n} more', 'Show {n} more')}</button
         >
       </div>
     {/if}

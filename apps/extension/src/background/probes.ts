@@ -5,6 +5,7 @@
  * answer within the timeout, by the unreachable answer (not ok, no checks).
  * Timers and ids are injected so the rule can be tested.
  */
+import { keepNewest } from '../shared/keep-newest.ts';
 import { PROBE_TIMEOUT_MS, unreachableAnswer, type ProbeAnswer } from '../shared/probe.ts';
 import { Trace } from '../content/trace.ts';
 import type { ProbeTraceEntry } from '../shared/protocol.ts';
@@ -29,10 +30,7 @@ export class TabTraces {
       ring = new Trace(BG_TRACE_MAX);
       this.rings.set(tab, ring);
       // Tabs come and go: the oldest tab's ring is let go first.
-      if (this.rings.size > BG_TRACE_TABS_MAX) {
-        const oldest = this.rings.keys().next();
-        if (!oldest.done) this.rings.delete(oldest.value);
-      }
+      keepNewest(this.rings, BG_TRACE_TABS_MAX);
     }
     ring.add(text);
   }

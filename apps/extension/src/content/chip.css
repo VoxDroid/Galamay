@@ -40,6 +40,7 @@
 }
 
 .chip {
+  --chip-font: 'Galamay Chip Text', 'Segoe UI', system-ui, sans-serif;
   all: initial;
   /* Top centre: chat pages keep their composer and send button at the
      bottom and their own controls in the top corners. The chip lets clicks
@@ -60,7 +61,7 @@
   background: var(--st-bg);
   box-shadow: var(--gm-elev-raised);
   color: var(--st-fg);
-  font-family: 'Galamay Chip Text', 'Segoe UI', system-ui, sans-serif;
+  font-family: var(--chip-font);
   font-size: var(--gm-size-xs);
   line-height: var(--gm-leading-xs);
   font-weight: var(--gm-weight-strong);
@@ -164,7 +165,7 @@
   background: var(--gm-surface);
   color: var(--gm-text);
   font-weight: var(--gm-weight-regular);
-  font-family: 'Galamay Chip Text', 'Segoe UI', system-ui, sans-serif;
+  font-family: var(--chip-font);
   font-size: var(--gm-size-xs);
   line-height: var(--gm-leading-xs);
   white-space: normal;
@@ -253,4 +254,10 @@
 .chip[data-fade][data-palette='failed'] {
   animation: none;
   opacity: 1;
+}
+
+/* The bundled face has no Cyrillic and only part of Vietnamese: such words are drawn whole in a face of the system. */
+.chip:lang(ru),
+.chip:lang(vi) {
+  --chip-font: 'Segoe UI', system-ui, sans-serif;
 }

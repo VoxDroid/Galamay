@@ -1,1 +1,1 @@
-{ "v": 3, "type": "hello", "id": "x4", "nonce": "YGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn8", "ext_version": "0.1.0" }
+{ "v": 3, "type": "hello", "id": "x4", "nonce": "YGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn8", "ext_version": "0.1.0", "say_now": true }

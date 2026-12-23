@@ -9,6 +9,7 @@
   import Alert from './Alert.svelte';
   import Chip from './Chip.svelte';
   import SafeText from './SafeText.svelte';
+  import { say } from '../../generated/i18n/tr.ts';
 
   let { app, go, auto = false }: { app: AppState; go: (s: Screen) => void; auto?: boolean } = $props();
 
@@ -39,7 +40,7 @@
           <Chip look={SELF_CHECK_LOOK[l.state]} />
           <div class="words">
             <p class="strong">{SELF_CHECK_WORDS.names[l.check]}</p>
-            <p class="muted sm detail"><SafeText value={l.detail} max={800} /></p>
+            <p class="muted sm detail"><SafeText value={say(l.detail)} max={800} /></p>
             {#if l.state !== 'ok' && place}
               <button type="button" class="text-btn sm" onclick={() => go(place.screen)}>{place.label}</button>
             {/if}

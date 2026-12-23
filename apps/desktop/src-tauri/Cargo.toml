@@ -45,6 +45,9 @@ windows-registry = "0.6.1"
 notify-rust = "4.18"
 
 [dev-dependencies]
+# Tests only: a window that exists in memory, to call the commands as the
+# page does.
+tauri = { version = "2.13", features = ["test"] }
 # Tests only: the pairing exchange and link proofs a test extension runs.
 galamay-protocol = { path = "../../../crates/galamay-protocol" }
 getrandom = "0.4.4"

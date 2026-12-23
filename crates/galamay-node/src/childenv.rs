@@ -162,3 +162,51 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn on_windows_nothing_changes_for_a_program_galamay_starts() {
+        assert!(appdir().is_none());
+        assert!(changes().is_empty());
+        assert_eq!(search_path(), std::env::var_os("PATH").unwrap_or_default());
+    }
+
+    // The parts below are what Linux and macOS are built from; they are
+    // checked here too, with paths as Windows writes them.
+
+    #[test]
+    fn what_points_into_the_appimage_is_taken_out() {
+        let dir = Path::new(r"C:\tmp\.mount_Gala");
+        let w = |v: &str| without(OsStr::new(v), dir);
+        assert_eq!(w(r"C:\usr\share;C:\opt\x"), None);
+        assert_eq!(w(""), None);
+        assert_eq!(
+            w(r"C:\tmp\.mount_Gala\usr\share;C:\usr\share"),
+            Some(Some(r"C:\usr\share".into()))
+        );
+        assert_eq!(w(r"C:\tmp\.mount_Gala\usr\lib;"), Some(None));
+        assert_eq!(w(r"C:\home\mount_Gala\lib"), None);
+        // What the version before an update left.
+        assert_eq!(w(r"C:\tmp\.mount_Old\usr\lib"), Some(None));
+    }
+
+    #[test]
+    fn the_usual_folders_come_last_and_once() {
+        let dir = Path::new(r"C:\tmp\.mount_Gala");
+        let home = Path::new(r"C:\home");
+        let more = usual_folders(Some(home));
+        assert_eq!(more.len(), usual_folders(None).len() + 2);
+        assert!(more.iter().take(2).all(|p| p.starts_with(home)));
+        let path = OsStr::new(r"C:\tmp\.mount_Gala\bin;C:\bin");
+        let again = vec![PathBuf::from(r"C:\bin"), PathBuf::from(r"C:\more")];
+        assert_eq!(folders(path, Some(dir), again), r"C:\bin;C:\more");
+        assert_eq!(folders(path, None, Vec::new()), path);
+        // A folder that cannot be written into a list leaves the list as it
+        // was.
+        let bad = vec![PathBuf::from("a\"b")];
+        assert_eq!(folders(path, Some(dir), bad), path);
+    }
+}

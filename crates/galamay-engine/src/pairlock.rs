@@ -452,3 +452,6 @@ mod tests {
         assert!(!d.path().join(PAIRING_LOCK_FILE).exists());
     }
 }
+
+#[cfg(test)]
+mod rest_tests;

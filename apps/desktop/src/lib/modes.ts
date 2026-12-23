@@ -2,6 +2,7 @@
 // each lets run without asking, in the engine's final wording. Only calls
 // that would ask are affected; a blocked call stays blocked.
 
+import { say, tr } from '../generated/i18n/tr.ts';
 import type { AllowedBy, ApprovalMode } from './types.ts';
 
 export interface ModeInfo {
@@ -14,27 +15,27 @@ export interface ModeInfo {
 }
 
 export const MODES: readonly ModeInfo[] = [
-  { value: 'manual', label: 'Manual', short: 'Asks before every change and every command.', does: 'Asks before every change and every command.' },
+  { value: 'manual', label: tr('Manual'), short: tr('Asks before every change and every command.'), does: tr('Asks before every change and every command.') },
   {
     value: 'accept_edits',
-    label: 'Accept edits',
-    short: 'Most new, copied, moved and replaced files go ahead. Deleting, moving a folder and commands always ask.',
+    label: tr('Accept edits'),
+    short: tr('Most new, copied, moved and replaced files go ahead. Deleting, moving a folder and commands always ask.'),
     does:
-      "New files and folders, and copying or moving a single file without replacing one, go ahead without asking. Replacing a file goes ahead without asking until the AI has read a file's content in this task. Deleting and moving a folder always ask. After the AI has read a file's content, changes in places where programs run files by themselves (such as .git, .vscode, build and test configuration, scripts) ask too. Commands always ask.",
+      tr("New files and folders, and copying or moving a single file without replacing one, go ahead without asking. Replacing a file goes ahead without asking until the AI has read a file's content in this task. Deleting and moving a folder always ask. After the AI has read a file's content, changes in places where programs run files by themselves (such as .git, .vscode, build and test configuration, scripts) ask too. Commands always ask."),
   },
   {
     value: 'auto',
-    label: 'Auto',
-    short: 'Most file changes go ahead, deleting included. Commands ask, unless one of your rules allows them.',
+    label: tr('Auto'),
+    short: tr('Most file changes go ahead, deleting included. Commands ask, unless one of your rules allows them.'),
     does:
-      "Creating, copying or moving a single file, and replacing a file go ahead without asking. Deleting and moving a folder go ahead without asking until the AI has read a file's content in this task; then they ask. After the AI has read a file's content, changes in places where programs run files by themselves (such as .git, .vscode, build and test configuration, scripts) ask too. Commands ask, unless one of your rules allows them.",
+      tr("Creating, copying or moving a single file, and replacing a file go ahead without asking. Deleting and moving a folder go ahead without asking until the AI has read a file's content in this task; then they ask. After the AI has read a file's content, changes in places where programs run files by themselves (such as .git, .vscode, build and test configuration, scripts) ask too. Commands ask, unless one of your rules allows them."),
   },
   {
     value: 'bypass',
-    label: 'Bypass',
-    short: 'Nothing asks, commands included, except the clipboard and screenshots. Ends when Galamay quits.',
+    label: tr('Bypass'),
+    short: tr('Nothing asks, commands included, except the clipboard and screenshots. Ends when Galamay quits.'),
     does:
-      'Nothing asks, commands included, except the clipboard and screenshots. Blocked folders stay blocked, file changes can be undone, commands cannot. Galamay goes back to Manual when it restarts.',
+      tr('Nothing asks, commands included, except the clipboard and screenshots. Blocked folders stay blocked, file changes can be undone, commands cannot. Galamay goes back to Manual when it restarts.'),
   },
 ];
 
@@ -43,24 +44,24 @@ export const MODES: readonly ModeInfo[] = [
  * still be undone", which commands made untrue; this says what holds.
  */
 export const EVERY_MODE =
-  'In every mode, file changes happen only inside folders you granted and can still be undone. Commands run only in folders where you turned them on, are not limited to your granted folders, and cannot be undone.';
+  tr('In every mode, file changes happen only inside folders you granted and can still be undone. Commands run only in folders where you turned them on, are not limited to your granted folders, and cannot be undone.');
 
 /** Who let a change run, in plain words; null when the journal does not say. */
 export function allowedByText(a: AllowedBy | null | undefined): string | null {
   if (!a) return null;
   switch (a.by) {
     case 'user':
-      return 'You allowed this';
+      return tr('You allowed this');
     case 'user_for_task':
-      return 'You allowed this for the task';
+      return tr('You allowed this for the task');
     case 'remembered':
-      return 'Allowed for the task earlier';
+      return tr('Allowed for the task earlier');
     case 'mode': {
       const m = MODES.find((x) => x.value === a.mode);
-      return `Allowed without asking: ${m ? m.label : a.mode}`;
+      return tr('Allowed without asking: {mode}', { mode: m ? m.label : a.mode });
     }
     case 'rule':
-      return `Allowed without asking: Auto mode, by your rule ${a.rule} (${a.text})`;
+      return tr('Allowed without asking: Auto mode, by your rule {rule} ({text})', { rule: a.rule, text: say(a.text) });
   }
 }
 

@@ -5,6 +5,7 @@
   import { undoableChanges, type TaskView } from '../../shared/internal.ts';
   import Confirm from './Confirm.svelte';
   import Glyph from './Glyph.svelte';
+  import { tr, trn } from '../../generated/i18n/tr.ts';
 
   let { task, connected, undo, testid = 'undo' }: { task: TaskView; connected: boolean; undo: () => void; testid?: string } = $props();
 
@@ -15,8 +16,9 @@
 
 {#if asking}
   <Confirm
-    question={n === 1 ? 'Undo the change this task made?' : `Undo all ${String(n)} changes this task made?`}
-    confirmLabel={n === 1 ? 'Undo the change' : `Undo ${String(n)} changes`}
+    question={n === 1 ? tr('Undo the change this task made?') : trn(n, 'Undo all {n} changes this task made?', 'Undo all {n} changes this task made?', { n: String(n) })}
+    confirmLabel={n === 1 ? tr('Undo the change') : trn(n, 'Undo {n} changes', 'Undo {n} changes', { n: String(n) })}
+    cancelLabel={tr('Keep the changes')}
     changesFiles
     busy={task.undo?.pending === true}
     testid="{testid}-confirm"
@@ -29,8 +31,7 @@
       queueMicrotask(() => button?.focus());
     }}
   >
-    Galamay puts the files back as they were before this task, newest change first. A file that was changed again since is left alone and
-    listed in the report. An undo cannot itself be undone.
+    {tr('Galamay puts the files back as they were before this task, newest change first. A file that was changed again since is left alone and listed in the report. An undo cannot itself be undone.')}
   </Confirm>
 {:else}
   <button
@@ -39,6 +40,6 @@
     bind:this={button}
     data-testid={testid}
     disabled={!connected || task.undo?.pending === true}
-    onclick={() => (asking = true)}><Glyph name="undo" size={16} /> Undo this task</button
+    onclick={() => (asking = true)}><Glyph name="undo" size={16} /> {tr('Undo this task')}</button
   >
 {/if}

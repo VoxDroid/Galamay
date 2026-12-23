@@ -17,6 +17,16 @@ pub const MAX_CALL_CHARS: usize = 32;
 /// Most calls in one batch (protocol section 4).
 pub const MAX_CALLS: usize = 50;
 
+/// A language tag: 2 to 16 letters, digits and dashes. Which languages there
+/// are is the window's business.
+pub fn language(s: &str) -> Result<(), AppError> {
+    if (2..=16).contains(&s.len()) && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        Ok(())
+    } else {
+        Err(AppError::Invalid("That is not a language.".into()))
+    }
+}
+
 fn id_chars(s: &str) -> bool {
     s.chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
@@ -329,6 +339,22 @@ lines"
         assert_eq!(
             folder_path("  C:/Users/me  ").ok(),
             Some("C:/Users/me".into())
+        );
+    }
+
+    #[test]
+    fn the_edges_of_ids_and_home_folders() {
+        assert!(call_id("c_1-a").is_ok());
+        assert!(call_id(&"c".repeat(MAX_CALL_CHARS)).is_ok());
+        assert!(call_id(&"c".repeat(MAX_CALL_CHARS + 1)).is_err());
+        assert!(call_id("").is_err());
+        assert!(rule_id("r").is_err());
+        assert!(rule_id("r1").is_ok());
+        assert!(rule_id(&format!("r{}", "1".repeat(16))).is_err());
+        assert_eq!(folder_path("~").ok(), Some("~".into()));
+        assert_eq!(
+            folder_path("~\\Documents").ok(),
+            Some("~\\Documents".into())
         );
     }
 }

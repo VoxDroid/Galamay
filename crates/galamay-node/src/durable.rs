@@ -1,6 +1,7 @@
 //! Durable file primitives: temporary names, flushing, placing a file without
 //! replacing anything, copying with verification and careful removal.
 
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -352,12 +353,53 @@ pub(crate) fn check_removable(root: &Path) -> Result<(), (PathBuf, io::Error)> {
     }
 }
 
-/// Takes back a cross-volume move whose source could not be removed
-/// completely: everything that was already removed from `src` is copied back
-/// from the verified `copy` (nothing at `src` is replaced), and then the copy
-/// is removed. If putting something back fails, the copy is kept, because it
-/// may hold the only remaining version.
-pub(crate) fn restore_from_copy(src: &Path, copy: &Path, is_dir: bool) -> io::Result<()> {
+/// What a verified copy holds, by path below it: a folder, or a file with its
+/// SHA-256.
+pub(crate) type Made = HashMap<PathBuf, Option<String>>;
+
+fn below(root: &Path, p: &Path) -> PathBuf {
+    p.strip_prefix(root).unwrap_or(p).to_path_buf()
+}
+
+/// Whether `copy` holds just what was `made`: nothing changed, added, removed
+/// or replaced by a link.
+pub(crate) fn untouched(copy: &Path, made: &Made) -> bool {
+    let mut seen = 0;
+    let mut stack = vec![copy.to_path_buf()];
+    while let Some(p) = stack.pop() {
+        if !as_made(made, &below(copy, &p), &p) {
+            return false;
+        }
+        seen += 1;
+        if let Ok(entries) = fs::read_dir(&p) {
+            stack.extend(entries.filter_map(Result::ok).map(|e| e.path()));
+        }
+    }
+    seen == made.len()
+}
+
+/// Whether `p` is what was `made` at `rel`.
+fn as_made(made: &Made, rel: &Path, p: &Path) -> bool {
+    let Ok(m) = fs::symlink_metadata(p) else {
+        return false;
+    };
+    match made.get(rel) {
+        Some(Some(hash)) => m.is_file() && hash_file(p).is_ok_and(|h| h == *hash),
+        Some(None) => m.is_dir(),
+        None => false,
+    }
+}
+
+/// Puts back what was already removed from `src` when a cross-volume move
+/// could not remove all of it: it is copied from the verified `copy`, only
+/// what was `made` there, and nothing at `src` is replaced. Fails when a link
+/// took a place; the copy is not changed.
+pub(crate) fn restore_from_copy(
+    src: &Path,
+    copy: &Path,
+    is_dir: bool,
+    made: &Made,
+) -> io::Result<()> {
     let put_back = |from: &Path, to: &Path| -> io::Result<()> {
         let parent = to
             .parent()
@@ -371,45 +413,53 @@ pub(crate) fn restore_from_copy(src: &Path, copy: &Path, is_dir: bool) -> io::Re
         sync_dir(parent);
         Ok(())
     };
+    // Whether something is at `p`. A link there leads elsewhere, maybe into
+    // the copy itself.
+    let there = |p: &Path| match fs::symlink_metadata(p) {
+        Ok(m) if m.file_type().is_symlink() => Err(io::Error::other("a link took its place")),
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    };
     if !is_dir {
-        if fs::symlink_metadata(src).is_err() {
+        if !there(src)? {
             put_back(copy, src)?;
         }
-        return remove_file_forced(copy);
+        return Ok(());
     }
     // Folders recreated here get back their attributes from the copy, once
     // their entries are in place.
-    let mut made: Vec<(PathBuf, PathBuf)> = Vec::new();
-    if fs::symlink_metadata(src).is_err() {
-        fs::create_dir(src)?;
-        made.push((copy.to_path_buf(), src.to_path_buf()));
-    }
+    let mut dirs: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut stack: Vec<(PathBuf, PathBuf)> = vec![(copy.to_path_buf(), src.to_path_buf())];
     while let Some((from_dir, to_dir)) = stack.pop() {
+        if !there(&to_dir)? {
+            fs::create_dir(&to_dir)?;
+            dirs.push((from_dir.clone(), to_dir.clone()));
+        }
         for entry in fs::read_dir(&from_dir)? {
             let entry = entry?;
             let from = entry.path();
             let to = to_dir.join(entry.file_name());
-            let ft = fs::symlink_metadata(&from)?.file_type();
-            if ft.is_symlink() {
-                return Err(io::Error::other("the copy holds a link"));
-            }
-            if ft.is_dir() {
-                if fs::symlink_metadata(&to).is_err() {
-                    fs::create_dir(&to)?;
-                    made.push((from.clone(), to.clone()));
-                }
-                stack.push((from, to));
-            } else if fs::symlink_metadata(&to).is_err() {
-                put_back(&from, &to)?;
+            // What came into the copy since stays there.
+            match made.get(&below(copy, &from)) {
+                Some(None) => stack.push((from, to)),
+                Some(Some(_)) if !there(&to)? => put_back(&from, &to)?,
+                _ => {}
             }
         }
         sync_dir(&to_dir);
     }
-    for (from, to) in made.iter().rev() {
+    for (from, to) in dirs.iter().rev() {
         copy_folder_meta(from, to)?;
     }
-    remove_tree(copy)
+    Ok(())
+}
+
+/// Removes from `copy` what is still as it was `made`. Returns the first
+/// thing that stays.
+pub(crate) fn take_away(copy: &Path, made: &Made) -> io::Result<Option<PathBuf>> {
+    let kept = remove_tree_if(copy, &|rel, p, _| as_made(made, rel, p))?;
+    Ok(kept.into_iter().next())
 }
 
 /// Copies a folder tree to the new folder `dst`, verifying every file by
@@ -417,8 +467,9 @@ pub(crate) fn restore_from_copy(src: &Path, copy: &Path, is_dir: bool) -> io::Re
 /// special files are refused (they cannot be recreated faithfully
 /// everywhere). After the copy the original is listed again and must still
 /// match the copy entry for entry (names, sizes, modified times), or the copy
-/// fails with [`is_changed`]. On failure the partial copy is removed.
-pub(crate) fn copy_tree_verified(src: &Path, dst: &Path, on_chunk: &dyn Fn()) -> io::Result<()> {
+/// fails with [`is_changed`]. On failure the partial copy is removed. Returns
+/// what the copy holds.
+pub(crate) fn copy_tree_verified(src: &Path, dst: &Path, on_chunk: &dyn Fn()) -> io::Result<Made> {
     let result = copy_tree_inner(src, dst, on_chunk);
     if result.is_err() {
         let _ = remove_tree(dst);
@@ -426,8 +477,9 @@ pub(crate) fn copy_tree_verified(src: &Path, dst: &Path, on_chunk: &dyn Fn()) ->
     result
 }
 
-fn copy_tree_inner(src: &Path, dst: &Path, on_chunk: &dyn Fn()) -> io::Result<()> {
+fn copy_tree_inner(src: &Path, dst: &Path, on_chunk: &dyn Fn()) -> io::Result<Made> {
     fs::create_dir(dst)?;
+    let mut made = Made::from([(PathBuf::new(), None)]);
     let mut read_only: Vec<PathBuf> = Vec::new();
     let mut dirs: Vec<(PathBuf, PathBuf)> = vec![(src.to_path_buf(), dst.to_path_buf())];
     let mut stack: Vec<(PathBuf, PathBuf)> = vec![(src.to_path_buf(), dst.to_path_buf())];
@@ -445,10 +497,12 @@ fn copy_tree_inner(src: &Path, dst: &Path, on_chunk: &dyn Fn()) -> io::Result<()
                 )));
             } else if ft.is_dir() {
                 fs::create_dir(&to)?;
+                made.insert(below(dst, &to), None);
                 dirs.push((from.clone(), to.clone()));
                 stack.push((from, to));
             } else if ft.is_file() {
-                copy_file_verified(&from, &to, true, on_chunk)?;
+                let hash = copy_file_verified(&from, &to, true, on_chunk)?;
+                made.insert(below(dst, &to), Some(hash));
                 if meta.permissions().readonly() {
                     read_only.push(to);
                 }
@@ -474,7 +528,7 @@ fn copy_tree_inner(src: &Path, dst: &Path, on_chunk: &dyn Fn()) -> io::Result<()
     if crate::hash::dir_manifest(src)? != crate::hash::dir_manifest(dst)? {
         return Err(changed_error());
     }
-    Ok(())
+    Ok(made)
 }
 
 /// Copies what a folder carries besides its entries: its attributes (hidden,
@@ -533,15 +587,41 @@ pub(crate) fn remove_file_forced(p: &Path) -> io::Result<()> {
 /// copy, or a source already copied and verified). Links are removed as
 /// links, never followed.
 pub(crate) fn remove_tree(root: &Path) -> io::Result<()> {
-    remove_tree_checked(root, None).map(|_| ())
+    remove_tree_if(root, &|_, _, _| true).map(|_| ())
 }
 
-/// Removes the tree at `root` bottom-up. When `verify_against` is given, a
-/// file is removed only if the file at the same place under that folder has
-/// the same SHA-256; others are kept. Returns what was kept.
-pub(crate) fn remove_tree_checked(
+/// Removes a file or folder that was copied to `copy`: only what is there
+/// too, the same and not through a link. Returns what was kept.
+pub(crate) fn remove_same(src: &Path, copy: &Path) -> io::Result<Vec<PathBuf>> {
+    remove_tree_if(src, &|rel, p, m| same_at(copy, rel, p, m))
+}
+
+/// Whether `p` with the metadata `m` is at `rel` below `root`, too: a folder,
+/// or a file with the same content. Never for a link on either side.
+pub(crate) fn same_at(root: &Path, rel: &Path, p: &Path, m: &fs::Metadata) -> bool {
+    let twin = if rel.as_os_str().is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(rel)
+    };
+    let Ok(t) = fs::symlink_metadata(&twin) else {
+        return false;
+    };
+    if m.is_dir() || t.is_dir() {
+        return m.is_dir() && t.is_dir();
+    }
+    m.is_file()
+        && t.is_file()
+        && matches!((hash_file(p), hash_file(&twin)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// Removes the tree at `root` bottom-up: each entry only if `may` says so,
+/// given its path below `root`, its path and its metadata. What is in a
+/// folder that may not go is not looked at. Links are removed as links,
+/// never followed. Returns what was kept.
+pub(crate) fn remove_tree_if(
     root: &Path,
-    verify_against: Option<&Path>,
+    may: &dyn Fn(&Path, &Path, &fs::Metadata) -> bool,
 ) -> io::Result<Vec<PathBuf>> {
     let mut kept: Vec<PathBuf> = Vec::new();
     // Post-order walk without recursion.
@@ -552,41 +632,28 @@ pub(crate) fn remove_tree_checked(
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e),
         };
+        if !visited && !may(&below(root, &p), &p, &meta) {
+            kept.push(p);
+            continue;
+        }
         let ft = meta.file_type();
-        if ft.is_dir() && !ft.is_symlink() {
-            if visited {
-                if remove_dir_forced(&p).is_err() {
-                    kept.push(p);
-                }
-            } else {
-                stack.push((p.clone(), true));
-                for entry in fs::read_dir(&p)? {
-                    stack.push((entry?.path(), false));
-                }
-            }
-        } else if ft.is_symlink() {
-            // A link: remove the link itself. Directory links and junctions
-            // are removed with remove_dir on Windows.
-            let r = fs::remove_file(&p).or_else(|_| fs::remove_dir(&p));
-            if r.is_err() {
-                kept.push(p);
-            }
+        let gone = if ft.is_symlink() {
+            // Directory links and junctions are removed with remove_dir on
+            // Windows.
+            fs::remove_file(&p).or_else(|_| fs::remove_dir(&p)).is_ok()
+        } else if !ft.is_dir() {
+            remove_file_forced(&p).is_ok()
+        } else if visited {
+            remove_dir_forced(&p).is_ok()
         } else {
-            let ok = match verify_against {
-                None => true,
-                Some(other_root) => {
-                    let rel = p.strip_prefix(root).unwrap_or(&p);
-                    let twin = other_root.join(rel);
-                    matches!((hash_file(&p), hash_file(&twin)), (Ok(a), Ok(b)) if a == b)
-                }
-            };
-            if ok {
-                if remove_file_forced(&p).is_err() {
-                    kept.push(p);
-                }
-            } else {
-                kept.push(p);
+            stack.push((p.clone(), true));
+            for entry in fs::read_dir(&p)? {
+                stack.push((entry?.path(), false));
             }
+            continue;
+        };
+        if !gone {
+            kept.push(p);
         }
     }
     Ok(kept)
@@ -671,7 +738,7 @@ mod tests {
             crate::hash::dir_manifest(&src).unwrap(),
             crate::hash::dir_manifest(&dst).unwrap()
         );
-        let kept = remove_tree_checked(&src, Some(&dst)).unwrap();
+        let kept = remove_same(&src, &dst).unwrap();
         assert!(kept.is_empty(), "{kept:?}");
         assert!(!src.exists());
     }
@@ -684,11 +751,13 @@ mod tests {
         fs::write(src.join("a.txt"), "a").unwrap();
         fs::write(src.join("sub/b.txt"), "b").unwrap();
         let copy = d.path().join("copy");
-        copy_tree_verified(&src, &copy, &|| {}).unwrap();
+        let made = copy_tree_verified(&src, &copy, &|| {}).unwrap();
+        assert!(untouched(&copy, &made));
         // Half removed, and one file edited by the user meanwhile.
         fs::remove_file(src.join("a.txt")).unwrap();
         fs::write(src.join("sub/b.txt"), "b, edited").unwrap();
-        restore_from_copy(&src, &copy, true).unwrap();
+        restore_from_copy(&src, &copy, true, &made).unwrap();
+        assert_eq!(take_away(&copy, &made).unwrap(), None);
         assert_eq!(fs::read_to_string(src.join("a.txt")).unwrap(), "a");
         assert_eq!(
             fs::read_to_string(src.join("sub/b.txt")).unwrap(),
@@ -713,7 +782,7 @@ mod tests {
     }
 
     #[test]
-    fn remove_tree_checked_keeps_files_that_differ() {
+    fn remove_same_keeps_files_that_differ() {
         let d = tempfile::tempdir().unwrap();
         let a = d.path().join("a");
         let b = d.path().join("b");
@@ -723,9 +792,430 @@ mod tests {
         fs::write(b.join("same"), b"1").unwrap();
         fs::write(a.join("diff"), b"mine").unwrap();
         fs::write(b.join("diff"), b"other").unwrap();
-        let kept = remove_tree_checked(&a, Some(&b)).unwrap();
+        let kept = remove_same(&a, &b).unwrap();
         assert!(kept.iter().any(|p| p.ends_with("diff")));
         assert!(!a.join("same").exists());
         assert_eq!(fs::read(a.join("diff")).unwrap(), b"mine");
+    }
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::*;
+
+    fn tree(d: &Path) -> PathBuf {
+        let src = d.join("src");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(src.join("sub/f.txt"), b"content").unwrap();
+        fs::write(src.join("g.txt"), b"other").unwrap();
+        src
+    }
+
+    #[test]
+    fn a_file_saved_while_it_is_copied_fails_the_copy_and_leaves_no_copy() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("src");
+        let dst = d.path().join("dst");
+        for whole in [true, false] {
+            fs::write(&src, b"first").unwrap();
+            let again = src.clone();
+            let e = copy_file_verified(&src, &dst, whole, &move || {
+                fs::write(&again, b"saved meanwhile").unwrap();
+            })
+            .unwrap_err();
+            assert!(is_changed(&e), "{e}");
+            assert!(e.to_string().contains("changed while it was being copied"));
+            assert!(!dst.exists());
+        }
+    }
+
+    #[test]
+    fn a_whole_copy_takes_only_a_file_and_never_replaces_one() {
+        let d = tempfile::tempdir().unwrap();
+        let folder = d.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        let e = copy_file_verified(&folder, &d.path().join("a"), true, &|| {}).unwrap_err();
+        assert!(e.to_string().contains("not a regular file"), "{e}");
+        let src = d.path().join("src");
+        let dst = d.path().join("dst");
+        fs::write(&src, b"new").unwrap();
+        fs::write(&dst, b"user work").unwrap();
+        let e = copy_whole(&src, &dst, &|| {}).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&dst).unwrap(), b"user work");
+    }
+
+    #[test]
+    fn a_folder_that_changes_while_it_is_copied_is_not_copied() {
+        let d = tempfile::tempdir().unwrap();
+        let src = tree(d.path());
+        let dst = d.path().join("dst");
+        let late = src.join("late.txt");
+        let e = copy_tree_verified(&src, &dst, &move || {
+            fs::write(&late, b"new file").unwrap();
+        })
+        .unwrap_err();
+        assert!(is_changed(&e), "{e}");
+        assert!(!dst.exists());
+        remove_temp(&src);
+        assert!(!src.exists());
+        remove_temp(&src);
+    }
+
+    #[test]
+    fn a_single_file_that_is_still_at_the_source_only_loses_its_copy() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("src");
+        let copy = d.path().join("copy");
+        fs::write(&src, b"kept").unwrap();
+        let hash = copy_file_verified(&src, &copy, true, &|| {}).unwrap();
+        let made = Made::from([(PathBuf::new(), Some(hash))]);
+        restore_from_copy(&src, &copy, false, &made).unwrap();
+        assert_eq!(take_away(&copy, &made).unwrap(), None);
+        assert_eq!(fs::read(&src).unwrap(), b"kept");
+        assert!(!copy.exists());
+        // Gone from the source, it comes back from the copy.
+        fs::rename(&src, &copy).unwrap();
+        restore_from_copy(&src, &copy, false, &made).unwrap();
+        assert_eq!(take_away(&copy, &made).unwrap(), None);
+        assert_eq!(fs::read(&src).unwrap(), b"kept");
+        assert!(!copy.exists());
+    }
+
+    #[test]
+    fn a_copy_that_was_worked_in_is_known_and_what_is_new_there_stays() {
+        let d = tempfile::tempdir().unwrap();
+        let src = tree(d.path());
+        let copy = d.path().join("copy");
+        let made = copy_tree_verified(&src, &copy, &|| {}).unwrap();
+        // The size and the time of a file say nothing of its content.
+        let file = copy.join("g.txt");
+        let (old, time) = (
+            fs::read(&file).unwrap(),
+            fs::metadata(&file).unwrap().modified().unwrap(),
+        );
+        let edited: Vec<u8> = old.iter().map(|b| b ^ 1).collect();
+        fs::write(&file, &edited).unwrap();
+        let f = OpenOptions::new().write(true).open(&file).unwrap();
+        f.set_modified(time).unwrap();
+        drop(f);
+        assert!(!untouched(&copy, &made));
+        fs::write(&file, &old).unwrap();
+        assert!(untouched(&copy, &made));
+        fs::write(copy.join("mine.txt"), "new").unwrap();
+        assert!(!untouched(&copy, &made));
+        fs::remove_file(src.join("g.txt")).unwrap();
+        restore_from_copy(&src, &copy, true, &made).unwrap();
+        assert!(src.join("g.txt").exists() && !src.join("mine.txt").exists());
+        let left = take_away(&copy, &made).unwrap();
+        assert_eq!(left, Some(copy.join("mine.txt")));
+        assert!(!copy.join("g.txt").exists());
+        // Something that is gone from it is a change, too.
+        assert!(!untouched(&copy, &made));
+    }
+
+    #[test]
+    fn what_differs_from_its_twin_is_kept_with_its_folders() {
+        let d = tempfile::tempdir().unwrap();
+        let src = tree(d.path());
+        let twin = d.path().join("twin");
+        copy_tree_verified(&src, &twin, &|| {}).unwrap();
+        fs::write(src.join("sub/f.txt"), b"edited since").unwrap();
+        let mut kept = remove_same(&src, &twin).unwrap();
+        kept.sort();
+        assert_eq!(kept, [src.clone(), src.join("sub"), src.join("sub/f.txt")]);
+        assert_eq!(fs::read(src.join("sub/f.txt")).unwrap(), b"edited since");
+        assert!(!src.join("g.txt").exists());
+        remove_tree(&d.path().join("never there")).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_read_only_folder_or_file_is_removed_or_stays_as_it_was() {
+        let d = tempfile::tempdir().unwrap();
+        let folder = d.path().join("ro");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("f"), b"x").unwrap();
+        set_read_only(&folder.join("f"), true).unwrap();
+        set_read_only(&folder.join("f"), true).unwrap();
+        flush_file(&folder.join("f")).unwrap();
+        assert!(
+            fs::metadata(folder.join("f"))
+                .unwrap()
+                .permissions()
+                .readonly()
+        );
+        set_read_only(&folder, true).unwrap();
+        // Not empty: refused, and it stays read-only.
+        assert!(remove_dir_forced(&folder).is_err());
+        assert!(fs::metadata(&folder).unwrap().permissions().readonly());
+        remove_file_forced(&folder.join("f")).unwrap();
+        remove_dir_forced(&folder).unwrap();
+        assert!(!folder.exists());
+        assert!(remove_dir_forced(&folder).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_another_program_holds_is_named_and_nothing_is_removed() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let src = tree(d.path());
+        let held = OpenOptions::new()
+            .read(true)
+            .share_mode(0x1)
+            .open(src.join("sub/f.txt"))
+            .unwrap();
+        let (which, _) = check_removable(&src).unwrap_err();
+        assert!(which.ends_with("f.txt"), "{which:?}");
+        let kept = remove_tree_if(&src, &|_, _, _| true).unwrap();
+        assert!(kept.iter().any(|p| p.ends_with("f.txt")), "{kept:?}");
+        // The rename is tried a few times and then given up.
+        assert!(rename_retry(&src.join("sub/f.txt"), &d.path().join("moved")).is_err());
+        let e = place_file_no_clobber(&src.join("sub/f.txt"), &d.path().join("moved"));
+        assert!(e.is_err());
+        assert!(
+            !d.path().join("moved").exists(),
+            "no empty reservation stays"
+        );
+        drop(held);
+        check_removable(&src).unwrap();
+    }
+}
+
+/// What can go wrong between the steps of a copy or a removal: another
+/// program locks, holds, changes or takes away what is being worked on.
+#[cfg(test)]
+#[cfg(windows)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod last_tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    fn lock(p: &Path) -> File {
+        let f = OpenOptions::new().read(true).write(true).open(p).unwrap();
+        f.lock().unwrap();
+        f
+    }
+
+    /// Holds a folder so that it can be opened to be deleted, but not listed.
+    fn hold(dir: &Path) -> File {
+        OpenOptions::new()
+            .read(true)
+            .share_mode(0x4)
+            .custom_flags(0x0200_0000)
+            .open(dir)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_flushed_is_passed_over() {
+        let d = tempfile::tempdir().unwrap();
+        sync_dir(&d.path().join("gone"));
+        sync_parent(Path::new(""));
+    }
+
+    #[test]
+    fn a_copy_of_a_file_that_cannot_be_read_or_is_disturbed_is_not_left() {
+        let d = tempfile::tempdir().unwrap();
+        let (src, dst) = (d.path().join("src"), d.path().join("dst"));
+        fs::write(&src, "content").unwrap();
+        let left = |r: io::Result<String>| {
+            let e = r.unwrap_err();
+            assert!(fs::symlink_metadata(&dst).is_err(), "{e}");
+            e.to_string()
+        };
+
+        let held = lock(&src);
+        left(copy_file_verified(&src, &dst, false, &|| {}));
+        drop(held);
+
+        // The copy is locked before it is read back.
+        let held = RefCell::new(None);
+        left(copy_file_verified(&src, &dst, false, &|| {
+            *held.borrow_mut() = Some(lock(&dst));
+        }));
+        drop(held.take());
+        let _ = fs::remove_file(&dst);
+
+        let said = left(copy_file_verified(&src, &dst, false, &|| {
+            fs::write(&dst, "CONTENT").unwrap();
+        }));
+        assert!(said.contains("did not match"), "{said}");
+
+        left(copy_file_verified(&src, &dst, false, &|| {
+            fs::remove_file(&src).unwrap();
+        }));
+    }
+
+    #[test]
+    fn a_whole_copy_that_is_disturbed_is_not_taken_as_good() {
+        let d = tempfile::tempdir().unwrap();
+        let (src, dst) = (d.path().join("src"), d.path().join("dst"));
+        let start = || {
+            fs::write(&src, "content").unwrap();
+            let _ = fs::remove_file(&dst);
+        };
+
+        start();
+        let held = RefCell::new(None);
+        copy_file_verified(&src, &dst, true, &|| {
+            *held.borrow_mut() = Some(lock(&src));
+        })
+        .unwrap_err();
+        drop(held.take());
+
+        // The original changes and keeps its size and time.
+        start();
+        let said = copy_file_verified(&src, &dst, true, &|| {
+            let when = fs::metadata(&src).unwrap().modified().unwrap();
+            fs::write(&src, "CONTENT").unwrap();
+            let f = OpenOptions::new().write(true).open(&src).unwrap();
+            f.set_modified(when).unwrap();
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(said.contains("did not match"), "{said}");
+
+        // Another program lets the copy be read only, so it cannot be flushed.
+        start();
+        let held = RefCell::new(None);
+        copy_file_verified(&src, &dst, true, &|| {
+            *held.borrow_mut() = Some(
+                OpenOptions::new()
+                    .read(true)
+                    .share_mode(0x1)
+                    .open(&dst)
+                    .unwrap(),
+            );
+        })
+        .unwrap_err();
+        drop(held.take());
+
+        flush_file(&d.path().join("gone")).unwrap_err();
+        set_read_only(&d.path().join("gone"), true).unwrap_err();
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_listed_is_neither_checked_nor_removed() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("root");
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::write(root.join("sub/f"), "x").unwrap();
+        let held = hold(&root.join("sub"));
+        let (at, _) = check_removable(&root).unwrap_err();
+        assert_eq!(at, root.join("sub"));
+        remove_tree(&root).unwrap_err();
+        take_away(
+            &root,
+            &Made::from([(PathBuf::new(), None), ("sub".into(), None)]),
+        )
+        .unwrap_err();
+        drop(held);
+        assert!(root.join("sub/f").exists());
+        remove_tree(&d.path().join("a?b")).unwrap_err();
+    }
+
+    #[test]
+    fn what_cannot_be_put_back_is_an_error_and_the_copy_stays() {
+        let d = tempfile::tempdir().unwrap();
+        let copy = d.path().join("copy");
+        fs::create_dir(&copy).unwrap();
+        fs::write(copy.join("f"), "x").unwrap();
+        let made = Made::from([
+            (PathBuf::new(), None),
+            ("f".into(), Some(hash_file(&copy.join("f")).unwrap())),
+        ]);
+        let src = d.path().join("src");
+        assert!(untouched(&copy, &made));
+
+        // A name the system does not take.
+        restore_from_copy(&d.path().join("a?b"), &copy, true, &made).unwrap_err();
+        restore_from_copy(&d.path().join("a?b"), &copy.join("f"), false, &made).unwrap_err();
+        // A folder whose parent is gone, and a copy that is gone.
+        restore_from_copy(&d.path().join("no/src"), &copy, true, &made).unwrap_err();
+        restore_from_copy(&src, &d.path().join("gone"), true, &made).unwrap_err();
+        let held = lock(&copy.join("f"));
+        restore_from_copy(&src, &copy, true, &made).unwrap_err();
+        restore_from_copy(&d.path().join("one"), &copy.join("f"), false, &made).unwrap_err();
+        drop(held);
+        assert!(!src.join("f").exists());
+        assert!(!d.path().join("one").exists());
+        assert_eq!(fs::read_to_string(copy.join("f")).unwrap(), "x");
+
+        fs::write(copy.join("f"), "other").unwrap();
+        assert!(!untouched(&copy, &made));
+        copy_folder_meta(&d.path().join("gone"), &copy).unwrap_err();
+    }
+
+    /// A tree with a folder that is done first, a folder with a file and, at
+    /// the top, a read-only file and a folder whose copy comes later.
+    fn tree(d: &Path) -> PathBuf {
+        let src = d.join("src");
+        fs::create_dir_all(src.join("b")).unwrap();
+        fs::create_dir_all(src.join("c")).unwrap();
+        fs::write(src.join("a"), "read only").unwrap();
+        set_read_only(&src.join("a"), true).unwrap();
+        fs::write(src.join("b/file"), "in b").unwrap();
+        src
+    }
+
+    type Act = fn(&Path, &Path);
+
+    fn gone(p: &Path) {
+        let _ = set_read_only(p, false);
+        fs::remove_file(p).unwrap();
+    }
+
+    /// Copies the tree and does `act` once, at the file `name` of its copy.
+    fn disturbed(d: &Path, content: &str, act: &dyn Fn(&Path, &Path)) {
+        let src = tree(d);
+        let dst = d.join("dst");
+        let done = RefCell::new(false);
+        let result = copy_tree_verified(&src, &dst, &|| {
+            let in_b = dst.join("b/file").exists();
+            let wanted = if content == "a" { !in_b } else { in_b };
+            if wanted && !done.replace(true) {
+                act(&src, &dst);
+            }
+        });
+        assert!(result.is_err(), "{result:?}");
+    }
+
+    #[test]
+    fn a_folder_copy_that_is_disturbed_is_not_left() {
+        let cases: [(&str, Act); 3] = [
+            // A file takes the place of a folder still to be made.
+            ("a", |_, dst| fs::write(dst.join("b"), "x").unwrap()),
+            // The copy of the read-only file is taken away.
+            ("b", |_, dst| gone(&dst.join("a"))),
+            // A folder already copied leaves the original.
+            ("b", |src, _| fs::remove_dir(src.join("c")).unwrap()),
+        ];
+        for (at, act) in cases {
+            let d = tempfile::tempdir().unwrap();
+            disturbed(d.path(), at, &act);
+            assert!(!d.path().join("dst").exists(), "{at}");
+        }
+        for side in ["src", "dst"] {
+            let d = tempfile::tempdir().unwrap();
+            let held = RefCell::new(None);
+            let src = tree(d.path());
+            let dst = d.path().join("dst");
+            let result = copy_tree_verified(&src, &dst, &|| {
+                if dst.join("b/file").exists() {
+                    let c = d.path().join(side).join("c");
+                    held.borrow_mut().get_or_insert_with(|| hold(&c));
+                }
+            });
+            assert!(result.is_err(), "{side}");
+        }
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("file"), "x").unwrap();
+        let out = d.path().join("out");
+        copy_tree_verified(&d.path().join("file"), &out, &|| {}).unwrap_err();
+        fs::create_dir(&out).unwrap();
+        copy_tree_verified(&tree(d.path()), &out, &|| {}).unwrap_err();
     }
 }

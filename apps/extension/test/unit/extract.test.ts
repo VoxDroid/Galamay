@@ -32,6 +32,23 @@ describe('toMarkdown', () => {
     expect(toMarkdown(root)).toBe(`\`\`\`\n${code}\n\`\`\``);
   });
 
+  it('reads a table row by row, with its empty cells, also where a site puts a box in each cell', () => {
+    const row = (d: Document, name: string, cells: string[]): HTMLElement =>
+      tag(d, 'tr', cells.map((c) => tag(d, name, [tag(d, 'div', c === '' ? [] : [tag(d, 'span', [c])])])));
+    const root = el((d) => [
+      tag(d, 'p', ['Prices:']),
+      tag(d, 'table', [tag(d, 'thead', [row(d, 'th', ['Fruit', 'Colour', 'Price'])]), tag(d, 'tbody', [row(d, 'td', ['Apple', 'Red, or a|b', '1.00']), row(d, 'td', ['Banana', '', '2.50'])])]),
+      tag(d, 'p', ['Done.']),
+    ]);
+    expect(toMarkdown(root)).toBe('Prices:\n\n| Fruit | Colour | Price |\n| --- | --- | --- |\n| Apple | Red, or a\\|b | 1.00 |\n| Banana |  | 2.50 |\n\nDone.');
+  });
+
+  it('keeps a call block that stands in a table on lines of its own', () => {
+    const json = '{"calls":[]}';
+    const root = el((d) => [tag(d, 'table', [tag(d, 'tr', [tag(d, 'td', ['1']), tag(d, 'td', [tag(d, 'pre', [tag(d, 'code', [json], 'language-galamay')])])])])]);
+    expect(toMarkdown(root)).toBe(`1\n\n\`\`\`galamay\n${json}\n\`\`\``);
+  });
+
   it('uses a longer fence when the code contains backticks', () => {
     const root = el((d) => [tag(d, 'pre', [tag(d, 'code', ['```inner```'], 'language-md')])]);
     expect(toMarkdown(root)).toBe('````md\n```inner```\n````');

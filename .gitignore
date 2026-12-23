@@ -11,6 +11,9 @@ Thumbs.db
 !.env.example
 /test-results/
 /playwright-report/
+/coverage/
+/apps/*/coverage/
+/i18n/coverage/
 *.blend1
 
 # Signing keys never belong here (docs/releasing.md)
@@ -21,3 +24,6 @@ Thumbs.db
 
 # Saved pages of the chat sites, kept on this computer only: they hold account details
 /reference/
+
+# Left by a coverage run of the Rust parts
+*.profraw

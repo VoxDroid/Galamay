@@ -8,6 +8,7 @@
   import { durationText } from '../lib/text.ts';
   import Glyph from './Glyph.svelte';
   import SafeText from './SafeText.svelte';
+  import { say, tr } from '../../generated/i18n/tr.ts';
 
   let { processes }: { processes: { list: ProcessEntry[]; at: number } } = $props();
 
@@ -22,20 +23,20 @@
 </script>
 
 {#if processes.list.length > 0}
-  <section class="procs" data-testid="processes" aria-label="Commands in this chat">
-    <p class="sm strong">Commands in this chat</p>
+  <section class="procs" data-testid="processes" aria-label={tr('Commands in this chat')}>
+    <p class="sm strong">{tr('Commands in this chat')}</p>
     <ul class="plain list">
       {#each processes.list as p (p.id)}
         <li class="item sm" data-testid="process" data-id={p.id} data-running={p.running ? 'true' : 'false'}>
           <span class="state" data-palette={p.running ? 'running' : 'waiting'}><Glyph name={p.running ? 'running' : 'done'} size={16} /></span>
           <span class="id strong mono">{p.id}</span>
           <span class="cmd mono"><SafeText value={p.command} max={256} /></span>
-          <span class="muted" data-testid="process-state"><SafeText value={p.state} max={200} /></span>
+          <span class="muted" data-testid="process-state"><SafeText value={say(p.state)} max={200} /></span>
           <span class="muted time" data-testid="process-time">{durationText(elapsed(p))}</span>
         </li>
       {/each}
     </ul>
-    <p class="sm muted">Stop a command in the Galamay app.</p>
+    <p class="sm muted">{tr('Stop a command in the Galamay app.')}</p>
   </section>
 {/if}
 

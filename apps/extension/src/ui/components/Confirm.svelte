@@ -4,11 +4,12 @@
   // accident. Escape, while the focus is in it, is the safe choice too.
   // The same component as the desktop app's (apps/desktop/src/lib/components/Confirm.svelte).
   import type { Snippet } from 'svelte';
+  import { tr } from '../../generated/i18n/tr.ts';
 
   let {
     question,
     confirmLabel,
-    cancelLabel = 'Cancel',
+    cancelLabel = tr('Cancel'),
     changesFiles = false,
     busy = false,
     onconfirm,

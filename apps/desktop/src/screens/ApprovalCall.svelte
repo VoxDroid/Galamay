@@ -17,6 +17,7 @@
   import ExtraCallView from '../lib/components/ExtraCallView.svelte';
   import {
     ARM_DELAY_MS,
+    CHAT_SENTENCE,
     COMMAND_SENTENCE,
     EXTERNAL_SENTENCE,
     REMEMBER_TEXT,
@@ -27,8 +28,10 @@
     needsHold,
     webTarget,
   } from '../lib/approval.ts';
-  import { OP_WORDS, RISK_WORDS, RULE_WORDS, allowLabel, folderContentsLine, nativePathsIn, plural, toolInfo } from '../lib/text.ts';
+  import { OP_WORDS, RULE_WORDS, allowLabel, folderContentsLine, kindOfChange, nativePathsIn, toolInfo } from '../lib/text.ts';
   import { seen } from '../lib/seen.ts';
+  import type { Stillness } from '../lib/still.svelte.ts';
+  import { say, tr, trn } from '../generated/i18n/tr.ts';
 
   let {
     app,
@@ -36,6 +39,7 @@
     call,
     offer,
     row = null,
+    still,
     onseen,
   }: {
     app: AppState;
@@ -44,6 +48,8 @@
     offer?: RuleOffers | undefined;
     /** Shown as one row among simple changes; the page says what they share, this reason included. */
     row?: { reason: string } | null;
+    /** Whether the list has just moved: another request may have come under the pointer. */
+    still: Stillness;
     onseen: () => void;
   } = $props();
 
@@ -56,6 +62,8 @@
   const command = $derived(call.risk === 'run' ? call.command : undefined);
   const extra = $derived(call.risk === 'external' ? call.extra : undefined);
   const external = $derived(call.risk === 'external' && !extra ? call.external : undefined);
+  // Galamay's own question to another chat, not a tool of a server.
+  const question = $derived(call.tool === 'chat.ask');
   const web = $derived(external?.server === WEB_SERVER ? webTarget(external.arguments) : null);
   const canListHost = $derived(
     web !== null &&
@@ -85,8 +93,29 @@
     }, ARM_DELAY_MS);
   }
 
+  /** Ends not yet on screen: the card's, and one inside each box that scrolls. */
+  let unseen = 0;
+
+  /** An end that has to have been on screen before the buttons unlock. */
+  function end(node: Element): { destroy(): void } {
+    let done = false;
+    unseen += 1;
+    const watch = seen(node, () => {
+      done = true;
+      unseen -= 1;
+      if (unseen === 0) markSeen();
+    });
+    return {
+      destroy() {
+        watch.destroy();
+        if (!done) unseen -= 1;
+      },
+    };
+  }
+
   const busy = $derived(app.busy.has(`decide:${task}`));
-  const locked = $derived(!armed || sent || busy);
+  const held = $derived(!armed || sent || busy);
+  const locked = $derived(held || still.moved);
   const allowLocked = $derived(locked || needsWindow);
 
   /**
@@ -94,29 +123,35 @@
    * call once. If the rule cannot be made, nothing is decided.
    */
   async function always(anyArgs: boolean): Promise<void> {
-    if (locked) return;
+    if (!still.holds() || locked) return;
     const r = await app.allowAlways(task, call, anyArgs);
     if (!r.ok) {
       if (r.error.code !== 'busy' && r.error.code !== 'changed') error = r.error.message;
       return;
     }
-    await answer(true);
+    await send(true);
   }
 
   /** Allows this call and lists its host for Auto mode, in the list the call needs. Only this window can change the lists. */
   async function allowHost(): Promise<void> {
-    if (locked || !web || !app.webSettings) return;
+    if (!still.holds() || locked || !web || !app.webSettings) return;
     const key = web.reads ? 'read_hosts' : 'write_hosts';
     const r = await app.setWebSettings({ [key]: [...app.webSettings[key], web.host] });
     if (!r.ok) {
       error = r.error.message;
       return;
     }
-    await answer(true);
+    await send(true);
   }
 
   async function answer(allow: boolean): Promise<void> {
-    if (locked || (allow && needsWindow)) return;
+    if (!still.holds() || locked) return;
+    await send(allow);
+  }
+
+  /** The answer itself: also the last step of "Always allow", whose press was aimed at this call whatever moved since. */
+  async function send(allow: boolean): Promise<void> {
+    if (held || (allow && needsWindow)) return;
     const r = await app.decide(task, [call], allow, allow && remember ? 'task' : 'once');
     if (r.ok) {
       sent = true;
@@ -135,7 +170,7 @@
       <span class="paths">
         {#if e.op === 'move' || e.op === 'copy'}
           <PathText value={e.from ?? ''} {copy} />
-          <span class="muted sm">to</span>
+          <span class="muted sm">{tr('to')}</span>
           <PathText value={e.to ?? ''} {copy} />
         {:else}
           <PathText value={e.path ?? ''} {copy} />
@@ -143,7 +178,7 @@
       </span>
     </li>
   {:else}
-    <li class="muted sm">The engine did not list the paths for this request.</li>
+    <li class="muted sm">{tr('The engine did not list the paths for this request.')}</li>
   {/each}
 {/snippet}
 
@@ -156,15 +191,15 @@
     <ul class="row-effects" data-testid="effects">{@render changes(undefined)}</ul>
     <div class="row-buttons">
       <button type="button" class="btn btn-accent" data-testid="allow" disabled={allowLocked} onclick={() => void answer(true)}>{allowLabel(call)}</button>
-      <button type="button" class="btn btn-outline" data-testid="deny" disabled={locked} onclick={() => void answer(false)}>Deny</button>
+      <button type="button" class="btn btn-outline" data-testid="deny" disabled={locked} onclick={() => void answer(false)}>{tr('Deny')}</button>
     </div>
   </div>
   {#if call.reason !== row.reason}
-    <p class="sm muted" data-testid="row-reason"><SafeText value={nativePathsIn(call.reason, paths)} max={400} /></p>
+    <p class="sm muted" data-testid="row-reason"><SafeText value={nativePathsIn(say(call.reason), paths)} max={400} /></p>
   {/if}
-  {#if error}<Alert kind="failed" text={nativePathsIn(error, paths)} ondismiss={() => (error = null)} testid="approval-error" />{/if}
-  {#if sent}<span class="muted sm" role="status">Answer sent.</span>{/if}
-  <div class="end" aria-hidden="true" use:seen={markSeen}></div>
+  {#if error}<Alert kind="failed" text={nativePathsIn(say(error), paths)} ondismiss={() => (error = null)} testid="approval-error" />{/if}
+  {#if sent}<span class="muted sm" role="status">{tr('Answer sent.')}</span>{/if}
+  <div class="end" aria-hidden="true" use:end></div>
 </article>
 {:else}
 <article class="card call" data-palette="approval" data-testid="approval-call" data-call={call.call_id} data-armed={armed}>
@@ -172,63 +207,66 @@
     <span class="tool-glyph"><Glyph name={tool.glyph} size={16} /></span>
     <span class="strong sm tool">{tool.words}</span>
     <span class="spacer"></span>
-    <Chip look={{ palette: 'approval', glyph: 'needs-approval', word: 'needs approval' }} />
+    <Chip look={{ palette: 'approval', glyph: 'needs-approval', word: tr('needs approval') }} />
   </header>
 
   <div class="prompt raised">
     {#if changedNote}
       <Alert text={changedNote} kind="note" ondismiss={() => app.dismissChanged(task, call.call_id)} testid="request-changed" />
     {/if}
-    <p class="lg question" data-testid="approval-summary"><SafeText value={nativePathsIn(call.summary, paths)} max={400} /></p>
+    <p class="lg question" data-testid="approval-summary"><SafeText value={nativePathsIn(say(call.summary), paths)} max={400} /></p>
 
     {#if extra}
       <div class="change" data-testid="extra-section">
-        <ExtraCallView {app} {task} {call} />
-        <div class="end" aria-hidden="true" use:seen={markSeen}></div>
+        <ExtraCallView {app} {task} {call} {end} />
+        <div class="end" aria-hidden="true" use:end></div>
       </div>
     {:else if external}
       <div class="change" data-testid="external-call">
-        <p class="sm strong" data-testid="external-warning">{web ? WEB_SENTENCE : EXTERNAL_SENTENCE}</p>
-        <dl class="facts sm">
-          <div>
-            <dt class="muted">Server</dt>
-            <dd data-testid="external-server"><SafeText value={external.server} max={100} /></dd>
-          </div>
-          <div>
-            <dt class="muted">Tool</dt>
-            <dd data-testid="external-tool"><SafeText value={external.tool} max={200} /></dd>
-          </div>
-        </dl>
-        <p class="strong sm">Arguments</p>
-        <pre class="mono sm args" data-testid="external-arguments"><SafeText value={external.arguments} max={13000} /></pre>
-        {#if !external.complete}<p class="sm strong" data-testid="external-incomplete">Not all of it is shown.</p>{/if}
+        <p class="sm strong" data-testid="external-warning">{question ? CHAT_SENTENCE : web ? WEB_SENTENCE : EXTERNAL_SENTENCE}</p>
+        {#if !question}
+          <dl class="facts sm">
+            <div>
+              <dt class="muted">{tr('Server')}</dt>
+              <dd data-testid="external-server"><SafeText value={external.server} max={100} /></dd>
+            </div>
+            <div>
+              <dt class="muted">{tr('Tool')}</dt>
+              <dd data-testid="external-tool"><SafeText value={external.tool} max={200} /></dd>
+            </div>
+          </dl>
+        {/if}
+        <p class="strong sm">{question ? tr('The text to send') : tr('Arguments')}</p>
+        <pre class="mono sm args" data-testid="external-arguments"><SafeText value={external.arguments} max={13000} /><span class="end" aria-hidden="true" use:end></span></pre>
+        {#if !external.complete}<p class="sm strong" data-testid="external-incomplete">{tr('Not all of it is shown.')}</p>{/if}
         {#if external.read_only || external.destructive}
           <p class="sm muted">
-            {external.read_only ? 'The server says this tool only reads.' : ''}
-            {external.destructive ? 'The server says this tool may destroy something.' : ''} A server can be wrong about this.
+            {external.read_only ? tr('The server says this tool only reads.') : ''}
+            {external.destructive ? tr('The server says this tool may destroy something.') : ''} {tr('A server can be wrong about this.')}
           </p>
         {/if}
-        <div class="end" aria-hidden="true" use:seen={markSeen}></div>
+        <div class="end" aria-hidden="true" use:end></div>
       </div>
     {:else if command}
       <div class="change" data-testid="command-call">
-        <p class="strong">Run a command.</p>
+        <p class="strong">{tr('Run a command.')}</p>
         <p class="sm strong" data-testid="command-warning">{COMMAND_SENTENCE}</p>
         <CommandView {command} folder={runFolder} />
-        <div class="end" aria-hidden="true" use:seen={markSeen}></div>
+        <div class="end" aria-hidden="true" use:end></div>
       </div>
     {:else}
     <div class="change">
-      <p class="strong sm">What will change{call.effects.length > 1 ? ` (${plural(call.effects.length, 'item', 'items')})` : ''}</p>
+      <p class="strong sm">{call.effects.length > 1 ? trn(call.effects.length, 'What will change ({n} item)', 'What will change ({n} items)') : tr('What will change')}</p>
       <ul class="effects" class:long data-testid="effects">
-        {@render changes('Copy the path')}
+        {@render changes(tr('Copy the path'))}
+        {#if long}<li class="end" aria-hidden="true" use:end></li>{/if}
       </ul>
       {#if contents}
-        <p class="strong sm">Inside the folder</p>
+        <p class="strong sm">{tr('Inside the folder')}</p>
         <p class="sm" data-testid="contents-counts">{folderContentsLine(contents)}</p>
         {#if !contents.complete}
           <p class="sm strong" data-testid="contents-incomplete">
-            Galamay stopped counting before the end, so the folder holds more than this.
+            {tr('Galamay stopped counting before the end, so the folder holds more than this.')}
           </p>
         {/if}
         {#if contents.sample.length > 0}
@@ -237,32 +275,33 @@
               <li><PathText value={entry} /></li>
             {/each}
             {#if contents.more > 0}
-              <li class="muted sm" data-testid="contents-more">and {contents.more.toLocaleString('en')} more</li>
+              <li class="muted sm" data-testid="contents-more">{trn(contents.more, 'and {n} more', 'and {n} more')}</li>
             {/if}
+            {#if contents.sample.length > 8}<li class="end" aria-hidden="true" use:end></li>{/if}
           </ul>
         {/if}
       {/if}
-      {#if call.content}<ContentView content={call.content} />{/if}
-      <div class="end" aria-hidden="true" use:seen={markSeen}></div>
+      {#if call.content}<ContentView content={call.content} {end} />{/if}
+      <div class="end" aria-hidden="true" use:end></div>
     </div>
     {/if}
 
     <dl class="facts sm">
       <div>
-        <dt class="muted">Kind of change</dt>
-        <dd class="strong">{RISK_WORDS[call.risk]}</dd>
+        <dt class="muted">{tr('Kind of change')}</dt>
+        <dd class="strong">{kindOfChange(call)}</dd>
       </div>
       <div>
-        <dt class="muted">Undo</dt>
-        <dd>{call.reversible ? 'Can be undone from History' : 'Cannot be undone'}</dd>
+        <dt class="muted">{tr('Undo')}</dt>
+        <dd>{call.reversible ? tr('Can be undone from History') : tr('Cannot be undone')}</dd>
       </div>
       <div>
-        <dt class="muted">Why it asks</dt>
-        <dd><SafeText value={nativePathsIn(call.reason, paths)} max={400} /></dd>
+        <dt class="muted">{tr('Why it asks')}</dt>
+        <dd><SafeText value={nativePathsIn(say(call.reason), paths)} max={400} /></dd>
       </div>
     </dl>
 
-    {#if error}<Alert kind="failed" text={nativePathsIn(error, paths)} ondismiss={() => (error = null)} testid="approval-error" />{/if}
+    {#if error}<Alert kind="failed" text={nativePathsIn(say(error), paths)} ondismiss={() => (error = null)} testid="approval-error" />{/if}
 
     {#if rememberable}
       <label class="remember sm">
@@ -287,11 +326,11 @@
       {/if}
       {#if canListHost && web}
         <button type="button" class="btn btn-outline" data-testid="allow-host" disabled={locked} onclick={() => void allowHost()}
-          >Always allow {web.host}</button
+          >{tr('Always allow {host}', { host: web.host })}</button
         >
       {/if}
       <button type="button" class="btn btn-outline" data-testid="deny" disabled={locked} onclick={() => void answer(false)}
-        ><Glyph name="deny" size={16} /> Deny</button
+        ><Glyph name="deny" size={16} /> {tr('Deny')}</button
       >
       {#if command && offer && (offer.exact || offer.any)}
         <div class="always" data-testid="always">
@@ -309,12 +348,12 @@
         </p>
       {/if}
       {#if sent}
-        <span class="muted sm" role="status">Answer sent.</span>
+        <span class="muted sm" role="status">{tr('Answer sent.')}</span>
       {:else if needsWindow}
-        <span class="muted sm" data-testid="window-hint">Choose a window above to be able to allow this.</span>
+        <span class="muted sm" data-testid="window-hint">{tr('Choose a window above to be able to allow this.')}</span>
       {:else if !armed}
         <span class="muted sm" data-testid="locked-hint"
-          >{long ? 'Scroll through the whole list to unlock the buttons.' : 'Read what will change first.'}</span
+          >{long ? tr('Scroll through the whole list to unlock the buttons.') : tr('Read what will change first.')}</span
         >
       {/if}
     </div>
@@ -443,6 +482,7 @@
   }
 
   .end {
+    display: block;
     height: 1px;
   }
 

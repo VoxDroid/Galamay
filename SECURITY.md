@@ -70,7 +70,16 @@ the short version.
   approval shows the server, the tool and the exact arguments. Tool
   descriptions and results come from the server and are given to the AI as
   data, under a line that says so; a server's own claims about a tool (read
-  only, not destructive) are shown as its claims and change no rule. Program
+  only, not destructive) are shown as its claims and change no rule. Signing
+  in to a server (OAuth) is started only by a button in the desktop app, which
+  first names the host; every address the server names is checked, no redirect
+  is followed, and the tokens go to that server only and never to the window,
+  the extension or the AI. They are stored unprotected in the data folder,
+  so a command you approve can read that file like any file of yours. On
+  Linux other users of the same computer can see the address of a sign-in in
+  the list of running programs while it opens, and could use it to disturb or
+  answer that sign-in.
+  Program
   servers are stopped with everything they started when Galamay quits; network servers
   must use https unless they are on this computer. Requests from a server
   (sampling, elicitation and the rest) are refused. Connect only servers you
@@ -108,11 +117,38 @@ the short version.
   into a chat only when the user allowed that too, never into a chat where a
   task waits for an approval (protocol
   [section 10](docs/protocol.md#10-control-server)).
+- **Other programs as careful as a chat.** You can let another program on
+  this computer use Galamay's tools through a second local server, the tool
+  server. It is off by default and only the desktop app turns it on. Each
+  program that connects starts read only, asks for approval as a chat does
+  (Bypass counts as Auto for it), and can approve, grant and set nothing. The
+  pause after 40 calls holds however often it connects again. Its
+  address and token stay the same over restarts, so that the program can keep
+  them: whoever has the token can use the server until you make a new one, and
+  the token is as safe as the data folder and the settings of the programs you
+  gave it to. If another program takes the port while Galamay does not run, a
+  program that connects there would send it the token; Galamay says when the
+  port is taken and does not move by itself. It listens on `127.0.0.1` only,
+  refuses requests from web pages and locks for 15 minutes after five wrong
+  tokens (protocol [section 11](docs/protocol.md#11-tool-server)).
 - **Tight app permissions.** The desktop app's webview has a strict Content
   Security Policy, and the extension asks only for the `storage`, `sidePanel`
   and `alarms` permissions, plus access to the chat sites it supports (in the
   production build: Google AI Studio, Gemini, ChatGPT, Grok, claude.ai,
-  DeepSeek, Mistral Le Chat, Kimi, OpenRouter and T3 Chat, and no other site).
+  DeepSeek, Mistral Le Chat, Kimi, OpenRouter, T3 Chat, Z.ai, Perplexity,
+  Qwen and Duck.ai, and no other site).
+  "Attach a page" in the side panel asks at your click for more, as optional
+  permissions: `tabs`, `scripting` and access to the sites of the tabs you
+  choose, all given back afterwards, also when the panel or the browser is
+  closed in between. Nothing but your click in the side panel starts it. The
+  page's text is untrusted data: it is marked as such, Galamay's block markers
+  in it are escaped, and while the file may still be in the message box,
+  Galamay sends nothing of its own on that page, in whatever chat it shows.
+- On Qwen only, a second small script (`page-code.js`) runs in the page's own
+  world, where the exact text of a code box is kept. It answers with that text
+  when Galamay's own script asks for a box, and it holds no secret, is told
+  nothing and cannot reach the extension or the app. What it answers is
+  treated as the page's words, like every reply.
 
 What Galamay does not protect against is listed in the protocol's
 ["Known limits"](docs/protocol.md#known-limits) (the link and pairing) and

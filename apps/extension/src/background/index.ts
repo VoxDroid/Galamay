@@ -9,6 +9,7 @@
 import { ATTACH_WORDS, AttachError, fetchAll, type AskPart, type Part } from './attachments.ts';
 import { PACING_SPREAD, Pacer, pacingFor, pacingMs } from './pacing.ts';
 import { PROVIDERS, BUILD_KIND } from '#providers';
+import { keepNewest } from '../shared/keep-newest.ts';
 import { siteList } from '../shared/sites.ts';
 import { LinkClient, type LinkStatus, type PairingStore, type SocketLike } from './link.ts';
 import {
@@ -37,6 +38,9 @@ import {
   type Snapshot,
   type TaskView,
 } from '../shared/internal.ts';
+import { browserAccess } from '../shared/page-access.ts';
+import { AccessKeeper } from './access-keeper.ts';
+import { PageAttaches } from './page-attach.ts';
 import { pageActivity, type Activity } from '../shared/activity.ts';
 import { UNKNOWN_PROVIDER, mergeTrace } from '../shared/probe.ts';
 import { ProbeRouter, TabTraces } from './probes.ts';
@@ -48,11 +52,11 @@ import { REPLY_MAX_CHARS, type SiteMode, type ApprovalMode, type Attachment, typ
 import { storagePairing } from './pairing-store.ts';
 import {
   NOT_WAITING_WORDS,
-  PART_REFUSED_WORDS,
   PREVIEW_CHANGED_WORDS,
   TURN_USED_WORDS,
   appErrorWords,
   modeErrorWords,
+  partRefusedWords,
   sendBlockedWords,
   taskErrorWords,
   type TaskRequest,
@@ -62,6 +66,7 @@ import { PATHS } from '../manifest.ts';
 import { browserApi } from '../shared/browser.ts';
 import {
   addNotice,
+  noteModel,
   applyApproval,
   applyCards,
   applyTaskState,
@@ -93,6 +98,8 @@ import {
   type PersistedState,
   type TabRecord,
 } from './state.ts';
+import { en, trMark, type Catalog, type Key } from '../generated/i18n/tr.ts';
+import { contentTexts, LANGUAGE_KEY, wantedLanguage } from '../shared/language.ts';
 
 const STATE_KEY = 'galamay.state';
 /** In `chrome.storage.local`: what must outlive a browser restart (see `durablePart`). */
@@ -107,6 +114,8 @@ const BOOT_KEY = 'galamay.boot';
 const OPEN_STATES: readonly string[] = ['running', 'waiting_approval', 'paused'];
 const WAKE_ALARM = 'galamay.wake';
 const CLOSE_GRACE_MS = 4000;
+/** Said in the side panel after "Not passed on." (see `CodeBlockRule.redrawn`). */
+const UNREAD_CODE_NOTICE = trMark("A code block in the AI's reply could not be read whole, so nothing in the reply was run. Ask the AI to send it again.");
 
 const log = (msg: string): void => console.info(`[galamay] ${msg}`);
 
@@ -153,6 +162,19 @@ let dropped = 0;
 let approvalMode: ApprovalMode | null = null;
 /** The app's attachment settings in this session (`settings`). */
 let appSettings: AppSettings | null = null;
+/** The language of the chips, with their texts; null until it was read. */
+let chipLanguage: { code: string; texts: Catalog } | null = null;
+
+/** Reads the language to show and gives it to every chat page when it changed. */
+async function readLanguage(): Promise<void> {
+  const code = await wantedLanguage();
+  if (chipLanguage?.code === code) return;
+  const first = chipLanguage === null;
+  chipLanguage = { code, texts: await contentTexts(code) };
+  if (first && code === 'en') return;
+  for (const tab of contentPorts.keys()) toTab(tab, { k: 'language', ...chipLanguage });
+}
+void readLanguage();
 /** The user's saved prompts, from the newest `settings`; null until the first one. Kept while the app is away. */
 let prompts: SavedPrompt[] | null = null;
 
@@ -219,6 +241,8 @@ const activities = new Map<number, string>();
 const typingIn = new Map<number, Set<string>>();
 /** tab -> send keys held there until the chat is free. */
 const heldIn = new Map<number, Set<string>>();
+/** tab -> send keys pressed there while the tab was in the background, not yet seen sent. */
+const parkedIn = new Map<number, Set<string>>();
 /** tab -> the page waits to type Galamay's last message again after a short speed limit of the site. */
 const resendIn = new Map<number, { at: number; attempt: number; of: number }>();
 /** `task/card` -> when the card was first seen running. */
@@ -268,19 +292,13 @@ const bgTrace = new TabTraces();
 function sentForTab(id: string | null, tab: number): string | null {
   if (id !== null) {
     sentFor.set(id, tab);
-    if (sentFor.size > 300) {
-      const oldest = sentFor.keys().next();
-      if (!oldest.done) sentFor.delete(oldest.value);
-    }
+    keepNewest(sentFor, 300);
   }
   return id;
 }
 function track(id: string, r: Request): void {
   requests.set(id, r);
-  if (requests.size > 500) {
-    const oldest = requests.keys().next();
-    if (!oldest.done) requests.delete(oldest.value);
-  }
+  keepNewest(requests, 500);
 }
 
 const count = (n: number): string => n.toLocaleString('en');
@@ -291,19 +309,34 @@ function notify(tab: number | null, kind: Parameters<typeof addNotice>[2], text:
   changed();
 }
 
-/** What a dropped outgoing message was, in words. */
-function messageWords(type: string): string {
+/** What the user is told of an outgoing message that was dropped: after too long a wait, or for its size. */
+function lostWords(type: string): { full: Key; large: Key } {
   switch (type) {
     case 'user_message':
-      return 'A message you wrote in the chat';
+      return {
+        full: trMark('A message you wrote in the chat was not passed to the app: too many messages waited while the app was away.'),
+        large: trMark('A message you wrote in the chat was too large to pass to the app and was not sent.'),
+      };
     case 'assistant_done':
-      return 'A reply from the AI';
+      return {
+        full: trMark('A reply from the AI was not passed to the app: too many messages waited while the app was away.'),
+        large: trMark('A reply from the AI was too large to pass to the app and was not sent.'),
+      };
     case 'decision':
-      return 'Your answer to a request';
+      return {
+        full: trMark('Your answer to a request was not passed to the app: too many messages waited while the app was away.'),
+        large: trMark('Your answer to a request was too large to pass to the app and was not sent.'),
+      };
     case 'stop':
-      return 'Your stop';
+      return {
+        full: trMark('Your stop was not passed to the app: too many messages waited while the app was away.'),
+        large: trMark('Your stop was too large to pass to the app and was not sent.'),
+      };
     default:
-      return 'A message';
+      return {
+        full: trMark('A message was not passed to the app: too many messages waited while the app was away.'),
+        large: trMark('A message was too large to pass to the app and was not sent.'),
+      };
   }
 }
 
@@ -477,7 +510,7 @@ function lookForApp(): void {
   const now = Date.now();
   if (now - lookedAt < LOOK_GAP_MS) return;
   lookedAt = now;
-  link.reconnectNow().catch((e: unknown) => log(`could not look for the app: ${String(e)}`));
+  void link.reconnectNow();
 }
 
 /** Whether Galamay works in this tab: in every chat, or in this one because the user chose it; never on a site switched off. */
@@ -512,7 +545,7 @@ function snapshot(): Snapshot {
     link: linkStatus,
     settings: state.settings,
     build: BUILD_KIND,
-    providers: PROVIDERS.map((p) => ({ id: p.id, name: p.name, attach: typeof p.attach !== 'string' && p.attach.verified ? 'verified' : 'unconfirmed' })),
+    providers: PROVIDERS.map((p) => ({ id: p.id, name: p.name, attach: p.attach === 'none' ? 'none' : typeof p.attach !== 'string' && p.attach.verified ? 'verified' : 'unconfirmed' })),
     tabs: Object.values(state.tabs).map((t) => ({
       tab: t.tab,
       activity: t.live ? activityOf(t.tab) : null,
@@ -520,6 +553,8 @@ function snapshot(): Snapshot {
       providerName: providerName(t.provider),
       state: t.state,
       live: t.live,
+      ...(t.live && t.model !== undefined ? { model: t.model } : {}),
+      ...(t.live && pageFiles.has(t.tab) ? { pageFile: true } : {}),
       problems: t.live ? (t.problems ?? []) : [],
       notes: t.live ? (t.notes ?? []) : [],
       ...(t.live && t.probeFailed === true ? { probeFailed: true } : {}),
@@ -623,13 +658,8 @@ const link = new LinkClient(
       changed();
     },
     lost: ({ type, why }) => {
-      notify(
-        null,
-        'lost',
-        why === 'outbox_full'
-          ? `${messageWords(type)} was not passed to the app: too many messages waited while the app was away.`
-          : `${messageWords(type)} was too large to pass to the app and was not sent.`,
-      );
+      const words = lostWords(type);
+      notify(null, 'lost', en(why === 'outbox_full' ? words.full : words.large));
     },
   },
 );
@@ -706,35 +736,65 @@ function toTab(tab: number, msg: BgToContent): boolean {
 /** Probes asked of chat pages and not answered yet (see probes.ts). */
 const probes = new ProbeRouter((tab, rid, trace) => toTab(tab, trace ? { k: 'probe', rid, trace: true } : { k: 'probe', rid }));
 
+/** "Attach a page" (src/background/page-attach.ts): the file from the side panel to the chat page. */
+const pageAttaches = new PageAttaches({
+  tab: (tab) => {
+    const t = state.tabs[String(tab)];
+    return t === undefined ? undefined : { live: t.live, provider: PROVIDERS.find((p) => p.id === t.provider) };
+  },
+  taskRuns: (tab) => Object.values(state.tasks).some((x) => x.tab === tab && x.gone !== true && (x.state === 'running' || x.state === 'waiting_approval')),
+  messageWaits,
+  send: toTab,
+  newId: () => crypto.randomUUID(),
+});
+
+/** Chat tabs whose message box may still hold a page file the user attached (the page keeps it; told here for the panel). */
+const pageFiles = new Set<number>();
+
+/** Gives back what "Attach a page" asked for when no side panel is left to (src/background/access-keeper.ts). */
+const accessKeeper = new AccessKeeper(browserAccess);
+
 /** `say` messages handed to a page and not answered yet, by request id. */
 const says = new Map<string, { engineId: string; gen: number; tab: number }>();
+
+/** Whether a text of Galamay's is held, being typed or waiting to be typed again on the page of `tab`. */
+function messageWaits(tab: number): boolean {
+  return (heldIn.get(tab)?.size ?? 0) > 0 || (typingIn.get(tab)?.size ?? 0) > 0 || resendIn.has(tab);
+}
+
+/** Whether a `say` for `tab` could not be typed at once: the site's gap, a text on its way or a file of the user in the box. */
+function sayWaits(tab: number, site: string): boolean {
+  return !pacer.idle(site) || messageWaits(tab) || pageFiles.has(tab) || [...says.values()].some((s) => s.tab === tab);
+}
 
 /**
  * The app asks for a message to be typed and sent as the user's own (protocol
  * section 3, `say`). Routed to the page of `tab` like a `send_text`, at the
  * pace the user set for the site, but with no send record, no task and no
  * status of Galamay typing: the page reports the message as the user's.
- * Answered with `delivery`.
+ * Answered with `delivery`. With `now` it is typed at once or answered
+ * `chat_busy`: the app checked what holds now, not what may hold later.
  */
-function onSay(engineId: string, tab: number, text: string, chat?: string): void {
+function onSay(engineId: string, tab: number, text: string, chat?: string, now = false): void {
   const gen = link.sessionGeneration;
   const t = state.tabs[String(tab)];
   if (t === undefined) return reply(engineId, false, 'unknown_tab');
   if (!contentPorts.has(tab)) return reply(engineId, false, 'tab_not_available');
+  if (now && sayWaits(tab, t.provider)) return reply(engineId, false, 'chat_busy');
   pacer.run(t.provider, () => {
-    // A new session meanwhile: the app that asked is gone.
-    if (link.sessionGeneration !== gen) return false;
+    // No session, or a new one meanwhile: the app that asked is gone, and nothing is typed for it any more.
+    if (!link.isReady || link.sessionGeneration !== gen) return false;
     // The tab went on to another conversation: the message is not for that one.
-    const now = state.tabs[String(tab)];
-    if (chat !== undefined && now?.chat !== chat) {
+    const page = state.tabs[String(tab)];
+    if (chat !== undefined && page?.chat !== chat) {
       reply(engineId, false, 'chat_changed');
       return false;
     }
     const rid = crypto.randomUUID();
     says.set(rid, { engineId, gen, tab });
     // The page looks again itself: it may have moved on before this worker heard of it.
-    const conv = chat !== undefined && now !== undefined ? { chatId: now.chatId, session: now.session } : undefined;
-    if (toTab(tab, { k: 'say', rid, text, ...(conv !== undefined ? { conv } : {}) })) return true;
+    const conv = chat !== undefined && page !== undefined ? { chatId: page.chatId, session: page.session } : undefined;
+    if (toTab(tab, { k: 'say', rid, text, ...(conv !== undefined ? { conv } : {}), ...(now ? { now: true } : {}) })) return true;
     says.delete(rid);
     reply(engineId, false, 'tab_not_available');
     return false;
@@ -818,13 +878,13 @@ function onEngine(m: EngineMessage): void {
       return;
     }
     case 'send_text':
-      onSendText(m.id, m.tab, m.task, m.seq, m.text, m.attachments ?? []);
+      onSendText(m.id, m.tab, m.task, m.seq, m.text, m.attachments ?? [], m.chat);
       return;
     case 'probe':
       onProbe(m.id, m.tab, m.trace === true);
       return;
     case 'say':
-      onSay(m.id, m.tab, m.text, m.chat);
+      onSay(m.id, m.tab, m.text, m.chat, m.now === true);
       return;
     case 'set_page_mode':
       onSetPageMode(m.id, m.tab, m.mode, m.any_chat === true);
@@ -841,6 +901,8 @@ function onEngine(m: EngineMessage): void {
       appSettings = { longResultsAsFile: m.long_results_as_file, aiAttachments: m.ai_attachments };
       prompts = m.prompts ?? [];
       for (const tab of contentPorts.keys()) toTab(tab, { k: 'prompts', list: prompts });
+      // An app from before there were languages names none and is in English.
+      chrome.storage.local.set({ [LANGUAGE_KEY]: m.language ?? 'en' }).then(readLanguage, (e: unknown) => log(`could not keep the language: ${String(e)}`));
       break;
     case 'cards':
       applyCards(state, m, now, session);
@@ -917,7 +979,7 @@ function onEngine(m: EngineMessage): void {
         t.errorCode = m.code;
       }
       // Only this part of a two-part answer was refused: say so, so nobody takes the other part for refused too.
-      if (req.decision?.part === true && t.error !== null) t.error = `${t.error} ${PART_REFUSED_WORDS}`;
+      if (req.decision?.part === true && t.error !== null) t.error = partRefusedWords(t.error);
       if (req.what === 'undo' && t.undo?.pending) t.undo = null;
       break;
     }
@@ -983,7 +1045,7 @@ function settleSend(key: string, ok: boolean, error?: string): void {
 /** Holds Galamay's messages so each site gets the shortest time between them the user set. */
 const pacer = new Pacer((site) => pacingFor(site, state.settings.pacing[site]), Date.now, PACING_SPREAD);
 
-function onSendText(engineId: string, tab: number, task: string, seq: number, text: string, attachments: readonly Attachment[]): void {
+function onSendText(engineId: string, tab: number, task: string, seq: number, text: string, attachments: readonly Attachment[], named?: string): void {
   const gen = link.sessionGeneration;
   if (!text.startsWith(GALAMAY_MARKER)) {
     reply(engineId, false, 'missing_marker');
@@ -1012,13 +1074,19 @@ function onSendText(engineId: string, tab: number, task: string, seq: number, te
   const list = waiting.get(key) ?? [];
   list.push({ engineId, gen });
   waiting.set(key, list);
-  if (known) return; // being typed now: this request gets the same answer
+  if (known) {
+    // Being typed now: this request gets the same answer. Unless the page waits for its tab to be shown.
+    if (parkedIn.get(tab)?.has(key) === true) answerBusy(key);
+    return;
+  }
   if (!contentPorts.has(tab)) {
     waiting.delete(key);
     reply(engineId, false, 'tab_not_available');
     return;
   }
   state.sendLog[key] = { tab, status: 'pending', ok: false, at: Date.now() };
+  // The app's own word for whose results these are; the tab may have gone on while they were on their way here.
+  const chat = named ?? state.tabs[String(tab)]?.chat;
   pruneSendLog(state);
   // The record must be stored before typing starts, so neither a worker restart nor a
   // browser restart can lose it. If it cannot be stored, nothing is typed.
@@ -1034,9 +1102,15 @@ function onSendText(engineId: string, tab: number, task: string, seq: number, te
         // Galamay's messages on one site keep the gap the user set (Settings); the user's own are never held.
         pacer.run(state.tabs[String(tab)]?.provider ?? '', () => {
           if (state.sendLog[key]?.status !== 'pending') return false; // settled while it waited (the page left)
+          const page = state.tabs[String(tab)];
+          // The user opened another chat while it waited: results of one chat never go into another.
+          if (page === undefined || page.chat !== chat) {
+            settleSend(key, false, 'chat_changed');
+            return false;
+          }
           const handed =
             files.every((f, index) => toTab(tab, { k: 'file', key, index, name: f.name, mime: f.mime, b64: f.b64 })) &&
-            toTab(tab, files.length > 0 ? { k: 'send_text', rid: crypto.randomUUID(), key, text, task, files: files.length } : { k: 'send_text', rid: crypto.randomUUID(), key, text, task });
+            toTab(tab, { k: 'send_text', rid: crypto.randomUUID(), key, text, task, session: page.session, ...(files.length > 0 ? { files: files.length } : {}) });
           if (handed) {
             markSend(typingIn, tab, key, true);
             changed();
@@ -1053,6 +1127,19 @@ function onSendText(engineId: string, tab: number, task: string, seq: number, te
   });
 }
 
+/**
+ * The message `key` was pressed in a background tab, and whether the site took
+ * it shows once the tab is looked at. That can take hours, so the app hears
+ * `chat_busy`: it counts that as no failure and asks again every two seconds,
+ * and the first ask after the send is settled gets its result.
+ */
+function answerBusy(key: string): void {
+  const gen = link.sessionGeneration;
+  const waiters = (waiting.get(key) ?? []).filter((w) => w.gen === gen);
+  waiting.delete(key);
+  for (const w of waiters) reply(w.engineId, false, 'chat_busy');
+}
+
 /** The send record could not be stored: nothing was typed, and the app is told so. */
 function notRecorded(key: string, tab: number): void {
   delete state.sendLog[key];
@@ -1063,7 +1150,7 @@ function notRecorded(key: string, tab: number): void {
   notify(
     tab,
     'lost',
-    'Galamay could not save its record of a message for the AI, so it did not type it. The app was told. If this keeps happening, restart the browser.',
+    en(trMark('Galamay could not save its record of a message for the AI, so it did not type it. The app was told. If this keeps happening, restart the browser.')),
   );
 }
 
@@ -1090,9 +1177,38 @@ function senderProvider(port: chrome.runtime.Port): ProviderSpec | null {
   return origin ? providerForOrigin(PROVIDERS, origin) : null;
 }
 
+/** What was known of the page a tab showed, and what still waits for an answer from it, when that page is gone. */
+function forgetPage(tab: number): void {
+  // The next page has been told nothing yet: without this it would never get its chip.
+  chips.delete(tab);
+  activities.delete(tab);
+  typingIn.delete(tab);
+  heldIn.delete(tab);
+  parkedIn.delete(tab);
+  resendIn.delete(tab);
+  notSentUntil.delete(tab);
+  pageAttaches.left(tab);
+  pageFiles.delete(tab);
+  for (const [rid, w] of says) {
+    if (w.tab !== tab) continue;
+    says.delete(rid);
+    if (w.gen === link.sessionGeneration) reply(w.engineId, false, 'page_left_during_send');
+  }
+  for (const [rid, w] of modeAsks) {
+    if (w.tab !== tab) continue;
+    modeAsks.delete(rid);
+    if (w.gen === link.sessionGeneration) replyMode(w.engineId, false, null, 'The page was left before it answered.');
+  }
+}
+
 function onContentConnect(port: chrome.runtime.Port, provider: ProviderSpec, tab: number): void {
   const prev = contentPorts.get(tab);
-  if (prev && prev !== port) prev.disconnect();
+  if (prev && prev !== port) {
+    // The tab went straight to another chat page, which connected before the old one's end was told
+    // (and closing a port here never fires onDisconnect here). Its sends are settled by the `hello`.
+    prev.disconnect();
+    forgetPage(tab);
+  }
   contentPorts.set(tab, port);
   const timer = closeTimers.get(tab);
   if (timer !== undefined) {
@@ -1102,7 +1218,7 @@ function onContentConnect(port: chrome.runtime.Port, provider: ProviderSpec, tab
   port.onMessage.addListener((raw: unknown) => {
     const m = parseContentMessage(raw);
     if (m === null) {
-      notify(tab, 'unreadable', 'A message from the chat page could not be read and was not passed on. If a reply seems to be missing, check the chat.');
+      notify(tab, 'unreadable', en(trMark('A message from the chat page could not be read and was not passed on. If a reply seems to be missing, check the chat.')));
       return;
     }
     onContent(tab, provider, port, m);
@@ -1110,24 +1226,9 @@ function onContentConnect(port: chrome.runtime.Port, provider: ProviderSpec, tab
   port.onDisconnect.addListener(() => {
     if (contentPorts.get(tab) !== port) return;
     contentPorts.delete(tab);
-    chips.delete(tab);
-    activities.delete(tab);
-    typingIn.delete(tab);
-    heldIn.delete(tab);
-    resendIn.delete(tab);
-    notSentUntil.delete(tab);
     // The page went away while typing: we cannot know whether the text was sent.
     pageLeft(tab);
-    for (const [rid, w] of says) {
-      if (w.tab !== tab) continue;
-      says.delete(rid);
-      if (w.gen === link.sessionGeneration) reply(w.engineId, false, 'page_left_during_send');
-    }
-    for (const [rid, w] of modeAsks) {
-      if (w.tab !== tab) continue;
-      modeAsks.delete(rid);
-      if (w.gen === link.sessionGeneration) replyMode(w.engineId, false, null, 'The page was left before it answered.');
-    }
+    forgetPage(tab);
     // A reload reconnects within moments; only a tab that stays away is closed.
     closeTimers.set(
       tab,
@@ -1165,6 +1266,7 @@ function follow(t: TabRecord, c: Conv): string {
   if (changedChat) {
     // The title read was the old conversation's; the page tells the new one's once it holds.
     delete t.title;
+    delete t.model;
     // The page opened another conversation: it learns the turns already used there.
     const used = state.turns[chat];
     if (used !== undefined) toTab(t.tab, { k: 'turns', turns: { [chatKey(c)]: used } });
@@ -1200,6 +1302,8 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       state.tabs[key] = t;
     }
     t.live = true;
+    // An end of the tab's last page that still waits for the app would go out after the tab's `chat_ready`: the app would then know no such tab.
+    link.takeBack((kept) => kept.type === 'chat_closed' && kept.tab === tab);
     t.state = m.state;
     t.problems = m.problems ?? [];
     t.notes = m.notes ?? [];
@@ -1215,11 +1319,14 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
         state,
         tab,
         'lost',
-        `${count(m.lost)} ${m.lost === 1 ? 'message' : 'messages'} from the chat page could not be kept while Galamay was restarting and were not passed on. If a reply seems to be missing, check the chat.`,
+        m.lost === 1
+          ? en(trMark('1 message from the chat page could not be kept while Galamay was restarting and was not passed on. If a reply seems to be missing, check the chat.'))
+          : en(trMark('{count} messages from the chat page could not be kept while Galamay was restarting and were not passed on. If a reply seems to be missing, check the chat.'), { count: count(m.lost) }),
         Date.now(),
       );
     }
     const used = state.turns[t.chat];
+    if (chipLanguage !== null && chipLanguage.code !== 'en') safePost(port, { k: 'language', ...chipLanguage });
     safePost(port, {
       k: 'init',
       instructions: t.instructions,
@@ -1241,7 +1348,7 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
   if (!t) {
     // Must say hello first; a page that did not is not followed.
     if (m.k === 'assistant_done') bgTrace.add(tab, `bg assistant_done turn=${m.turn} sent=false why=unknown_tab`);
-    notify(tab, 'unreadable', 'A message from the chat page came before the page was known and was not passed on. Reload the chat page.');
+    notify(tab, 'unreadable', en(trMark('A message from the chat page came before the page was known and was not passed on. Reload the chat page.')));
     return;
   }
   switch (m.k) {
@@ -1253,24 +1360,27 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       announce(t);
       break;
     case 'user_message': {
-      notSentUntil.delete(tab);
+      // A message the app sent by itself is passed on, and is not the user's act. The page
+      // knows which one it typed: the words alone do not say, since the user may copy them.
+      const own = m.own === true;
+      if (!own) notSentUntil.delete(tab);
       const userChat = follow(t, m);
       bgTrace.add(tab, `bg user_message turn=${m.turn} chat=${shortId(userChat)}`);
       useTurn(userChat, m.turn);
       t.expect = { key: chatKey(m), turn: m.turn };
       // The user's own message in the chat closes every request waiting in that tab, all parts (section 3).
-      for (const task of Object.values(state.tasks)) if (task.tab === tab) task.approval = null;
+      if (!own) for (const task of Object.values(state.tasks)) if (task.tab === tab) task.approval = null;
       if (m.text.length > REPLY_MAX_CHARS) {
         // A frame holds at most 1 MiB; the app uses the start of a message as the task's goal.
-        sentForTab(link.send({ type: 'user_message', tab, text: cutUnits(m.text, REPLY_MAX_CHARS) }, true), tab);
+        sentForTab(link.send({ type: 'user_message', tab, text: cutUnits(m.text, REPLY_MAX_CHARS), ...(own ? { own } : {}) }, true), tab);
         addNotice(
           state,
           tab,
           'cut',
-          `Your message has ${count(m.text.length)} characters. Only the first ${count(REPLY_MAX_CHARS)} were passed to the app.`,
+          en(trMark('Your message has {chars} characters. Only the first {max} were passed to the app.'), { chars: count(m.text.length), max: count(REPLY_MAX_CHARS) }),
           Date.now(),
         );
-      } else sentForTab(link.send({ type: 'user_message', tab, text: m.text }, true), tab);
+      } else sentForTab(link.send({ type: 'user_message', tab, text: m.text, ...(own ? { own } : {}) }, true), tab);
       break;
     }
     case 'expect':
@@ -1300,7 +1410,10 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
           state,
           tab,
           'oversize',
-          `The AI's reply was too large for Galamay: it has ${count(chars)} characters and the limit is ${count(REPLY_MAX_CHARS)}. Galamay did not read it, so nothing in it was run. The app asks the AI for a shorter reply.`,
+          en(trMark("The AI's reply was too large for Galamay: it has {chars} characters and the limit is {max}. Galamay did not read it, so nothing in it was run. The app asks the AI for a shorter reply."), {
+            chars: count(chars),
+            max: count(REPLY_MAX_CHARS),
+          }),
           Date.now(),
         );
       } else {
@@ -1309,12 +1422,20 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
         bgTrace.add(tab, `bg assistant_done turn=${m.turn} sent=${id !== null} why=${id !== null ? 'ok' : 'link_down'}`);
         if (id !== null) {
           replies.set(id, tab);
-          if (replies.size > 200) {
-            const oldest = replies.keys().next();
-            if (!oldest.done) replies.delete(oldest.value);
-          }
+          keepNewest(replies, 200);
         }
       }
+      break;
+    }
+    case 'reply_unread': {
+      const k = chatKey(m);
+      const chat = follow(t, m);
+      if ((t.reported[k] ?? 0) < m.turn) t.reported[k] = m.turn;
+      useTurn(chat, m.turn);
+      if (t.expect && t.expect.turn <= m.turn) t.expect = null;
+      bgTrace.add(tab, `bg reply_unread turn=${m.turn}`);
+      // Nothing goes to the app: a reply with a part missing is neither run nor answered for.
+      addNotice(state, tab, 'unreadable', UNREAD_CODE_NOTICE, Date.now());
       break;
     }
     case 'delivery':
@@ -1324,7 +1445,16 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       }
       markSend(typingIn, tab, m.key, false);
       markSend(heldIn, tab, m.key, false);
+      markSend(parkedIn, tab, m.key, false);
       settleSend(m.key, m.ok, m.error);
+      break;
+    case 'attach_result':
+      pageAttaches.result(tab, m.rid, m.error);
+      break;
+    case 'page_file':
+      if (m.waiting) pageFiles.add(tab);
+      else pageFiles.delete(tab);
+      changed();
       break;
     case 'say_result': {
       const w = says.get(m.rid);
@@ -1339,6 +1469,11 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       if (m.rid !== null) probes.answered(tab, m.rid, { ok: m.ok, checks: m.checks, busy: m.busy, composerChars: m.composerChars, ...(m.trace !== undefined ? { trace: m.trace } : {}) });
       break;
     }
+    case 'parked':
+      if (state.sendLog[m.key]?.tab !== tab) return;
+      markSend(parkedIn, tab, m.key, m.on);
+      if (m.on) answerBusy(m.key);
+      return;
     case 'held':
       if (state.sendLog[m.key]?.tab !== tab) break;
       markSend(heldIn, tab, m.key, m.on);
@@ -1359,6 +1494,7 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       t.hidden = m.hidden;
       if (m.mode === null) delete t.mode;
       else t.mode = m.mode;
+      if (m.model !== null) noteModel(state, t, m.model, Date.now());
       if (t.live) announce(t);
       break;
     case 'mode_result': {
@@ -1380,7 +1516,7 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       delete t.delivered[m.chatId];
       break;
     case 'insert_failed':
-      notify(tab, 'not_sent', 'The prompt could not be put into the message box. Check that the chat is ready for a message, then try again.');
+      notify(tab, 'not_sent', en(trMark('The prompt could not be put into the message box. Check that the chat is ready for a message, then try again.')));
       break;
     case 'in_use':
       t.inUse = m.on;
@@ -1423,7 +1559,7 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
       safePost(port, { k: 'snapshot', snapshot: snapshot() });
       return;
     case 'decision': {
-      if (!link.isReady) return refuse('decision', 'The Galamay app is not connected. Nothing was approved or denied.');
+      if (!link.isReady) return refuse('decision', en(trMark('The Galamay app is not connected. Nothing was approved or denied.')));
       const t = state.tasks[m.task];
       const a = t?.approval;
       // Most often answered in the app a moment ago: not a failure.
@@ -1431,13 +1567,13 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
       // Never an answer before the app has named all its tasks, nor to a request from before it
       // reconnected: the app must send it again first.
       if (!canDecide(t, confirmed())) {
-        return refuse('decision', 'This request is from before the Galamay app reconnected and is being checked with it. Nothing was approved or denied.');
+        return refuse('decision', en(trMark('This request is from before the Galamay app reconnected and is being checked with it. Nothing was approved or denied.')));
       }
       for (const c of m.calls) {
         const shown = a.calls.find((x) => x.call_id === c.call_id);
         // A call the newest request leaves out is no longer offered.
         if (!shown) return refuse('decision', NOT_WAITING_WORDS, true);
-        if (a.sent[c.call_id] !== undefined) return refuse('decision', 'Your answer to this was already sent. The Galamay app has not settled it yet.', true);
+        if (a.sent[c.call_id] !== undefined) return refuse('decision', en(trMark('Your answer to this was already sent. The Galamay app has not settled it yet.')), true);
         // The answer goes with the preview the user saw, never with a newer one.
         if (shown.preview !== c.preview) return refuse('decision', PREVIEW_CHANGED_WORDS);
       }
@@ -1454,10 +1590,10 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
         markSent(state, m.task, part.calls.map((c) => c.call_id), m.allow, confirmed());
         sent++;
       }
-      if (sent === 0) return refuse('decision', 'The Galamay app is not connected. Nothing was approved or denied.');
+      if (sent === 0) return refuse('decision', en(trMark('The Galamay app is not connected. Nothing was approved or denied.')));
       clearTaskError(t);
       if (sent < parts.length) {
-        t.error = 'Only part of your answer was sent: the Galamay app disconnected. The changes that still show their buttons were not answered.';
+        t.error = en(trMark('Only part of your answer was sent: the Galamay app disconnected. The changes that still show their buttons were not answered.'));
       }
       changed();
       return;
@@ -1474,19 +1610,19 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
         // Stop closes the waiting request, all its parts: nothing of it can be answered any more.
         t.approval = null;
         toTab(t.tab, { k: 'stop_reply' });
-        t.reason = link.isSynced ? t.reason : 'Stop will be sent when the app is back.';
+        t.reason = link.isSynced ? t.reason : en(trMark('Stop will be sent when the app is back.'));
         changed();
       }
       return;
     }
     case 'undo': {
-      if (!link.isReady) return refuse('undo', 'The Galamay app is not connected.');
-      if (!link.isSynced) return refuse('undo', 'The Galamay app has just reconnected and is still reporting its tasks. Try again in a moment.');
+      if (!link.isReady) return refuse('undo', en(trMark('The Galamay app is not connected.')));
+      if (!link.isSynced) return refuse('undo', en(trMark('The Galamay app has just reconnected and is still reporting its tasks. Try again in a moment.')));
       const t = state.tasks[m.task];
-      if (!t) return refuse('undo', 'Unknown task.');
-      if (t.gone === true) return refuse('undo', `${GONE_WORDS} Undo it from the History in the Galamay app.`);
+      if (!t) return refuse('undo', en(trMark('Unknown task.')));
+      if (t.gone === true) return refuse('undo', en(trMark('Galamay no longer has this task (it was closed or restarted). Undo it from the History in the Galamay app.')));
       const id = link.send({ type: 'undo', task: m.task });
-      if (id === null) return refuse('undo', 'The Galamay app is not connected.');
+      if (id === null) return refuse('undo', en(trMark('The Galamay app is not connected.')));
       track(id, { task: m.task, what: 'undo' });
       t.undo = { pending: true };
       clearTaskError(t);
@@ -1540,6 +1676,12 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
       if (prompt !== undefined) toTab(m.tab, { k: 'insert', prompt });
       return;
     }
+    case 'attach_page':
+      pageAttaches.attach(m.tab, m.name, m.text, (error) => void safePost(port, { k: 'attach_result', req: m.req, error }));
+      return;
+    case 'file_gone':
+      toTab(m.tab, { k: 'file_gone' });
+      return;
     case 'probe':
       // Local: the page looks at itself and the panel's line follows; nothing goes to the app.
       probes.ask(m.tab, () => undefined);
@@ -1551,14 +1693,14 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
     case 'stop_call': {
       const t = state.tasks[m.task];
       if (t === undefined || t.gone === true || !t.cards.some((c) => c.call_id === m.callId && c.status === 'running')) return;
-      if (link.send({ type: 'stop_call', task: m.task, call_id: m.callId }) === null) return refuse('stop_call', 'The Galamay app is not connected. The call was not stopped.');
+      if (link.send({ type: 'stop_call', task: m.task, call_id: m.callId }) === null) return refuse('stop_call', en(trMark('The Galamay app is not connected. The call was not stopped.')));
       return;
     }
     case 'continue': {
       const t = state.tasks[m.task];
       // Offered only for a paused task of an app that sends its activity, which takes `resume`.
       if (t?.state !== 'paused' || t.gone === true) return;
-      if (link.send({ type: 'resume', task: m.task }) === null) return refuse('continue', 'The Galamay app is not connected. The task was not continued.');
+      if (link.send({ type: 'resume', task: m.task }) === null) return refuse('continue', en(trMark('The Galamay app is not connected. The task was not continued.')));
       return;
     }
     case 'pacing':
@@ -1625,20 +1767,34 @@ chrome.runtime.onConnect.addListener((port) => {
   }
   if (port.name === PANEL_PORT && isOwnPage(port)) {
     panelPorts.add(port);
-    port.onDisconnect.addListener(() => panelPorts.delete(port));
+    port.onDisconnect.addListener(() => {
+      panelPorts.delete(port);
+      void accessKeeper.left(port);
+    });
     port.onMessage.addListener((raw: unknown) => {
       const m = parsePanelMessage(raw);
       if (m === null) return;
-      void ready.then(() => onPanel(port, m));
+      // Kept at once: a claim must be known before the grant it covers is looked at.
+      if (m.k === 'page_access') accessKeeper.claim(port, m.id, m.open);
+      else void ready.then(() => onPanel(port, m));
     });
     return;
   }
   port.disconnect();
 });
 
+// "Attach a page": nothing it asked for stays behind (src/background/access-keeper.ts).
+chrome.runtime.onStartup.addListener(() => void accessKeeper.sweep(true));
+chrome.permissions.onAdded.addListener(() => accessKeeper.granted());
+accessKeeper.started();
+
 chrome.tabs.onRemoved.addListener((tab) => {
   void ready.then(() => {
-    contentPorts.delete(tab);
+    // The browser may tell of the closed tab before the page's connection ends: its sends are settled here then.
+    if (contentPorts.delete(tab)) {
+      pageLeft(tab);
+      forgetPage(tab);
+    }
     const timer = closeTimers.get(tab);
     if (timer !== undefined) clearTimeout(timer);
     closeTimers.delete(tab);
@@ -1650,15 +1806,13 @@ chrome.tabs.onRemoved.addListener((tab) => {
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === WAKE_ALARM) void ready.then(() => {
-  // Messages for the app kept from before the worker stopped.
-  link.restoreOutbox(state.outbox);
-  return link.ensureConnected();
-});
+  // Only connects: the messages kept from before the worker stopped are put back once, below, where every worker starts.
+  if (alarm.name === WAKE_ALARM) void ready.then(() => link.ensureConnected());
 });
 
 browserApi.openPanelFromToolbar();
-void chrome.alarms.create(WAKE_ALARM, { periodInMinutes: 1 });
+// The shortest the browser allows (a minute before Chrome 120): an app that is started is found by then, also while the worker sleeps.
+void chrome.alarms.create(WAKE_ALARM, { periodInMinutes: 0.5 });
 void ready.then(() => {
   // Messages for the app kept from before the worker stopped.
   link.restoreOutbox(state.outbox);

@@ -159,6 +159,7 @@ interface Recorder {
   states: AdapterState[];
   done: Reply[];
   users: Array<[string, number]>;
+  owns: string[];
   expects: number[];
   streams: string[];
   delivered: string[];
@@ -173,14 +174,17 @@ function makeAdapter(spec: ProviderSpec = mockProvider, opts: { trusted?: boolea
 }
 
 function makeAdapterFor(spec: ProviderSpec, opts: { trusted?: boolean } = {}): { a: ChatAdapter; r: Recorder } {
-  const r: Recorder = { states: [], done: [], users: [], expects: [], streams: [], delivered: [] };
+  const r: Recorder = { states: [], done: [], users: [], owns: [], expects: [], streams: [], delivered: [] };
   const a = new ChatAdapter(
     spec,
     window,
     {
       onState: (s) => r.states.push(s),
       onDone: (d) => r.done.push(d),
-      onUserMessage: (t, turn) => r.users.push([t, turn]),
+      onUserMessage: (t, turn, own) => {
+        r.users.push([t, turn]);
+        if (own === true) r.owns.push(t);
+      },
       onExpect: (t) => r.expects.push(t),
       onStream: (_t, text) => r.streams.push(text),
       onInstructionsDelivered: (d) => r.delivered.push(d.chatId),
@@ -1524,7 +1528,7 @@ describe('say: a message sent as the user', () => {
     expect(shown()).toEqual([]);
   });
 
-  it('leaves the text in the box and answers not_sent when it was not seen sent', async () => {
+  it('takes the text out of the box again and answers not_sent when it was not seen sent', async () => {
     const { a } = makeAdapter();
     adapter = a;
     sendEl().addEventListener('click', (e) => e.stopImmediatePropagation(), true);
@@ -1532,8 +1536,84 @@ describe('say: a message sent as the user', () => {
     await flush();
     await vi.advanceTimersByTimeAsync(12_000);
     await expect(res).resolves.toEqual({ ok: false, error: 'not_sent' });
-    expect(composerEl().value).toBe('stuck');
+    expect(composerEl().value).toBe('');
     expect(a.sendTyped()).toBe(false);
+  });
+
+  it('leaves a box the user has changed meanwhile as it is', async () => {
+    const { a } = makeAdapter();
+    adapter = a;
+    sendEl().addEventListener('click', (e) => e.stopImmediatePropagation(), true);
+    const res = a.say('stuck');
+    await flush();
+    await vi.advanceTimersByTimeAsync(500);
+    composerEl().value = 'stuck, and mine';
+    await vi.advanceTimersByTimeAsync(20_000);
+    await expect(res).resolves.toEqual({ ok: false, error: 'not_sent' });
+    expect(composerEl().value).toBe('stuck, and mine');
+  });
+
+  it('reports the text of a say not seen sent as not the user\'s writing, once', async () => {
+    const { a, r } = makeAdapter(mockProvider, { trusted: true });
+    adapter = a;
+    const block = (e: Event): void => e.stopImmediatePropagation();
+    sendEl().addEventListener('click', block, true);
+    const res = a.say('stuck');
+    await flush();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(res).resolves.toEqual({ ok: false, error: 'not_sent' });
+    sendEl().removeEventListener('click', block, true);
+    userEnter('stuck');
+    await flush();
+    expect(r.users.map(([t]) => t)).toEqual(['stuck']);
+    expect(r.owns).toEqual(['stuck']);
+    userEnter('stuck');
+    await flush();
+    expect(r.users.map(([t]) => t)).toEqual(['stuck', 'stuck']);
+    expect(r.owns).toEqual(['stuck']);
+  });
+
+  it('knows its text again when the send button never came and the box would not be emptied', async () => {
+    const { a, r } = makeAdapter(mockProvider, { trusted: true });
+    adapter = a;
+    const button = sendEl();
+    button.disabled = true;
+    // The site puts the text back when the box is emptied.
+    const back = (): void => {
+      if (composerEl().value === '') composerEl().value = 'stuck';
+    };
+    composerEl().addEventListener('input', back);
+    const res = a.say('stuck');
+    await flush();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect(res).resolves.toEqual({ ok: false, error: 'send_button_unavailable' });
+    expect(composerEl().value).toBe('stuck');
+    composerEl().removeEventListener('input', back);
+    button.disabled = false;
+    userEnter('stuck');
+    await flush();
+    expect(r.users.map(([t]) => t)).toEqual(['stuck']);
+    expect(r.owns).toEqual(['stuck']);
+  });
+
+  it('answers chat_busy while a message of the user\'s is on its way', async () => {
+    const { a } = makeAdapter(mockProvider, { trusted: true });
+    adapter = a;
+    // The site takes the message, empties the box and draws it late.
+    page.enterSends = false;
+    userEnter('mine');
+    composerEl().value = '';
+    await expect(a.say('now')).resolves.toEqual({ ok: false, error: 'chat_busy' });
+    expect(composerEl().value).toBe('');
+    addUser('mine');
+    const m = startReply();
+    stream(m, 'Sure.');
+    finish(m);
+    await flush();
+    page.enterSends = true;
+    const res = a.say('now');
+    await flush();
+    await expect(res).resolves.toEqual({ ok: true });
   });
 
   it('works while Galamay is switched off for the chat: sent as typed, no block, nothing reported', async () => {
@@ -1547,5 +1627,89 @@ describe('say: a message sent as the user', () => {
     await expect(res).resolves.toEqual({ ok: true });
     expect(shown()).toEqual(['plain']);
     expect(r.users).toEqual([]);
+  });
+});
+
+// Seen live on Qwen on 2026-12-23, on a computer at full load: the row came 150 s after the press, together with the finished reply.
+describe('a message the page draws minutes after the press', () => {
+  /** The user presses Enter; the site empties the box and draws nothing yet. */
+  async function pressed(text: string, chat = '/c/chat1', block: string | null = null): Promise<Recorder> {
+    history.replaceState(null, '', chat);
+    const { a, r } = makeAdapter(mockProvider, { trusted: true });
+    adapter = a;
+    if (block !== null) a.holdInstructions(block);
+    page.enterSends = false;
+    killSend();
+    userEnter(text);
+    await flush();
+    await vi.advanceTimersByTimeAsync(0);
+    composerEl().value = '';
+    await vi.advanceTimersByTimeAsync(150_000);
+    return r;
+  }
+  const lateReply = async (user: string, reply: string): Promise<void> => {
+    addUser(user);
+    const m = startReply();
+    stream(m, reply);
+    finish(m);
+    await flush();
+    await vi.advanceTimersByTimeAsync(20_000);
+    await flush();
+  };
+
+  it('is still the user\'s message, and the reply drawn with it is read', async () => {
+    const r = await pressed('list my files');
+    await lateReply('list my files', 'Here they are.');
+    expect(r.users).toEqual([['list my files', 1]]);
+    expect(r.done.map((d) => d.text)).toEqual(['Here they are.']);
+  });
+
+  it('is known in a new chat that got its address meanwhile, by the instruction block it carries', async () => {
+    const r = await pressed('list my files', '/', BLOCK);
+    history.replaceState(null, '', '/c/fresh');
+    await lateReply(`${BLOCK}\n\nlist my files`, 'Here they are.');
+    expect(r.users).toEqual([['list my files', 1]]);
+    expect(r.delivered).toEqual(['fresh']);
+    expect(r.done.map((d) => d.text)).toEqual(['Here they are.']);
+  });
+
+  it('is history when the new chat may be another one: the same words, without the block', async () => {
+    const r = await pressed('yes', '/');
+    history.replaceState(null, '', '/c/older');
+    await lateReply('yes', 'An answer from last week.');
+    expect(r.users).toEqual([]);
+    expect(r.done).toEqual([]);
+  });
+
+  it('is history when it reads otherwise, is not the last message, or the chat is another one', async () => {
+    const r = await pressed('list my files');
+    addUser('list my files');
+    addUser('and then?');
+    await flush();
+    await lateReply('list my files now', 'No.');
+    expect(r.users).toEqual([]);
+    adapter?.dispose();
+    const other = await pressed('open the door');
+    history.replaceState(null, '', '/c/chat2');
+    await lateReply('open the door', 'No.');
+    expect(other.users).toEqual([]);
+    expect(other.done).toEqual([]);
+  });
+
+  it('is forgotten after ten minutes, is taken once, and holds nothing else up', async () => {
+    const r = await pressed('list my files');
+    await lateReply('list my files', 'Once.');
+    await lateReply('list my files', 'Twice.');
+    expect(r.users).toEqual([['list my files', 1]]);
+    adapter?.dispose();
+    const old = await pressed('open the door');
+    // The app may write into the chat meanwhile: the press is no longer on its way.
+    let said: unknown = null;
+    void adapter?.say('from the app').then((x) => (said = x));
+    await flush();
+    await vi.advanceTimersByTimeAsync(11 * 60_000);
+    expect(said).not.toEqual({ ok: false, error: 'chat_busy' });
+    await lateReply('open the door', 'No.');
+    expect(old.users).toEqual([]);
   });
 });

@@ -172,7 +172,9 @@ p {
   font-size: var(--gm-size-md);
   line-height: var(--gm-leading-md);
   cursor: pointer;
-  white-space: nowrap;
+  /* A row wraps before a label does; a label longer than its place, as other languages have, takes two lines. */
+  flex: none;
+  max-width: 100%;
   transition:
     background-color var(--gm-dur-tap) var(--gm-ease-reach),
     color var(--gm-dur-tap) var(--gm-ease-reach),
@@ -457,19 +459,19 @@ input::placeholder {
   left: 0;
   top: 0;
   width: var(--gm-spine-width);
-  height: 30%;
-  background: var(--gm-status-running-bg);
+  height: 100%;
+  background: linear-gradient(var(--gm-status-running-bg), var(--gm-status-running-bg)) 0 -43% / 100% 30% no-repeat;
   clip-path: polygon(0 0, 100% 0, var(--gm-spine-tip) 100%, 0 100%);
   animation: gm-wave var(--gm-dur-wave) linear infinite;
 }
 
 @keyframes gm-wave {
   from {
-    transform: translateY(-100%);
+    background-position: 0 -43%;
   }
 
   to {
-    transform: translateY(340%);
+    background-position: 0 143%;
   }
 }
 

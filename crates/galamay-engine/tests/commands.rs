@@ -149,6 +149,8 @@ async fn background_processes_are_read_listed_stopped_and_reported() {
     assert_eq!(list.len(), 1);
     assert!(!list[0].running);
     assert_eq!(list[0].stopped_by.as_deref(), Some("ai"));
+    // To the AI "you" is the AI; the user's list says who it was.
+    assert_eq!(list[0].state, "stopped by the AI");
     // Paths people and the AI read carry no verbatim prefix.
     for shown in [&list[0].program, &list[0].cwd, &list[0].line] {
         assert!(!shown.contains("?\\"), "{shown}");

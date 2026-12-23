@@ -66,6 +66,9 @@ fn take_bytes(f: File, max: u64) -> io::Result<(Vec<u8>, bool)> {
     Ok((data, more))
 }
 
+/// Said of a PDF of which something was left out.
+const PARTIAL: &str = " Text may be missing: a part of the PDF is damaged, too large or packed in a way Galamay cannot read.";
+
 impl Inner {
     /// What `fs.read` finds at the start of a file: an image or a PDF, or
     /// `None` for any other file.
@@ -92,7 +95,7 @@ impl Inner {
         if offset > 0 {
             return Err(Fail::new(format!(
                 "{shown} is {} image, not text, so it has no byte offsets. Call fs.read with just its path.",
-                article(kind)
+                kind.with_article()
             )));
         }
         if size > IMAGE_MAX_BYTES {
@@ -102,7 +105,7 @@ impl Inner {
                 .unwrap_or_default();
             return Err(Fail::new(format!(
                 "{shown} is {} image{dims} of {} ({}). Galamay shows images of at most {}, so it was not read.",
-                article(kind),
+                kind.with_article(),
                 size_words(size),
                 bytes(size),
                 size_words(IMAGE_MAX_BYTES)
@@ -126,7 +129,7 @@ impl Inner {
         let info = image_info(kind, &data).map_err(|why| {
             Fail::new(format!(
                 "{shown} starts like {} image, but {why}. It was not read or attached.",
-                article(kind)
+                kind.with_article()
             ))
         })?;
         self.taint_for(task, &shown)?;
@@ -139,7 +142,7 @@ impl Inner {
         });
         Ok(format!(
             "{shown} is {} image: {} x {} pixels, {} ({}).",
-            article(kind),
+            kind.with_article(),
             thousands(u64::from(info.width)),
             thousands(u64::from(info.height)),
             size_words(n),
@@ -191,6 +194,11 @@ impl Inner {
                     "{shown} starts like a PDF, but no page could be found in it. It may be damaged. It was not read."
                 )));
             }
+            Ok(Err(PdfError::TooLong)) => {
+                return Err(Fail::new(format!(
+                    "{shown} is a PDF that takes too long to read. It was not read."
+                )));
+            }
             Err(_) => {
                 return Err(Fail::new(format!(
                     "{shown} starts like a PDF, but it could not be read. It may be damaged."
@@ -205,13 +213,16 @@ impl Inner {
         if !r.any_text {
             self.taint_for(task, &shown)?;
             let mut body = format!("{head} ");
-            if r.done {
+            if r.done && !r.partial {
                 body.push_str("It has no text that Galamay can read: it is probably a scan, made of pictures of pages. Galamay does not do character recognition, so nothing of it is shown.");
             } else {
                 body.push_str("No text was found in the pages read so far.");
             }
             if r.unreadable {
                 body.push_str(" Some text is in fonts that have no character map, so Galamay cannot turn it into letters.");
+            }
+            if r.partial {
+                body.push_str(PARTIAL);
             }
             if let Some(why) = r.stopped {
                 body.push_str(&format!(" Reading stopped early: {why}."));
@@ -248,17 +259,24 @@ impl Inner {
             )));
         }
         self.taint_for(task, &shown)?;
-        let more_text = end < text.len() || !r.done;
+        // What a limit stopped is not read by asking again.
+        let more_text = end < text.len() || !(r.done || r.stopped.is_some());
         let mut header = format!("{head} This is bytes {offset} to {end} of its text");
-        if r.done {
+        let whole = r.done && !r.partial;
+        if whole {
             header.push_str(&format!(" ({} in all)", bytes(total)));
         }
         if more_text {
             header.push_str(&format!(
                 ". More remains: call fs.read with \"offset\": {end}."
             ));
-        } else {
+        } else if whole {
             header.push_str(", the end of the text.");
+        } else {
+            header.push('.');
+        }
+        if r.partial {
+            header.push_str(PARTIAL);
         }
         if let Some(why) = r.stopped {
             header.push_str(&format!(" Reading stopped early: {why}."));
@@ -309,7 +327,7 @@ impl Inner {
                 image_info(kind, &data).map_err(|why| {
                     Fail::new(format!(
                         "{shown} starts like {} image, but {why}. It was not attached.",
-                        article(kind)
+                        kind.with_article()
                     ))
                 })?;
                 (kind.mime().into(), None)
@@ -341,11 +359,6 @@ impl Inner {
             bytes(n)
         ))
     }
-}
-
-/// `a PNG` or `an image`: the kind with its article.
-fn article(kind: ImageKind) -> String {
-    format!("a {}", kind.name())
 }
 
 #[cfg(test)]

@@ -53,7 +53,8 @@ pnpm e2e          # Playwright in Chromium
 In `apps/desktop`, `pnpm check` runs every check of the app in order, from
 the emoji check to the real-window tests (see its
 [README](apps/desktop/README.md)). In `tests/e2e`, `pnpm e2e` runs the
-end-to-end suite (see its [README](tests/e2e/README.md)).
+end-to-end suite (see its [README](tests/e2e/README.md)). What the tests cover
+and what they leave out is in [docs/testing.md](docs/testing.md).
 
 From the repository root, after `pnpm install --frozen-lockfile`, this checks
 that `THIRD-PARTY-LICENSES.md` is what the lockfiles produce (see "Third-party

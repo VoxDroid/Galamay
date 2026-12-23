@@ -397,3 +397,24 @@ async fn the_notes_stay_back_when_the_user_turns_them_off() {
     assert!(notes_of(&ins).unwrap().contains("Use tabs."), "{ins}");
     env.stop().await;
 }
+
+#[tokio::test]
+async fn the_extension_is_told_the_language_of_the_window_and_every_change_of_it() {
+    let mut env = Env::new().await;
+    let mut c = env.session().await;
+    env.engine()
+        .set_language(Some("de".to_owned()))
+        .await
+        .unwrap();
+    let m = c
+        .expect("settings", |v| {
+            v["type"] == "settings" && v.get("language").is_some()
+        })
+        .await;
+    assert_eq!(m["language"], "de");
+    // A page that connects later hears it at once.
+    let mut later = env.session().await;
+    let m = later.expect("settings", |v| v["type"] == "settings").await;
+    assert_eq!(m["language"], "de");
+    env.stop().await;
+}

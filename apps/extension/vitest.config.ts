@@ -9,6 +9,8 @@ export default defineConfig({
   plugins: [svelte()],
   resolve: {
     alias: { '#providers': path.join(ROOT, 'src', 'providers', 'registry.dev.ts') },
+    // Tests in jsdom that mount a component need Svelte's browser build; node tests are not touched.
+    conditions: ['browser'],
   },
   test: {
     include: ['test/unit/**/*.test.ts', 'test/build/**/*.test.ts'],
@@ -16,5 +18,14 @@ export default defineConfig({
     // The status chip imports its styles as strings (?inline); the tests check them.
     css: true,
     testTimeout: 60_000,
+    // `pnpm coverage`: every source file counts, also one no test loads.
+    coverage: {
+      provider: 'v8',
+      include: ['src/**/*.{ts,svelte}'],
+      // `src/generated` is a copy made by the build (i18n/src): it is measured there.
+      exclude: ['**/*.d.ts', 'src/generated/**'],
+      reporter: ['text-summary', 'json-summary', 'json'],
+      reportsDirectory: 'coverage',
+    },
   },
 });

@@ -3,13 +3,15 @@
   // plain note. Every notice names its kind; its glyph and the words that
   // open it come from ALERT_LOOK alone, so a status glyph always sits next to
   // the words of its state and nothing relies on colour. The message itself
-  // may come from the engine: shown as safe text. An urgent notice (an error,
-  // something not done) has a Copy button for its whole text, as shown.
+  // may come from the engine: translated where it is a sentence Galamay knows,
+  // and shown as safe text. An urgent notice (an error, something not done)
+  // has a Copy button for its whole text, as shown.
   import CopyButton from './CopyButton.svelte';
   import Glyph from './Glyph.svelte';
   import SafeText from './SafeText.svelte';
   import { ALERT_LOOK, type AlertKind } from '../lib/text.ts';
   import { piecesText, proseParts } from '../lib/visible.ts';
+  import { say, tr } from '../../generated/i18n/tr.ts';
 
   let {
     kind,
@@ -19,6 +21,7 @@
   }: { kind: AlertKind; text: string; testid?: string | undefined; code?: string | undefined } = $props();
 
   const look = $derived(ALERT_LOOK[kind]);
+  const shown = $derived(say(text));
 </script>
 
 <div
@@ -32,10 +35,10 @@
 >
   {#if look.glyph}<span class="mark"><Glyph name={look.glyph.name} size={16} /></span>{/if}
   <p class="sm">
-    {#if look.lead}<span class="strong">{`${look.lead} `}</span>{/if}<SafeText value={text} max={800} />
+    {#if look.lead}<span class="strong">{`${look.lead} `}</span>{/if}<SafeText value={shown} max={800} />
     {#if look.urgent}<CopyButton
-        text={`${look.lead ? `${look.lead} ` : ''}${piecesText(proseParts(text))}`}
-        what="Copy the message"
+        text={`${look.lead ? `${look.lead} ` : ''}${piecesText(proseParts(shown))}`}
+        what={tr('Copy the message')}
         testid={testid ? `${testid}-copy` : undefined}
       />{/if}
   </p>

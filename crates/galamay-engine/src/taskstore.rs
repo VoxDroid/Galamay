@@ -439,3 +439,6 @@ mod tests {
         assert!(all.iter().all(|r| r.task != "t0"));
     }
 }
+
+#[cfg(test)]
+mod rest_tests;

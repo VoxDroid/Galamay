@@ -15,6 +15,7 @@
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { syncLanguages } from '../../../i18n/scripts/sync.ts';
 
 const APP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DESIGN = path.resolve(APP, '..', '..', 'design');
@@ -87,5 +88,7 @@ mkdirSync(path.join(PUB, 'glyphs'), { recursive: true });
 for (const name of CSS_GLYPHS) {
   copyFileSync(path.join(dir, `${name}-16.svg`), path.join(PUB, 'glyphs', `${name}-16.svg`));
 }
+
+syncLanguages('desktop');
 
 console.log(`assets: ${String(glyphs.size)} glyphs, 3 font families, tokens`);

@@ -17,7 +17,10 @@
   import { accessLabel } from '../lib/access.ts';
   import { SvelteSet } from 'svelte/reactivity';
   import { ARM_DELAY_MS, BRIEF_FROM, REMEMBER_TEXT, canRememberForTask, commonReason, fingerprint, isBrief, needsHold } from '../lib/approval.ts';
-  import { allowAllLabel, nativePathsIn, plural } from '../lib/text.ts';
+  import { FROM_PROGRAM, allowAllLabel, nativePathsIn } from '../lib/text.ts';
+  import Tr from '../generated/i18n/Tr.svelte';
+  import { Stillness } from '../lib/still.svelte.ts';
+  import { say, tr, trn } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -31,6 +34,9 @@
   function keysOf(p: PendingApproval): string[] {
     return p.calls.map((c) => fingerprint(p.task, c));
   }
+
+  /** Everything on this screen that takes room, from the top: when one of them goes, the ones below it move up. */
+  const still = new Stillness(() => [String(app.withdrawn !== null), ...app.pendingPlans.map((p) => `${p.chat.chat}:${String(p.seq)}`), ...app.approvals.flatMap((p) => [String(rowsOf(p).length > 0), ...keysOf(p)])]);
 
   /** The batch key changes whenever the set of calls changes. */
   function batchKey(p: PendingApproval): string {
@@ -55,7 +61,7 @@
   });
 
   async function answerAll(p: PendingApproval, allow: boolean): Promise<void> {
-    if (!armedBatches.has(batchKey(p))) return;
+    if (!still.holds() || !armedBatches.has(batchKey(p))) return;
     const remember = allow && batchRemember[p.task] === true && canRememberForTask(p.calls) ? 'task' : 'once';
     const r = await app.decide(p.task, p.calls, allow, remember);
     // A changed request is reported by the app with the new request.
@@ -78,76 +84,80 @@
   }
 </script>
 
-<section aria-labelledby="approvals-title" class="screen">
-  <h1 id="approvals-title" class="display d2">Approvals</h1>
+<section use:still.watch aria-labelledby="approvals-title" class="screen">
+  <h1 id="approvals-title" class="display d2">{tr('Approvals')}</h1>
   <ModeLine {app} />
 
   {#if app.withdrawn}
     <Alert text={app.withdrawn} kind="note" ondismiss={() => (app.withdrawn = null)} testid="withdrawn" />
   {/if}
 
-  <PlanApprovals {app} />
+  <PlanApprovals {app} list={still} />
 
   {#if app.approvals.length === 0 && app.pendingPlans.length === 0}
     <div class="empty" data-testid="no-approvals">
-      <p class="display d3">Nothing is waiting for you.</p>
+      <p class="display d3">{tr('Nothing is waiting for you.')}</p>
       <p class="lg muted">
-        When an AI chat asks to create, move, replace or delete files, the request appears here and in the browser's side
-        panel. Nothing changes until you answer.
+        {tr("When an AI chat asks to create, move, replace or delete files, the request appears here and in the browser's side panel. Nothing changes until you answer.")}
       </p>
     </div>
   {:else if app.approvals.length > 0}
     <p class="lg lead">
-      {app.waitingCount === 1 ? 'One request is waiting.' : `${String(app.waitingCount)} requests are waiting.`}
-      Read what each one will change before you answer.
+      {trn(app.waitingCount, 'One request is waiting.', '{n} requests are waiting.')}
+      {tr('Read what each one will change before you answer.')}
     </p>
     {#each app.approvals as p (p.task)}
       {@const goal = p.asked ?? goalOf(p.task)}
       {@const rows = rowsOf(p)}
       {@const reason = commonReason(rows)}
       {@const bk = batchKey(p)}
-      <section class="group" data-testid="approval-group" data-task={p.task} aria-label="Requests for one task">
+      {@const from = p.chat?.chat ? p.chat : (app.task(p.task)?.chat ?? p.chat)}
+      {@const program = from?.site === 'program'}
+      <section class="group" data-testid="approval-group" data-task={p.task} aria-label={tr('Requests for one task')}>
         <header class="group-head">
           <p class="sm from" data-testid="approval-chat">
-            <span class="muted">From the chat</span>
-            <ChatName chat={p.chat?.chat ? p.chat : (app.task(p.task)?.chat ?? p.chat)} tab={p.tab} />
+            {#if !program}<span class="muted">{tr('From the chat')}</span>{/if}
+            <ChatName chat={from} tab={p.tab} />
           </p>
+          {#if program}<p class="sm" data-testid="approval-from-program">{FROM_PROGRAM}</p>{/if}
+          {#if p.asked_by}<p class="sm strong" data-testid="approval-asked-by"><Tr text={'Asked by {who}'}>{#snippet who()}<SafeText value={p.asked_by ?? ''} max={200} />{/snippet}</Tr></p>{/if}
           {#if p.access}
             <p class="sm" data-testid="approval-access">
-              <span class="muted">Access in this chat</span>
-              {accessLabel(p.access)}{p.plan ? ', plan mode on' : ''}
+              <span class="muted">{program ? tr('Access of this program') : tr('Access in this chat')}</span>
+              {p.plan ? tr('{access}, plan mode on', { access: accessLabel(p.access) }) : accessLabel(p.access)}
             </p>
           {/if}
-          <p class="sm muted">For the request</p>
+          <p class="sm muted">{tr('For the request')}</p>
           <p class="goal">
-            {#if goal}<SafeText value={goal} max={300} />{:else}<span class="muted">No request text was recorded for this task.</span>{/if}
+            {#if goal}<SafeText value={goal} max={300} />{:else}<span class="muted">{tr('No request text was recorded for this task.')}</span>{/if}
           </p>
-          <p class="sm faint">{plural(p.calls.length, 'change asks', 'changes ask')} for your answer.</p>
+          <p class="sm faint">{trn(p.calls.length, '{n} change asks for your answer.', '{n} changes ask for your answer.')}</p>
         </header>
 
         {#if rows.length > 0}
           <div class="shared sm" data-testid="rows-note">
             <p>
-              {rows.length === p.calls.length ? 'Each of them' : 'Each change shown in one row'} makes a folder, or copies or moves one
-              file without replacing anything. All of that can be undone from History.
+              {rows.length === p.calls.length
+                ? tr('Each of them makes a folder, or copies or moves one file without replacing anything. All of that can be undone from History.')
+                : tr('Each change shown in one row makes a folder, or copies or moves one file without replacing anything. All of that can be undone from History.')}
             </p>
-            {#if reason}<p class="muted"><SafeText value={nativePathsIn(reason, [])} max={400} /></p>{/if}
+            {#if reason}<p class="muted"><SafeText value={nativePathsIn(say(reason), [])} max={400} /></p>{/if}
           </div>
         {/if}
 
         <div class="calls" class:rows={rows.length > 0}>
           {#each p.calls as c, i (fingerprint(p.task, c))}
             {@const key = fingerprint(p.task, c)}
-            <ApprovalCall {app} task={p.task} call={c} offer={p.offers?.[i]} row={rows.includes(c) ? { reason } : null} onseen={() => seenKeys.add(key)} />
+            <ApprovalCall {app} task={p.task} call={c} offer={p.offers?.[i]} row={rows.includes(c) ? { reason } : null} {still} onseen={() => seenKeys.add(key)} />
           {/each}
         </div>
 
         {#if p.calls.length > 1}
-          {@const armed = armedBatches.has(bk) && !app.busy.has(`decide:${p.task}`)}
+          {@const armed = armedBatches.has(bk) && !still.moved && !app.busy.has(`decide:${p.task}`)}
           <div class="batch" data-testid="batch">
-            <p class="strong">All {plural(p.calls.length, 'change', 'changes')} for this request at once</p>
+            <p class="strong">{trn(p.calls.length, 'All {n} change for this request at once', 'All {n} changes for this request at once')}</p>
             {#if batchErrors[p.task]}
-              <Alert kind="failed" text={batchErrors[p.task] ?? ''} ondismiss={() => (batchErrors[p.task] = undefined)} />
+              <Alert kind="failed" text={say(batchErrors[p.task] ?? '')} ondismiss={() => (batchErrors[p.task] = undefined)} />
             {/if}
             {#if canRememberForTask(p.calls)}
               <label class="remember sm">
@@ -169,10 +179,10 @@
                 >
               {/if}
               <button type="button" class="btn btn-outline" data-testid="deny-all" disabled={!armed} onclick={() => void answerAll(p, false)}
-                ><Glyph name="deny" size={16} /> Deny all</button
+                ><Glyph name="deny" size={16} /> {tr('Deny all')}</button
               >
               {#if !armedBatches.has(bk)}
-                <span class="muted sm">Unlocks once every change above has been on screen.</span>
+                <span class="muted sm">{tr('Unlocks once every change above has been on screen.')}</span>
               {/if}
             </div>
           </div>

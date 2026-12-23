@@ -5,6 +5,7 @@
  * match go to the page; if any one does not, nothing is sent.
  */
 import { ATTACHMENT_PART_BYTES, type Attachment } from '../shared/protocol.ts';
+import { en, trMark } from '../generated/i18n/tr.ts';
 
 /** One part as the app sent it. */
 export interface Part {
@@ -23,21 +24,28 @@ export interface ReadyFile {
   b64: string;
 }
 
-/** Why the files could not be made ready, in words the app shows as they are. */
+/** Why the files could not be made ready, in words the app shows as they are (English; the side panel translates them where it shows them). */
 export class AttachError extends Error {}
 
-/** Every failure over files ends with these words, so it is known as one wherever it is read. */
+/** Every failure over files ends with these words, so it is known as one wherever it is read: each sentence below writes them out. */
 const NOTHING = ' Nothing was attached or sent.';
 
 export const ATTACH_WORDS = {
-  fetch: `A file to attach could not be fetched from the Galamay app.${NOTHING}`,
-  mismatch: `A file to attach did not match the size or checksum the Galamay app named.${NOTHING}`,
-  page: `The files could not be handed to the chat page.${NOTHING}`,
+  fetch: trMark('A file to attach could not be fetched from the Galamay app. Nothing was attached or sent.'),
+  mismatch: trMark('A file to attach did not match the size or checksum the Galamay app named. Nothing was attached or sent.'),
+  page: trMark('The files could not be handed to the chat page. Nothing was attached or sent.'),
+  running: trMark('A task is running in this chat. Attach the page when the task has ended. Nothing was attached or sent.'),
+  replying: trMark('The AI is writing a reply. Attach the page when it has finished. Nothing was attached or sent.'),
+  waiting: trMark("A message of Galamay's is waiting to be typed into this chat. Attach the page after it has gone. Nothing was attached or sent."),
+  typing: trMark('Galamay is typing into the chat. Try again in a moment. Nothing was attached or sent.'),
+  held: trMark('The message box already holds an attachment. Send it or take it out first. Nothing was attached or sent.'),
   /** No way put every file in; `tried` names the ways, in order. */
   notTaken: (site: string, tried: readonly string[]): string =>
-    tried.length === 0 ? `${site} offered no way to attach a file.${NOTHING}` : `${site} did not take a file Galamay attached (tried: ${tried.join(', ')}).${NOTHING}`,
+    tried.length === 0
+      ? en(trMark('{site} offered no way to attach a file. Nothing was attached or sent.'), { site })
+      : en(trMark('{site} did not take a file Galamay attached (tried: {tried}). Nothing was attached or sent.'), { site, tried: tried.join(', ') }),
   /** The site said no, in its own words. */
-  refused: (site: string, said: string): string => `${site} refused a file Galamay attached: "${said}".${NOTHING}`,
+  refused: (site: string, said: string): string => en(trMark('{site} refused a file Galamay attached: "{said}". Nothing was attached or sent.'), { site, said }),
 } as const;
 
 /** A send failed over its files: nothing was typed, so the app's one retry may try again. */

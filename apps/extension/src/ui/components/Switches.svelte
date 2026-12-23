@@ -13,6 +13,8 @@
   import type { Snippet } from 'svelte';
   import type { Mode, Settings, TaskView } from '../../shared/internal.ts';
   import Alert from './Alert.svelte';
+  import { tr } from '../../generated/i18n/tr.ts';
+  import Tr from '../../generated/i18n/Tr.svelte';
 
   let {
     settings,
@@ -58,9 +60,9 @@
   }
 
   const MODE_WORDS: ReadonlyArray<{ mode: Mode; words: string }> = [
-    { mode: 'every', words: 'Every chat' },
-    { mode: 'ask', words: 'Only when I ask' },
-    { mode: 'off', words: 'Off' },
+    { mode: 'every', words: tr('Every chat') },
+    { mode: 'ask', words: tr('Only when I ask') },
+    { mode: 'off', words: tr('Off') },
   ];
 
   const siteOn = $derived(site === null || !settings.offSites.includes(site.id));
@@ -76,9 +78,9 @@
   });
 </script>
 
-<section class="switches" data-testid="switches" data-mode={settings.mode} aria-label="How Galamay works">
+<section class="switches" data-testid="switches" data-mode={settings.mode} aria-label={tr('How Galamay works')}>
   <fieldset class="modes">
-    <legend class="strong">Galamay works in</legend>
+    <legend class="strong">{tr('Galamay works in')}</legend>
     <div class="options">
       {#each MODE_WORDS as m (m.mode)}
         <label class="option" class:chosen={settings.mode === m.mode}>
@@ -97,45 +99,45 @@
   </fieldset>
   {#if settings.mode === 'off'}
     <p class="sm muted" data-testid="off-note">
-      Galamay leaves every chat page alone: nothing is added to your messages, nothing is typed and nothing is read. The link to the app stays.
+      {tr('Galamay leaves every chat page alone: nothing is added to your messages, nothing is typed and nothing is read. The link to the app stays.')}
     </p>
   {:else if settings.mode === 'ask'}
     <p class="sm muted" data-testid="ask-note">
-      Galamay works only in the chats you choose here. In any other chat nothing is added to your messages, nothing is typed and nothing is read.
+      {tr('Galamay works only in the chats you choose here. In any other chat nothing is added to your messages, nothing is typed and nothing is read.')}
     </p>
   {/if}
   {#if settings.mode !== 'off' && site !== null}
     <label class="switch sm">
       <input type="checkbox" role="switch" checked={siteOn} data-testid="switch-site" onchange={(e) => onswitch(e.currentTarget.checked, site.id)} />
-      <span>On {site.name}</span>
+      <span>{tr('On {name}', { name: site.name })}</span>
     </label>
     {#if !siteOn}
-      <p class="sm muted" data-testid="site-off-note">Galamay leaves {site.name} alone and works on the other chat sites.</p>
+      <p class="sm muted" data-testid="site-off-note">{tr('Galamay leaves {name} alone and works on the other chat sites.', { name: site.name })}</p>
     {/if}
   {/if}
   {#if asking && chat !== null}
     {#if chat.inUse}
       <div class="use" data-testid="in-use">
-        <p class="sm"><span class="strong">Galamay is used in this chat.</span></p>
-        <button type="button" class="btn btn-outline" data-testid="stop-chat" onclick={() => onuse(false)}>Stop using Galamay in this chat</button>
+        <p class="sm"><span class="strong">{tr('Galamay is used in this chat.')}</span></p>
+        <button type="button" class="btn btn-outline" data-testid="stop-chat" onclick={() => onuse(false)}>{tr('Stop using Galamay in this chat')}</button>
       </div>
     {:else}
       <div class="use" data-testid="not-in-use">
-        <button type="button" class="btn btn-accent" data-testid="use-chat" onclick={() => onuse(true)}>Use Galamay in this chat</button>
-        <p class="sm muted">Galamay's instructions go in front of your next message here, once.</p>
+        <button type="button" class="btn btn-accent" data-testid="use-chat" onclick={() => onuse(true)}>{tr('Use Galamay in this chat')}</button>
+        <p class="sm muted">{tr("Galamay's instructions go in front of your next message here, once.")}</p>
       </div>
     {/if}
   {/if}
   {#if !here && held}
     {#if settings.mode === 'ask' && siteOn}
-      <Alert kind="note" text="Galamay is not in use in this chat. Choose Use Galamay in this chat to let the task go on." testid="switched-off-task" />
+      <Alert kind="note" text={tr('Galamay is not in use in this chat. Choose Use Galamay in this chat to let the task go on.')} testid="switched-off-task" />
     {:else}
-      <Alert kind="note" text="Galamay is switched off in the browser. Switch it on to let the task go on." testid="switched-off-task" />
+      <Alert kind="note" text={tr('Galamay is switched off in the browser. Switch it on to let the task go on.')} testid="switched-off-task" />
     {/if}
   {/if}
   {#if settings.mode !== 'off'}
     <details class="more" data-testid="more-settings">
-      <summary class="strong sm">More settings</summary>
+      <summary class="strong sm">{tr('More settings')}</summary>
       <div class="folded">
         {#if here && chat !== null}
           <div class="again">
@@ -146,43 +148,44 @@
               onclick={() => {
                 onagain();
                 againAsked = true;
-              }}>Send Galamay's instructions again</button
+              }}>{tr("Send Galamay's instructions again")}</button
             >
             {#if againAsked}
               <p class="sm muted" data-testid="instructions-again-note" role="status">
-                Galamay's instructions go in front of your next message in this chat, once more. Use this when the AI seems to have lost them.
+                {tr("Galamay's instructions go in front of your next message in this chat, once more. Use this when the AI seems to have lost them.")}
               </p>
             {/if}
           </div>
         {/if}
         {#if site !== null && siteOn && onpacing}
           <div class="pacing">
-            <label class="sm"
-              >Shortest time between Galamay's messages on {site.name}
-              <input
-                type="number"
-                min="0"
-                max="60"
-                step="0.5"
-                value={pacingSecs}
-                data-testid="pacing"
-                onchange={(e) => setPacing(e.currentTarget.value, site.id)}
-              /> s</label
-            >
-            <p class="sm muted" data-testid="pacing-note">Chat sites can slow down or stop answers that arrive too quickly; your own messages are never held. Without a change from you the time on {site.name} is {pacingDefaultSecs} s, and each message may wait up to a quarter longer, at random.</p>
+            <label class="sm">
+              <Tr text={"Shortest time between Galamay's messages on {site} {input} s"} vars={{ site: site.name }}>
+                {#snippet input()}<input
+                    type="number"
+                    min="0"
+                    max="60"
+                    step="0.5"
+                    value={pacingSecs}
+                    data-testid="pacing"
+                    onchange={(e) => setPacing(e.currentTarget.value, site.id)}
+                  />{/snippet}
+              </Tr>
+            </label>
+            <p class="sm muted" data-testid="pacing-note">{tr('Chat sites can slow down or stop answers that arrive too quickly; your own messages are never held. Without a change from you the time on {name} is {pacingDefaultSecs} s, and each message may wait up to a quarter longer, at random.', { name: site.name, pacingDefaultSecs })}</p>
           </div>
         {/if}
         <label class="switch sm">
           <input type="checkbox" checked={settings.collapse} data-testid="switch-collapse" onchange={(e) => oncollapse(e.currentTarget.checked)} />
-          <span>Collapse Galamay's text in the chat (instructions, results and the AI's requests show as one line with Show)</span>
+          <span>{tr("Collapse Galamay's text in the chat (instructions, results and the AI's requests show as one line with Show)")}</span>
         </label>
         {#if onskipcard}
           <div class="skip">
             <label class="switch sm">
               <input type="checkbox" role="switch" checked={settings.skipCard} data-testid="switch-skip-card" onchange={(e) => onskipcard(e.currentTarget.checked)} />
-              <span>Skip a site's 'which reply is better' question</span>
+              <span>{tr("Skip a site's 'which reply is better' question")}</span>
             </label>
-            <p class="sm muted">ChatGPT sometimes writes two replies and asks which is better. Galamay presses Skip so the task goes on.</p>
+            <p class="sm muted">{tr('ChatGPT sometimes writes two replies and asks which is better. Galamay presses Skip so the task goes on.')}</p>
           </div>
         {/if}
         {@render more?.()}

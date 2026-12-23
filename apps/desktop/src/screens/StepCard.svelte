@@ -11,6 +11,7 @@
   import { refocus } from '../lib/focus.ts';
   import { allowedByText } from '../lib/modes.ts';
   import { STEP_LOOK, commandClassLook, isCommand, nativePathsIn, reversibleStep, toolInfo, visibleProse, when } from '../lib/text.ts';
+  import { say, tr } from '../generated/i18n/tr.ts';
 
   let {
     entry,
@@ -29,6 +30,8 @@
   const look = $derived(STEP_LOOK[entry.status]);
   // Every form in which the step's text may name its paths.
   const named = $derived([...entry.paths, ...cardPaths]);
+  // What a connected server answered stays as it wrote it: translated, it would read as Galamay's own words.
+  const note = $derived(nativePathsIn(entry.tool.startsWith('mcp.') ? (entry.note ?? '') : say(entry.note ?? ''), named));
   const classLook = $derived(isCommand(entry.tool) ? commandClassLook(entry.class) : null);
   let asking = $state(false);
   let undoButton = $state<HTMLButtonElement | null>(null);
@@ -38,30 +41,30 @@
   <header class="head">
     <span class="muted glyph"><Glyph name={tool.glyph} size={16} /></span>
     <span class="strong sm">{tool.words}</span>
-    <span class="faint xs">step {entry.step}</span>
+    <span class="faint xs">{tr('step {step}', { step: String(entry.step) })}</span>
     <span class="spacer"></span>
     {#if !reversibleStep(entry)}
-      <span class="sm strong" data-testid="step-no-undo">Cannot be undone</span>
+      <span class="sm strong" data-testid="step-no-undo">{tr('Cannot be undone')}</span>
     {:else if entry.status === 'done' && !asking}
       <button type="button" class="text-btn sm" data-testid="undo-step" bind:this={undoButton} disabled={busy} onclick={() => (asking = true)}
-        ><Glyph name="undo" size={16} /> Undo this step</button
+        ><Glyph name="undo" size={16} /> {tr('Undo this step')}</button
       >
     {/if}
     {#if classLook}<span data-testid="step-class" data-class={entry.class}><Chip look={classLook} /></span>{/if}
     <Chip {look} />
   </header>
-  <p class="summary"><SafeText value={nativePathsIn(entry.summary, named)} max={300} /></p>
+  <p class="summary"><SafeText value={nativePathsIn(say(entry.summary), named)} max={300} /></p>
   {#if entry.paths.length > 0}
     <ul class="paths">
       {#each entry.paths as p, i (i)}
-        <li><PathText value={p} copy="Copy the path" copyTestid="step-path-copy" /></li>
+        <li><PathText value={p} copy={tr('Copy the path')} copyTestid="step-path-copy" /></li>
       {/each}
     </ul>
   {/if}
   {#if entry.note}
     <p class="sm muted note">
-      <SafeText value={nativePathsIn(entry.note, named)} max={500} />
-      <CopyButton text={visibleProse(nativePathsIn(entry.note, named))} what="Copy this note" testid="step-note-copy" />
+      <SafeText value={note} max={500} />
+      <CopyButton text={visibleProse(note)} what={tr('Copy this note')} testid="step-note-copy" />
     </p>
   {/if}
   <p class="faint xs">
@@ -69,8 +72,9 @@
   </p>
   {#if asking}
     <Confirm
-      question="Undo this step?"
-      confirmLabel="Undo this step"
+      question={tr('Undo this step?')}
+      confirmLabel={tr('Undo this step')}
+      cancelLabel={tr('Keep the changes')}
       changesFiles
       {busy}
       testid="undo-step-confirm"
@@ -83,8 +87,7 @@
         refocus(() => undoButton);
       }}
     >
-      Galamay puts the files back as they were before this step, if nobody changed them since. If the task is still
-      running, it is stopped first.
+      {tr('Galamay puts the files back as they were before this step, if nobody changed them since. If the task is still running, it is stopped first.')}
     </Confirm>
   {/if}
 </li>

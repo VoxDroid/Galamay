@@ -10,11 +10,13 @@
  * One held send per task: a newer send of the same task takes the place of
  * a held one, which is answered `chat_busy` untyped, so two are never typed.
  */
+import { ATTACH_WORDS } from '../background/attachments.ts';
 
 /** The answers of a send that mean "the chat is busy now". */
 export const HOLD_ERRORS: ReadonlySet<string> = new Set(['provider_busy', 'composer_not_empty', 'composer_changed']);
 /** The answer for a send that was not typed because the chat was busy; the app sends it again. */
 export const CHAT_BUSY = 'chat_busy';
+
 /** The longest one send is held before `chat_busy` (well inside the app's 30 s). */
 export const HOLD_MAX_MS = 4000;
 /** How long the chat must stay free before Galamay types: the page may start a reply right after the user's message. */
@@ -22,6 +24,11 @@ export const FREE_FOR_MS = 1500;
 export const HOLD_POLL_MS = 250;
 
 export type HoldResult = { ok: true } | { ok: false; error: string };
+
+/** Why a page file may not be attached now: a message of Galamay's is held for the chat (`held`) or waits to be typed again (`retrying`), and would take the file with it. */
+export function attachRefusal(held: number, retrying: boolean): string | null {
+  return held > 0 || retrying ? ATTACH_WORDS.waiting : null;
+}
 
 export interface HoldTarget {
   /** Types and sends the message once. */

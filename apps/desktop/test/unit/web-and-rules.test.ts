@@ -13,7 +13,15 @@ import { approval, buttonByText, byTestId, click, preview, render, serverStatus,
 
 const T1 = 't1';
 
-const web = (over: Partial<WebSettings> = {}): WebSettings => ({ enabled: true, allow_local: false, read_hosts: [], write_hosts: [], ...over });
+const web = (over: Partial<WebSettings> = {}): WebSettings => ({
+  enabled: true,
+  allow_local: false,
+  read_hosts: [],
+  write_hosts: [],
+  search_source: 'duckduckgo',
+  searxng_url: '',
+  ...over,
+});
 
 function webCall(args: Record<string, unknown>, tool: 'fetch' | 'request' = 'fetch') {
   return preview({
@@ -29,11 +37,15 @@ function webCall(args: Record<string, unknown>, tool: 'fetch' | 'request' = 'fet
 }
 
 describe('Words for the web tools', () => {
-  it('names both tools and reads the host and the kind of call from what is shown', () => {
+  it('names the web tools and reads the host and the kind of call from what is shown', () => {
     expect(toolInfo('web.fetch').known).toBe(true);
+    expect(toolInfo('web.search').known).toBe(true);
+    // A search is a read of the search service's host.
+    expect(webTarget('{"url":"https://html.duckduckgo.com/html/","search":"x","count":8}')).toEqual({ host: 'html.duckduckgo.com', reads: true });
     expect(toolInfo('http.request').known).toBe(true);
     expect(webTarget('{"method":"GET","url":"https://Docs.Example.com/a?x=1"}')).toEqual({ host: 'docs.example.com', reads: true });
     expect(webTarget('{"method":"POST","url":"https://api.example.com/x"}')).toEqual({ host: 'api.example.com', reads: false });
+    for (const odd of ['null', '3', '"https://example.com"', '{"url":1}']) expect(webTarget(odd)).toBeNull();
     expect(webTarget('{"method":"HEAD","url":"https://api.example.com/x"}')?.reads).toBe(true);
     for (const bad of ['', 'not json', '[]', '{"url": 5}', '{"url": "not a url"}']) expect(webTarget(bad)).toBeNull();
   });
@@ -192,6 +204,68 @@ describe('Settings: web access', () => {
     click(byTestId(target, 'web-hosts-save'));
     await settle();
     expect(byTestId(target, 'web-error').textContent).toContain('is not a host name');
+  });
+});
+
+describe('Settings: where the AI searches', () => {
+  async function screen(s: WebSettings = web()) {
+    const { app, backend } = await started();
+    backend.webSettings.mockResolvedValue(s);
+    await app.loadWebSettings();
+    const { target } = render(SettingsScreen, { app });
+    await settle();
+    const duck = byTestId<HTMLInputElement>(target, 'web-search-duckduckgo');
+    const searx = byTestId<HTMLInputElement>(target, 'web-search-searxng');
+    return { app, backend, target, duck, searx };
+  }
+  const type = async (input: HTMLInputElement, value: string): Promise<void> => {
+    input.value = value;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+  };
+
+  it('starts on DuckDuckGo, and keeps SearXNG back until an address is saved', async () => {
+    const { app, backend, target, duck, searx } = await screen();
+    expect(duck.checked).toBe(true);
+    expect(target.querySelector('[data-testid="web-search-url"]')).toBeNull();
+    click(searx);
+    await settle();
+    expect(backend.setWebSettings).not.toHaveBeenCalled();
+    expect(searx.checked).toBe(true);
+    expect(byTestId(target, 'web-search-unsaved').textContent).toContain('Searches still go to DuckDuckGo');
+    const save = byTestId<HTMLButtonElement>(target, 'web-search-save');
+    expect(save.disabled).toBe(true);
+    await type(byTestId<HTMLInputElement>(target, 'web-search-url'), ' https://search.example.org ');
+    click(save);
+    await settle();
+    expect(backend.setWebSettings).toHaveBeenLastCalledWith(web({ search_source: 'searxng', searxng_url: 'https://search.example.org' }));
+    expect(app.webSettings?.search_source).toBe('searxng');
+    expect(target.querySelector('[data-testid="web-search-unsaved"]')).toBeNull();
+  });
+
+  it('goes back to DuckDuckGo at once, and keeps the address for later', async () => {
+    const { backend, duck, searx } = await screen(web({ search_source: 'searxng', searxng_url: 'https://search.example.org/' }));
+    expect(searx.checked).toBe(true);
+    click(duck);
+    await settle();
+    expect(backend.setWebSettings).toHaveBeenLastCalledWith(web({ searxng_url: 'https://search.example.org/' }));
+    click(searx);
+    await settle();
+    expect(backend.setWebSettings).toHaveBeenLastCalledWith(web({ search_source: 'searxng', searxng_url: 'https://search.example.org/' }));
+  });
+
+  it("shows the engine's refusal and says the address is not in force", async () => {
+    const { app, backend, target, searx } = await screen();
+    click(searx);
+    await settle();
+    await type(byTestId<HTMLInputElement>(target, 'web-search-url'), 'nonsense');
+    backend.setWebSettings.mockRejectedValueOnce({ code: 'refused', message: 'The SearXNG address is not usable.' });
+    click(byTestId(target, 'web-search-save'));
+    await settle();
+    expect(byTestId(target, 'web-error').textContent).toContain('not usable');
+    expect(byTestId(target, 'web-search-unsaved')).toBeTruthy();
+    expect(byTestId<HTMLInputElement>(target, 'web-search-url').value).toBe('nonsense');
+    expect(app.webSettings?.search_source).toBe('duckduckgo');
   });
 });
 

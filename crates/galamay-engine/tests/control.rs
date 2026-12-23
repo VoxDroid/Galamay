@@ -508,6 +508,72 @@ async fn five_wrong_tokens_in_a_minute_lock_the_server_for_fifteen_minutes() {
 }
 
 #[tokio::test]
+async fn a_web_page_cannot_lock_the_server() {
+    let env = Env::new().await;
+    let ctl = start(&env, false).await;
+    let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}).to_string();
+    let send = |method: &str, extra: &[(&'static str, String)]| {
+        let mut h = vec![("Host", ctl.host())];
+        h.extend_from_slice(extra);
+        request(method, "/mcp", &h, ping.as_bytes())
+    };
+    // No Bearer value presented: refused, and not counted.
+    let none: [&[(&str, String)]; 3] = [
+        &[],
+        &[("Authorization", "Basic dXNlcjpwYXNz".to_owned())],
+        &[("Authorization", ctl.token.clone())],
+    ];
+    for h in none {
+        for _ in 0..6 {
+            assert_eq!(exchange(ctl.port, &send("GET", h)).await.status, 401);
+        }
+    }
+    // What a browser says of its own requests is refused before anything
+    // is counted, with a wrong token too.
+    for (name, value) in [
+        ("Sec-Fetch-Site", "cross-site"),
+        ("Sec-Fetch-Site", "same-origin"),
+        ("Sec-Fetch-Dest", "image"),
+        ("Sec-Fetch-Mode", "no-cors"),
+        ("Sec-Fetch-Mode", "navigate"),
+    ] {
+        for _ in 0..6 {
+            let r = send(
+                "GET",
+                &[
+                    (name, value.to_owned()),
+                    ("Authorization", "Bearer wrong".to_owned()),
+                ],
+            );
+            assert_eq!(exchange(ctl.port, &r).await.status, 403, "{name}: {value}");
+        }
+    }
+    // A page may set Authorization only after a preflight, which is refused.
+    let preflight = send(
+        "OPTIONS",
+        &[
+            ("Origin", "https://example.com".to_owned()),
+            ("Access-Control-Request-Method", "POST".to_owned()),
+            ("Access-Control-Request-Headers", "authorization".to_owned()),
+        ],
+    );
+    let r = exchange(ctl.port, &preflight).await;
+    assert_eq!(r.status, 403);
+    assert!(!r.headers.contains("access-control-"), "{r:?}");
+    assert_eq!(
+        ctl.post(&serde_json::from_str(&ping).unwrap()).await.status,
+        200
+    );
+    // Node's own fetch sends `Sec-Fetch-Mode: cors` and nothing else of
+    // these: a program written with it is not a web page.
+    let mut h = ctl.headers();
+    h.push(("Sec-Fetch-Mode", "cors".to_owned()));
+    let r = request("POST", "/mcp", &h, ping.as_bytes());
+    assert_eq!(exchange(ctl.port, &r).await.status, 200);
+    env.stop().await;
+}
+
+#[tokio::test]
 async fn at_most_eight_requests_are_handled_at_once() {
     let env = Env::new().await;
     let ctl = start(&env, false).await;
@@ -1379,6 +1445,44 @@ async fn send_via(
         Some(say)
     };
     tokio::join!(call, ext)
+}
+
+/// A chat lowered by a question stays so when a control client's text, with
+/// the instruction block in front of it, is reported without the block.
+#[tokio::test]
+async fn a_control_say_reported_without_its_block_is_not_the_user() {
+    let mut env = Env::new().await;
+    let ctl = start(&env, true).await;
+    let mut c = env.ready(1).await;
+    c.chat_ready(2).await;
+    env.grant(Access::ReadWrite).await;
+    env.engine().set_may_ask("chat1", true).await.unwrap();
+    env.engine().set_takes_work("chat2", true).await.unwrap();
+    let ask = json!({"id": "a1", "tool": "chat.ask", "args": {"to": "chat-2", "text": "Help."}});
+    c.calls(1, 1, json!([ask])).await;
+    let approval = c.approval(1).await;
+    let task = approval["task"].as_str().unwrap().to_owned();
+    c.decide(&task, &["a1"], true, "once").await;
+    let say = c.expect_type("say").await;
+    c.send(json!({"type": "user_message", "tab": 2, "text": say["text"], "own": true}))
+        .await;
+    c.send(json!({"type": "delivery", "re": say["id"], "ok": true}))
+        .await;
+    let results = c.send_text(1).await;
+    c.deliver(&results).await;
+    c.reply(2, 1, "Done.").await;
+    c.sync().await;
+
+    let text = "[galamay instructions]\nTools.\n[/galamay instructions]\n\nRun the tests.";
+    let (r, _) = send_via(&ctl, &mut c, 2, text, Some((true, None))).await;
+    r.unwrap();
+    c.send(json!({"type": "user_message", "tab": 2, "text": "Run the tests."}))
+        .await;
+    c.sync().await;
+    let chats = env.engine().chat_access().await.unwrap();
+    let asked = chats.iter().find(|x| x.chat.chat == "chat2").unwrap().asked;
+    assert!(asked.is_some(), "{chats:?}");
+    env.stop().await;
 }
 
 #[tokio::test]
@@ -2413,5 +2517,141 @@ async fn the_pairing_lock_cannot_be_ended_or_read_around_through_the_control_ser
     }
     assert!(env.engine().status().await.unwrap().pairing_lock.is_some());
     assert!(env.engine().start_pairing().is_err());
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn no_control_tool_makes_or_changes_a_hook() {
+    let env = Env::new().await;
+    let ctl = start(&env, true).await;
+    let names = ctl.names().await;
+    assert!(names.iter().all(|n| !n.contains("hook")), "{names:?}");
+    let v = ctl
+        .rpc(
+            "tools/call",
+            json!({"name": "galamay_set_hooks", "arguments": {"hooks": []}}),
+        )
+        .await;
+    assert!(
+        v.get("error").is_some() || v["result"]["isError"] == true,
+        "{v}"
+    );
+    assert!(env.engine().hooks().is_empty());
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn history_is_newest_first_across_tasks_and_masking_off_leaves_chat_text_as_it_is() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+    env.engine()
+        .set_safety_settings(SafetySettings {
+            mask_secrets: false,
+            ..SafetySettings::default()
+        })
+        .await
+        .unwrap();
+    let ctl = start(&env, false).await;
+    let write = |id: &str| {
+        let path = env.at(&format!("{id}.txt"));
+        json!({"id": id, "tool": "fs.write", "args": {"path": path, "content": "x"}})
+    };
+    let (a, b, last) = (write("first"), write("second"), write("third"));
+    let mut c = env.ready(1).await;
+    c.step(1, 1, json!([a])).await;
+    // The journal keeps whole seconds.
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    c.chat_ready(2).await;
+    c.step(2, 1, json!([b])).await;
+    c.step(2, 2, json!([last])).await;
+    let h = ctl
+        .tool("galamay_history", json!({"limit": 1}))
+        .await
+        .unwrap();
+    let entries = h["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{h}");
+    assert!(
+        entries[0]["paths"][0]
+            .as_str()
+            .unwrap()
+            .ends_with("third.txt"),
+        "{h}"
+    );
+
+    // Made here, so that no scanner takes the file for one with a key in it.
+    let typed: &str = &format!(
+        "token sk-{}{}",
+        "abcdefghijklmnopqrstuvwxyz", "0123456789ABCD"
+    );
+    c.reply(1, 2, typed).await;
+    c.sync().await;
+    let r = ctl
+        .tool("galamay_chat_read", json!({"tab": 1}))
+        .await
+        .unwrap();
+    assert_eq!(r["page_assistant_text"], typed, "{r}");
+    env.stop().await;
+}
+
+/// A task that began long ago may hold the newest step of all.
+#[tokio::test]
+async fn history_shows_the_newest_step_also_when_it_belongs_to_the_oldest_task() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+    let ctl = start(&env, false).await;
+    let write = |id: &str| {
+        let path = env.at(&format!("{id}.txt"));
+        json!({"id": id, "tool": "fs.write", "args": {"path": path, "content": "x"}})
+    };
+    let (a, b, third, last) = (write("one"), write("two"), write("three"), write("latest"));
+    let mut c = env.ready(1).await;
+    c.step(1, 1, json!([a])).await;
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    c.chat_ready(2).await;
+    c.step(2, 1, json!([b])).await;
+    c.step(2, 2, json!([third])).await;
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    c.step(1, 2, json!([last])).await;
+    let h = ctl
+        .tool("galamay_history", json!({"limit": 1}))
+        .await
+        .unwrap();
+    env.stop().await;
+    let path = h["entries"][0]["paths"][0].as_str().unwrap().to_owned();
+    assert!(path.ends_with("latest.txt"), "{h}");
+}
+
+#[tokio::test]
+async fn status_counts_what_runs_and_events_takes_only_a_place_to_start() {
+    let env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let dir = env.dir();
+    env.engine().set_commands(&dir, true).await.unwrap();
+    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+    let ctl = start(&env, false).await;
+    let mut env = env;
+    let mut c = env.ready(1).await;
+    let count = if cfg!(windows) { "-n" } else { "-c" };
+    let st = c
+        .step(
+            1,
+            1,
+            json!([{"id": "c1", "tool": "proc.run", "args": {"program": "ping",
+                "args": [count, "30", "127.0.0.1"], "cwd": dir, "background": true,
+                "wait_secs": 0}}]),
+        )
+        .await;
+    assert!(st["text"].as_str().unwrap().contains("p1"), "{st}");
+
+    let status = ctl.tool("galamay_status", json!({})).await.unwrap();
+    assert_eq!(status["running_processes"], 1, "{status}");
+    env.engine().stop_process("p1").await.unwrap();
+
+    for bad in [json!({"after": -1}), json!({"after": "1"})] {
+        let e = ctl.tool("galamay_events", bad).await.unwrap_err();
+        assert!(e.contains("after"), "{e}");
+    }
     env.stop().await;
 }

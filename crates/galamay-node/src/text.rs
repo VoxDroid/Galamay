@@ -82,22 +82,11 @@ pub(crate) fn is_hidden_char(c: char) -> bool {
     c.is_control() || is_direction_char(c)
 }
 
-/// Characters never shown as themselves (section 7 item 11): controls,
-/// format characters (direction controls, zero-width characters, the byte
-/// order mark, the soft hyphen, tags), line and paragraph separators, and
-/// characters that look blank: U+115F, U+1160, U+3164, U+FFA0 and U+2800.
-/// This is a superset of what the extension and the desktop app escape.
+/// Characters never shown as themselves (section 7 item 11): those the
+/// engine never shows ([`galamay_protocol::text::is_shown_escaped`]) and
+/// those never put into a new name.
 pub(crate) fn is_shown_escaped(c: char) -> bool {
-    use unicode_properties::{GeneralCategory as G, UnicodeGeneralCategory};
-    is_hidden_char(c)
-        || matches!(
-            c.general_category(),
-            G::Control | G::Format | G::LineSeparator | G::ParagraphSeparator
-        )
-        || matches!(
-            c,
-            '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}' | '\u{2800}'
-        )
+    is_hidden_char(c) || galamay_protocol::text::is_shown_escaped(c)
 }
 
 /// More than this many combining marks in a row are escaped, so a name
@@ -182,7 +171,8 @@ impl Piece {
 }
 
 /// The pieces of a name as shown (section 7 item 11). Escaped are: the
-/// characters of [`is_shown_escaped`], combining marks after the third in a
+/// characters of [`is_shown_escaped`] (but for a selector that
+/// [`galamay_protocol::text::keeps_form`]), combining marks after the third in a
 /// row, every part that is not valid Unicode (see [`Unit::Invalid`]), and a
 /// backslash directly followed by `u{`, written `\u{5C}`. So in shown text
 /// `\u{` always starts an escape, and shown text read back escape by escape
@@ -202,7 +192,17 @@ fn pieces(units: &[Unit]) -> Vec<Piece> {
                 let backslash = c == '\\'
                     && units.get(i + 1) == Some(&Unit::Char('u'))
                     && units.get(i + 2) == Some(&Unit::Char('{'));
-                out.push(if backslash || marks > MAX_MARKS || is_shown_escaped(c) {
+                let at = |j: Option<usize>| match j.and_then(|j| units.get(j)) {
+                    Some(Unit::Char(x)) => Some(*x),
+                    _ => None,
+                };
+                let hidden = is_shown_escaped(c)
+                    && !galamay_protocol::text::keeps_form(
+                        at(i.checked_sub(1)),
+                        c,
+                        at(Some(i + 1)),
+                    );
+                out.push(if backslash || marks > MAX_MARKS || hidden {
                     Piece::Escaped(u32::from(c))
                 } else {
                     Piece::Plain(c)
@@ -373,7 +373,7 @@ pub(crate) fn thousands(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -564,6 +564,7 @@ mod tests {
                 '\\', 'u', '{', '}', '2', '0', 'E', '5', 'C', 'D', '8', 'a', ' ', '/', 'é',
                 '\u{202E}', '\u{7}', '\n', '\u{200B}', '\u{200D}', '\u{FEFF}', '\u{AD}',
                 '\u{2028}', '\u{3164}', '\u{2800}', '\u{301}', '\u{E0041}', '\u{FFFD}',
+                '\u{FE0F}', '\u{FE00}', '\u{E0100}', '\u{20E3}', '\u{2764}', '1',
             ]).prop_map(Unit::Char),
             1 => (0xD800u32..=0xDFFF).prop_map(Unit::Invalid),
         ]
@@ -579,7 +580,12 @@ mod tests {
             // Shown text reads back to exactly the units it came from, so
             // the display is one to one, invalid parts included.
             proptest::prop_assert_eq!(unescape_units(&sa), Some(a.clone()));
-            proptest::prop_assert!(!sa.chars().any(is_shown_escaped));
+            let out: Vec<char> = sa.chars().collect();
+            for (i, &c) in out.iter().enumerate() {
+                let before = i.checked_sub(1).map(|p| out[p]);
+                let kept = galamay_protocol::text::keeps_form(before, c, out.get(i + 1).copied());
+                proptest::prop_assert!(kept || !is_shown_escaped(c), "{sa:?}");
+            }
             if a != b {
                 proptest::prop_assert_ne!(&sa, &shown(&b));
             }
@@ -694,5 +700,91 @@ mod tests {
         assert_eq!(io_text(&e), "it does not exist");
         let e = io::Error::other("Something odd");
         assert_eq!(io_text(&e), "something odd");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn every_code_of_the_system_has_its_own_words() {
+        for (code, words) in [
+            (32, "it is in use by another program"),
+            (33, "part of it is locked by another program"),
+            (112, "the disk is full"),
+            (206, "the name or path is too long"),
+            (1920, "it is a link that cannot be followed"),
+            (1921, "it is a link that cannot be followed"),
+        ] {
+            assert_eq!(io_text(&io::Error::from_raw_os_error(code)), words);
+        }
+        // Any other code is put in the system's own words, never as a dump.
+        let other = io_text(&io::Error::from_raw_os_error(1117));
+        assert!(other.contains("os error 1117"), "{other}");
+    }
+
+    #[test]
+    fn every_kind_of_error_has_words_and_none_is_empty() {
+        for (kind, words) in [
+            (io::ErrorKind::PermissionDenied, "permission was denied"),
+            (
+                io::ErrorKind::AlreadyExists,
+                "something with that name already exists",
+            ),
+            (
+                io::ErrorKind::InvalidInput,
+                "the operating system rejected the request",
+            ),
+            (
+                io::ErrorKind::InvalidData,
+                "the operating system rejected the request",
+            ),
+            (io::ErrorKind::UnexpectedEof, "the file ended unexpectedly"),
+            (io::ErrorKind::OutOfMemory, "there was not enough memory"),
+        ] {
+            assert_eq!(io_text(&io::Error::from(kind)), words);
+        }
+        assert_eq!(io_text(&io::Error::other("")), "an unknown error happened");
+        assert_eq!(lower_first(""), "");
+    }
+
+    #[test]
+    fn a_time_before_1970_is_still_a_date() {
+        let t = UNIX_EPOCH - std::time::Duration::from_secs(1);
+        assert_eq!(utc(Some(t)), "1969-12-31T23:59:59Z");
+        assert_eq!(nanos(t), None);
+        assert_eq!(utc(None), "unknown");
+    }
+
+    #[test]
+    fn what_only_looks_like_the_start_of_an_escape_is_cut_as_plain_text() {
+        assert_eq!(cut_shown_end("\\u{zz}abc", 4).0, "\\u{…");
+        assert_eq!(cut_shown_end("\\u{202E}abc", 4).0, "…");
+        // With room for nothing but the note, neither end is kept.
+        let long = "a".repeat(200);
+        assert_eq!(
+            shorten_shown(&long, 10),
+            "… (shortened: 200 characters in full)"
+        );
+        assert_eq!(cut_middle(&long, 10), " (… 200 characters left out …) ");
+    }
+}
+
+#[cfg(test)]
+mod last_tests {
+    use super::*;
+
+    #[test]
+    fn what_only_looks_like_an_escape_is_cut_like_any_text() {
+        // A whole escape is never split; `\u{zz}` is no escape.
+        for no_escape in [r"\u{zz}", r"\u{}"] {
+            let out = cut_middle(&no_escape.repeat(100), 120);
+            assert!(out.chars().count() <= 120, "{out}");
+            assert!(out.contains("characters left out"), "{out}");
+        }
+        let text = r"\u{202e}".repeat(100);
+        let out = cut_middle(&text, 120);
+        let (head, rest) = out.split_once(" (").unwrap();
+        let tail = rest.rsplit_once(") ").unwrap().1;
+        for part in [head, tail] {
+            assert_eq!(part.replace(r"\u{202e}", ""), "", "{out}");
+        }
     }
 }

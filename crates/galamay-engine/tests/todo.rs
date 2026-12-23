@@ -80,3 +80,79 @@ async fn git_status_runs_through_the_engine() {
     assert!(result_of(text, "g").contains("?? a.txt"), "{text}");
     env.stop().await;
 }
+
+/// A worktree through the engine's own runner, which also feeds git its
+/// input (the check of which files need a filter).
+#[tokio::test]
+async fn a_git_worktree_is_made_through_the_engine() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let dir = std::path::PathBuf::from(env.dir());
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(&dir)
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    if !git(&["init", "-q"]) {
+        env.stop().await;
+        return;
+    }
+    // Enough files that git answers while its input is still being written.
+    for i in 0..1_500 {
+        let name = format!("a-file-with-a-rather-long-name-{i:05}.txt");
+        std::fs::write(dir.join(name), "x").unwrap();
+    }
+    assert!(git(&["add", "-A"]));
+    assert!(git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-q",
+        "-m",
+        "First",
+    ]));
+    let mut c = env.ready(1).await;
+    // Many starts of git on many files: a busy computer takes its time.
+    let long = std::time::Duration::from_secs(180);
+    let args = json!({"path": env.dir(), "name": "one"});
+    c.calls(
+        1,
+        1,
+        json!([{"id": "w", "tool": "git.worktree_add", "args": args}]),
+    )
+    .await;
+    let asked = c
+        .expect_within(long, "approval", |v| v["type"] == "approval")
+        .await;
+    let task = asked["task"].as_str().unwrap().to_owned();
+    c.decide(&task, &["w"], true, "once").await;
+    let st = c
+        .expect_within(long, "send_text", |v| v["type"] == "send_text")
+        .await;
+    let text = st["text"].as_str().unwrap();
+    assert_eq!(status_of(text, "w"), "ok", "{text}");
+    assert!(dir.join(".galamay/worktrees/one/.git").is_file());
+    c.deliver(&st).await;
+    c.calls(
+        1,
+        2,
+        json!([{"id": "d", "tool": "git.worktree_remove", "args": args}]),
+    )
+    .await;
+    let asked = c
+        .expect_within(long, "approval", |v| v["type"] == "approval")
+        .await;
+    let task = asked["task"].as_str().unwrap().to_owned();
+    c.decide(&task, &["d"], true, "once").await;
+    let st = c
+        .expect_within(long, "send_text", |v| v["type"] == "send_text")
+        .await;
+    let text = st["text"].as_str().unwrap();
+    assert_eq!(status_of(text, "d"), "ok", "{text}");
+    assert!(!dir.join(".galamay/worktrees/one").exists());
+    env.stop().await;
+}

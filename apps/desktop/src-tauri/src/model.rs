@@ -73,6 +73,8 @@ pub struct StatusView {
     /// What is known of the paired extension: the name the user gave it, its
     /// browser, its version, when it paired and when it last connected.
     pub paired: Option<PairingDetails>,
+    /// The kind of browser whose extension was refused a moment ago because another one is paired.
+    pub other_browser: Option<galamay_engine::BrowserFamily>,
     /// The code on screen, while pairing.
     pub pairing: Option<PairingView>,
     /// The pairing lock after several wrong codes, while there is one.
@@ -223,6 +225,8 @@ pub struct Snapshot {
     /// The control server: whether it is on, whether it may send messages
     /// into chats, and where it is with its token while it runs.
     pub control: Option<ControlStatus>,
+    /// The tool server for other programs, while the engine runs.
+    pub tool_server: Option<ToolServerView>,
     /// The newest site check of each chat tab of the history that has one.
     /// Later reports come as events.
     pub probes: Vec<ProbeReport>,
@@ -249,6 +253,18 @@ pub struct Snapshot {
     pub pending_plans: Vec<PendingPlan>,
     /// The size of a result for each site, while the engine runs.
     pub site_sizes: Vec<SiteSize>,
+}
+
+/// The tool server as the window shows it, with the programs connected to
+/// it. Its token is not here: the window asks for it only when the user
+/// presses Show or Copy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ToolServerView {
+    /// Whether it is on, its address, and why it does not run.
+    #[serde(flatten)]
+    pub status: galamay_engine::ToolServerStatus,
+    /// The programs connected now, the one connected first at the top.
+    pub programs: Vec<galamay_engine::ProgramInfo>,
 }
 
 /// The control server as the window shows it. The token is the secret that
@@ -346,6 +362,9 @@ pub enum UiEvent {
     /// The user clicked a notification about a process: the window opens
     /// Processes.
     ShowProcesses,
+    /// The user clicked a notification about a message Galamay did not send
+    /// by itself: the window opens Scheduled messages.
+    ShowSchedules,
     /// The user asked to quit while the AI's processes run: the window asks
     /// first.
     QuitRequested,

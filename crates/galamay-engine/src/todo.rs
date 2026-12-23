@@ -56,14 +56,18 @@ impl Default for Todos {
 }
 
 impl Todos {
-    /// Opens the lists kept in `dir`; a missing or unreadable file starts
-    /// empty.
+    /// Opens the lists kept in `dir`; a missing file starts empty, and so
+    /// does one that cannot be read, which is put aside.
     pub(crate) fn open(dir: &Path) -> Todos {
         let file = dir.join(TODOS_FILE);
-        let saved = std::fs::read(&file)
+        let read = std::fs::read(&file)
             .ok()
-            .and_then(|b| serde_json::from_slice::<Saved>(&b).ok())
-            .unwrap_or_default();
+            .and_then(|b| serde_json::from_slice::<Saved>(&b).ok());
+        if read.is_none() {
+            // Best effort: without it the next list replaces the file.
+            let _ = crate::liststore::put_aside(dir, TODOS_FILE, "todos.damaged.json");
+        }
+        let saved = read.unwrap_or_default();
         Todos {
             file: Some(file),
             saved: Arc::new(Mutex::new(saved)),
@@ -186,4 +190,23 @@ mod tests {
         let t = Todos::open(dir.path());
         assert!(t.read("a").contains("3. [ ] Run the tests"));
     }
+
+    #[test]
+    fn a_damaged_file_is_kept_when_a_new_list_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(TODOS_FILE), "{\"chats\": [").unwrap();
+        let t = Todos::open(dir.path());
+        assert!(t.read("a").contains("no task list"));
+        t.write(
+            "a",
+            &ChatLabel::default(),
+            vec![("New".into(), "todo".into())],
+        );
+        let old = std::fs::read_to_string(dir.path().join("todos.damaged.json")).unwrap();
+        assert_eq!(old, "{\"chats\": [");
+        assert!(Todos::open(dir.path()).read("a").contains("New"));
+    }
 }
+
+#[cfg(test)]
+mod rest_tests;

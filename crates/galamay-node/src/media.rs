@@ -27,14 +27,15 @@ pub(crate) enum ImageKind {
 }
 
 impl ImageKind {
-    /// The name as people write it.
-    pub(crate) fn name(self) -> &'static str {
+    /// The name with its article. Written out in full: the windows know these
+    /// words again to show them in the user's language.
+    pub(crate) fn with_article(self) -> &'static str {
         match self {
-            Self::Png => "PNG",
-            Self::Jpeg => "JPEG",
-            Self::Gif => "GIF",
-            Self::Webp => "WebP",
-            Self::Bmp => "BMP",
+            Self::Png => "a PNG",
+            Self::Jpeg => "a JPEG",
+            Self::Gif => "a GIF",
+            Self::Webp => "a WebP",
+            Self::Bmp => "a BMP",
         }
     }
 
@@ -99,23 +100,19 @@ pub(crate) struct ImageInfo {
 }
 
 fn be32(d: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_be_bytes(d.get(at..at + 4)?.try_into().ok()?))
+    Some(u32::from_be_bytes(*d.get(at..)?.first_chunk()?))
 }
 
 fn be16(d: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from(u16::from_be_bytes(
-        d.get(at..at + 2)?.try_into().ok()?,
-    )))
+    Some(u32::from(u16::from_be_bytes(*d.get(at..)?.first_chunk()?)))
 }
 
 fn le32(d: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(d.get(at..at + 4)?.try_into().ok()?))
+    Some(u32::from_le_bytes(*d.get(at..)?.first_chunk()?))
 }
 
 fn le16(d: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from(u16::from_le_bytes(
-        d.get(at..at + 2)?.try_into().ok()?,
-    )))
+    Some(u32::from(u16::from_le_bytes(*d.get(at..)?.first_chunk()?)))
 }
 
 fn le24(d: &[u8], at: usize) -> Option<u32> {
@@ -421,5 +418,228 @@ mod tests {
                 let _ = image_info(kind, &d);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod header_tests {
+    use super::*;
+
+    fn bytes(parts: &[&[u8]]) -> Vec<u8> {
+        parts.concat()
+    }
+
+    fn jpeg_of(between: &[u8]) -> Vec<u8> {
+        bytes(&[
+            &[0xFF, 0xD8],
+            between,
+            &[0xFF, 0xC0, 0, 11, 8, 0, 3, 0, 4, 1, 1, 0x11, 0],
+            &[0xFF, 0xD9],
+        ])
+    }
+
+    fn webp(chunk: &[u8; 4], rest: &[u8]) -> Vec<u8> {
+        let mut body = bytes(&[b"WEBP", chunk, &[0; 4], rest]);
+        body.resize(body.len().max(22), 0);
+        bytes(&[b"RIFF", &(body.len() as u32).to_le_bytes(), &body])
+    }
+
+    fn bmp(declared: u32, pixels_at: u32, header: u32, size: &[u8]) -> Vec<u8> {
+        bytes(&[
+            b"BM",
+            &declared.to_le_bytes(),
+            &[0; 4],
+            &pixels_at.to_le_bytes(),
+            &header.to_le_bytes(),
+            size,
+        ])
+    }
+
+    #[test]
+    fn each_kind_is_told_by_its_first_bytes_and_named() {
+        for (head, kind, article, mime) in [
+            (jpeg_of(&[]), ImageKind::Jpeg, "a JPEG", "image/jpeg"),
+            (
+                b"GIF87a\x02\0\x03\0;".to_vec(),
+                ImageKind::Gif,
+                "a GIF",
+                "image/gif",
+            ),
+            (
+                webp(b"VP8X", &[0, 0, 0, 0, 3, 0, 0, 2, 0, 0]),
+                ImageKind::Webp,
+                "a WebP",
+                "image/webp",
+            ),
+            (
+                bmp(0, 26, 12, &[4, 0, 3, 0, 1, 0, 24, 0]),
+                ImageKind::Bmp,
+                "a BMP",
+                "image/bmp",
+            ),
+        ] {
+            assert_eq!(sniff(&head), Some(Sniffed::Image(kind)), "{article}");
+            assert_eq!(kind.with_article(), article);
+            assert_eq!(kind.mime(), mime);
+            let info = image_info(kind, &head).unwrap();
+            assert!(info.width > 0 && info.height > 0, "{article}: {info:?}");
+            assert_eq!(
+                image_size_only(kind, &head),
+                Some((info.width, info.height)),
+                "{article}"
+            );
+        }
+        // Too short to tell, or something else.
+        for head in [&b"RIFF\0\0\0\0AVI "[..], b"RIFF", b"BM", b"%PDF-x", b""] {
+            assert_eq!(sniff(head), None, "{head:?}");
+        }
+    }
+
+    #[test]
+    fn a_damaged_or_cut_header_says_which_it_is() {
+        use ImageKind::{Bmp, Gif, Jpeg, Png, Webp};
+        let png_head = |len: u32| {
+            bytes(&[
+                &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A],
+                &len.to_be_bytes(),
+                b"IHDR",
+            ])
+        };
+        let damaged = "damaged";
+        let cut = "ends too early";
+        for (kind, data, words) in [
+            (Png, png_head(12), damaged),
+            (Png, png_head(13), damaged),
+            (Png, bytes(&[&png_head(13), &[0, 0, 0, 4]]), damaged),
+            (Png, bytes(&[&png_head(13), &[0; 8]]), cut),
+            (Jpeg, vec![0xFF, 0xD8, 0x12], damaged),
+            (Jpeg, vec![0xFF, 0xD8, 0xFF], cut),
+            (Jpeg, vec![0xFF, 0xD8, 0xFF, 0xDA], damaged),
+            (Jpeg, vec![0xFF, 0xD8, 0xFF, 0xE0], cut),
+            (Jpeg, vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 1], damaged),
+            (Jpeg, vec![0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8], cut),
+            (Jpeg, vec![0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 0, 1], cut),
+            (Gif, b"GIF89a\x01".to_vec(), damaged),
+            (Gif, b"GIF89a\x01\0\x01".to_vec(), damaged),
+            (Gif, b"GIF89a\x01\0\x01\0x".to_vec(), cut),
+            (Gif, vec![0; 12], damaged),
+            (Webp, b"RIFF\0\0\0\0WEBP".to_vec(), damaged),
+            (Webp, webp(b"VP8 ", &[0; 10]), damaged),
+            (Webp, b"RIFF\0\0\0\0WEBPVP8 \0\0\0\0".to_vec(), damaged),
+            (Webp, webp(b"VP8L", &[0; 10]), damaged),
+            (Webp, b"RIFF\0\0\0\0WEBPVP8L\0\0\0\0\x2f".to_vec(), damaged),
+            (
+                Webp,
+                b"RIFF\0\0\0\0WEBPVP8X\0\0\0\0\0\0\0\0".to_vec(),
+                damaged,
+            ),
+            (Webp, webp(b"ANIM", &[0; 10]), damaged),
+            (Bmp, b"BM".to_vec(), damaged),
+            (Bmp, bmp(0, 0, 20, &[0; 8]), damaged),
+            (Bmp, bmp(0, 0, 40, &[1, 0]), damaged),
+            (Bmp, bmp(500, 0, 12, &[1, 0, 1, 0]), cut),
+            (Bmp, bmp(0, 500, 12, &[1, 0, 1, 0]), cut),
+            (Gif, b"GIF89a\0\0\x01\0;".to_vec(), "0 pixels"),
+        ] {
+            let why = image_info(kind, &data).unwrap_err();
+            assert!(why.contains(words), "{kind:?} {data:?}: {why}");
+        }
+        // Fill bytes and markers with no length stand before a frame.
+        let data = jpeg_of(&[0xFF, 0xFF, 0x01, 0xFF, 0xD0, 0xFF, 0xC4, 0, 2]);
+        let info = image_info(Jpeg, &data).unwrap();
+        assert_eq!((info.width, info.height), (4, 3));
+        // The older and the usual lossy and lossless forms.
+        let lossy = webp(b"VP8 ", &[0, 0, 0, 0x9D, 0x01, 0x2A, 5, 0, 6, 0]);
+        assert_eq!(image_size_only(Webp, &lossy), Some((5, 6)));
+        let mut lossless = webp(b"VP8L", &[]);
+        lossless.truncate(20);
+        lossless.extend_from_slice(&[0x2F, 4, 0x40, 1, 0]);
+        assert_eq!(image_size_only(Webp, &lossless), Some((5, 6)));
+        let upside_down = bmp(
+            0,
+            26,
+            40,
+            &bytes(&[&7i32.to_le_bytes(), &(-8i32).to_le_bytes()]),
+        );
+        assert_eq!(image_info(Bmp, &upside_down).unwrap().height, 8);
+    }
+
+    #[test]
+    fn a_header_that_stops_between_width_and_height_or_names_no_height_is_damaged() {
+        use ImageKind::{Bmp, Gif};
+        for (kind, data, words) in [
+            (Bmp, bmp(0, 0, 12, &[1, 0]), "damaged"),
+            (Bmp, bmp(0, 0, 40, &[1, 0, 0, 0, 1]), "damaged"),
+            (Gif, b"GIF89a\x01\0\0\0;".to_vec(), "0 pixels"),
+            (
+                Gif,
+                b"GIF89a\x01\0\xff\xff;".to_vec(),
+                "more than the limit",
+            ),
+        ] {
+            let why = image_info(kind, &data).unwrap_err();
+            assert!(why.contains(words), "{kind:?} {data:?}: {why}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod last_tests {
+    use super::*;
+
+    fn webp_of(chunk: &[u8], rest: &[u8]) -> Vec<u8> {
+        let mut d = b"RIFF\0\0\0\0WEBP".to_vec();
+        d.extend_from_slice(chunk);
+        d.extend_from_slice(&[0; 4]);
+        d.extend_from_slice(rest);
+        d
+    }
+
+    #[test]
+    fn a_picture_cut_inside_its_size_is_said_to_be_damaged() {
+        // Each of these ends in the middle of the numbers that give the size.
+        for d in [
+            webp_of(b"VP8 ", &[0, 0, 0, 0x9D, 0x01, 0x2A, 1]),
+            webp_of(b"VP8 ", &[0, 0, 0, 0x9D, 0x01, 0x2A, 1, 0, 1]),
+            webp_of(b"VP8L", &[]),
+            webp_of(b"VP8L", &[0x2F, 1]),
+            webp_of(b"VP8X", &[0, 0, 0, 0, 1]),
+            webp_of(b"VP8X", &[0, 0, 0, 0, 1, 0, 0, 1]),
+        ] {
+            assert!(image_info(ImageKind::Webp, &d).is_err(), "{d:?}");
+            assert_eq!(image_size_only(ImageKind::Webp, &d), None, "{d:?}");
+        }
+        let mut bmp = b"BM".to_vec();
+        bmp.resize(14, 0);
+        for (header, rest) in [
+            (12u32, vec![]),
+            (12, vec![3, 0]),
+            (40, vec![]),
+            (40, vec![3, 0, 0, 0]),
+        ] {
+            let mut d = bmp.clone();
+            d.extend_from_slice(&header.to_le_bytes());
+            d.extend_from_slice(&rest);
+            assert!(image_info(ImageKind::Bmp, &d).is_err(), "{d:?}");
+            assert_eq!(image_size_only(ImageKind::Bmp, &d), None, "{d:?}");
+        }
+    }
+
+    #[test]
+    fn an_old_bmp_header_gives_its_size() {
+        let mut d = b"BM".to_vec();
+        d.resize(14, 0);
+        d.extend_from_slice(&12u32.to_le_bytes());
+        d.extend_from_slice(&[3, 0, 2, 0, 1, 0, 24, 0]);
+        let i = image_info(ImageKind::Bmp, &d).unwrap();
+        assert_eq!((i.width, i.height), (3, 2));
+    }
+
+    #[test]
+    fn a_png_that_ends_between_two_chunks_is_cut_off() {
+        let whole = super::tests::png_bytes(2, 2);
+        // Without the last chunk, `IEND`.
+        let e = image_info(ImageKind::Png, &whole[..whole.len() - 12]).unwrap_err();
+        assert!(e.contains("cut off"), "{e}");
     }
 }

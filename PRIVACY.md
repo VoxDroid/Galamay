@@ -57,6 +57,11 @@ in Settings (in Auto mode) and in Bypass mode. The site it reaches sees your
 internet address and what the request holds; what it answers goes to the
 provider in the results. Turn it off under Settings, Privacy and web.
 
+**Web searches of the AI.** A search sends the search words, and your internet
+address, to the search service: DuckDuckGo, unless you name your own SearXNG
+instance in the same settings, which passes the words on to the search
+services it uses. It asks as above, and the results go to the provider.
+
 **Extra tools, off until you turn them on.** Under Settings, For developers you can let the AI
 read system information (the system's name and version, processor, memory,
 disks and the versions of a few developer tools; never your user name,
@@ -81,9 +86,17 @@ Galamay sends it the arguments of each call of its tools that you approve (or
 that you let run without asking), and what the server returns goes to the
 provider in the results. A program server runs on your computer with your
 rights; a server reached over the network receives the calls, and the headers
-you set for it (often a token), over https. What such a server does with what
+you set for it (often a token), over https or wss. What such a server does with what
 it receives is up to it and its own terms. Galamay sends a server nothing
 else: not your files, not your chats, not your other servers' calls.
+
+When a server asks you to sign in and you press Sign in, Galamay fetches the
+sign-in details from the server and the account service it names, registers
+itself there if the service allows it, and opens that service in your
+browser. You type your password there, never in Galamay. Galamay keeps the
+tokens it gets, sends the access token to that server only, and sends the
+refresh token to the account service only. Sign out deletes them and asks the
+service to end them when it offers that.
 
 Commands are different: a command you approve runs with your rights and is
 not limited to the granted folders. It can read any file you can and send
@@ -91,6 +104,28 @@ it over the network, and what it prints goes to the provider in the results.
 Commands are off until you turn them on for a folder, and each one asks for
 your approval (except in Bypass mode, and in Auto mode where a rule you made
 allows it).
+
+**Pages you attach.** "Attach a page" in the side panel puts the text of tabs
+you choose, as far as Galamay can tell it is visible, into the chat's message
+box as a text file, with each page's title and its address. The address is
+written without the query and fragment, and path parts that look like tokens
+are replaced by `[hidden]` (a short one, or one of letters only, is not told
+from a word and stays). The file goes to the provider when you send your
+message. The page's text goes as it is: values that look like passwords or
+keys are not masked, so look at what a page shows before you attach it. Form
+fields are not read, and neither is text hidden by the usual means; a page can
+hide text in ways Galamay does not see, so text in the colour of its
+background, covered text and text far to the right may be read. Tabs of private windows are never
+listed or read. The extension does not keep the pages, and nothing goes to the
+desktop app.
+
+The list of tabs needs the browser's permission to see your tabs (a browser may
+call this reading your browsing history), and reading a page needs access to
+its site. Galamay asks for these when you click, asks only for the sites of the
+tabs you chose, and gives them back right after: the sites when the pages have
+been read, the rest when the list closes. So that they are given back even if the
+panel or the browser is closed in between, the extension notes what it asked
+for, the sites included, until it has.
 
 On the chat page the extension shows a small chip with the state, and short
 lines in place of its own long messages that name the tools used. It never puts
@@ -111,7 +146,7 @@ keep a portable copy where only you can open it.
 | --- | --- | --- |
 | The paired extension's origin and the link key | `pairing.json` in the data folder | So the extension and the engine recognise each other |
 | About the paired browser: its name, major version and system as the extension reports them, the extension's version, when it paired, when it last connected, and the name you give the pairing | `pairing.json` in the data folder, with the pairing; removed when you unpair | So the app can show which browser is paired |
-| Which chat a task, change, process or task list came from: the site's id and name and the chat's title as the page shows it | With the task (`engine-tasks.jsonl`), in the journal (`journal.db`) and in `todos.json`, as long as those keep the task | So the app can say "ChatGPT, <title>" rather than a tab number |
+| Which chat a task, change, process or task list came from: the site's id and name, the chat's title as the page shows it and, where Galamay reads it, the chosen model's name | With the task (`engine-tasks.jsonl`), in the journal (`journal.db`) and in `todos.json`, as long as those keep the task | So the app can say "ChatGPT, <title>" rather than a tab number |
 | Each task's id, tab, goal (the start of your message, at most 500 characters), state, reason and times, for the 1,000 most recently changed tasks | `engine-tasks.jsonl` in the data folder | The task history, also after a restart |
 | A journal of every change: paths, file hashes, what was done, and who let it run (you, or the approval mode) | `journal.db` in the data folder | Undo, recovery after a crash, and History |
 | The old content of files that were overwritten | `blobs` in the data folder | Undo of an overwrite |
@@ -122,6 +157,7 @@ keep a portable copy where only you can open it.
 | For each command the AI ran: the program, its arguments, the folder, its process id, when it started and how it ended | `journal.db` in the data folder | History, and listing after a restart the commands left running |
 | Everything each command wrote (its output), with the command line and folder at the top | `processes` in the data folder, one log per process | So you and the AI can read the output; deleted 7 days after it was last written (or kept until you clear it, as you choose in the desktop app), at most 2 GiB and 500 files in all, and "Clear now" deletes the logs of every process not running |
 | The servers you connected: each one's name, how to reach it (a program with its arguments and environment variables, or an address with headers), which of its tools are on and which run without asking. Environment variables and headers often hold tokens; they are stored as you typed them | `mcp-servers.json` in the data folder | So Galamay can connect them again after a restart; changed only in the desktop app |
+| For each server you signed in to: its address, the account service, the client ID (and secret, if the service has one), the access and refresh tokens and the scopes, stored unprotected | `mcp-signin.json` in the data folder | So you stay signed in; deleted on Sign out, when the server is removed or its address changes |
 | For each call of a server's tool: the server, the tool, its arguments (at most 4,000 characters) and how it ended | `journal.db` in the data folder | History |
 | The AI's task list of each chat (`todo.write`): its items and their status, for the 200 chats written most recently | `todos.json` in the data folder | So the AI can read its list again later in the same chat |
 | Notes for a granted folder (`notes.write`, each change approved by the user): text of at most 6,000 bytes per folder | `notes/<hash of the folder's path>.md` in the data folder, until the user deletes them; changes are in the journal and can be undone | So facts about a folder carry over to later chats about it |
@@ -129,10 +165,13 @@ keep a portable copy where only you can open it.
 | Files a server returned, waiting for the extension to attach them | the engine's memory only, at most 64 MiB, oldest dropped first | Attaching them to the results message; gone when Galamay quits |
 | Your choices for safety, the web (the hosts you listed), commands allowed without asking, the chat sites, the extra tools, project instructions and skills, and the control server | `safety-settings.json`, `web-settings.json`, `command-rules.json`, `site-settings.json`, `extra-tools.json`, `workstyle-settings.json` and `control-settings.json` in the data folder | Your settings, changed in the desktop app |
 | The access level you chose for a chat | `chat-access.json` in the data folder | So a chat keeps its level after a restart |
+| Your scheduled messages (name, text, chat title, time, last result), the chats whose ended processes the AI is told of, and when Galamay sent messages by itself in the last day | `unattended.json` in the data folder | So schedules and limits hold after a restart; changed only in the desktop app |
 | Changes you made to a tool server's rule and to the web settings: when and what, never a token | `settings-log.jsonl` in the data folder, the newest 500 to 1,000 lines | So such a change can be seen later |
 | A lock after several wrong pairing codes | `pairing-lock.json` in the data folder | So guessing a code stays slow after a restart |
 | The control server's address and token, while you have it on | `control.json` in the data folder | So a program you run can find it; off by default ([SECURITY.md](SECURITY.md)) |
+| The tool server: whether it is on, its port and its token | `tool-server-settings.json` and `tool-server-token` in the data folder | So a program you set up reaches it again after a restart; off by default ([SECURITY.md](SECURITY.md)) |
 | The process settings: what happens to background processes when Galamay quits, whether results carry the local time, how long logs are kept, and the longest wait of a command | `process-settings.json` in the data folder | Your settings, changed in the desktop app |
+| While "Attach a page" holds a permission: what it asked for, with the chosen sites, and what you had allowed before | the extension's `chrome.storage.local` | So it is given back also after a closed panel or a restart; deleted then |
 | The link key, and records of what was typed into which chat as hashes and numbers (never the text) | the extension's `chrome.storage.local` | Pairing, and never typing the same text twice |
 | The side panel's settings: where Galamay works (every chat, only when you ask, or off), the chat sites (by name) it is off on, and whether Galamay's text is collapsed in the chat | the extension's `chrome.storage.local` | Your setting, kept after the browser closes |
 | The chats you chose with "Use Galamay in this chat", as the chat site's id for each chat (at most 500) | the extension's `chrome.storage.session` | Kept in memory; cleared when the browser closes |

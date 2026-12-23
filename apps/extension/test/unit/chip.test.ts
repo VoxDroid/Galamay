@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CHIP_LOOK, CHIP_TOP_MAX, StatusChip, chipStyles, chipTopFrom, isChipWord } from '../../src/content/chip.ts';
+import { CHIP_LOOK, CHIP_TOP_MAX, StatusChip, chipStyles, chipTopBelow, chipTopFrom, isChipWord } from '../../src/content/chip.ts';
 import { CHIP_WORDS, parseBgToContent } from '../../src/shared/internal.ts';
 import { CHIP_FONT_FAMILY, CHIP_FONT_PATH } from '../../src/shared/assets.ts';
+import { FILE_WAITING_WORDS } from '../../src/shared/activity.ts';
 import { CHIP_GLYPHS } from '../../src/generated/chip-glyphs.ts';
 
 /** Captures the closed shadow root the chip creates. A page cannot do this: it runs in another world. */
@@ -23,8 +24,32 @@ afterEach(() => {
 });
 
 describe('status chip', () => {
-  it('knows exactly eight words', () => {
-    expect([...CHIP_WORDS]).toEqual(['idle', 'working', 'needs approval', 'paused', 'not sent', 'off', 'not in use', 'not connected', 'needs you']);
+  it('says when a file the user attached keeps it waiting, and why', () => {
+    const roots = captureRoots();
+    const chip = new StatusChip(window);
+    chip.fileWaiting(true);
+    expect(roots).toHaveLength(0);
+    const word = (): string | null | undefined => roots[0]?.querySelector('.word')?.textContent;
+    const line = (): string | null | undefined => roots[0]?.querySelector('.live:not([hidden])')?.textContent;
+    chip.show('working');
+    expect(word()).toBe('file waiting');
+    expect(line()).toBe(FILE_WAITING_WORDS);
+    // The site waiting for the user, and an approval, come first.
+    chip.siteState('captcha');
+    expect(word()).toBe('needs you');
+    chip.siteState('ready');
+    chip.show('needs approval');
+    expect(word()).toBe('needs approval');
+    chip.show('idle');
+    expect(word()).toBe('file waiting');
+    chip.fileWaiting(false);
+    expect(word()).toBe('idle');
+    expect(line()).toBeUndefined();
+    chip.dispose();
+  });
+
+  it('knows exactly nine words', () => {
+    expect([...CHIP_WORDS]).toEqual(['idle', 'working', 'needs approval', 'paused', 'not sent', 'off', 'not in use', 'not connected', 'needs you', 'file waiting']);
     for (const w of CHIP_WORDS) expect(isChipWord(w)).toBe(true);
     for (const w of ['', 'Idle', 'done', 'C:/Users/me/secret.txt', 42, null, undefined, { toString: () => 'idle' }]) {
       expect(isChipWord(w)).toBe(false);
@@ -85,6 +110,58 @@ describe('status chip', () => {
       expect(last?.style.getPropertyValue('--gm-chip-top')).toBe('');
       plain.dispose();
     }
+  });
+
+  it('moves just below a notice of the site it would cover, and back when the notice goes', () => {
+    vi.useFakeTimers();
+    const roots = captureRoots();
+    let there: Element | null = null;
+    const chip = new StatusChip(window, { top: 72, avoid: () => there });
+    chip.show('idle');
+    const el = roots[0]?.querySelector<HTMLElement>('.chip');
+    if (!el) throw new Error('no chip');
+    el.getBoundingClientRect = () => new DOMRect(780, Number.parseInt(el.style.getPropertyValue('--gm-chip-top'), 10), 340, 28);
+    const top = (): string => el.style.getPropertyValue('--gm-chip-top');
+    const banner = document.createElement('div');
+    document.body.append(banner);
+    let y = 20;
+    banner.getBoundingClientRect = () => new DOMRect(719, y, 768, 72);
+    there = banner;
+    chip.siteState('message_cap');
+    expect(top()).toBe('100px');
+    // The banner slides in: read once more when it has settled.
+    y = 52;
+    vi.advanceTimersByTime(500);
+    expect(top()).toBe('132px');
+    // The same state again does not make it jump back.
+    chip.siteState('message_cap');
+    chip.show('working');
+    expect(top()).toBe('132px');
+    there = null;
+    chip.siteState('ready');
+    expect(top()).toBe('72px');
+    // A button the site draws late is seen as well.
+    vi.advanceTimersByTime(60_000);
+    there = banner;
+    chip.keepClear();
+    expect(top()).toBe('132px');
+    there = null;
+    chip.keepClear();
+    expect(top()).toBe('72px');
+    there = banner;
+    chip.keepClear();
+    chip.dispose();
+    vi.useRealTimers();
+  });
+
+  it('stays in its place for a notice elsewhere, a tall one, or one that would push it too far down', () => {
+    const at = { left: 780, right: 1120, top: 72, bottom: 100 };
+    expect(chipTopBelow(at, { left: 719, right: 1487, top: 52, bottom: 123.2 })).toBe(132);
+    expect(chipTopBelow(at, { left: 719, right: 1487, top: 700, bottom: 760 })).toBeNull();
+    expect(chipTopBelow(at, { left: 0, right: 780, top: 52, bottom: 124 })).toBeNull();
+    expect(chipTopBelow(at, { left: 0, right: 1900, top: 0, bottom: 900 })).toBeNull();
+    expect(chipTopBelow(at, { left: 0, right: 0, top: 80, bottom: 80 })).toBeNull();
+    expect(chipTopBelow({ ...at, top: 390, bottom: 418 }, { left: 719, right: 1487, top: 380, bottom: 440 })).toBeNull();
   });
 
   it('takes only a finite top from 0 to 400, else the usual place', () => {

@@ -115,6 +115,17 @@ export async function buildExtension(
         },
       },
     });
+    if (PROVIDERS.some((p) => p.codeBlock?.redrawn?.fromPage === true)) {
+      const page = common();
+      await build({
+        ...page,
+        root: ROOT,
+        build: {
+          ...page.build,
+          lib: { entry: path.join(ROOT, 'src', 'page', 'code.ts'), formats: ['iife'], name: 'galamayPageCode', fileName: () => PATHS.pageCode },
+        },
+      });
+    }
   }
 
   const manifest = target === 'firefox' ? buildFirefoxManifest(PROVIDERS, pkg.version, firefoxId) : buildManifest(PROVIDERS, pkg.version);

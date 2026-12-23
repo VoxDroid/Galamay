@@ -66,10 +66,18 @@ export interface ProviderSpec {
    */
   noTitlePattern?: string;
   /**
+   * A regular expression (case does not matter) for what the site puts after
+   * a conversation's name in the page's title, where that is more than its
+   * name: cut off the end before the title is judged.
+   */
+  titleTail?: string;
+  /**
    * CSS pixels from the top of the window to the status chip, for a site whose
    * own header would sit under it. Absent: the usual place.
    */
   chipTop?: number;
+  /** A control of the site that is only sometimes where the chip sits (a button on the start page): while it is shown there, the chip moves just below it. */
+  chipBelow?: string;
   composer: ComposerSpec;
   /**
    * How files are attached to a message (protocol section 3, "Attachments"):
@@ -236,6 +244,13 @@ export interface ProviderSpec {
    * the stop button is gone, and the text has not changed for `settleMs`.
    */
   settleAfterDone?: boolean;
+  /**
+   * In a background tab the site stops drawing a reply part of the way and
+   * still shows it as finished (`replyDone`). A reply that ends while the tab
+   * is hidden is then read only once the tab is shown and the text has not
+   * changed for `settleMs`.
+   */
+  drawsOnlyShown?: boolean;
   /** Anywhere on the page or in the last reply: the reply was cut off or stopped. */
   replyCutOff?: string;
   /** Elements inside a reply that are not part of its text (buttons, toolbars, thinking cards, headers). */
@@ -264,6 +279,13 @@ export interface ProviderSpec {
    */
   states: {
     signedOut?: string;
+    /**
+     * Signed out, told by the words of a box that has no mark of its own: it
+     * holds when an element matching `selector` is visible and its text
+     * matches `pattern` (a regular expression, case does not matter). An
+     * element inside a message of the chat never counts.
+     */
+    signedOutText?: { selector: string; pattern: string };
     captcha?: string;
     messageCap?: string;
     /**
@@ -333,6 +355,15 @@ export interface ProviderSpec {
    */
   mode?: SiteMode;
   /**
+   * Where the page shows the name of the chosen model: the element whose
+   * text is that name (the picker's label, not its menu). Read only, to show
+   * the name with the chat and to say when it changes; Galamay never changes
+   * the model. Absent where no saved page shows it.
+   */
+  model?: string;
+  /** The `model` element says more under the name (an effort, a price): the name is its first line of text. */
+  modelFirstLine?: boolean;
+  /**
    * The site's own switch between its modes, on the start page of a new
    * chat: the buttons that choose each mode (`chat`, `task`), and the
    * attribute that reads "true" on the one chosen now (`pressed`, for
@@ -383,7 +414,7 @@ export type SiteMode = 'chat' | 'task';
  * between designs. Everything about who the provider is (id, name, where it
  * runs, the address rules, the title rules) is not here: it cannot change.
  */
-export type PageFields = Partial<Omit<ProviderSpec, 'id' | 'name' | 'matches' | 'origins' | 'paths' | 'chatIdPattern' | 'titleNames' | 'noTitle' | 'noTitlePattern' | 'chipTop' | 'variants'>>;
+export type PageFields = Partial<Omit<ProviderSpec, 'id' | 'name' | 'matches' | 'origins' | 'paths' | 'chatIdPattern' | 'titleNames' | 'noTitle' | 'noTitlePattern' | 'chipTop' | 'chipBelow' | 'variants'>>;
 
 type OptionalKeys<T> = { [K in keyof T]-?: object extends Pick<T, K> ? K : never }[keyof T];
 
@@ -505,6 +536,29 @@ export interface CodeBlockRule {
    * breaks; no-break spaces become spaces.
    */
   lines?: string;
+  /**
+   * The site draws a finished block again with a code editor, some time after
+   * the reply (Qwen). The editor draws only the lines in view and cuts very
+   * long ones, so its lines are never read. Instead the text of the `code`
+   * element is kept while the site still has it, and used once it is gone.
+   * `editor` matches the block or something in it once it has been drawn
+   * again; `writing` while its code is still written. A kept text is whole
+   * only when it was read with `writing` gone, or at the end of the reply, and
+   * never with `editor` there: the site may put the editor in while the code
+   * is still written, beside a `code` element that has only the start of it.
+   * With `fromPage` the code of a block with an editor is asked of the page's
+   * own data (`src/shared/page-code.ts`), and taken when every line the editor
+   * draws (`lines`) is in it. A reply with a block that has no whole text is
+   * not passed on; the side panel says so.
+   */
+  redrawn?: { editor: string; writing: string; lines?: string; fromPage?: boolean };
+  /**
+   * The `code` element holds one element per line with no line break
+   * between them (Duck.ai): each element is a line, and they are joined with
+   * line breaks. A line break at the end of an element is not doubled. A
+   * `code` element with only text in it is read as it is.
+   */
+  linePerElement?: boolean;
   /** Where the language tag is, tried in order. */
   language?: LanguageSource[];
   /** The site's code text always ends with one extra line break: remove it. */

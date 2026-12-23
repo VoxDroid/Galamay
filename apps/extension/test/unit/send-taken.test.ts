@@ -162,11 +162,11 @@ describe('a message the site took and drew late', () => {
     expect(run.trace().some((x) => x.startsWith('send taken'))).toBe(false);
   });
 
-  it('while a send is pending, an id with no pending send is judged as before (nothing_sent)', async () => {
+  it('while a send is pending, an id with no pending send is another chat the user opened (nothing_sent)', async () => {
     const run = begin();
     history.replaceState(null, '', `/a/chat/s/${UUID}`);
     await flush();
     run.a.evaluate();
-    expect(run.trace()).toContain('chat_switched kept=true why=id_arrived_nothing_sent');
+    expect(run.trace()).toContain('chat_switched kept=false why=id_arrived_nothing_sent');
   });
 });

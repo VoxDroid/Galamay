@@ -1,5 +1,6 @@
 //! `fs.zip` and `fs.unzip` (section 6, "Archives").
 
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -179,6 +180,8 @@ impl Inner {
             items.push(it);
             Ok(())
         };
+        // As extracting compares them.
+        let mut names: HashMap<String, String> = HashMap::new();
         for src in sources {
             let shown = display(src);
             let meta = fs::symlink_metadata(src)
@@ -188,6 +191,11 @@ impl Inner {
                 .and_then(|n| n.to_str())
                 .ok_or_else(|| Fail::new(format!("{shown} has a name an archive cannot hold.")))?
                 .to_string();
+            if let Some(other) = names.insert(base.to_lowercase(), shown.clone()) {
+                return Err(Fail::new(format!(
+                    "{other} and {shown} have the same name (upper and lower case count as one), and an archive cannot hold both. Nothing was changed."
+                )));
+            }
             if meta.file_type().is_symlink() {
                 return Err(Fail::new(format!(
                     "{shown} is a link; fs.zip does not follow links. Nothing was changed."
@@ -217,7 +225,8 @@ impl Inner {
             let mut found: Vec<(PathBuf, bool)> = Vec::new();
             let w = find::Walk {
                 pattern: None,
-                depth: crate::tools::FIND_DEPTH_MAX,
+                // Whatever is in it: an archive must not lack anything unsaid.
+                depth: u64::MAX,
                 all: true,
             };
             let report = find::walk(src, &self.data_dir, &w, |f| {
@@ -228,6 +237,19 @@ impl Inner {
                 }
                 found.len() <= ARCHIVE_ENTRIES_MAX
             });
+            if report.unreadable > 0 {
+                return Err(Fail::new(format!(
+                    "{} folder{} in {} could not be read, so the archive would lack {}. Nothing was changed.",
+                    report.unreadable,
+                    if report.unreadable == 1 { "" } else { "s" },
+                    display(src),
+                    if report.unreadable == 1 {
+                        "what it holds"
+                    } else {
+                        "what they hold"
+                    },
+                )));
+            }
             skipped += report.protected as u64;
             found.sort();
             for (p, is_dir) in found {

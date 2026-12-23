@@ -256,6 +256,22 @@ pub(crate) enum GitAction {
         rels: Vec<String>,
         message: String,
     },
+    /// A branch and a worktree of it, from `commit`.
+    WorktreeAdd {
+        top: PathBuf,
+        /// The repository's git folder.
+        common: PathBuf,
+        name: String,
+        commit: String,
+        /// Where it branches from, in words.
+        from: String,
+    },
+    WorktreeRemove {
+        top: PathBuf,
+        name: String,
+        /// The branch checked out there; `None` when detached.
+        branch: Option<String>,
+    },
 }
 
 pub(crate) struct PlanResult {
@@ -264,9 +280,9 @@ pub(crate) struct PlanResult {
 }
 
 /// A path that passed every rule, with the scope that governs it.
-struct Checked {
+pub(crate) struct Checked {
     parsed: Parsed,
-    res: Resolved,
+    pub(crate) res: Resolved,
     scope_root: PathBuf,
     /// Inside a skill folder (not a granted folder): readable, never
     /// writable, and it has no notes.
@@ -310,6 +326,15 @@ pub(crate) fn blocked(
         },
         action: None,
     }
+}
+
+/// A git tool that changes the repository: it always asks and is never
+/// undone.
+fn git_change(tool: &str) -> bool {
+    matches!(
+        tool,
+        "git.commit" | "git.worktree_add" | "git.worktree_remove"
+    )
 }
 
 /// Section 7 item 9: a call may pass through links, but the entry it writes
@@ -438,8 +463,15 @@ const REPLACE_FILES_READ_MAX: u64 = 20_000;
 /// Most bytes one `fs.replace` reads to find what it changes.
 const REPLACE_BYTES_READ_MAX: u64 = 256 * 1024 * 1024;
 
-/// The text of `old` replaced in `text`, with the number of replacements.
-fn replace_in(text: &str, re: Option<&regex::Regex>, old: &str, new: &str) -> (String, u64) {
+/// The text of `old` replaced in `text`, with the number of replacements;
+/// `any_case` ignores the letter case of a plain `old`.
+fn replace_in(
+    text: &str,
+    re: Option<&regex::Regex>,
+    any_case: bool,
+    old: &str,
+    new: &str,
+) -> (String, u64) {
     match re {
         Some(re) => {
             let n = re.find_iter(text).count() as u64;
@@ -454,6 +486,9 @@ fn replace_in(text: &str, re: Option<&regex::Regex>, old: &str, new: &str) -> (S
             } else {
                 (old.to_string(), new.to_string())
             };
+            if any_case {
+                return replace_any_case(text, &old, &new);
+            }
             let n = text.matches(old.as_str()).count() as u64;
             if n == 0 {
                 return (text.to_string(), 0);
@@ -461,6 +496,57 @@ fn replace_in(text: &str, re: Option<&regex::Regex>, old: &str, new: &str) -> (S
             (text.replace(old.as_str(), &new), n)
         }
     }
+}
+
+/// A letter without its case. The dotless i stays another letter than i.
+fn without_case(c: char) -> char {
+    fn one(mut it: impl Iterator<Item = char>, c: char) -> char {
+        match (it.next(), it.next()) {
+            (Some(x), None) => x,
+            _ => c,
+        }
+    }
+    if c.is_ascii() {
+        return c.to_ascii_lowercase();
+    }
+    if c == '\u{131}' {
+        return c;
+    }
+    let up = one(c.to_uppercase(), c);
+    one(up.to_lowercase(), up)
+}
+
+/// [`replace_in`] for a plain text (not empty) in any letter case. The time
+/// is linear in both texts (Knuth, Morris and Pratt).
+fn replace_any_case(text: &str, old: &str, new: &str) -> (String, u64) {
+    let want: Vec<char> = old.chars().map(without_case).collect();
+    // How much of the start of `want` still fits when the next one does not.
+    let step = |back: &[usize], mut k: usize, c: char| {
+        while k > 0 && want[k] != c {
+            k = back[k - 1];
+        }
+        if want[k] == c { k + 1 } else { 0 }
+    };
+    let mut back = vec![0; want.len()];
+    for i in 1..want.len() {
+        back[i] = step(&back, back[i - 1], want[i]);
+    }
+    let (mut out, mut kept, mut n, mut k) = (String::new(), 0, 0, 0);
+    for (at, c) in text.char_indices() {
+        k = step(&back, k, without_case(c));
+        if k == want.len() {
+            let end = at + c.len_utf8();
+            let start = text[..end]
+                .char_indices()
+                .nth_back(want.len() - 1)
+                .map_or(0, |(i, _)| i);
+            out.push_str(&text[kept..start]);
+            out.push_str(new);
+            (kept, n, k) = (end, n + 1, 0);
+        }
+    }
+    out.push_str(&text[kept..]);
+    (out, n)
 }
 
 /// Whether the text a call would write holds the text that stands in for a
@@ -563,8 +649,11 @@ impl Inner {
         if crate::web::is_web_tool(&req.tool) {
             return self.plan_web(req);
         }
-        if galamay_protocol::extras::is_extra_tool(&req.tool) {
-            return self.plan_extra(req, tainted);
+        if let Some(switch) = galamay_protocol::extras::switch_of(&req.tool) {
+            return self.plan_extra(req, switch, tainted);
+        }
+        if req.tool.starts_with("chat.") {
+            return self.plan_chat(req);
         }
         let call = match tools::parse_call(&req.tool, &req.args) {
             Ok(c) => c,
@@ -613,6 +702,21 @@ impl Inner {
                 rough,
                 format!(
                     "The user blocked the server {} in Galamay's settings, so none of its tools can be called.",
+                    crate::text::quote(server, 32)
+                ),
+            );
+        }
+        if let Some(server) = self
+            .signin_servers
+            .iter()
+            .find(|s| req.tool.starts_with(&format!("mcp.{s}.")))
+        {
+            return blocked(
+                req,
+                Some(Kind::External),
+                rough,
+                format!(
+                    "The server {} asks for a sign-in. Only the user can do that: in Galamay, open Tool servers and press Sign in.",
                     crate::text::quote(server, 32)
                 ),
             );
@@ -2088,6 +2192,16 @@ impl Inner {
                         }
                     }
                 }
+                // The same place under another name, such as its short one.
+                if !case_rename && f.res.exists() && f.res.path == target {
+                    return Err((
+                        rough_move,
+                        format!(
+                            "{} already exists. fs.move never replaces anything. Nothing was changed.",
+                            display(&target)
+                        ),
+                    ));
+                }
                 let summary = if case_rename {
                     format!("Rename {} to {}", display(&f.res.path), display(&target))
                 } else {
@@ -2140,6 +2254,13 @@ impl Inner {
         if req.tool == "git.commit" {
             verdict = Verdict::NeedsApproval;
             reason = "A commit needs your approval every time, in every approval mode but Bypass. Galamay cannot undo it.".into();
+        }
+        if matches!(
+            req.tool.as_str(),
+            "git.worktree_add" | "git.worktree_remove"
+        ) {
+            verdict = Verdict::NeedsApproval;
+            reason = "A git worktree needs your approval every time, in every approval mode but Bypass. Galamay cannot undo it.".into();
         }
         // What the approval shows of the text the call writes.
         let content = match (&action, verdict) {
@@ -2233,13 +2354,13 @@ impl Inner {
                 verdict,
                 reason,
                 kind: Some(kind),
-                reversible: !matches!(kind, Kind::Read | Kind::Run) && req.tool != "git.commit",
+                reversible: !matches!(kind, Kind::Read | Kind::Run) && !git_change(&req.tool),
                 summary,
                 effects,
                 contents: None,
                 tainted,
                 moves_folder,
-                always_asks: req.tool == "git.commit" || req.tool == "notes.write",
+                always_asks: git_change(&req.tool) || req.tool == "notes.write",
                 auto_allow: false,
                 auto_run,
                 content,
@@ -2271,7 +2392,7 @@ impl Inner {
     }
 
     /// Section 7 items 1 to 5 for one path argument.
-    fn check_path(&self, input: &str, need_write: bool) -> Result<Checked, String> {
+    pub(crate) fn check_path(&self, input: &str, need_write: bool) -> Result<Checked, String> {
         let parsed = paths::parse(input, self.opts.home.as_deref())?;
         if let Some(why) = paths::sensitive_in_names(&parsed.comps) {
             return Err(format!(
@@ -2383,16 +2504,8 @@ impl Inner {
         let shown = display(root);
         let re = if regex {
             Some(tools::build_regex(old, ignore_case, "fs.replace")?)
-        } else if ignore_case {
-            Some(tools::build_regex(&regex::escape(old), true, "fs.replace")?)
         } else {
             None
-        };
-        // A plain text taken literally: no `$` group references.
-        let new_text = if !regex && ignore_case {
-            new.replace('$', "$$")
-        } else {
-            new.to_string()
         };
         let mut found = ReplaceFound {
             files: Vec::new(),
@@ -2402,7 +2515,7 @@ impl Inner {
         let meta = fs::metadata(root)
             .map_err(|e| format!("Could not look at {shown}: {}.", crate::text::io_text(&e)))?;
         let grow = |found: &mut ReplaceFound, p: &Path, text: &str| -> Result<(), String> {
-            let (changed, n) = replace_in(text, re.as_ref(), old, &new_text);
+            let (changed, n) = replace_in(text, re.as_ref(), ignore_case, old, new);
             if n == 0 || changed == text {
                 return Ok(());
             }
@@ -2670,6 +2783,10 @@ impl Inner {
                     format!("A commit changes the repository {}, which must be inside a folder granted read and write: {e}", display(&top))
                 })?;
                 let top = c.res.path;
+                let git = self.worktree_git()?;
+                if let Some(why) = crate::worktree::lfs_change(&git, &top, &rels)? {
+                    return Err(why);
+                }
                 let first = message.lines().next().unwrap_or("");
                 let summary = format!(
                     "Commit {} in {}: {} ({})",
@@ -2693,6 +2810,10 @@ impl Inner {
                     summary,
                     eff,
                 )
+            }
+            tools::GitCall::WorktreeAdd { path, name } => self.plan_worktree_add(path, name)?,
+            tools::GitCall::WorktreeRemove { path, name } => {
+                self.plan_worktree_remove(path, name)?
             }
         })
     }
@@ -3164,22 +3285,19 @@ pub(crate) fn stamps_and_contents(a: &Action) -> (Vec<(PathBuf, Stamp)>, Option<
     (stamps, found)
 }
 
-/// The words the summary of a folder delete or move ends with, such as "It
-/// holds 4 files and 1 folder (5,120 bytes)."
-pub(crate) fn contents_sentence(c: &FolderContents) -> String {
-    let count = |n: u64, one: &str, many: &str| {
-        format!("{} {}", thousands(n), if n == 1 { one } else { many })
-    };
+/// The words the summary of a folder delete or move ends with, such as "Files
+/// inside: 4, folders inside: 1 (5,120 bytes)". Like every request it ends
+/// without a period: the windows tell a request from a message by that.
+pub(crate) fn contents_words(c: &FolderContents) -> String {
     if c.complete && c.files == 0 && c.folders == 0 {
-        return "It is empty.".into();
+        return "It is empty".into();
     }
-    let at_least = if c.complete { "" } else { "at least " };
-    format!(
-        "It holds {at_least}{} and {} ({}).",
-        count(c.files, "file", "files"),
-        count(c.folders, "folder", "folders"),
-        bytes(c.bytes)
-    )
+    let (files, folders, size) = (thousands(c.files), thousands(c.folders), bytes(c.bytes));
+    if c.complete {
+        format!("Files inside: {files}, folders inside: {folders} ({size})")
+    } else {
+        format!("Files inside: at least {files}, folders inside: at least {folders} ({size})")
+    }
 }
 
 /// Section 7 item 12: every entry stamped at preview must still be what it
@@ -3267,6 +3385,11 @@ pub(crate) fn effect_paths(a: &Action) -> Vec<PathBuf> {
             v.extend(other.clone());
             v
         }
+        Action::Git(GitAction::Commit { top, rels, .. }) => {
+            let mut v = vec![top.clone()];
+            v.extend(rels.iter().map(|r| top.join(r)));
+            v
+        }
         Action::Git(g) => vec![g.shown_path()],
         Action::Rewrite { files } => files.iter().map(|(p, _)| p.clone()).collect(),
         Action::Changes { ops, .. } => ops.iter().map(|o| o.path().to_path_buf()).collect(),
@@ -3326,6 +3449,8 @@ impl GitAction {
                 }
             }
             GitAction::Commit { top, .. } => top.clone(),
+            GitAction::WorktreeAdd { top, name, .. }
+            | GitAction::WorktreeRemove { top, name, .. } => crate::worktree::folder(top, name),
         }
     }
 }
@@ -3377,5 +3502,173 @@ mod auto_run_tests {
         ] {
             assert_eq!(at(p), None, "{p}");
         }
+    }
+}
+
+#[cfg(test)]
+mod any_case_tests {
+    use super::*;
+
+    fn done(text: &str, old: &str, new: &str) -> (String, u64) {
+        replace_in(text, None, true, old, new)
+    }
+
+    #[test]
+    fn a_plain_text_is_replaced_in_any_letter_case() {
+        assert_eq!(done("One oNe two", "ONE", "$1"), ("$1 $1 two".into(), 2));
+        assert_eq!(done("nothing here", "one", "x"), ("nothing here".into(), 0));
+        // What fits only in part does not hide the place that fits.
+        assert_eq!(done("aabaabaAC-", "AABAAC", "x"), ("aabx-".into(), 1));
+        assert_eq!(done("aaaaa", "AA", "b"), ("bba".into(), 2));
+        // Letters of more than one byte, and of another length in lower case.
+        assert_eq!(
+            done("x\u{c4}\u{d6}y", "\u{e4}\u{f6}", "-"),
+            ("x-y".into(), 1)
+        );
+        assert_eq!(done("\u{212a}m", "KM", "mile"), ("mile".into(), 1));
+        assert_eq!(
+            done("\u{3bf}\u{3c2}", "\u{39f}\u{3a3}", "x"),
+            ("x".into(), 1)
+        );
+        // Letters that only look alike stay as they are.
+        assert_eq!(done("\u{131}\u{130}", "i", "x").1, 0);
+        assert_eq!(done("stra\u{df}e", "STRASSE", "x").1, 0);
+    }
+
+    #[test]
+    fn the_line_ends_of_the_file_are_kept() {
+        let (text, n) = done("Two\r\nLines\r\nend\r\n", "two\nlines", "one\nor two");
+        assert_eq!((text.as_str(), n), ("one\r\nor two\r\nend\r\n", 1));
+    }
+
+    #[test]
+    fn a_long_text_that_nearly_fits_everywhere_takes_no_long_time() {
+        let text = "a".repeat(1_000_000);
+        let old = format!("{}b", "A".repeat(99_999));
+        let started = std::time::Instant::now();
+        assert_eq!(done(&text, &old, "x").1, 0);
+        assert!(started.elapsed().as_secs() < 20);
+    }
+}
+
+#[cfg(test)]
+mod stamp_tests {
+    use super::{Stamp, auto_run_place, check_stamps, contents_words};
+    use crate::types::FolderContents;
+    use std::collections::HashSet;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    fn check(p: &Path, then: Stamp) -> Result<(), String> {
+        check_stamps(&[(p.to_path_buf(), then)], &HashSet::new())
+    }
+
+    #[test]
+    fn a_folder_replaced_by_a_link_is_named_as_one() {
+        let d = tempfile::tempdir().unwrap();
+        let at = d.path().join("a");
+        fs::create_dir(&at).unwrap();
+        fs::create_dir(d.path().join("b")).unwrap();
+        let then = Stamp::of(&at);
+        fs::remove_dir(&at).unwrap();
+        // Nothing under the source folder may start a program, so this needs
+        // a system that lets an ordinary process make a directory link.
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_dir(d.path().join("b"), &at).is_ok();
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(d.path().join("b"), &at).is_ok();
+        if !linked {
+            println!("SKIPPED: this account may not make directory links");
+            return;
+        }
+        assert!(matches!(Stamp::of(&at), Stamp::Link { .. }));
+        let why = check(&at, then).unwrap_err();
+        assert!(why.contains("now it is a link"), "{why}");
+        // A link that still leads to the same place is unchanged.
+        assert_eq!(check(&at, Stamp::of(&at)), Ok(()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn what_cannot_be_looked_at_never_counts_as_unchanged() {
+        // A name the system refuses, which is not the same as not there.
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a<b");
+        assert_eq!(Stamp::of(&p), Stamp::Unreadable);
+        for then in [Stamp::Unreadable, Stamp::Absent] {
+            let why = check(&p, then).unwrap_err();
+            assert!(why.contains("could not look at"), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_folder_too_large_to_stamp_never_counts_as_unchanged() {
+        let d = tempfile::tempdir().unwrap();
+        let written: HashSet<PathBuf> = HashSet::from([d.path().to_path_buf()]);
+        let stamped = [(d.path().to_path_buf(), Stamp::FolderUnchecked)];
+        for batch in [&HashSet::new(), &written] {
+            let why = check_stamps(&stamped, batch).unwrap_err();
+            assert!(why.contains("could not read completely"), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_new_time_is_accepted_only_for_what_this_batch_wrote() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.txt");
+        fs::write(&p, "one").unwrap();
+        let then = Stamp::of(&p);
+        fs::write(&p, "longer than before").unwrap();
+        let why = check(&p, then.clone()).unwrap_err();
+        assert!(why.contains("a file of"), "{why}");
+        let written = HashSet::from([p.clone()]);
+        assert_eq!(check_stamps(&[(p.clone(), then.clone())], &written), Ok(()));
+        // Written by the batch or not, a file that became a folder is not it.
+        fs::remove_file(&p).unwrap();
+        fs::create_dir(&p).unwrap();
+        assert!(check_stamps(&[(p, then)], &written).is_err());
+    }
+
+    #[test]
+    fn what_a_name_was_is_said_in_words_for_every_kind_of_entry() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.txt");
+        fs::write(&p, "one").unwrap();
+        let link = Stamp::Link {
+            to: None,
+            file: None,
+        };
+        for (then, words) in [
+            (link, "it was a link, and now it is a file of 3 bytes"),
+            (Stamp::Other, "it was neither a file nor a folder"),
+            (Stamp::Absent, "it was not there"),
+        ] {
+            let why = check(&p, then).unwrap_err();
+            assert!(why.contains(words), "{why}");
+        }
+    }
+
+    #[test]
+    fn counts_that_are_not_complete_say_at_least() {
+        let mut c = FolderContents {
+            files: 0,
+            folders: 0,
+            bytes: 0,
+            sample: Vec::new(),
+            more: 0,
+            complete: false,
+        };
+        assert!(contents_words(&c).starts_with("Files inside: at least 0"));
+        c.complete = true;
+        assert_eq!(contents_words(&c), "It is empty");
+    }
+
+    #[test]
+    fn a_path_that_goes_up_is_judged_by_its_names_alone() {
+        let at = |p: &str| auto_run_place(Path::new(p));
+        assert_eq!(at("../notes.txt"), None);
+        assert_eq!(at("x/../run.ps1"), Some("run.ps1".into()));
+        assert_eq!(at(".."), None);
+        assert_eq!(at("."), None);
     }
 }

@@ -16,8 +16,8 @@ use galamay_engine::{
     ControlSettings, DecidedCall, Engine, EngineConfig, EngineError, EngineEvent, JournalEntry,
     LiveTask, McpConfig, NodeError, NodeOptions, OutputPage, PAIRING_CODE_TTL, PROCESS_LOG_FOLDER,
     PathStyle, PendingApproval, ProbeReport, ProcessInfo, ProcessSettings, RecoveryReport,
-    Remember, Risk, RuleDraft, SafetySettings, ScopeRemoval, ServerStatus, TabId, TaskSummary,
-    TodoList, WatchInfo,
+    Remember, Risk, RuleDraft, SafetySettings, ScopeRemoval, ServerStatus, SignInPlan, TabId,
+    TaskSummary, TodoList, WatchInfo,
 };
 use galamay_engine::{AccessLevel, ChatAccess, PendingPlan, SiteSize, ToolGroup};
 use galamay_engine::{ChatInstructions, SkillInfo, USER_FILE_MAX_CHARS, WorkStyleSettings};
@@ -27,11 +27,19 @@ use tokio::sync::{RwLock, RwLockReadGuard, broadcast};
 use crate::error::AppError;
 use crate::model::{
     ControlStatus, DecideInput, EngineView, FailureKind, HistoryRow, HistoryState, PairingView,
-    ScopeView, Snapshot, StatusView, UiEvent, UndoOutcome,
+    ScopeView, Snapshot, StatusView, ToolServerView, UiEvent, UndoOutcome,
 };
+use crate::notify::NativeWords;
 use crate::store::{CloseWindow, Look, PrefsFile};
 use crate::validate;
 use crate::validate::MAX_PATH_CHARS;
+
+/// The user's hooks, and the file of a list that could not be read.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct HookList {
+    pub hooks: Vec<galamay_engine::SavedHook>,
+    pub lost: Option<String>,
+}
 
 /// How the app starts its engine.
 #[derive(Debug, Clone, Default)]
@@ -206,6 +214,9 @@ pub struct AppCore {
     opts: CoreOptions,
     slot: RwLock<Slot>,
     prefs: Mutex<PrefsFile>,
+    /// The language the window shows and its words for the tray, once it
+    /// said so.
+    shown_language: Mutex<Option<(String, Option<NativeWords>)>>,
     pairing: Mutex<Option<ActivePairing>>,
     decide_gate: tokio::sync::Mutex<()>,
     undoing: Mutex<HashSet<String>>,
@@ -232,6 +243,7 @@ impl AppCore {
         let (events, _) = broadcast::channel(1024);
         Arc::new(Self {
             prefs: Mutex::new(PrefsFile::open(&data_dir)),
+            shown_language: Mutex::new(None),
             data_dir,
             opts,
             slot: RwLock::new(Slot::Starting),
@@ -274,7 +286,7 @@ impl AppCore {
             engine: EngineView::Starting,
         });
         // The file may have been unreadable before the folder was fixed.
-        *lock(&self.prefs) = PrefsFile::open(&self.data_dir);
+        lock(&self.prefs).look_again(&self.data_dir);
         let mut cfg = EngineConfig::new(&self.data_dir);
         cfg.port = self.opts.port;
         cfg.node_options = self.opts.node_options.clone();
@@ -286,13 +298,18 @@ impl AppCore {
         let result = match Engine::start(cfg).await {
             Ok(engine) => {
                 // Bypass never outlives the engine: it starts in Manual.
-                let mut p = lock(&self.prefs);
-                if p.prefs.bypass_on {
-                    p.prefs.bypass_on = false;
-                    let _ = p.save();
-                    self.bypass_ended.store(true, Ordering::SeqCst);
+                {
+                    let mut p = lock(&self.prefs);
+                    if p.prefs.bypass_on {
+                        p.prefs.bypass_on = false;
+                        let _ = p.save();
+                        self.bypass_ended.store(true, Ordering::SeqCst);
+                    }
                 }
-                drop(p);
+                let language = lock(&self.shown_language).as_ref().map(|(c, _)| c.clone());
+                if language.is_some() {
+                    let _ = engine.set_language(language).await;
+                }
                 let rx = engine.subscribe();
                 tokio::spawn(forward(Arc::downgrade(self), rx));
                 *slot = Slot::Running(Box::new(engine));
@@ -392,6 +409,7 @@ impl AppCore {
             ext_version: s.ext_version,
             paired_origin: s.paired_origin,
             paired: s.pairing,
+            other_browser: s.other_browser,
             pairing,
             pairing_lock: s.pairing_lock,
             open_tasks: s.open_tasks,
@@ -534,6 +552,11 @@ impl AppCore {
             },
             control: if running {
                 self.control_status().await.ok()
+            } else {
+                None
+            },
+            tool_server: if running {
+                self.tool_server().await.ok()
             } else {
                 None
             },
@@ -1095,6 +1118,41 @@ impl AppCore {
         }
     }
 
+    /// The language chosen for the window; none follows the system's.
+    pub fn language(&self) -> Option<String> {
+        lock(&self.prefs).prefs.language.clone()
+    }
+
+    /// Sets [`Self::language`] and saves it, as [`Self::set_close_window`]
+    /// does. The window loads itself again in it.
+    pub fn set_language(&self, value: Option<String>) -> Result<(), AppError> {
+        let mut p = lock(&self.prefs);
+        p.prefs.language = value;
+        if p.save() {
+            Ok(())
+        } else {
+            Err(AppError::Failed(
+                "Galamay could not save this setting in its data folder. It holds until Galamay quits."
+                    .into(),
+            ))
+        }
+    }
+
+    /// The window shows `code` and gives the words the tray and the
+    /// notifications use in it (none for English). The extension's pages
+    /// follow.
+    pub async fn use_language(&self, code: String, words: Option<NativeWords>) {
+        *lock(&self.shown_language) = Some((code.clone(), words));
+        if let Ok(engine) = self.engine().await {
+            let _ = engine.set_language(Some(code)).await;
+        }
+    }
+
+    /// The words for the tray and the notifications, unless they are English.
+    pub fn native_words(&self) -> Option<NativeWords> {
+        lock(&self.shown_language).as_ref()?.1.clone()
+    }
+
     /// Sets whether Galamay starts in the tray when Windows starts it, and
     /// saves it, as [`Self::set_close_window`] does.
     pub fn set_start_in_tray(&self, value: bool) -> Result<(), AppError> {
@@ -1252,6 +1310,39 @@ impl AppCore {
         Ok(self.engine().await?.reconnect_mcp_server(name)?)
     }
 
+    /// Where a sign-in to a tool server would go, to show before the
+    /// browser opens.
+    pub async fn prepare_sign_in(&self, name: &str) -> Result<SignInPlan, AppError> {
+        Ok(self.engine().await?.prepare_sign_in(name).await?)
+    }
+
+    /// Begins the prepared sign-in; the address is for the browser, never
+    /// for the window.
+    pub async fn start_sign_in(
+        &self,
+        name: &str,
+        client_id: Option<String>,
+        client_secret: Option<String>,
+        accept_apart: bool,
+    ) -> Result<String, AppError> {
+        Ok(self
+            .engine()
+            .await?
+            .start_sign_in(name, client_id, client_secret, accept_apart)
+            .await?)
+    }
+
+    /// Stops waiting for the browser.
+    pub async fn cancel_sign_in(&self, name: &str) -> Result<(), AppError> {
+        self.engine().await?.cancel_sign_in(name);
+        Ok(())
+    }
+
+    /// Deletes a tool server's sign-in.
+    pub async fn sign_out_server(&self, name: &str) -> Result<Option<String>, AppError> {
+        Ok(self.engine().await?.sign_out_server(name).await?)
+    }
+
     /// The attachment settings.
     pub async fn attachment_settings(&self) -> Result<AttachmentSettings, AppError> {
         Ok(self.engine().await?.attachment_settings())
@@ -1399,6 +1490,20 @@ impl AppCore {
         Ok(self.engine().await?.set_my_commands(commands).await?)
     }
 
+    /// The user's hooks, in the order they run.
+    pub async fn hooks(&self) -> Result<HookList, AppError> {
+        let engine = self.engine().await?;
+        Ok(HookList {
+            hooks: engine.hooks(),
+            lost: engine.hooks_lost(),
+        })
+    }
+
+    /// Replaces the user's hooks; the engine checks them.
+    pub async fn set_hooks(&self, hooks: Vec<galamay_engine::SavedHook>) -> Result<(), AppError> {
+        Ok(self.engine().await?.set_hooks(hooks).await?)
+    }
+
     /// The user's saved prompts, in their order.
     pub async fn prompts(&self) -> Result<Vec<galamay_engine::SavedPrompt>, AppError> {
         Ok(self.engine().await?.prompts())
@@ -1410,6 +1515,44 @@ impl AppCore {
         prompts: Vec<galamay_engine::SavedPrompt>,
     ) -> Result<(), AppError> {
         Ok(self.engine().await?.set_prompts(prompts).await?)
+    }
+
+    /// The scheduled messages and the chats with process updates (protocol
+    /// section 12). Only this window makes or changes them.
+    pub async fn unattended(&self) -> Result<galamay_engine::Unattended, AppError> {
+        Ok(self.engine().await?.unattended().await?)
+    }
+
+    /// Makes or changes a scheduled message; the engine checks it.
+    pub async fn save_schedule(
+        &self,
+        draft: galamay_engine::ScheduleDraft,
+    ) -> Result<String, AppError> {
+        Ok(self.engine().await?.save_schedule(draft).await?)
+    }
+
+    pub async fn remove_schedule(&self, id: &str) -> Result<(), AppError> {
+        Ok(self.engine().await?.remove_schedule(id).await?)
+    }
+
+    pub async fn pause_schedule(&self, id: &str, paused: bool) -> Result<(), AppError> {
+        Ok(self.engine().await?.pause_schedule(id, paused).await?)
+    }
+
+    pub async fn run_schedule_now(&self, id: &str) -> Result<(), AppError> {
+        Ok(self.engine().await?.run_schedule_now(id).await?)
+    }
+
+    pub async fn set_away_updates(&self, chat: &str, on: bool) -> Result<(), AppError> {
+        Ok(self.engine().await?.set_away_updates(chat, on).await?)
+    }
+
+    pub async fn set_may_ask(&self, chat: &str, on: bool) -> Result<(), AppError> {
+        Ok(self.engine().await?.set_may_ask(chat, on).await?)
+    }
+
+    pub async fn set_takes_work(&self, chat: &str, on: bool) -> Result<(), AppError> {
+        Ok(self.engine().await?.set_takes_work(chat, on).await?)
     }
 
     /// Every skill folder found, with whether it can be used and why not.
@@ -1518,6 +1661,46 @@ impl AppCore {
         };
         self.engine().await?.set_control_settings(settings).await?;
         self.control_status().await
+    }
+
+    /// The tool server for other programs: whether it is on, where it is
+    /// and which programs are connected.
+    pub async fn tool_server(&self) -> Result<ToolServerView, AppError> {
+        let engine = self.engine().await?;
+        Ok(ToolServerView {
+            status: engine.tool_server(),
+            programs: engine.connected_programs().await?,
+        })
+    }
+
+    /// The user turns the tool server on or off.
+    pub async fn set_tool_server(&self, on: bool) -> Result<ToolServerView, AppError> {
+        self.engine().await?.set_tool_server(on).await?;
+        self.tool_server().await
+    }
+
+    /// Another port, when the kept one is taken.
+    pub async fn new_tool_server_port(&self) -> Result<ToolServerView, AppError> {
+        self.engine().await?.new_tool_server_port().await?;
+        self.tool_server().await
+    }
+
+    /// The token, for Show and Copy.
+    pub async fn tool_server_token(&self) -> Result<String, AppError> {
+        Ok(self.engine().await?.tool_server_token().await?)
+    }
+
+    /// A new token; every connected program is cut off.
+    pub async fn new_tool_server_token(&self) -> Result<ToolServerView, AppError> {
+        self.engine().await?.new_tool_server_token().await?;
+        self.tool_server().await
+    }
+
+    /// The user disconnects one connected program.
+    pub async fn disconnect_program(&self, id: &str) -> Result<ToolServerView, AppError> {
+        let id = validate::chat_id(id)?.to_owned();
+        self.engine().await?.disconnect_program(&id).await?;
+        self.tool_server().await
     }
 
     /// Asks a chat's page whether it still looks the way Galamay expects.
@@ -1647,5 +1830,90 @@ mod tests {
     fn rows_show_the_start_in_seconds() {
         let rows = history_rows(vec![task("a", 1_700_000_000_900)], &[], &HashSet::new());
         assert_eq!(rows[0].started_at, 1_700_000_000);
+    }
+
+    fn live(id: &str, chat: &str) -> LiveTask {
+        LiveTask {
+            task: id.into(),
+            tab: 7,
+            state: TaskState::Paused,
+            reason: Some("waiting for you".into()),
+            goal: "goal".into(),
+            steps: 1,
+            chat: galamay_engine::ChatLabel {
+                chat: chat.into(),
+                ..Default::default()
+            },
+            activity: galamay_engine::Activity {
+                kind: galamay_engine::ActivityKind::Running,
+                text: "Working.".into(),
+                why: None,
+            },
+            access: AccessLevel::Full,
+            plan: false,
+        }
+    }
+
+    #[test]
+    fn a_live_task_brings_its_newer_state_and_an_empty_chat_takes_none_away() {
+        let mut recorded = task("a", 1_000);
+        recorded.chat = Some(galamay_engine::ChatLabel {
+            chat: "kept".into(),
+            ..Default::default()
+        });
+        let row = |label: &str| {
+            history_rows(vec![recorded.clone()], &[live("a", label)], &HashSet::new()).remove(0)
+        };
+        let unnamed = row("");
+        assert!(unnamed.live);
+        assert_eq!(unnamed.state, HistoryState::Paused);
+        assert_eq!(unnamed.reason.as_deref(), Some("waiting for you"));
+        assert_eq!(unnamed.tab, Some(7));
+        assert_eq!(unnamed.chat.unwrap().chat, "kept");
+        assert_eq!(row("now").chat.unwrap().chat, "now");
+    }
+
+    #[tokio::test]
+    async fn closing_the_window_waits_while_the_engine_is_starting_or_stopping() {
+        let data = tempfile::tempdir().unwrap();
+        let core = AppCore::new(data.path(), CoreOptions::default());
+        let slot = core.slot.write().await;
+        assert!(core.engine_may_be_running());
+        drop(slot);
+    }
+
+    #[tokio::test]
+    async fn a_window_that_fell_behind_is_told_to_read_everything_again() {
+        let data = tempfile::tempdir().unwrap();
+        let core = AppCore::new(data.path(), CoreOptions::default());
+        let mut seen = core.subscribe();
+        let (tx, rx) = broadcast::channel(2);
+        for _ in 0..5 {
+            tx.send(EngineEvent::ChatsChanged {}).unwrap();
+        }
+        drop(tx);
+        forward(Arc::downgrade(&core), rx).await;
+        assert!(matches!(seen.try_recv(), Ok(UiEvent::Resync)));
+        for _ in 0..2 {
+            assert!(matches!(seen.try_recv(), Ok(UiEvent::Engine { .. })));
+        }
+        assert!(seen.try_recv().is_err());
+    }
+
+    /// The forwarding ends with the app, with events still coming.
+    #[tokio::test]
+    async fn events_after_the_app_is_gone_end_the_forwarding() {
+        let data = tempfile::tempdir().unwrap();
+        let gone = Arc::downgrade(&AppCore::new(data.path(), CoreOptions::default()));
+        for behind in [false, true] {
+            let (tx, rx) = broadcast::channel(1);
+            tx.send(EngineEvent::ChatsChanged {}).unwrap();
+            if behind {
+                tx.send(EngineEvent::ChatsChanged {}).unwrap();
+            }
+            // The sender stays, so only the missing app can end it.
+            forward(gone.clone(), rx).await;
+            drop(tx);
+        }
     }
 }

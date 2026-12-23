@@ -8,6 +8,7 @@
  * `started_at` and `progress` come from the app too.
  */
 import type { AdapterState, Card, EngineActivityKind, TaskActivity, TaskState } from './protocol.ts';
+import { say, tr, trMark, type Key } from '../generated/i18n/tr.ts';
 
 export const ACTIVITY_KINDS = ['approval', 'running', 'typing', 'ai', 'held', 'paused'] as const;
 export type ActivityKind = (typeof ACTIVITY_KINDS)[number];
@@ -74,23 +75,33 @@ export interface ActivityInput {
  * page's chip (its second part) and the side panel's line for the chat.
  */
 export const NEEDS_YOU_WORDS = {
-  captcha: 'The site is checking that you are a person',
-  needs_user: 'The site is asking something',
-  message_cap: "The site's message limit is reached",
-  signed_out: 'Signed out of the site',
+  captcha: trMark('The site is checking that you are a person'),
+  needs_user: trMark('The site is asking something'),
+  message_cap: trMark("The site's message limit is reached"),
+  signed_out: trMark('Signed out of the site'),
 } as const satisfies Partial<Record<AdapterState, string>>;
 
-/** The words for an adapter state where the site needs the user; null for any other state. */
-export function needsYouWords(state: AdapterState | null): string | null {
+/** The words for an adapter state where the site needs the user; null for any other state. In English: `trKey` them where they are drawn. */
+export function needsYouWords(state: AdapterState | null): Key | null {
   return state !== null && Object.hasOwn(NEEDS_YOU_WORDS, state) ? NEEDS_YOU_WORDS[state as keyof typeof NEEDS_YOU_WORDS] : null;
 }
 
+/**
+ * The line with the chip's `file waiting`: why nothing is typed, and what ends
+ * it. One line of the chip holds about 60 characters; the side panel says what
+ * to press when the file was removed.
+ */
+export const FILE_WAITING_WORDS = trMark('Galamay types nothing until you send the attached file');
+
+/** The line with the chip's `not connected` once the extension was reloaded, updated or removed under the open page. */
+export const RELOAD_WORDS = trMark('Reload this page to use Galamay here');
+
 /** The slim line shown with the chip while a call runs. */
-export const STILL_WORKING = 'Galamay is still working on this. You can wait, or send a message: the results will follow it.';
+export const STILL_WORKING = trMark('Galamay is still working on this. You can wait, or send a message: the results will follow it.');
 
 /** The pause the extension can help with: its text was typed but never went out. */
 const NOT_SENT = /\(not_sent\)/;
-export const NOT_SENT_WORDS = 'Galamay typed the results but could not send them. They are still in the message box.';
+export const NOT_SENT_WORDS = trMark('Galamay typed the results but could not send them. They are still in the message box.');
 
 /** What Galamay is doing for a task now; null when the task is not active. */
 export function deriveActivity(i: ActivityInput): Activity | null {
@@ -130,6 +141,7 @@ export function deriveActivity(i: ActivityInput): Activity | null {
 function runningOf(c: Pick<Card, 'id' | 'tool' | 'summary' | 'started_at' | 'ends_at' | 'progress'>, seen: ReadonlyMap<string, number>): Partial<Activity> {
   const since = c.started_at ?? seen.get(c.id);
   const p = c.progress;
+  // Not marked: a pattern this short would fit other sentences. `progressWords` translates it from its parts.
   const count = p?.total !== undefined ? `${String(p.done)} of ${String(p.total)}` : undefined;
   const progress = p?.message !== undefined && p.message !== '' ? p.message : count;
   return {
@@ -170,42 +182,56 @@ export function pageActivity(a: Activity | null): Activity | null {
 }
 
 /** A pause on the page: its reason may name local paths, so it is read in the side panel. */
-export const PAUSED_PAGE_WORDS = 'the Galamay side panel says why.';
+export const PAUSED_PAGE_WORDS = trMark('the Galamay side panel says why.');
 
 /** Seconds as the line shows them: "42 s", "3 min 5 s". */
 export function elapsedText(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
-  if (s < 60) return `${String(s)} s`;
+  if (s < 60) return tr('{s} s', { s: String(s) });
   const m = Math.floor(s / 60);
-  return `${String(m)} min ${String(s % 60)} s`;
+  return tr('{m} min {s} s', { m: String(m), s: String(s % 60) });
 }
 
-/** The activity in words; `now` for the running call's seconds. */
+/** The line of a running call: the app's words, else the call, else the word alone. */
+function runningWords(a: Activity): string {
+  if (a.text !== undefined) return say(a.text).replace(/\.$/, '');
+  if (a.call === undefined || a.call === '') return tr('Running');
+  // With `tool` set, `call` is the app's summary; without it (the page's form) it is a tool's name, which stays.
+  const call = a.tool !== undefined ? say(a.call) : a.call;
+  return tr('Running: {call}', { call: call.replace(/\.$/, '') });
+}
+
+/** How far a running call is: the extension's counts, or a server's own message, which stays as it is. */
+function progressWords(a: Activity, progress: string): string {
+  const counts = a.tool === undefined || progress === a.count ? /^(\d+) of (\d+)$/.exec(progress) : null;
+  return counts === null ? progress : tr('{done} of {total}', { done: counts[1] ?? '', total: counts[2] ?? '' });
+}
+
+/** The activity in words, in the user's language (drawn only, never sent); `now` for the running call's seconds. */
 export function activityText(a: Activity, now: number): string {
   if (a.resend !== undefined && a.kind === 'held') return resendText(a, now);
-  if (a.text !== undefined && a.kind !== 'running' && a.kind !== 'paused') return a.text;
+  if (a.text !== undefined && a.kind !== 'running' && a.kind !== 'paused') return say(a.text);
   switch (a.kind) {
     case 'approval':
-      return 'Waiting for your answer';
+      return tr('Waiting for your answer');
     case 'running': {
-      const what = a.text !== undefined ? a.text.replace(/\.$/, '') : a.call !== undefined && a.call !== '' ? `Running: ${a.call.replace(/\.$/, '')}` : 'Running';
       const parts = [
-        what,
-        ...(a.progress !== undefined ? [a.progress] : []),
+        runningWords(a),
+        ...(a.progress !== undefined ? [progressWords(a, a.progress)] : []),
         ...(a.since !== undefined ? [elapsedText(now - a.since)] : []),
-        ...(a.endsAt !== undefined && a.endsAt > now ? [`${elapsedText(a.endsAt - now)} left`] : []),
+        ...(a.endsAt !== undefined && a.endsAt > now ? [tr('{time} left', { time: elapsedText(a.endsAt - now) })] : []),
       ];
       return parts.join(', ');
     }
     case 'typing':
-      return 'Typing the results';
+      return tr('Typing the results');
     case 'ai':
-      return 'Waiting for the AI';
+      return tr('Waiting for the AI');
     case 'held':
-      return 'Waiting for the chat to be free';
+      return tr('Waiting for the chat to be free');
     case 'paused': {
-      const why = a.text ?? a.reason ?? '';
-      return why !== '' ? `Paused: ${why}` : 'Paused';
+      const why = say(a.text ?? a.reason ?? '');
+      return why !== '' ? tr('Paused: {why}', { why }) : tr('Paused');
     }
   }
 }
@@ -214,7 +240,11 @@ export function activityText(a: Activity, now: number): string {
 function resendText(a: Activity, now: number): string {
   const r = a.resend;
   if (r === undefined) return '';
-  return `Waiting to send the results again, in ${elapsedText(Math.max(0, r.at - now))}: the site limits how fast messages come (try ${String(r.attempt)} of ${String(r.of)})`;
+  return tr('Waiting to send the results again, in {time}: the site limits how fast messages come (try {attempt} of {of})', {
+    time: elapsedText(Math.max(0, r.at - now)),
+    attempt: String(r.attempt),
+    of: String(r.of),
+  });
 }
 
 /** Whether the line ticks (shows seconds). */

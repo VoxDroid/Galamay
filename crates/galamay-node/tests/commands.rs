@@ -423,3 +423,273 @@ mod unix {
         assert_eq!(p.verdict, Verdict::Blocked, "{}", p.reason);
     }
 }
+
+/// Where a command may run and which program is taken, on Windows.
+#[cfg(windows)]
+mod windows_only {
+    use super::*;
+    use galamay_node::{CallContext, Planned};
+    use galamay_protocol::wire::{AtLimit, CommandClass, MAX_COMMAND_LINE_CHARS};
+    use std::path::{Path, PathBuf};
+
+    fn ready() -> Env {
+        let e = Env::new();
+        e.node.set_commands(&e.p(""), true).unwrap();
+        e.node.set_elevated(false).unwrap();
+        e
+    }
+
+    fn run(e: &Env, args: serde_json::Value) -> Planned {
+        e.plan("t", &[req("r", "proc.run", args)]).remove(0)
+    }
+
+    fn start(e: &Env, program: &str, args: &[&str]) -> Planned {
+        run(e, json!({"program": program, "args": args, "cwd": e.p("")}))
+    }
+
+    #[track_caller]
+    fn refused(p: &Planned, words: &str) {
+        assert_eq!(p.verdict, Verdict::Blocked, "{}", p.reason);
+        assert!(p.reason.contains(words), "{words}: {}", p.reason);
+    }
+
+    /// Any program will do as the content: nothing is ever started.
+    fn program_at(at: &Path) {
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::copy(std::env::var_os("ComSpec").unwrap(), at).unwrap();
+    }
+
+    fn slashed(p: &Path) -> String {
+        p.to_string_lossy().replace('\\', "/")
+    }
+
+    #[test]
+    fn only_a_program_file_that_may_be_run_is_planned() {
+        let e = ready();
+        std::fs::write(e.sp("notes.txt"), "x").unwrap();
+        std::fs::create_dir(e.sp("folder.exe")).unwrap();
+        program_at(&e.sp("sudo.exe"));
+        program_at(&e.sp(".ssh/tool.exe"));
+        refused(&start(&e, "./notes.txt", &[]), "must end in .exe");
+        refused(&start(&e, "./folder.exe", &[]), "is not a file");
+        refused(&start(&e, "./sudo.exe", &[]), "with other rights");
+        refused(&start(&e, "./.ssh/tool.exe", &[]), "is protected");
+        refused(&start(&e, "./missing.exe", &[]), "does not exist");
+        refused(&start(&e, r"\\.\NUL", &[]), "does not exist");
+        refused(&start(&e, "./notes.txt/x.exe", &[]), "does not exist");
+
+        let kept = e.data.join("helper.exe");
+        program_at(&kept);
+        refused(
+            &start(&e, &slashed(&kept), &[]),
+            "Galamay's own data folder",
+        );
+
+        let own = std::env::current_exe().unwrap();
+        refused(
+            &start(&e, &slashed(&own), &[]),
+            "may not run Galamay itself",
+        );
+
+        refused(
+            &run(&e, json!({"program": "cmd", "cwd": e.p("notes.txt")})),
+            "is not a folder",
+        );
+        refused(
+            &run(&e, json!({"program": "cmd", "cwd": e.p("gone")})),
+            "does not exist",
+        );
+    }
+
+    #[test]
+    fn a_line_too_long_to_take_or_to_show_is_refused() {
+        let e = ready();
+        let long = "x".repeat(MAX_COMMAND_LINE_CHARS / 90);
+        let args = vec![long.as_str(); 100];
+        refused(&start(&e, "cmd", &args), "characters long");
+        // Few units for Windows, many once each mark is written out.
+        let marks = "\u{202E}".repeat(2_000);
+        refused(&start(&e, "cmd", &[&marks]), "shown escaped");
+    }
+
+    #[test]
+    fn a_program_whose_path_is_too_long_to_show_is_refused() {
+        let e = ready();
+        let mut deep = e.sp("d");
+        for _ in 0..6 {
+            deep.push("n".repeat(200));
+        }
+        program_at(&deep.join("deep.exe"));
+        // A short name of a program in a deep folder: the whole path is
+        // what has to be shown.
+        let p = run(&e, json!({"program": "./deep.exe", "cwd": slashed(&deep)}));
+        refused(&p, "path is too long to show");
+        // The same for typing into one that is running.
+        let p = typed(&e, &deep.join("deep.exe"), "", "x");
+        refused(&p, "path is too long to show");
+    }
+
+    #[test]
+    fn an_empty_argument_reaches_a_batch_file_as_one() {
+        let e = ready();
+        std::fs::write(e.sp("t.cmd"), "@echo %1\r\n").unwrap();
+        let p = start(&e, "./t.cmd", &["", "b"]);
+        assert_eq!(p.verdict, Verdict::NeedsApproval, "{}", p.reason);
+        let line = p.command.unwrap().line;
+        assert!(line.ends_with(r#"t.cmd" "" b""#), "{line}");
+    }
+
+    #[test]
+    fn the_preview_says_whether_the_command_is_stopped_at_the_end_of_its_wait() {
+        let e = ready();
+        for (at_limit, want) in [
+            (json!({"program": "cmd"}), AtLimit::Background),
+            (json!({"program": "cmd", "at_limit": "stop"}), AtLimit::Stop),
+        ] {
+            let mut args = at_limit;
+            args["cwd"] = json!(e.p(""));
+            let p = run(&e, args);
+            assert_eq!(p.command.unwrap().at_limit, want, "{}", p.reason);
+        }
+    }
+
+    #[test]
+    fn a_program_the_ai_may_have_written_is_never_called_safe() {
+        let e = ready();
+        program_at(&e.sp("ls.exe"));
+        let c = start(&e, "./ls.exe", &[]).command.unwrap();
+        assert_eq!(c.class, Some(CommandClass::Caution));
+        let why = c.class_why.unwrap();
+        assert!(why.contains("folder you gave the AI"), "{why}");
+        // The same name outside the granted folders is what it says.
+        let far = e.outside.join("ls.exe");
+        program_at(&far);
+        let c = start(&e, &slashed(&far), &[]).command.unwrap();
+        assert_eq!(c.class, Some(CommandClass::Safe));
+    }
+
+    /// Plans `proc.write` into a process of `program`, after `pending`.
+    fn typed(e: &Env, program: &Path, pending: &str, text: &str) -> Planned {
+        let mut r = req(
+            "r",
+            "proc.write",
+            json!({"id": "p1", "text": text, "enter": true}),
+        );
+        r.context = Some(CallContext::Input {
+            instance: 1,
+            program: program.to_path_buf(),
+            args: Vec::new(),
+            cwd: PathBuf::from(e.p("")),
+            pending: pending.to_string(),
+        });
+        e.plan("t", &[r]).remove(0)
+    }
+
+    #[test]
+    fn typing_into_a_program_needs_commands_on_and_a_line_that_can_be_shown() {
+        let e = ready();
+        let program = Path::new(r"C:\Tools\sh.exe");
+        let p = typed(&e, program, "", "ls");
+        assert_eq!(p.verdict, Verdict::NeedsApproval, "{}", p.reason);
+
+        let marks = "\u{202E}".repeat(2_000);
+        refused(&typed(&e, program, "", &marks), "shown escaped");
+        refused(&typed(&e, program, &marks, "x"), "without Enter");
+
+        e.node.set_elevated(true).unwrap();
+        refused(&typed(&e, program, "", "ls"), "administrator rights");
+        e.node.set_elevated(false).unwrap();
+        e.node.set_commands(&e.p(""), false).unwrap();
+        refused(&typed(&e, program, "", "ls"), "no longer on");
+    }
+
+    const IN_CHILD: &str = "GALAMAY_TEST_PATH_CHILD";
+
+    /// Runs the test `name` of this file again in a process of its own, with
+    /// `PATH` as given and no `PATHEXT`: the tests beside it keep theirs.
+    fn again_with_path(name: &str, path: std::ffi::OsString) {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([name, "--exact", "--nocapture"])
+            .env(IN_CHILD, "1")
+            .env("PATH", path)
+            .env_remove("PATHEXT")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{text}");
+        assert!(text.contains("1 passed"), "{text}");
+    }
+
+    #[test]
+    fn a_bare_name_is_looked_for_only_where_the_ai_cannot_put_it() {
+        const NAME: &str = "a_bare_name_is_looked_for_only_where_the_ai_cannot_put_it";
+        if std::env::var_os(IN_CHILD).is_some() {
+            let planted = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+                .find(|p| p.ends_with("planted"))
+                .unwrap();
+            let e = ready();
+            e.node
+                .add_scope(&slashed(&planted), galamay_node::Access::ReadWrite)
+                .unwrap();
+            // Not the one in the folder the AI may write to, which comes
+            // first on PATH.
+            let found = e.node.find_program("tool").unwrap().unwrap();
+            assert!(found.ends_with("tool.cmd"), "{found}");
+            assert!(found.contains("outside"), "{found}");
+            // Nothing is taken from Galamay's own folder.
+            let own = std::env::current_exe().unwrap();
+            let own = own.file_name().unwrap().to_str().unwrap();
+            assert_eq!(e.node.find_program(own).unwrap(), None);
+            refused(&start(&e, "galamay-absent", &[]), "No program named");
+            return;
+        }
+        let tmp = tempfile::Builder::new()
+            .prefix("galamay-test-")
+            .tempdir()
+            .unwrap();
+        let folders = ["planted", "outside"].map(|n| tmp.path().join(n));
+        for f in &folders {
+            std::fs::create_dir(f).unwrap();
+            std::fs::write(f.join("tool.cmd"), "@echo off\r\n").unwrap();
+        }
+        let own = std::env::current_exe().unwrap();
+        let [planted, outside] = folders;
+        let path = std::env::join_paths([
+            PathBuf::new(),
+            PathBuf::from("relative"),
+            tmp.path().join("gone"),
+            own.parent().unwrap().to_path_buf(),
+            planted,
+            outside,
+        ])
+        .unwrap();
+        again_with_path(&format!("windows_only::{NAME}"), path);
+    }
+
+    #[test]
+    fn a_git_tool_says_that_git_was_not_found() {
+        if std::env::var_os(IN_CHILD).is_some() {
+            let e = git_env();
+            let p = e
+                .plan(
+                    "t",
+                    &[req(
+                        "r",
+                        "git.commit",
+                        json!({"paths": [e.p("a.txt")], "message": "x"}),
+                    )],
+                )
+                .remove(0);
+            refused(&p, "Git was not found");
+            return;
+        }
+        let tmp = tempfile::Builder::new()
+            .prefix("galamay-test-")
+            .tempdir()
+            .unwrap();
+        again_with_path(
+            "windows_only::a_git_tool_says_that_git_was_not_found",
+            tmp.path().as_os_str().to_owned(),
+        );
+    }
+}

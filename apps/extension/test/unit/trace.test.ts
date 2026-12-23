@@ -6,7 +6,7 @@
  * own and checks them again.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ChatAdapter, ID_JUDGEMENT_MS } from '../../src/content/adapter.ts';
+import { ChatAdapter, ID_BLANK_MS, ID_JUDGEMENT_MS } from '../../src/content/adapter.ts';
 import { TRACE_MAX, TRACE_TEXT_MAX, Trace, shortId } from '../../src/content/trace.ts';
 import { mockProvider } from '../../src/providers/mock.ts';
 import { PROBE_TRACE_MAX, PROBE_TRACE_TEXT_MAX } from '../../src/shared/protocol.ts';
@@ -584,7 +584,7 @@ describe('the reply followed changes its id', () => {
 });
 
 describe('the chat-switch decision', () => {
-  it('an id for a chat that sent nothing is kept (nothing_sent)', async () => {
+  it('an id where nothing was sent is another chat the user opened (nothing_sent)', async () => {
     buildPage('/');
     const a = new ChatAdapter(mockProvider, window, {});
     adapter = a;
@@ -592,7 +592,7 @@ describe('the chat-switch decision', () => {
     history.replaceState(null, '', '/c/chat7');
     $('#messages').append(document.createElement('i'));
     await flush();
-    expect(texts(a)).toContain('chat_switched kept=true why=id_arrived_nothing_sent');
+    expect(texts(a)).toContain('chat_switched kept=false why=id_arrived_nothing_sent');
   });
 
   it('an id for a chat whose sent message is not found is kept for now, and judged later (id_arrived_judgement_pending)', async () => {
@@ -612,6 +612,8 @@ describe('the chat-switch decision', () => {
     expect(t.some((x) => x.startsWith('reset_conversation'))).toBe(false);
     // A page with no message text at all proves nothing: the conversation stays.
     await vi.advanceTimersByTimeAsync(ID_JUDGEMENT_MS);
+    expect(texts(a).some((x) => x.startsWith('chat_judged'))).toBe(false);
+    await vi.advanceTimersByTimeAsync(ID_BLANK_MS - ID_JUDGEMENT_MS);
     const after = texts(a);
     expect(after.some((x) => /^chat_judged same why=nothing_to_compare ms=\d+$/.test(x))).toBe(true);
     expect(after.some((x) => x.startsWith('reset_conversation'))).toBe(false);

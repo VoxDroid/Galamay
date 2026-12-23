@@ -5,6 +5,7 @@
   import type { ExtraTools } from '../lib/types.ts';
   import Alert from '../lib/components/Alert.svelte';
   import { EXTRA_TOOL_WORDS } from '../lib/text.ts';
+  import { say } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -37,7 +38,7 @@
     </label>
   {/each}
 </fieldset>
-{#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="extra-tools-error" />{/if}
+{#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} testid="extra-tools-error" />{/if}
 
 <style>
   .boxes {

@@ -22,7 +22,7 @@ jobs:
   checks:
     name: Checks (Windows)
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -66,7 +66,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Rust tests
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
 
       - name: Extension typecheck
         working-directory: apps/extension
@@ -105,6 +105,10 @@ jobs:
       - name: No emoji
         working-directory: apps/desktop
         run: pnpm check:emoji
+
+      - name: Languages
+        working-directory: i18n
+        run: pnpm check --complete && pnpm test
 
   # The Rust code has parts of its own for these systems; the rest of the
   # checks say the same everywhere.
@@ -155,4 +159,4 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Rust tests
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast

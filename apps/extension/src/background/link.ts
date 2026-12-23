@@ -70,6 +70,7 @@ import {
 } from '../shared/auth.ts';
 import { CPaceParty } from '../shared/cpace.ts';
 import { pairFailureWords, type PairFailure } from '../shared/pairing-words.ts';
+import { en, trMark } from '../generated/i18n/tr.ts';
 
 /** The subset of the browser WebSocket the client uses. */
 export interface SocketLike {
@@ -288,6 +289,22 @@ const FAILED_CHECK: PairNote = { kind: 'failed_check' };
 const APP_PROBLEM: PairNote = { kind: 'app_problem' };
 const NOTHING: PairNote = { kind: 'nothing' };
 
+/**
+ * How long one port may take to open. Chromium holds back a process's
+ * WebSockets by up to 5 seconds each once many have failed, and a search over
+ * closed ports is nothing but failures. A shorter wait gives up on an app that
+ * is there. A closed port still answers at once.
+ */
+const OPEN_TIMEOUT_MS = 8_000;
+
+/**
+ * While the app stays away, a search over the whole port range runs at most
+ * this often. The ones in between try only the port the app was last on
+ * (at first the default port), so that they do not add to the failures the
+ * browser counts (see `OPEN_TIMEOUT_MS`).
+ */
+const FULL_SEARCH_EVERY_MS = 2 * 60_000;
+
 /** How long the ports a code was spent on are remembered: longer than any code lives (120 seconds). */
 const SPENT_KEEP_MS = 5 * 60_000;
 
@@ -335,6 +352,11 @@ class Reader {
     } else this.queue.push(i);
   }
 
+  /** Ends the wait of a search that was called off. */
+  cancel(): void {
+    this.end();
+  }
+
   next(timeoutMs: number): Promise<Item> {
     const first = this.queue.shift();
     if (first) return Promise.resolve(first);
@@ -369,7 +391,7 @@ type SessionOutcome =
 type PairOutcome =
   | { kind: 'paired'; key: Bytes }
   | { kind: 'next'; why: string; note: PairNote; spent: boolean }
-  | { kind: 'superseded' };
+  | { kind: 'superseded'; spent?: true };
 
 /** The session exchange with a new key right after `paired` (section 2, pairing steps 8 and 9). */
 type ConfirmOutcome =
@@ -410,6 +432,15 @@ export class LinkClient {
   private lastInbound = 0;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The search that may go on; a search with another number was called off. */
+  private search = 0;
+  /** What the running search waits for, so that it can be called off at once. */
+  private waitingFor: (() => void) | null = null;
+  /** The running search looks for the paired app (not a pairing). */
+  private lookingForApp = false;
+  /** When the whole port range was last searched for the paired app, and what that found. */
+  private fullSearchAt: number | null = null;
+  private fullSearchFound: Found = 'nothing';
   private attempt = 0;
   private running: Promise<void> | null = null;
   private stopped = false;
@@ -435,7 +466,7 @@ export class LinkClient {
       nonce: randomNonce,
       ports: LINK_PORTS,
       host: '127.0.0.1',
-      openTimeoutMs: 3000,
+      openTimeoutMs: OPEN_TIMEOUT_MS,
       answerTimeoutMs: ANSWER_TIMEOUT_MS,
       pingIntervalMs: PING_INTERVAL_MS,
       silenceLimitMs: 45_000,
@@ -492,9 +523,22 @@ export class LinkClient {
   async ensureConnected(): Promise<void> {
     if (this.stopped) return;
     if (this.running) return this.running;
-    if (this.isReady) return;
+    // A pairing is about to look at the ports: a search now would end it.
+    if (this.isReady || this.pairs > 0) return;
     if (this.retryTimer !== null) return; // a retry is already scheduled
-    const stored = await this.o.pairing.load();
+    if (this.toForget && !(await this.clearPairing())) return;
+    const unpairs = this.unpairs;
+    let stored: Awaited<ReturnType<typeof this.o.pairing.load>>;
+    try {
+      stored = await this.o.pairing.load();
+    } catch (e) {
+      // Not the same as not paired: the pairing is there and could not be read now. Tried again like an app not found.
+      this.o.log(`could not read the pairing: ${String(e)}`);
+      if (!this.busy()) this.scheduleRetry('nothing');
+      return;
+    }
+    // Unpaired while it was read: what was read is no pairing any more.
+    if (this.unpairs !== unpairs) return;
     const keys = sessionKeys(stored);
     this.onlyUnconfirmed = keys !== null && keys.key === null;
     if (keys === null) {
@@ -511,26 +555,48 @@ export class LinkClient {
     return this.running;
   }
 
-  /** Reconnects now, skipping any scheduled backoff delay. */
+  /** Reconnects now, on every port, skipping any scheduled backoff delay. */
   async reconnectNow(): Promise<void> {
     this.clearRetry();
     this.attempt = 0;
+    this.fullSearchAt = null;
     await this.ensureConnected();
   }
 
   /** Pairs with the six-digit code shown by the desktop app. */
   async pair(code: string): Promise<PairResult> {
     if (!/^\d{6}$/.test(code)) {
-      return { ok: false, reason: 'bad_code', message: 'The code has six digits.' };
+      return { ok: false, reason: 'bad_code', message: en(trMark('The code has six digits.')) };
     }
+    this.pairs++;
+    try {
+      return await this.pairWith(code);
+    } finally {
+      this.pairs--;
+    }
+  }
+
+  /** Pairings begun and not ended. */
+  private pairs = 0;
+
+  private async pairWith(code: string): Promise<PairResult> {
     this.clearRetry();
+    const unpairs = this.unpairs;
+    // The user waits: a search for the app this browser was paired with ends now.
+    if (this.lookingForApp) this.callOffSearch('pairing');
     if (this.running) await this.running.catch(() => {});
     this.dropSocket(1000, 'pairing');
     this.setStatus({ kind: 'pairing' });
     this.keptAfterCut = false;
     // A new pairing drops keys still waiting to be confirmed (never the pairing in force).
     await this.dropAllUnconfirmed('a new pairing started');
-    let result: PairResult = { ok: false, reason: 'error', message: 'Pairing did not finish.' };
+    let result: PairResult = { ok: false, reason: 'error', message: en(trMark('Pairing did not finish.')) };
+    // The user forgot the pairing meanwhile, or the store still holds one it could not forget: none is made.
+    const forgotten = !this.toForget || (await this.clearPairing());
+    if (!forgotten || this.unpairs !== unpairs) {
+      this.setStatus({ kind: 'not_paired' });
+      return result;
+    }
     this.running = this.scan({ kind: 'pair', code }, (r) => {
       result = r;
     }).finally(() => {
@@ -540,16 +606,39 @@ export class LinkClient {
     return result;
   }
 
-  /** The user's own unpair: forgets the link key and closes the link. */
+  /**
+   * The user's own unpair: forgets the link key and closes the link. A pairing
+   * under way ends too. When the store cannot forget the key now, this client
+   * does not use it any more, and it is forgotten the next time one is needed.
+   */
   async unpair(): Promise<void> {
+    this.unpairs++;
     this.clearRetry();
+    this.callOffSearch('unpaired');
     this.dropSocket(1000, 'unpaired');
     this.keptAfterCut = false;
     this.onlyUnconfirmed = false;
-    await this.o.pairing.clear();
     this.outbox = [];
     this.outboxChanged();
     this.setStatus({ kind: 'not_paired' });
+    await this.clearPairing();
+  }
+
+  /** How often the user unpaired: what was begun before the last time does not go on. */
+  private unpairs = 0;
+  /** The pairing the user wanted forgotten is still in the store. */
+  private toForget = false;
+
+  /** Forgets the stored pairing. False when the store failed; then it is tried again (`ensureConnected`, `pair`). */
+  private async clearPairing(): Promise<boolean> {
+    this.toForget = true;
+    try {
+      await this.o.pairing.clear();
+      this.toForget = false;
+    } catch (e) {
+      this.o.log(`could not forget the pairing: ${String(e)}`);
+    }
+    return !this.toForget;
   }
 
   /**
@@ -583,6 +672,14 @@ export class LinkClient {
     this.flush();
   }
 
+  /** Takes back kept messages that are no longer true (`drop` names them) before they are sent. */
+  takeBack(drop: (msg: Outgoing) => boolean): void {
+    const kept = this.outbox.filter((m) => !drop(m));
+    if (kept.length === this.outbox.length) return;
+    this.outbox = kept;
+    this.outboxChanged();
+  }
+
   /** Stops the client for good (used by tests and on extension shutdown). */
   dispose(): void {
     this.stopped = true;
@@ -592,14 +689,30 @@ export class LinkClient {
 
   // ---------------------------------------------------------------------
 
-  /** Whether a scan runs, a session is open, or the client was stopped; read fresh after an await. */
+  /** Whether a scan runs, a pairing was begun, a session is open, or the client was stopped; read fresh after an await. */
   private busy(): boolean {
-    return this.running !== null || this.isReady || this.stopped;
+    return this.running !== null || this.pairs > 0 || this.isReady || this.stopped;
   }
 
   /** Whether the client was stopped; read fresh after an await. */
   private halted(): boolean {
     return this.stopped;
+  }
+
+  /** Whether the next search for the paired app covers every port. */
+  private fullSearchDue(now: number): boolean {
+    if (this.fullSearchAt === null) return true;
+    // Another program answered somewhere: the app may have had to take a higher port.
+    if (this.fullSearchFound !== 'nothing') return true;
+    return now - this.fullSearchAt >= FULL_SEARCH_EVERY_MS || now < this.fullSearchAt;
+  }
+
+  /** Ends the search or the pairing that is running, without waiting for its ports. */
+  private callOffSearch(reason: string): void {
+    if (this.running === null) return;
+    this.search++;
+    this.dropSocket(1000, reason);
+    this.waitingFor?.();
   }
 
   private setStatus(s: LinkStatus): void {
@@ -721,6 +834,7 @@ export class LinkClient {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        this.waitingFor = null;
         socket.onopen = null;
         socket.onerror = null;
         socket.onclose = null;
@@ -731,6 +845,7 @@ export class LinkClient {
         }
       };
       const timer = setTimeout(() => done(false), this.o.openTimeoutMs);
+      this.waitingFor = () => done(false);
       socket.onopen = () => done(true);
       socket.onerror = () => done(false);
       socket.onclose = () => done(false);
@@ -760,7 +875,7 @@ export class LinkClient {
    */
   private async session(socket: SocketLike, reader: Reader, port: number, keys: SessionKeys): Promise<SessionOutcome> {
     const ne = this.o.nonce();
-    const helloId = this.write(socket, { type: 'hello', nonce: encodeB64(ne), ext_version: this.o.extVersion });
+    const helloId = this.write(socket, { type: 'hello', nonce: encodeB64(ne), ext_version: this.o.extVersion, say_now: true });
     if (helloId === null) return next('could not send');
     const challenge = await this.answer(reader, helloId);
     if (this.socket !== socket) return { kind: 'superseded' };
@@ -838,7 +953,7 @@ export class LinkClient {
     const shareId = this.write(socket, { type: 'pair_share', share: party.share });
     if (shareId === null) return passOn('could not send', INCOMPLETE, true);
     const reply = await this.answer(reader, shareId);
-    if (this.socket !== socket) return { kind: 'superseded' };
+    if (this.socket !== socket) return { kind: 'superseded', spent: true };
     if (!('type' in reply)) return passOn(`after pair_share: ${reply.why}`, INCOMPLETE, true);
     if (reply.type === 'error') {
       if (reply.code === 'pairing_closed') return passOn('pairing_closed after pair_share', { kind: 'closed', at: 'attempt', cause: reply.cause });
@@ -855,7 +970,7 @@ export class LinkClient {
     const confirmId = this.write(socket, { type: 'pair_confirm', confirm: keys.ownTag });
     if (confirmId === null) return passOn('could not send', INCOMPLETE, true);
     const paired = await this.answer(reader, confirmId);
-    if (this.socket !== socket) return { kind: 'superseded' };
+    if (this.socket !== socket) return { kind: 'superseded', spent: true };
     if (!('type' in paired)) return passOn(`after pair_confirm: ${paired.why}`, INCOMPLETE, true);
     if (paired.type === 'error') {
       if (paired.code === 'bad_code') return passOn('bad_code', { kind: 'bad_code' });
@@ -879,7 +994,7 @@ export class LinkClient {
    */
   private async confirmPairing(socket: SocketLike, reader: Reader, port: number, key: Bytes): Promise<ConfirmOutcome> {
     const ne = this.o.nonce();
-    const helloId = this.write(socket, { type: 'hello', nonce: encodeB64(ne), ext_version: this.o.extVersion });
+    const helloId = this.write(socket, { type: 'hello', nonce: encodeB64(ne), ext_version: this.o.extVersion, say_now: true });
     if (helloId === null) return failed('could not send hello');
     const challenge = await this.answer(reader, helloId);
     if (this.socket !== socket) return { kind: 'superseded' };
@@ -896,7 +1011,7 @@ export class LinkClient {
     try {
       await this.o.pairing.addUnconfirmed(key);
     } catch (e) {
-      return { kind: 'failed', why: 'could not store the new key', error: `The pairing could not be stored: ${String(e)}` };
+      return { kind: 'failed', why: 'could not store the new key', error: en(trMark('The pairing could not be stored: {error}'), { error: String(e) }) };
     }
     if (this.socket !== socket) return { kind: 'superseded' };
     const proveId = this.write(socket, { type: 'prove', proof: encodeB64(mine) });
@@ -972,9 +1087,21 @@ export class LinkClient {
   private async pairingFailed(f: Failure, onPair?: (r: PairResult) => void): Promise<void> {
     this.setStatus({ kind: 'pairing_failed', ...f });
     onPair?.({ ok: false, ...f });
-    const keys = sessionKeys(await this.o.pairing.load());
+    const unpairs = this.unpairs;
+    const keys = await this.keysLeft();
+    if (this.unpairs !== unpairs) return;
     this.onlyUnconfirmed = keys !== null && keys.key === null;
     if (keys !== null && !this.busyElsewhere()) this.scheduleRetry(foundFrom(new Set()));
+  }
+
+  /** The keys stored now; `unread` when the store cannot be read. */
+  private async keysLeft(unread: SessionKeys | null = null): Promise<SessionKeys | null> {
+    try {
+      return sessionKeys(await this.o.pairing.load());
+    } catch (e) {
+      this.o.log(`could not read the pairing: ${String(e)}`);
+      return unread;
+    }
   }
 
   /** Whether a session is open or the client was stopped; read fresh after an await. */
@@ -984,14 +1111,23 @@ export class LinkClient {
 
   private async scan(mode: { kind: 'session'; keys: SessionKeys } | { kind: 'pair'; code: string }, onPair?: (r: PairResult) => void): Promise<void> {
     if (this.stopped) return;
+    const search = ++this.search;
+    this.lookingForApp = mode.kind === 'session';
+    /** Whether this search was called off or the client stopped; read fresh after an await. */
+    const ended = (): boolean => this.halted() || this.search !== search;
+    const now = this.o.now();
+    const known = this.port === 0 ? this.o.ports[0] : this.port;
+    const full = mode.kind === 'pair' || known === undefined || this.fullSearchDue(now);
+    if (full && mode.kind === 'session') this.fullSearchAt = now;
     if (mode.kind === 'session') this.setStatus(this.onlyUnconfirmed ? { kind: 'connecting', unconfirmed: true } : { kind: 'connecting' });
     const seen = new Set<Saw>();
     /** In this round, an engine answered that holds none of the keys. */
     let answeredNoKey = false;
     const notes: PairNote[] = [];
     const spent = mode.kind === 'pair' ? this.spentPorts(mode.code) : new Map<number, PairNote>();
-    for (const port of this.o.ports) {
-      if (this.halted()) return;
+    const ports = known === undefined || mode.kind === 'pair' ? this.o.ports : full ? [known, ...this.o.ports.filter((p) => p !== known)] : [known];
+    for (const port of ports) {
+      if (ended()) return;
       const before = spent.get(port);
       if (before) {
         // This code was already spent on this port: it never goes there again.
@@ -1001,7 +1137,7 @@ export class LinkClient {
       }
       const socket = await this.open(port);
       if (!socket) continue;
-      if (this.halted()) {
+      if (ended()) {
         closeQuietly(socket, 1000, 'stopped');
         return;
       }
@@ -1010,9 +1146,14 @@ export class LinkClient {
       this.nextId = 1;
       this.lastInbound = this.o.now();
       const reader = new Reader(socket, (why) => this.events.invalid?.(why));
+      this.waitingFor = () => reader.cancel();
       if (mode.kind === 'pair') {
         const out = await this.pairOn(socket, reader, port, mode.code);
-        if (out.kind === 'superseded' || this.socket !== socket) return superseded(socket);
+        if (out.kind === 'superseded') {
+          if (out.spent === true) spent.set(port, INCOMPLETE);
+          return superseded(socket);
+        }
+        if (this.socket !== socket) return superseded(socket);
         if (out.kind === 'next') {
           this.o.log(`port ${port}: ${out.why}`);
           notes.push(out.note);
@@ -1052,6 +1193,7 @@ export class LinkClient {
       if (out.noKey) answeredNoKey = true;
       this.dropSocket(1000, 'not the paired engine');
     }
+    if (ended()) return;
     if (mode.kind === 'pair') {
       await this.pairingFailed(pairFailure(notes), onPair);
       return;
@@ -1059,9 +1201,10 @@ export class LinkClient {
     // Section 2, "Pending pairing": a whole round in which an engine answered and none proved with
     // any key means the engine that made the unconfirmed keys is up and did not keep them. (A key
     // that was proved with was settled on the spot.) A round with no answer at all settles nothing.
-    if (answeredNoKey && mode.keys.unconfirmed.length > 0 && (await this.dropAllUnconfirmed('a whole round found no engine holding them'))) {
-      if (this.halted()) return;
-      const left = sessionKeys(await this.o.pairing.load());
+    if (full && answeredNoKey && mode.keys.unconfirmed.length > 0 && (await this.dropAllUnconfirmed('a whole round found no engine holding them'))) {
+      if (ended()) return;
+      const left = await this.keysLeft(mode.keys);
+      if (ended()) return;
       this.onlyUnconfirmed = left !== null && left.key === null;
       if (left === null) {
         // A first pairing that was never confirmed: this browser is not paired.
@@ -1069,7 +1212,10 @@ export class LinkClient {
         return;
       }
     }
-    this.scheduleRetry(foundFrom(seen));
+    const found = foundFrom(seen);
+    if (full) this.fullSearchFound = found;
+    // A search of one port says nothing about what the others hold.
+    this.scheduleRetry(found === 'nothing' ? this.fullSearchFound : found);
   }
 
   private startPing(socket: SocketLike): void {

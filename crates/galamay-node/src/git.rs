@@ -1,7 +1,7 @@
 //! The git tools (section 6, "Git"): git runs directly, with no shell, and
 //! with everything that could run another program turned off: hooks,
 //! fsmonitor, pagers, external diff programs, text conversion, filter
-//! drivers named in the repository's settings, and signing.
+//! drivers and hooks named in the repository's settings, and signing.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -25,6 +25,8 @@ pub struct GitRun {
     pub stdin: Option<Vec<u8>>,
     /// Whether the command only reads.
     pub reading: bool,
+    /// Whether it writes a whole working folder, so it may take longer.
+    pub long: bool,
 }
 
 /// What a git command wrote.
@@ -52,46 +54,37 @@ pub(crate) fn run(
     stdin: Option<&[u8]>,
     reading: bool,
 ) -> Result<GitOutput, String> {
+    start(runner, program, cwd, empty, args, stdin, reading, false)
+}
+
+/// [`run`] for a command that writes a whole working folder.
+pub(crate) fn run_long(
+    runner: Option<&GitRunner>,
+    program: &Path,
+    cwd: &Path,
+    empty: &Path,
+    args: &[String],
+) -> Result<GitOutput, String> {
+    start(runner, program, cwd, empty, args, None, false, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn start(
+    runner: Option<&GitRunner>,
+    program: &Path,
+    cwd: &Path,
+    empty: &Path,
+    args: &[String],
+    stdin: Option<&[u8]>,
+    reading: bool,
+    long: bool,
+) -> Result<GitOutput, String> {
     let runner = runner.ok_or_else(|| {
         "The git tools are not available here: Galamay's engine runs git, and none is connected.".to_string()
     })?;
     let _ = std::fs::create_dir_all(empty);
     let mut all = safe_settings(empty);
-    // Filter drivers named in the repository's settings run programs on
-    // file content; each one found is turned off.
-    let query = GitRun {
-        program: program.to_path_buf(),
-        cwd: crate::git::plain(cwd),
-        args: [
-            all.clone(),
-            vec![
-                "config".into(),
-                "-z".into(),
-                "--get-regexp".into(),
-                r"^filter\.".into(),
-            ],
-        ]
-        .concat(),
-        stdin: None,
-        reading: true,
-    };
-    if let Ok(found) = runner(&query) {
-        for key in found.stdout.split('\0') {
-            let key = key.split('\n').next().unwrap_or("");
-            let Some(rest) = key.strip_prefix("filter.") else {
-                continue;
-            };
-            let Some((name, _)) = rest.rsplit_once('.') else {
-                continue;
-            };
-            for var in ["clean", "smudge", "process"] {
-                all.push("-c".into());
-                all.push(format!("filter.{name}.{var}="));
-            }
-            all.push("-c".into());
-            all.push(format!("filter.{name}.required=false"));
-        }
-    }
+    all.extend(programs_off(Some(runner), program, cwd, empty)?);
     all.extend(args.iter().cloned());
     runner(&GitRun {
         program: program.to_path_buf(),
@@ -99,7 +92,97 @@ pub(crate) fn run(
         args: all,
         stdin: stdin.map(<[u8]>::to_vec),
         reading,
+        long,
     })
+}
+
+/// Every setting git sees from `cwd`, or in `file` only, in git's order: the
+/// key and the value, `None` for a key written without one. All of them are
+/// asked for, since git ends a search that finds nothing with an error, which
+/// could not be told from a git that did not answer. That one is an error
+/// here: what these settings guard is not done without knowing them.
+pub(crate) fn settings(
+    runner: Option<&GitRunner>,
+    program: &Path,
+    cwd: &Path,
+    empty: &Path,
+    file: Option<&str>,
+) -> Result<Vec<(String, Option<String>)>, String> {
+    let unread = |why: &str| {
+        format!("Galamay could not read git's settings, so nothing was done there. {why}")
+    };
+    let runner = runner.ok_or_else(|| unread("No git is connected."))?;
+    let mut args = safe_settings(empty);
+    args.extend(["config", "-z"].map(String::from));
+    if let Some(file) = file {
+        args.extend(["--file".to_string(), file.to_string()]);
+    }
+    args.push("--list".into());
+    let out = runner(&GitRun {
+        program: program.to_path_buf(),
+        cwd: plain(cwd),
+        args,
+        stdin: None,
+        reading: true,
+        long: false,
+    })
+    .map_err(|e| unread(&e))?;
+    if out.cut {
+        return Err(unread("There are too many of them."));
+    }
+    Ok(out
+        .stdout
+        .split('\0')
+        .filter(|e| !e.is_empty())
+        .map(|e| match e.split_once('\n') {
+            Some((key, value)) => (key.to_string(), Some(value.to_string())),
+            None => (e.to_string(), None),
+        })
+        .collect())
+}
+
+/// Filter drivers and hooks named in the repository's settings run
+/// programs: the settings that turn off each one git finds from `cwd`.
+/// `core.hooksPath` does not reach hooks set in the settings, which newer
+/// versions of git have.
+pub(crate) fn programs_off(
+    runner: Option<&GitRunner>,
+    program: &Path,
+    cwd: &Path,
+    empty: &Path,
+) -> Result<Vec<String>, String> {
+    let mut off: Vec<String> = Vec::new();
+    if runner.is_none() {
+        return Ok(off);
+    }
+    for (key, _) in settings(runner, program, cwd, empty, None)? {
+        let Some((section, rest)) = key.split_once('.') else {
+            continue;
+        };
+        if !matches!(section, "filter" | "hook") {
+            continue;
+        }
+        let Some((name, _)) = rest.rsplit_once('.') else {
+            continue;
+        };
+        // `-c` takes a setting's name up to the first `=`, so such a name
+        // cannot be turned off.
+        if name.contains('=') {
+            return Err(format!(
+                "The repository's settings name a {section} {} that Galamay cannot turn off (its name holds =), so it runs no git command there.",
+                quote(name, 80)
+            ));
+        }
+        let settings: &[&str] = match section {
+            "filter" => &["clean=", "smudge=", "process=", "required=false"],
+            _ => &["event=", "enabled=false"],
+        };
+        for setting in settings {
+            off.push("-c".into());
+            off.push(format!("{section}.{name}.{setting}"));
+        }
+    }
+    Ok(off)
 }
 
 /// The settings every git command of Galamay runs with.
@@ -203,4 +286,22 @@ pub(crate) fn relative(path: &Path, top: &Path) -> Option<String> {
     } else {
         parts.join("/")
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn without_a_git_no_setting_is_taken_as_known() {
+        let none = Path::new("none");
+        let e = settings(None, none, none, none, None).unwrap_err();
+        assert!(e.contains("No git is connected"), "{e}");
+        // Nothing would be run, so there is nothing to turn off.
+        assert_eq!(
+            programs_off(None, none, none, none).unwrap(),
+            Vec::<String>::new()
+        );
+    }
 }

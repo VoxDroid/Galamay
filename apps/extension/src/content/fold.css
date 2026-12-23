@@ -45,6 +45,7 @@
 }
 
 .chip {
+  --chip-font: 'Galamay Chip Text', 'Segoe UI', system-ui, sans-serif;
   all: initial;
   box-sizing: border-box;
   display: inline-flex;
@@ -57,7 +58,7 @@
   border-radius: var(--gm-radius-sm);
   background: var(--st-bg);
   color: var(--st-fg);
-  font-family: 'Galamay Chip Text', 'Segoe UI', system-ui, sans-serif;
+  font-family: var(--chip-font);
   font-size: var(--gm-size-xs);
   line-height: var(--gm-leading-xs);
   font-weight: var(--gm-weight-strong);
@@ -141,4 +142,10 @@
 
 .rest[hidden] {
   display: none;
+}
+
+/* The bundled face has no Cyrillic and only part of Vietnamese: such words are drawn whole in a face of the system. */
+.chip:lang(ru),
+.chip:lang(vi) {
+  --chip-font: 'Segoe UI', system-ui, sans-serif;
 }

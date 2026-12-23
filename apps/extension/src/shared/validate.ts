@@ -20,6 +20,7 @@ import {
   PROGRESS_MESSAGE_CHARS,
   CAUSE_CHARS,
   CHAT_ID_PATTERN,
+  CHAT_MODEL_CHARS,
   CHAT_TITLE_CHARS,
   CLIENT_BROWSER_CHARS,
   CLIENT_PLATFORM_CHARS,
@@ -578,6 +579,7 @@ function buildEngine(o: Obj): EngineMessage {
         seq: int(o, 'seq', p, 1),
         text: chars(o, 'text', p, 1, SEND_TEXT_CHARS),
         ...(has(o, 'attachments') ? { attachments: attachments(o, p) } : {}),
+        ...(has(o, 'chat') ? { chat: str(o, 'chat', p, 1, 64) } : {}),
       };
     case 'cards':
       return {
@@ -636,7 +638,7 @@ function buildEngine(o: Obj): EngineMessage {
       return { ...base, type, re: requireRe(re), task: task(o, p), attachment: attachmentId(o, p), offset, data, last: bool(o, 'last', p) };
     }
     case 'settings':
-      return { ...base, type, long_results_as_file: bool(o, 'long_results_as_file', p), ai_attachments: bool(o, 'ai_attachments', p), ...(has(o, 'prompts') ? { prompts: prompts(o, p) } : {}) };
+      return { ...base, type, long_results_as_file: bool(o, 'long_results_as_file', p), ai_attachments: bool(o, 'ai_attachments', p), ...(has(o, 'prompts') ? { prompts: prompts(o, p) } : {}), ...(has(o, 'language') ? { language: str(o, 'language', p, 2, 16) } : {}) };
     case 'processes':
       return {
         ...base,
@@ -661,7 +663,14 @@ function buildEngine(o: Obj): EngineMessage {
     case 'probe':
       return { ...base, type, tab: tab(o, p), ...(has(o, 'trace') ? { trace: bool(o, 'trace', p) } : {}) };
     case 'say':
-      return { ...base, type, tab: tab(o, p), text: chars(o, 'text', p, 1, SAY_CHARS), ...(has(o, 'chat') ? { chat: str(o, 'chat', p, 1, 64) } : {}) };
+      return {
+        ...base,
+        type,
+        tab: tab(o, p),
+        text: chars(o, 'text', p, 1, SAY_CHARS),
+        ...(has(o, 'chat') ? { chat: str(o, 'chat', p, 1, 64) } : {}),
+        ...(has(o, 'now') && bool(o, 'now', p) ? { now: true } : {}),
+      };
     case 'set_page_mode':
       return {
         ...base,
@@ -688,7 +697,7 @@ function buildExtension(o: Obj): ExtensionMessage {
       return { ...base, type, confirm: tag(o, 'confirm', p) };
     case 'hello':
       // Nothing about the browser here: it goes in `client_info`, once the engine has proven itself.
-      return { ...base, type, nonce: b64(o, 'nonce', p), ext_version: str(o, 'ext_version', p, 0, 128) };
+      return { ...base, type, nonce: b64(o, 'nonce', p), ext_version: str(o, 'ext_version', p, 0, 128), ...(has(o, 'say_now') && bool(o, 'say_now', p) ? { say_now: true } : {}) };
     case 'client_info':
       return {
         ...base,
@@ -746,6 +755,7 @@ function buildExtension(o: Obj): ExtensionMessage {
         ...(has(o, 'provider_name') ? { provider_name: chars(o, 'provider_name', p, 1, PROVIDER_NAME_CHARS) } : {}),
         ...(has(o, 'title') ? { title: chars(o, 'title', p, 0, CHAT_TITLE_CHARS) } : {}),
         ...(has(o, 'can_attach') ? { can_attach: bool(o, 'can_attach', p) } : {}),
+        ...(has(o, 'no_id') ? { no_id: bool(o, 'no_id', p) } : {}),
       };
     }
     case 'chat_title':
@@ -760,6 +770,7 @@ function buildExtension(o: Obj): ExtensionMessage {
         chat: chat(o, p),
         hidden: bool(o, 'hidden', p),
         ...(has(o, 'mode') ? { mode: oneOf(o, 'mode', p, SITE_MODES) } : {}),
+        ...(has(o, 'model') ? { model: chars(o, 'model', p, 1, CHAT_MODEL_CHARS) } : {}),
       };
     case 'sites': {
       const sites = arr(o, 'sites', p, 0, SITES_MAX).map((e, i) => {

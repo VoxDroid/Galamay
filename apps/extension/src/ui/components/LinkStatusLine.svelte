@@ -4,6 +4,7 @@
   import { proseParts } from '../lib/visible.ts';
   import Glyph from './Glyph.svelte';
   import Pieces from './Pieces.svelte';
+  import { tr } from '../../generated/i18n/tr.ts';
 
   let {
     status,
@@ -27,10 +28,10 @@
   {#if (needsPairing && onPair) || (canRetry && onRetry)}
     <span class="actions">
       {#if needsPairing && onPair}
-        <button type="button" class="btn btn-ink" onclick={onPair} data-testid="open-pairing"><Glyph name="pair" size={16} /> Pair with the app</button>
+        <button type="button" class="btn btn-ink" onclick={onPair} data-testid="open-pairing"><Glyph name="pair" size={16} /> {tr('Pair with the app')}</button>
       {/if}
       {#if canRetry && onRetry}
-        <button type="button" class="text-btn sm" onclick={onRetry} data-testid="retry">Try now</button>
+        <button type="button" class="text-btn sm" onclick={onRetry} data-testid="retry">{tr('Try now')}</button>
       {/if}
     </span>
   {/if}

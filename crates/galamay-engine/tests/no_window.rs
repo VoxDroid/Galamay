@@ -22,36 +22,26 @@ fn every_spawn_in_the_engine_hides_its_window() {
     let mut starters = 0;
     for f in all {
         let text = std::fs::read_to_string(&f).unwrap_or_default();
-        let builds = text.matches("Command::new(").count()
-            + text.matches("TokioCommandWrap::with_new(").count();
+        let builds =
+            text.matches("Command::new(").count() + text.matches("CommandWrap::with_new(").count();
         if builds == 0 {
             continue;
         }
         starters += builds;
         // Each Windows build of a command sets the flag once, by itself or
-        // through `procs::together`, which this file checks below.
+        // through the `together` of its file or of `procs`, checked below.
         let flagged = text.matches(".creation_flags(CREATE_NO_WINDOW)").count()
             + text.matches("together(&mut cmd);").count();
-        // process-wrap 8 hides `CreationFlags` from `JobObject` while it
-        // spawns, so the flags must be set after the job object's.
-        if let (Some(job), Some(flags)) = (
-            text.find("cmd.wrap(JobObject)"),
-            text.find("cmd.wrap(CreationFlags("),
-        ) {
-            assert!(
-                job < flags,
-                "{}: CreationFlags before JobObject",
-                f.display()
-            );
-        }
         assert!(
             flagged >= builds,
             "{} starts {builds} program(s) on Windows but sets CREATE_NO_WINDOW {flagged} time(s)",
             f.display()
         );
     }
-    let procs = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/procs.rs"))
-        .unwrap_or_default();
-    assert!(procs.contains("CreationFlags(CREATE_NO_WINDOW | CREATE_SUSPENDED)"));
+    for name in ["src/procs.rs", "src/gitrun.rs"] {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(name);
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        assert!(text.contains("CreationFlags(CREATE_NO_WINDOW)"), "{name}");
+    }
     assert!(starters >= 4, "the scan found the engine's spawns");
 }

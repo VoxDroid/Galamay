@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CHIP_LOOK, CHIP_TOP_MAX, StatusChip, chipStyles, chipWordFor } from '../../src/content/chip.ts';
-import { NEEDS_YOU_WORDS, needsYouWords } from '../../src/shared/activity.ts';
+import { NEEDS_YOU_WORDS, needsYouWords, RELOAD_WORDS } from '../../src/shared/activity.ts';
 import { ADAPTER_STATES, type AdapterState } from '../../src/shared/protocol.ts';
 import { CHIP_WORDS, parseBgToContent, type ChipWord } from '../../src/shared/internal.ts';
 import { adapterStateText } from '../../src/ui/lib/text.ts';
@@ -43,6 +43,27 @@ function parts(root: ShadowRoot | undefined): { word: string; palette: string | 
     noteHidden: chip?.querySelector<HTMLElement>('.note')?.hidden !== false,
   };
 }
+
+describe('the chip when the extension is gone from an open page', () => {
+  it.each(['idle', 'working', 'needs approval', 'paused', 'not connected'] as const)('stays after `%s` and says to reload the page', (word) => {
+    const roots = captureRoots();
+    const chip = new StatusChip(window);
+    chip.show(word);
+    chip.siteState('captcha');
+    chip.fileWaiting(true);
+    chip.activity({ kind: 'running', call: 'fs.list' });
+    chip.extensionGone();
+    expect(parts(roots[0])).toEqual({ word: 'not connected', palette: 'paused', live: RELOAD_WORDS, liveHidden: false, noteHidden: true });
+    chip.dispose();
+  });
+
+  it.each(['off', 'not in use', null] as const)('goes away after `%s`: Galamay was not used there', (word) => {
+    const chip = new StatusChip(window);
+    if (word !== null) chip.show(word);
+    chip.extensionGone();
+    expect(document.documentElement.children).toHaveLength(2);
+  });
+});
 
 describe('the chip says when the site needs the user', () => {
   it('keeps the four reasons in one table, in these words', () => {

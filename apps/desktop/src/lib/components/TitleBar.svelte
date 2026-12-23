@@ -7,6 +7,7 @@
   import { spill } from '../ink.ts';
   import Glyph from './Glyph.svelte';
   import Mark from './Mark.svelte';
+  import { tr } from '../../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -58,24 +59,24 @@
   </div>
   <div class="link" data-testid="connection">
     {#if app.engine.state === 'starting'}
-      <span class="muted">Starting</span>
+      <span class="muted">{tr('Starting')}</span>
     {:else if app.engine.state === 'stopped'}
-      <span class="muted">Quitting</span>
+      <span class="muted">{tr('Quitting')}</span>
     {:else if app.status?.connected}
-      <span class="on"><Glyph name="connected" size={16} /> Connected</span>
+      <span class="on"><Glyph name="connected" size={16} /> {tr('Connected')}</span>
     {:else if app.engine.state === 'running'}
-      <span class="off"><Glyph name="disconnected" size={16} /> Not connected</span>
+      <span class="off"><Glyph name="disconnected" size={16} /> {tr('Not connected')}</span>
     {/if}
   </div>
   <div class="buttons">
-    <button type="button" class="wb" aria-label="Light or dark" data-testid="ink" onclick={ink}><span class="half"></span></button>
-    <button type="button" class="wb" aria-label="Minimize" data-testid="win-min" onclick={() => void app.windowControl('minimize')}
+    <button type="button" class="wb" aria-label={tr('Light or dark')} data-testid="ink" onclick={ink}><span class="half"></span></button>
+    <button type="button" class="wb" aria-label={tr('Minimize')} data-testid="win-min" onclick={() => void app.windowControl('minimize')}
       ><Glyph name="win-min" size={16} /></button
     >
-    <button type="button" class="wb" aria-label={full ? 'Restore' : 'Maximize'} data-testid="win-max" onclick={() => void fill()}
+    <button type="button" class="wb" aria-label={full ? tr('Restore') : tr('Maximize')} data-testid="win-max" onclick={() => void fill()}
       ><Glyph name="win-max" size={16} /></button
     >
-    <button type="button" class="wb close" aria-label="Close" data-testid="win-close" onclick={() => void app.windowControl('close')}
+    <button type="button" class="wb close" aria-label={tr('Close')} data-testid="win-close" onclick={() => void app.windowControl('close')}
       ><Glyph name="close" size={16} /></button
     >
   </div>

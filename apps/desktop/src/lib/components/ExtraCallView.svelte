@@ -8,7 +8,12 @@
   import Alert from './Alert.svelte';
   import { EXTRA_CALL_WORDS as W } from '../text.ts';
 
-  let { app, task, call }: { app: AppState; task: string; call: CallPreview } = $props();
+  import type { Action } from 'svelte/action';
+  import { language, num, say, tr, trn } from '../../generated/i18n/tr.ts';
+  import Tr from '../../generated/i18n/Tr.svelte';
+
+  /** `end`: marks the end of a text in its box, which has to have been on screen before an answer. */
+  let { app, task, call, end }: { app: AppState; task: string; call: CallPreview; end: Action<Element> } = $props();
 
   const extra = $derived(call.extra);
   const writes = $derived(extra?.kind === 'clipboard_write');
@@ -23,7 +28,7 @@
     try {
       windows = await app.captureWindows();
     } catch (e) {
-      error = e instanceof Error ? e.message : 'The windows could not be listed.';
+      error = e instanceof Error ? say(e.message) : tr('The windows could not be listed.');
     }
   }
 
@@ -35,8 +40,13 @@
   }
 
   function size(n: number): string {
-    return n >= 1024 * 1024 ? `${(n / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
+    if (n < 1024 * 1024) return tr('{n} KB', { n: String(Math.max(1, Math.round(n / 1024))) });
+    const mb = (n / (1024 * 1024)).toFixed(1);
+    return tr('{n} MB', { n: language() === 'en' ? mb : num(Number(mb), { minimumFractionDigits: 1 }) });
   }
+
+  /** A screen is named by Galamay; a window's name is its program's and stays as it is. */
+  const shownName = (what: string): string => (/^Screen \d+$/.test(what) ? say(what) : what);
 </script>
 
 {#if extra}
@@ -45,10 +55,15 @@
       <p class="strong">{W.readTitle}</p>
       <p class="sm muted">{W.readNote}</p>
       {#if extra.text}
-        <pre class="mono sm shown" data-testid="extra-text"><SafeText value={extra.text} max={4200} /></pre>
+        <pre class="mono sm shown" data-testid="extra-text"><SafeText value={extra.text} max={4200} /><span class="end" aria-hidden="true" use:end></span></pre>
         {#if !extra.text_complete}
           <p class="sm strong" data-testid="extra-text-cut">
-            Only the start is shown here. The clipboard holds {(extra.text_chars ?? 0).toLocaleString('en')} characters; the AI receives at most the first 6,000.
+            {trn(
+              extra.text_chars ?? 0,
+              'Only the start is shown here. The clipboard holds {n} character; the AI receives at most the first {max}.',
+              'Only the start is shown here. The clipboard holds {n} characters; the AI receives at most the first {max}.',
+              { max: 6000 },
+            )}
           </p>
         {/if}
       {:else}
@@ -58,10 +73,10 @@
       <p class="strong">{W.writeTitle}</p>
       <p class="sm muted">{W.writeNote}</p>
       {#if call.external}
-        <pre class="mono sm shown" data-testid="extra-text"><SafeText value={call.external.arguments} max={13000} /></pre>
-        {#if !call.external.complete}<p class="sm strong" data-testid="extra-text-cut">Not all of it is shown.</p>{/if}
+        <pre class="mono sm shown" data-testid="extra-text"><SafeText value={call.external.arguments} max={13000} /><span class="end" aria-hidden="true" use:end></span></pre>
+        {#if !call.external.complete}<p class="sm strong" data-testid="extra-text-cut">{tr('Not all of it is shown.')}</p>{/if}
       {/if}
-      <p class="sm" data-testid="extra-size">{(extra.text_chars ?? 0).toLocaleString('en')} characters in all.</p>
+      <p class="sm" data-testid="extra-size">{trn(extra.text_chars ?? 0, '{n} characters in all.', '{n} characters in all.')}</p>
     {:else if extra.choose_window}
       <p class="strong">{W.chooseTitle}</p>
       <p class="sm muted">{W.chooseNote}</p>
@@ -91,10 +106,13 @@
         class="shot"
         data-testid="extra-image"
         src={`data:${extra.image.mime};base64,${extra.image.data}`}
-        alt={`Preview of ${extra.image.what}`}
+        alt={tr('Preview of {what}', { what: shownName(extra.image.what) })}
       />
+      {@const image = extra.image}
       <p class="sm" data-testid="extra-image-facts">
-        <SafeText value={extra.image.what} max={200} oneLine />: {extra.image.width} by {extra.image.height} pixels, {size(extra.image.bytes)}.
+        <Tr text={'{what}: {width} by {height} pixels, {size}.'} vars={{ width: String(image.width), height: String(image.height), size: size(image.bytes) }}>
+          {#snippet what()}<SafeText value={shownName(image.what)} max={200} oneLine />{/snippet}
+        </Tr>
       </p>
     {/if}
     {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="extra-error" />{/if}
@@ -117,6 +135,11 @@
     overflow-wrap: anywhere;
     background: var(--gm-sunk);
     border-radius: var(--gm-radius-sm);
+  }
+
+  .end {
+    display: block;
+    height: 1px;
   }
 
   .shot {

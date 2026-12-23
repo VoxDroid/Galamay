@@ -407,3 +407,6 @@ mod tests {
         assert!(!b.contains("abc") && !b.contains("cargo"), "{b}");
     }
 }
+
+#[cfg(test)]
+mod rest_tests;

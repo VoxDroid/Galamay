@@ -8,6 +8,7 @@
 //! order and as they were written. Only the cells array is written again,
 //! with the indent the file uses.
 
+use std::collections::HashMap;
 use std::marker::PhantomData;
 
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
@@ -88,10 +89,18 @@ impl<'de: 'a, 'a> Deserialize<'de> for Fields<'a> {
                 f.write_str("a JSON object")
             }
             fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> Result<Fields<'a>, A::Error> {
-                let mut v = Vec::new();
+                let mut v: Vec<(String, &'a RawValue)> = Vec::new();
+                let mut seen: HashMap<String, usize> = HashMap::new();
                 while let Some(k) = m.next_key::<String>()? {
                     let r: &'a RawValue = m.next_value()?;
-                    v.push((k, r));
+                    // Of a key written twice the last counts, as in Jupyter
+                    // and as what is read shows it.
+                    if let Some(at) = seen.get(&k) {
+                        v[*at].1 = r;
+                    } else {
+                        seen.insert(k.clone(), v.len());
+                        v.push((k, r));
+                    }
                 }
                 Ok(Fields(v))
             }
@@ -695,7 +704,7 @@ pub(crate) fn parse_edits(v: Option<&Value>) -> Result<Vec<CellEdit>, String> {
         let source = || -> Result<String, String> {
             match m.get("source") {
                 None | Some(Value::Null) => Ok(String::new()),
-                Some(Value::String(s)) if s.len() <= crate::tools::WRITE_MAX => Ok(s.clone()),
+                Some(Value::String(s)) => Ok(s.clone()),
                 _ => Err(format!("Edit {n} (op {op}): `source` must be text.")),
             }
         };

@@ -52,7 +52,8 @@ export const claudeAiProvider: ProviderSpec = {
   // Unverified: the name these pages put after the conversation's title.
   titleNames: ['Claude'],
   // 2026-12-15, seen live: a new chat was told as titled "New chat".
-  noTitle: ['New chat'],
+  // 2026-12-22, seen live: a new chat's page is now called "New session".
+  noTitle: ['New chat', 'New session'],
   composer: {
     selector: 'div[data-testid="chat-input"][contenteditable="true"]',
     kind: 'contenteditable',
@@ -69,6 +70,8 @@ export const claudeAiProvider: ProviderSpec = {
     remove: '[data-testid="file-thumbnail"] button[aria-label^="Remove"]',
     verified: false,
   },
+  // 2026-12-22, read live on the start page: the picker's label, without the effort beside it.
+  model: '[data-testid="model-selector-dropdown"] .truncate',
   sendButton: 'button[data-testid="chat-input-send"]',
   stopButton: 'button[data-testid="chat-input-stop"]',
   messageList: '[data-testid="transcript-list"], article[data-transcript-row]',

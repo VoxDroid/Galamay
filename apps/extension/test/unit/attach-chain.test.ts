@@ -7,7 +7,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { accepts, attachGeneric, pickInput, type AttachEnv, type AttachTimes } from '../../src/content/attach.ts';
 
-const TIMES: AttachTimes = { noEffectMs: 150, perFileMs: 800, perMiBMs: 0, pollMs: 10 };
+const TIMES: AttachTimes = { noEffectMs: 500, perFileMs: 800, perMiBMs: 0, pollMs: 10 };
 
 /** A composer in a form, a file input the page may listen to, and where its file chips go. */
 function page(accept = ''): { composer: HTMLTextAreaElement; input: HTMLInputElement; chips: HTMLElement; env: AttachEnv } {

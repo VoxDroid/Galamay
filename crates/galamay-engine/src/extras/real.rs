@@ -7,12 +7,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::report::{DiskFact, SystemFacts, plain};
-use super::{Clipboard, ExtraBackends, RawImage, ScreenSource, SystemSource, WindowChoice};
+use super::{Clipboard, ExtraBackends, ScreenSource, SystemSource};
+#[cfg(windows)]
+use super::{RawImage, WindowChoice};
 
 pub(super) fn backends() -> ExtraBackends {
     ExtraBackends {
         clipboard: Arc::new(OsClipboard),
-        screen: Arc::new(OsScreen),
+        screen: screen(),
         system: Arc::new(OsSystem),
     }
 }
@@ -36,28 +38,21 @@ impl Clipboard for OsClipboard {
     }
 }
 
-/// The screens and windows, by the `xcap` crate. Only Windows builds have it.
-struct OsScreen;
-
-/// What every screen call answers where there is no capture backend.
-#[cfg(not(windows))]
-const NO_SCREEN: &str = "screen capture is not available on this system";
-
-#[cfg(not(windows))]
-impl ScreenSource for OsScreen {
-    fn screen_count(&self) -> Result<u32, String> {
-        Err(NO_SCREEN.into())
-    }
-    fn capture_screen(&self, _: u32) -> Result<RawImage, String> {
-        Err(NO_SCREEN.into())
-    }
-    fn windows(&self) -> Result<Vec<WindowChoice>, String> {
-        Err(NO_SCREEN.into())
-    }
-    fn capture_window(&self, _: u32) -> Result<RawImage, String> {
-        Err(NO_SCREEN.into())
-    }
+/// The screens and windows: by the `xcap` crate on Windows, by the system's
+/// own screenshot programs on Linux and macOS (see `grab`).
+#[cfg(windows)]
+fn screen() -> Arc<dyn ScreenSource> {
+    Arc::new(OsScreen)
 }
+
+#[cfg(not(windows))]
+fn screen() -> Arc<dyn ScreenSource> {
+    Arc::new(super::grab::Grabber::system())
+}
+
+/// The screens and windows, by the `xcap` crate.
+#[cfg(windows)]
+struct OsScreen;
 
 #[cfg(windows)]
 fn raw(img: xcap::image::RgbaImage) -> RawImage {
@@ -215,14 +210,14 @@ fn find_on_path(name: &str, skip: &[PathBuf]) -> Option<PathBuf> {
 }
 
 #[cfg(unix)]
-fn may_run(p: &Path) -> bool {
+pub(super) fn may_run(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     p.metadata()
         .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
 #[cfg(not(unix))]
-fn may_run(p: &Path) -> bool {
+pub(super) fn may_run(p: &Path) -> bool {
     p.is_file()
 }
 
@@ -278,21 +273,6 @@ fn first_line_of(program: &Path, arg: &str) -> Option<String> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-
-    /// Without a capture backend every screen call says so plainly.
-    #[cfg(not(windows))]
-    #[test]
-    fn screen_capture_is_not_available_off_windows() {
-        let s = OsScreen;
-        for e in [
-            s.screen_count().unwrap_err(),
-            s.windows().unwrap_err(),
-            s.capture_screen(1).unwrap_err(),
-            s.capture_window(1).unwrap_err(),
-        ] {
-            assert!(e.contains("not available on this system"), "{e}");
-        }
-    }
 
     #[test]
     fn a_name_with_a_folder_or_a_dot_is_never_looked_up() {

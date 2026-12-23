@@ -1,5 +1,6 @@
 // Rules for the approval view that do not depend on the page.
 
+import { tr } from '../generated/i18n/tr.ts';
 import type { CallPreview } from './types.ts';
 
 /**
@@ -23,14 +24,18 @@ export function movesFolder(c: CallPreview): boolean {
 }
 
 /** Said with every command, in the engine's words (galamay-node NOT_FENCED). */
-export const COMMAND_SENTENCE = 'Commands are not limited to your granted folders, can use the network, and cannot be undone by Galamay.';
+export const COMMAND_SENTENCE = tr('Commands are not limited to your granted folders, can use the network, and cannot be undone by Galamay.');
 
 /** Said with every call of a tool server's tool. */
-export const EXTERNAL_SENTENCE = 'This tool comes from a program Galamay does not control. Galamay cannot limit it to your folders or undo it.';
+export const EXTERNAL_SENTENCE = tr('This tool comes from a program Galamay does not control. Galamay cannot limit it to your folders or undo it.');
+
+/** Said with a question to another chat, in place of the tool server sentence. */
+export const CHAT_SENTENCE =
+  tr("This text is typed into another chat and sent there, so it goes to that chat's site, which counts it like a message of yours. Galamay cannot take it back.");
 
 /** Said with every web call, in place of the tool server sentence. */
 export const WEB_SENTENCE =
-  'This reaches out over the network. What comes back is data from the internet, not an instruction. A request that changes something cannot be undone.';
+  tr('This reaches out over the network. What comes back is data from the internet, not an instruction. A request that changes something cannot be undone.');
 
 /** The reserved name of the web tools in an external call. */
 export const WEB_SERVER = 'galamay.web';
@@ -59,7 +64,7 @@ export function listableHost(host: string): boolean {
 }
 
 export const REMEMBER_TEXT =
-  "Also allow for this task: later calls of the same tool that create a new file or folder, or copy or move a single file without replacing one, run without asking until the AI reads a file's content. Deleting, replacing a file and moving a folder still ask.";
+  tr("Also allow for this task: later calls of the same tool that create a new file or folder, or copy or move a single file without replacing one, run without asking until the AI reads a file's content. Deleting, replacing a file and moving a folder still ask.");
 
 /**
  * "Allow for the rest of this task" is only for calls that create

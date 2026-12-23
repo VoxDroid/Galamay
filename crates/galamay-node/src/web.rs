@@ -1,5 +1,6 @@
-//! The web tools `web.fetch` and `http.request` (section 6, "Web tools"):
-//! reading their arguments, judging the address, and planning the call.
+//! The web tools `web.fetch`, `web.search` and `http.request` (section 6,
+//! "Web tools"): reading their arguments, judging the address, and planning
+//! the call.
 //!
 //! The node makes no network connection; it only decides. The engine makes
 //! the request, after asking the node to journal it, and applies the same
@@ -29,6 +30,17 @@ pub const WEB_SERVER: &str = "galamay.web";
 pub const FETCH_TOOL: &str = "web.fetch";
 /// `http.request`.
 pub const REQUEST_TOOL: &str = "http.request";
+/// `web.search`.
+pub const SEARCH_TOOL: &str = "web.search";
+/// Longest search words, in characters.
+pub const QUERY_MAX: usize = 400;
+/// How many results `web.search` gives when `count` is left out.
+pub const SEARCH_COUNT_DEFAULT: usize = 8;
+/// Most results `web.search` gives.
+pub const SEARCH_COUNT_MAX: usize = 20;
+/// The results page of the default search source (DuckDuckGo's page that
+/// works without scripts).
+pub const DUCKDUCKGO_ENDPOINT: &str = "https://html.duckduckgo.com/html/";
 /// Longest address, in characters.
 pub const URL_MAX: usize = 2_048;
 /// Most headers of one request.
@@ -45,7 +57,75 @@ pub const USER_AGENT_NAME: &str = "Galamay";
 
 /// Whether `tool` is one of the web tools.
 pub fn is_web_tool(tool: &str) -> bool {
-    tool == FETCH_TOOL || tool == REQUEST_TOOL
+    tool == FETCH_TOOL || tool == REQUEST_TOOL || tool == SEARCH_TOOL
+}
+
+/// Where `web.search` looks. Only the user sets it, in the desktop app.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum SearchSource {
+    /// DuckDuckGo's results page that needs no script (no key, no account).
+    #[default]
+    Duckduckgo,
+    /// The user's own SearXNG instance, asked for its JSON output.
+    Searxng(Url),
+    /// SearXNG is chosen but no usable address is set.
+    SearxngMissing,
+}
+
+impl SearchSource {
+    /// The page a search is sent to, without the search words, or why there
+    /// is none.
+    pub fn endpoint(&self) -> Result<Url, String> {
+        match self {
+            SearchSource::Duckduckgo => {
+                Url::parse(DUCKDUCKGO_ENDPOINT).map_err(|e| e.to_string())
+            }
+            SearchSource::Searxng(base) => {
+                let mut u = base.clone();
+                let path = format!("{}/search", u.path().trim_end_matches('/'));
+                u.set_path(&path);
+                u.set_query(None);
+                u.set_fragment(None);
+                Ok(u)
+            }
+            SearchSource::SearxngMissing => Err(
+                "the search source is SearXNG, but no address is set. The user can type the address of the instance, or choose the default source, in Galamay's settings"
+                    .into(),
+            ),
+        }
+    }
+
+    /// The address the request goes to, with the search words.
+    pub fn request_url(&self, terms: &str) -> Result<Url, String> {
+        let mut u = self.endpoint()?;
+        {
+            let mut q = u.query_pairs_mut();
+            q.append_pair("q", terms);
+            if matches!(self, SearchSource::Searxng(_)) {
+                q.append_pair("format", "json");
+            }
+        }
+        Ok(u)
+    }
+
+    /// The name of the source, for results and messages.
+    pub fn name(&self) -> &'static str {
+        match self {
+            SearchSource::Duckduckgo => "DuckDuckGo",
+            SearchSource::Searxng(_) | SearchSource::SearxngMissing => "SearXNG",
+        }
+    }
+}
+
+/// Reads the address of a SearXNG instance the user typed: an `http` or
+/// `https` address with no credentials, query or fragment. A path is kept
+/// (an instance may live under one).
+pub fn parse_searxng_url(raw: &str) -> Result<Url, String> {
+    let url = parse_url(raw)?;
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err("the address of the instance has no ? or # part; write it as https://search.example.org".into());
+    }
+    Ok(url)
 }
 
 /// What the user set for the web tools, as the engine tells the node.
@@ -62,6 +142,8 @@ pub struct WebPolicy {
     pub read_hosts: Vec<String>,
     /// Hosts whose reads and changes run without asking in Auto mode.
     pub write_hosts: Vec<String>,
+    /// Where `web.search` looks.
+    pub search: SearchSource,
 }
 
 impl WebPolicy {
@@ -698,6 +780,113 @@ pub fn parse_call(tool: &str, args: &Value) -> Result<WebCall, String> {
     })
 }
 
+/// A `web.search` call, read from its arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchCall {
+    /// The search words, on one line.
+    pub query: String,
+    /// How many results to give, at most [`SEARCH_COUNT_MAX`].
+    pub count: usize,
+    /// Whether `count` was given above the most and lowered to it.
+    pub count_lowered: bool,
+    /// A domain to keep the results to.
+    pub site: Option<String>,
+}
+
+impl SearchCall {
+    /// The words sent to the search service: the query, and `site:` when a
+    /// domain is asked for.
+    pub fn terms(&self) -> String {
+        match &self.site {
+            Some(s) => format!("{} site:{s}", self.query),
+            None => self.query.clone(),
+        }
+    }
+}
+
+/// Checks the domain of a `site` argument and writes it in its plain form:
+/// a name such as `docs.rs`, no scheme, port, path or star.
+pub fn clean_site(site: &str) -> Result<String, String> {
+    let s = site.trim();
+    let bad = || {
+        format!(
+            "site must be a domain name such as docs.rs, with no scheme, port or path, not {}",
+            crate::text::quote(s, 64)
+        )
+    };
+    if s.starts_with('*') {
+        return Err(bad());
+    }
+    clean_host_entry(s).map_err(|_| bad())
+}
+
+/// Reads the arguments of `web.search`: `query`, and optionally `count`
+/// (default 8, at most 20; more is lowered to 20) and `site`.
+pub fn parse_search(args: &Value) -> Result<SearchCall, String> {
+    let empty = Map::new();
+    let m = match args {
+        Value::Object(m) => m,
+        Value::Null => &empty,
+        _ => return Err(format!("the arguments of {SEARCH_TOOL} must be an object")),
+    };
+    only_keys(m, &["query", "count", "site"], SEARCH_TOOL)?;
+    let query = match m.get("query") {
+        Some(Value::String(s)) => s
+            .split(|c: char| c.is_control() || c.is_whitespace())
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>()
+            .join(" "),
+        Some(_) => return Err("query must be text".into()),
+        None => return Err("query is missing".into()),
+    };
+    if query.is_empty() {
+        return Err("query is empty".into());
+    }
+    if query.chars().count() > QUERY_MAX {
+        return Err(format!(
+            "query is longer than {QUERY_MAX} characters; use fewer, more specific words"
+        ));
+    }
+    let (count, count_lowered) = match m.get("count") {
+        None | Some(Value::Null) => (SEARCH_COUNT_DEFAULT, false),
+        Some(v) => {
+            let n = v.as_u64().filter(|n| *n >= 1).ok_or_else(|| {
+                format!("count must be a whole number from 1 to {SEARCH_COUNT_MAX}")
+            })?;
+            match usize::try_from(n) {
+                Ok(n) if n <= SEARCH_COUNT_MAX => (n, false),
+                _ => (SEARCH_COUNT_MAX, true),
+            }
+        }
+    };
+    let site = match m.get("site") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s.trim().is_empty() => None,
+        Some(Value::String(s)) => Some(clean_site(s)?),
+        Some(_) => return Err("site must be text".into()),
+    };
+    Ok(SearchCall {
+        query,
+        count,
+        count_lowered,
+        site,
+    })
+}
+
+/// The search as the approval and the journal show it, as JSON: the page it
+/// goes to (the host the user may allow), the words, the count and the site.
+pub fn shown_search(call: &SearchCall, endpoint: &Url) -> Value {
+    let mut v = json!({
+        "url": shown_url(endpoint),
+        "search": call.query,
+        "count": call.count,
+    });
+    if let Some(s) = &call.site {
+        v["site"] = json!(s);
+    }
+    v
+}
+
 /// The address as the approval and the journal show it: as the parser wrote
 /// it, with no fragment (it is never sent), and with the value of any query
 /// parameter whose name holds a secret masked.
@@ -795,7 +984,7 @@ fn refused(req: &Request, summary: String, reason: String) -> PlanResult {
 }
 
 impl Inner {
-    /// Plans a call of `web.fetch` or `http.request`. It never runs without
+    /// Plans a call of `web.fetch`, `web.search` or `http.request`. It never runs without
     /// the user's say: it asks in every approval mode but Bypass, except
     /// that in Auto mode the host the user listed does not ask. A call to
     /// this computer or the network asks in every mode but Bypass, and only
@@ -809,6 +998,9 @@ impl Inner {
                 rough,
                 "The user switched off the web tools in Galamay's settings.".into(),
             );
+        }
+        if req.tool == SEARCH_TOOL {
+            return self.plan_search(req);
         }
         let call = match parse_call(&req.tool, &req.args) {
             Ok(c) => c,
@@ -869,45 +1061,145 @@ impl Inner {
             )
         };
         let tool = if call.fetch { "fetch" } else { "request" };
-        let pretty = serde_json::to_string_pretty(&shown).unwrap_or_default();
-        PlanResult {
-            planned: Planned {
-                call_id: req.id.clone(),
-                tool: req.tool.clone(),
-                verdict: Verdict::NeedsApproval,
-                reason,
-                kind: Some(Kind::External),
-                reversible: false,
+        external_plan(
+            req,
+            Shape {
                 summary,
-                effects: vec![Effect {
-                    op: "call".into(),
-                    from: Some(format!("{}:{}", target.host, target.port)),
-                    to: None,
-                }],
-                contents: None,
-                tainted: true,
-                moves_folder: false,
-                always_asks: local,
+                reason,
+                target: &target,
+                shown,
+                tool,
+                read_only: call.reads(),
+                destructive: call.method == "DELETE",
                 auto_allow,
-                auto_run: None,
-                run: None,
-                content: None,
-                command: None,
-                external: Some(galamay_protocol::wire::ExternalPreview {
-                    server: WEB_SERVER.into(),
-                    tool: tool.into(),
-                    arguments: pretty,
-                    complete: true,
-                    read_only: call.reads(),
-                    destructive: call.method == "DELETE",
-                }),
             },
-            action: Some(Action::External {
+        )
+    }
+
+    /// Plans a call of `web.search`. It asks like `web.fetch`: the host is
+    /// the search service the user chose, so a host the user listed for
+    /// reading runs in Auto mode, and an instance on this computer or
+    /// network needs local addresses allowed and asks every time.
+    fn plan_search(&self, req: &Request) -> PlanResult {
+        let rough = crate::text::quote(&req.tool, 32);
+        let policy = &self.web;
+        let call = match parse_search(&req.args) {
+            Ok(c) => c,
+            Err(e) => return refused(req, rough, format!("Nothing was sent: {e}.")),
+        };
+        let summary = format!(
+            "Search the web for \"{}\"",
+            crate::text::quote(&call.query, 200)
+        );
+        let endpoint = match policy.search.endpoint() {
+            Ok(u) => u,
+            Err(e) => return refused(req, summary, format!("Nothing was sent: {e}.")),
+        };
+        let target = match check_target(&endpoint, policy.allow_local) {
+            Ok(t) => t,
+            Err(e) => {
+                return refused(
+                    req,
+                    summary,
+                    format!("Nothing was sent: the search service: {e}."),
+                );
+            }
+        };
+        let local = target.local.is_some();
+        let auto_allow = !local && policy.reads_listed(&target.host);
+        let host = crate::text::quote(&target.host, 64);
+        let reason = if let Some(what) = target.local {
+            format!(
+                "This sends your search words to {host}, {what}, which you allowed in Galamay's settings. A call to your own computer or network needs your approval every time, in every approval mode but Bypass."
+            )
+        } else if auto_allow {
+            format!(
+                "This sends your search words to {host} on the internet. You allowed that host, so Auto mode runs it without asking; every other mode asks."
+            )
+        } else {
+            format!(
+                "This sends your search words to {host} on the internet and reads the results page. It needs your approval unless the approval mode lets it run (Bypass, or Auto for a host you allowed)."
+            )
+        };
+        external_plan(
+            req,
+            Shape {
+                summary,
+                reason,
+                target: &target,
+                shown: shown_search(&call, &endpoint),
+                tool: "search",
+                read_only: true,
+                destructive: false,
+                auto_allow,
+            },
+        )
+    }
+}
+
+/// What the plan of an external web call is made of.
+struct Shape<'a> {
+    summary: String,
+    reason: String,
+    target: &'a Target,
+    shown: Value,
+    tool: &'static str,
+    read_only: bool,
+    destructive: bool,
+    auto_allow: bool,
+}
+
+/// The plan every web call has in common: it asks, taints the task and is
+/// never undone.
+fn external_plan(req: &Request, shape: Shape<'_>) -> PlanResult {
+    let Shape {
+        summary,
+        reason,
+        target,
+        shown,
+        tool,
+        read_only,
+        destructive,
+        auto_allow,
+    } = shape;
+    let pretty = serde_json::to_string_pretty(&shown).unwrap_or_default();
+    PlanResult {
+        planned: Planned {
+            call_id: req.id.clone(),
+            tool: req.tool.clone(),
+            verdict: Verdict::NeedsApproval,
+            reason,
+            kind: Some(Kind::External),
+            reversible: false,
+            summary,
+            effects: vec![Effect {
+                op: "call".into(),
+                from: Some(format!("{}:{}", target.host, target.port)),
+                to: None,
+            }],
+            contents: None,
+            tainted: true,
+            moves_folder: false,
+            always_asks: target.local.is_some(),
+            auto_allow,
+            auto_run: None,
+            run: None,
+            content: None,
+            command: None,
+            external: Some(galamay_protocol::wire::ExternalPreview {
                 server: WEB_SERVER.into(),
                 tool: tool.into(),
-                arguments: shown,
+                arguments: pretty,
+                complete: true,
+                read_only,
+                destructive,
             }),
-        }
+        },
+        action: Some(Action::External {
+            server: WEB_SERVER.into(),
+            tool: tool.into(),
+            arguments: shown,
+        }),
     }
 }
 

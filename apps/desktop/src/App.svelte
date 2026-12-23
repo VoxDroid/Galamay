@@ -8,7 +8,6 @@
   import Mark from './lib/components/Mark.svelte';
   import TitleBar from './lib/components/TitleBar.svelte';
   import Stage from './lib/components/Stage.svelte';
-  import { plural } from './lib/text.ts';
   import type { GlyphName } from './generated/glyphs.ts';
   import StatusScreen from './screens/StatusScreen.svelte';
   import PairingScreen from './screens/PairingScreen.svelte';
@@ -20,6 +19,7 @@
   import ProcessesScreen from './screens/ProcessesScreen.svelte';
   import ServersScreen from './screens/ServersScreen.svelte';
   import SkillsScreen from './screens/SkillsScreen.svelte';
+  import SchedulesScreen from './screens/SchedulesScreen.svelte';
   import SitesScreen from './screens/SitesScreen.svelte';
   import AboutScreen from './screens/AboutScreen.svelte';
   import HelpScreen from './screens/HelpScreen.svelte';
@@ -29,15 +29,16 @@
   import { refocus } from './lib/focus.ts';
   import { tick } from 'svelte';
   import { IN_SETTINGS } from './lib/places.ts';
+  import { tr, trn } from './generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
   const PLACES: { id: Screen; label: string; glyph: GlyphName }[] = [
-    { id: 'status', label: 'Home', glyph: 'home' },
-    { id: 'approvals', label: 'Approvals', glyph: 'needs-approval' },
-    { id: 'history', label: 'History', glyph: 'history' },
-    { id: 'folders', label: 'Folders', glyph: 'folder' },
-    { id: 'settings', label: 'Settings', glyph: 'settings' },
+    { id: 'status', label: tr('Home'), glyph: 'home' },
+    { id: 'approvals', label: tr('Approvals'), glyph: 'needs-approval' },
+    { id: 'history', label: tr('History'), glyph: 'history' },
+    { id: 'folders', label: tr('Folders'), glyph: 'folder' },
+    { id: 'settings', label: tr('Settings'), glyph: 'settings' },
   ];
   /** Ctrl and a number open a page; the numbers are those of earlier versions. */
   const KEYS: Record<string, Screen | undefined> = {
@@ -120,17 +121,17 @@
 {:else if !app.ready}
   <div class="boot-error">
     <Mark size={48} />
-    <h1 class="display d3">Galamay could not show its window.</h1>
+    <h1 class="display d3">{tr('Galamay could not show its window.')}</h1>
     <p class="lg">{app.loadError}</p>
     <div>
-      <button type="button" class="btn btn-ink" onclick={() => void app.start()}>Try again</button>
+      <button type="button" class="btn btn-ink" onclick={() => void app.start()}>{tr('Try again')}</button>
     </div>
   </div>
 {:else if app.engine.state === 'failed'}
   <StartFailure {app} />
 {:else}
   <div class="shell">
-    <nav class="rail" aria-label="Places" bind:this={rail}>
+    <nav class="rail" aria-label={tr('Places')} bind:this={rail}>
       <span
         class="marker"
         class:down={marker.down}
@@ -151,10 +152,10 @@
           <Glyph name={p.glyph} size={20} />
           <span>{p.label}</span>
           {#if p.id === 'approvals' && waiting > 0}
-            <span class="count" data-palette="approval" aria-label={plural(waiting, 'waiting', 'waiting')}>{waiting}</span>
+            <span class="count" data-palette="approval" aria-label={trn(waiting, '{n} waiting', '{n} waiting')}>{waiting}</span>
           {/if}
           {#if p.id === 'settings' && runningCount > 0}
-            <span class="count" data-palette="running" data-testid="menu-running" aria-label={plural(runningCount, 'program running', 'programs running')}>{runningCount}</span>
+            <span class="count" data-palette="running" data-testid="menu-running" aria-label={trn(runningCount, '{n} program running', '{n} programs running')}>{runningCount}</span>
           {/if}
         </button>
       {/each}
@@ -165,10 +166,10 @@
       <div class="band raised reach" role="status" data-palette="approval" data-testid="approval-band">
         <Glyph name="needs-approval" size={20} />
         <p>
-          <span class="strong">{waiting === 1 ? 'A request needs your answer.' : `${String(waiting)} requests need your answer.`}</span>
-          <span class="muted">Nothing changes until you answer.</span>
+          <span class="strong">{trn(waiting, 'A request needs your answer.', '{n} requests need your answer.', { n: String(waiting) })}</span>
+          <span class="muted">{tr('Nothing changes until you answer.')}</span>
         </p>
-        <button type="button" class="btn btn-ink" onclick={() => go('approvals')}>Review</button>
+        <button type="button" class="btn btn-ink" onclick={() => go('approvals')}>{tr('Review')}</button>
       </div>
     {/if}
 
@@ -176,21 +177,21 @@
       <div class="band raised reach" role="status" data-palette="running" data-testid="bypass-band">
         <Glyph name="running" size={20} />
         <p>
-          <span class="strong">Bypass is on: every change runs without asking.</span>
-          <span class="muted">It lasts until Galamay quits. File changes can still be undone; commands cannot.</span>
+          <span class="strong">{tr('Bypass is on: every change runs without asking.')}</span>
+          <span class="muted">{tr('It lasts until Galamay quits. File changes can still be undone; commands cannot.')}</span>
         </p>
         <button type="button" class="btn btn-ink" data-testid="bypass-off" disabled={app.busy.has('mode')} onclick={() => void app.setMode('manual')}
-          >Back to Manual</button
+          >{tr('Back to Manual')}</button
         >
       </div>
     {:else if app.bypassEnded}
       <div class="band raised reach" role="status" data-palette="paused" data-testid="bypass-ended">
         <Glyph name="paused" size={20} />
         <p>
-          <span class="strong">The approval mode is back to Manual.</span>
-          <span class="muted">Bypass was on when Galamay last quit, and it lasts only until then.</span>
+          <span class="strong">{tr('The approval mode is back to Manual.')}</span>
+          <span class="muted">{tr('Bypass was on when Galamay last quit, and it lasts only until then.')}</span>
         </p>
-        <button type="button" class="text-btn" data-testid="bypass-ended-dismiss" onclick={() => void app.dismissBypassEnded()}>Dismiss</button>
+        <button type="button" class="text-btn" data-testid="bypass-ended-dismiss" onclick={() => void app.dismissBypassEnded()}>{tr('Dismiss')}</button>
       </div>
     {/if}
 
@@ -198,7 +199,7 @@
       {#key app.screen}
       <div class="column" class:back>
         {#if place === 'settings' && app.screen !== 'settings'}
-          <button type="button" class="text-btn up" data-testid="back-to-settings" onclick={() => go('settings')}><span class="left"><Glyph name="expand" size={16} /></span> Settings</button>
+          <button type="button" class="text-btn up" data-testid="back-to-settings" onclick={() => go('settings')}><span class="left"><Glyph name="expand" size={16} /></span> {tr('Settings')}</button>
         {/if}
         {#if app.screen === 'status'}
           <StatusScreen {app} {go} />
@@ -216,6 +217,8 @@
           <ServersScreen {app} />
         {:else if app.screen === 'skills'}
           <SkillsScreen {app} />
+        {:else if app.screen === 'schedules'}
+          <SchedulesScreen {app} />
         {:else if app.screen === 'sites'}
           <SitesScreen {app} />
         {:else if app.screen === 'help'}
@@ -287,17 +290,17 @@
     display: flex;
     flex-direction: column;
     gap: var(--gm-space-2);
-    width: 216px;
+    min-width: 216px;
     padding: 17px 12px;
     border-right: var(--gm-border-hair) solid var(--gm-line);
   }
 
   :global(:root[data-text='large']) .rail {
-    width: 232px;
+    min-width: 232px;
   }
 
   :global(:root[data-text='larger']) .rail {
-    width: 250px;
+    min-width: 250px;
   }
 
   .place {
@@ -335,6 +338,7 @@
 
   .place .count {
     margin-left: auto;
+    flex: none;
   }
 
   .place :global(.glyph) {

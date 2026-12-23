@@ -10,9 +10,9 @@ use crate::types::Request;
 
 impl Inner {
     /// `sqlite.query` and `sqlite.schema`.
-    pub(super) fn op_sqlite(&self, a: &SqliteAction) -> Result<String, Fail> {
+    pub(super) fn op_sqlite(&self, task: &str, a: &SqliteAction) -> Result<String, Fail> {
         let limits = QueryLimits::default();
-        match a {
+        let out = match a {
             SqliteAction::Query {
                 path,
                 sql,
@@ -23,7 +23,9 @@ impl Inner {
                 sqlite::schema(&self.data_dir, path, table.as_deref(), limits)
             }
         }
-        .map_err(Fail::new)
+        .map_err(Fail::new)?;
+        self.taint_for(task, &crate::paths::display(a.path()))?;
+        Ok(out)
     }
 
     /// An extra tool the engine runs: the journal row is written (and stays
@@ -45,7 +47,7 @@ impl Inner {
             arguments: note,
             end: None,
         };
-        let (_, step) = self.begin(task, r, summary, &rec, None)?;
+        // First, so that a failure leaves no row of a call that never ran.
         if crate::tools::taints(&tool) {
             self.db.set_tainted(task).map_err(|e| {
                 Fail::new(format!(
@@ -53,6 +55,7 @@ impl Inner {
                 ))
             })?;
         }
+        let (_, step) = self.begin(task, r, summary, &rec, None)?;
         self.external_starts.push(crate::types::ExternalStart {
             task: task.to_string(),
             call_id: r.id.clone(),

@@ -10,8 +10,10 @@
   import PromptsBlock from './PromptsBlock.svelte';
   import RolesBlock from './RolesBlock.svelte';
   import CommandsBlock from './CommandsBlock.svelte';
-  import { SKILL_WORDS, plural } from '../lib/text.ts';
+  import HooksBlock from './HooksBlock.svelte';
+  import { SKILL_WORDS } from '../lib/text.ts';
   import { onMount } from 'svelte';
+  import { say, tr, trn } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -39,16 +41,16 @@
 </script>
 
 <section aria-labelledby="skills-title" class="screen" data-testid="skills">
-  <h1 id="skills-title" class="display d2">Skills</h1>
+  <h1 id="skills-title" class="display d2">{tr('Skills')}</h1>
   <p class="lg explain">{SKILL_WORDS.explain}</p>
   <p class="sm explain" data-testid="skills-trust">{SKILL_WORDS.trust}</p>
 
-  {#if app.skillsError}<Alert kind="failed" text={app.skillsError} testid="skills-load-error" />{/if}
-  {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="skills-error" />{/if}
+  {#if app.skillsError}<Alert kind="failed" text={say(app.skillsError)} testid="skills-load-error" />{/if}
+  {#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} testid="skills-error" />{/if}
 
   <div class="actions">
     <button type="button" class="btn btn-outline" data-testid="skills-open-folder" disabled={app.busy.has('open-skills')} onclick={() => void open(() => app.openSkillsFolder())}
-      >Open the skills folder</button
+      >{tr('Open the skills folder')}</button
     >
     <span class="sm muted">{SKILL_WORDS.where}</span>
   </div>
@@ -65,7 +67,7 @@
             {#if s.broken}<span class="sm" data-testid="skill-state">{SKILL_WORDS.broken}</span>{/if}
           </div>
           {#if s.description}<p class="sm"><SafeText value={s.description} max={300} oneLine /></p>{/if}
-          {#if s.problem}<p class="sm muted" data-testid="skill-problem"><SafeText value={s.problem} max={400} /></p>{/if}
+          {#if s.problem}<p class="sm muted" data-testid="skill-problem"><SafeText value={say(s.problem)} max={400} /></p>{/if}
           <p class="sm muted"><PathText value={s.folder} /></p>
           <div class="actions">
             {#if !s.broken}
@@ -85,13 +87,13 @@
               class="text-btn sm"
               data-testid="skill-open"
               disabled={app.busy.has(`open-skill:${s.folder}`)}
-              onclick={() => void open(() => app.openSkillFolder(s.folder))}>Open folder</button
+              onclick={() => void open(() => app.openSkillFolder(s.folder))}>{tr('Open folder')}</button
             >
           </div>
         </li>
       {/each}
     </ul>
-    {#if skills.length > 0}<p class="sm muted">{plural(skills.length, 'skill folder', 'skill folders')} found.</p>{/if}
+    {#if skills.length > 0}<p class="sm muted">{trn(skills.length, '{n} skill folder found.', '{n} skill folders found.')}</p>{/if}
   {/if}
 
   <hr class="hair" />
@@ -102,6 +104,9 @@
 
   <hr class="hair" />
   <CommandsBlock {app} />
+
+  <hr class="hair" />
+  <HooksBlock {app} />
 </section>
 
 <style>

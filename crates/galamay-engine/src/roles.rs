@@ -187,3 +187,6 @@ mod tests {
         assert_eq!(with_words(&long, "Be brief."), long);
     }
 }
+
+#[cfg(test)]
+mod rest_tests;

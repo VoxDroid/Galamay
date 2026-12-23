@@ -67,7 +67,7 @@ pub(crate) fn definitions(allow_send: bool) -> Vec<Value> {
         json!({"name": "galamay_chat_mode", "description": "Asks a chat on a site with two modes (Gemini: chat or task) to switch to `chat` or `task`. It presses the site's own mode switch and nothing else, and reads the mode again afterwards. Refused while the AI is writing or a task works in that chat. Unless the user allowed it for every chat, only an empty new chat is switched; the page says plainly when there is no switch to press. This changes the site's page, never a setting of Galamay's.", "inputSchema": schema(&json!({"tab": {"type": "integer"}, "mode": {"type": "string", "enum": ["chat", "task"]}}), &["tab", "mode"])}),
     ];
     if allow_send {
-        v.push(json!({"name": "galamay_chat_send", "description": "Types a message into a chat and sends it as the user's own message. Refused while the AI is writing, while a task works in that chat, for an unknown tab, and more than once per tab every 10 seconds or 30 times an hour. With `mode`, the chat is first switched as galamay_chat_mode does, and nothing is sent if that fails. If the site took the message but its tab is in the background, the answer has waiting: tab_hidden: the message is in the chat and is not sent again.", "inputSchema": schema(&json!({"tab": {"type": "integer"}, "text": {"type": "string", "minLength": 1, "maxLength": MAX_SEND_CHARS}, "mode": {"type": "string", "enum": ["chat", "task"]}}), &["tab", "text"])}));
+        v.push(json!({"name": "galamay_chat_send", "description": "Types a message into a chat and sends it as the user's own message. Refused while the AI is writing, while a task works in that chat, for an unknown tab, and more than once per tab every 10 seconds or 30 times an hour in all tabs together. With `mode`, the chat is first switched as galamay_chat_mode does, and nothing is sent if that fails. If the site took the message but its tab is in the background, the answer has waiting: tab_hidden: the message is in the chat and is not sent again.", "inputSchema": schema(&json!({"tab": {"type": "integer"}, "text": {"type": "string", "minLength": 1, "maxLength": MAX_SEND_CHARS}, "mode": {"type": "string", "enum": ["chat", "task"]}}), &["tab", "text"])}));
     }
     v
 }
@@ -345,36 +345,12 @@ async fn task(ctx: &ControlCtx, args: &Value) -> Res {
 
 async fn history(ctx: &ControlCtx, args: &Value) -> Res {
     let limit = ranged(args, "limit", 1, 100, 20)?;
+    let most = u32::try_from(limit).unwrap_or(100);
     let node = ctx.node.clone();
-    let rows = tokio::task::spawn_blocking(move || {
-        let mut tasks = node.tasks()?;
-        tasks.sort_by(|a, b| {
-            b.created_at
-                .cmp(&a.created_at)
-                .then_with(|| b.id.cmp(&a.id))
-        });
-        let mut rows = Vec::new();
-        for t in tasks {
-            for e in node.journal(&t.id)? {
-                rows.push((t.id.clone(), e));
-            }
-            if rows.len() >= limit * 2 {
-                break;
-            }
-        }
-        Ok::<_, galamay_node::NodeError>(rows)
-    })
-    .await
-    .map_err(|_| "The engine stopped.".to_owned())?
-    .map_err(|e| sentence(&EngineError::Node(e)))?;
-    let mut rows = rows;
-    rows.sort_by(|a, b| {
-        b.1.created_at
-            .cmp(&a.1.created_at)
-            .then_with(|| b.0.cmp(&a.0))
-            .then_with(|| b.1.step.cmp(&a.1.step))
-    });
-    rows.truncate(limit);
+    let rows = tokio::task::spawn_blocking(move || node.newest_steps(most))
+        .await
+        .map_err(|_| "The engine stopped.".to_owned())?
+        .map_err(|e| sentence(&EngineError::Node(e)))?;
     let out: Vec<Value> = rows
         .iter()
         .map(|(task, e)| {
@@ -562,7 +538,7 @@ async fn chat_send(ctx: &ControlCtx, args: &Value) -> Res {
         switch_mode(ctx, tab, mode).await?;
     }
     let reserved = ctx.reserve_send(tab).map_err(|wait| {
-        format!("Too many sends: wait {wait} seconds before sending again. At most one message per tab every 10 seconds and 30 an hour are sent.")
+        format!("Too many sends: wait {wait} seconds before sending again. At most one message per tab every 10 seconds, and 30 an hour in all tabs together, are sent.")
     })?;
     let text_owned = text.to_owned();
     let sent = ctx

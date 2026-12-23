@@ -36,6 +36,8 @@ mod events;
 mod extras;
 mod frames;
 mod gitrun;
+mod hooks;
+mod httpgate;
 mod instrfiles;
 pub mod link;
 mod liststore;
@@ -54,6 +56,7 @@ mod prompts;
 mod roles;
 mod rules;
 mod safety;
+mod schedule;
 mod secure;
 mod settings_log;
 mod shared;
@@ -62,6 +65,8 @@ mod skills;
 mod taskstore;
 mod terminal;
 mod todo;
+mod toolserver;
+mod unattended;
 mod watch;
 mod web;
 mod workstyle;
@@ -80,17 +85,21 @@ pub use control::{
     SEND_WINDOW, SENDS_PER_HOUR,
 };
 pub use core::{
-    ChatView, EngineStatus, LiveTask, NOT_INSERTED, NOT_RECORDED, PAGE_LEFT_DURING_SEND,
-    PASTED_AS_ATTACHMENT, PendingApproval, TAKEN_TAB_HIDDEN,
+    AwayChat, ChatView, EngineStatus, HelpChat, LiveTask, NOT_INSERTED, NOT_RECORDED,
+    PAGE_LEFT_DURING_SEND, PASTED_AS_ATTACHMENT, PendingApproval, TAKEN_TAB_HIDDEN, Unattended,
 };
 pub use engine::{Engine, PairingCode};
 pub use error::EngineError;
-pub use events::{EngineEvent, ModeSource, PairingClosedCause};
+pub use events::{BrowserFamily, EngineEvent, ModeSource, PairingClosedCause};
 pub use extras::{
     Clipboard, DiskFact, EXTRA_TOOLS_FILE, ExtraBackends, RawImage, ScreenSource, SystemFacts,
     SystemSource, WindowChoice,
 };
 pub use galamay_protocol::extras::ExtraTools;
+pub use hooks::{
+    DEFAULT_TIMEOUT_SECS as HOOK_DEFAULT_TIMEOUT_SECS, HOOKS_FILE, HookWhen, MAX_HOOKS,
+    MAX_TIMEOUT_SECS as HOOK_MAX_TIMEOUT_SECS, SavedHook,
+};
 pub use instrfiles::{
     InstructionFile, PROJECT_FILES, START_CAP as INSTRUCTIONS_START_CAP, USER_FILE,
     USER_FILE_MAX_CHARS,
@@ -98,6 +107,7 @@ pub use instrfiles::{
 pub use mcp::config::{
     MCP_SERVERS_FILE, McpConfig, ServerConfig, ServerRule, ToolSetting, Transport,
 };
+pub use mcp::oauth::{MCP_SIGNIN_FILE, PlanHost, SignInPlan, SignInView};
 pub use mcp::{ServerStatus, ServerTool};
 pub use modestore::MODE_FILE;
 pub use mycommands::{COMMANDS_FILE, MAX_COMMANDS, SavedCommand};
@@ -120,6 +130,10 @@ pub use prompts::{PROMPTS_FILE, SavedPrompt};
 pub use roles::{MAX_ROLES, ROLES_FILE, Role};
 pub use rules::COMMAND_RULES_FILE;
 pub use safety::{SAFETY_SETTINGS_FILE, SafetySettings};
+pub use schedule::{
+    LastRun, MAX_SCHEDULE_NAME_CHARS, MAX_SCHEDULE_TEXT_CHARS, MAX_SCHEDULES, RunResult,
+    ScheduleDraft, ScheduleInfo, When,
+};
 pub use settings_log::SETTINGS_LOG_FILE;
 pub use sites::{
     MAX_RESULT_CHARS, MIN_RESULT_CHARS, SITE_SETTINGS_FILE, SITES, SiteSettings, SiteSize,
@@ -130,11 +144,16 @@ pub use skills::{
 };
 pub use taskstore::{MAX_KEPT_TASKS, TASKS_FILE, TaskSummary};
 pub use todo::{TodoItem, TodoList};
+pub use toolserver::{
+    ProgramInfo, TOOL_SERVER_CALLS, TOOL_SERVER_IDLE, TOOL_SERVER_REQUESTS, TOOL_SERVER_SESSIONS,
+    TOOL_SERVER_SETTINGS_FILE, TOOL_SERVER_TOKEN_FILE, TOOL_SERVER_WAIT, ToolServerStatus,
+};
+pub use unattended::UNATTENDED_FILE;
 pub use watch::{
     WATCH_IDLE_STOP, WATCH_LIFETIME, WATCH_PENDING_MAX, WATCH_POLL_EVERY, WATCH_READ_MAX,
     WATCHES_PER_CHAT, WATCHES_TOTAL, WatchInfo,
 };
-pub use web::{WEB_SETTINGS_FILE, WebSettings};
+pub use web::{SearchChoice, WEB_SETTINGS_FILE, WebSettings};
 pub use workstyle::{ChatInstructions, WORKSTYLE_SETTINGS_FILE, WorkStyleSettings};
 
 /// Re-exports of the node types that appear in the API: in [`Engine`]'s

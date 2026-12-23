@@ -5,13 +5,15 @@
   // system refused. No glyph: the set's `copy` drawing means the file-copy
   // tool, and the two meanings must not share a drawing.
   import { COPIED_SHOWN_MS, copyText } from '../clipboard.ts';
+  import { tr } from '../../generated/i18n/tr.ts';
 
   let {
     text,
     what,
     testid,
   }: {
-    text: string;
+    /** The text, or how to get it when the button is pressed; null copies nothing. */
+    text: string | (() => Promise<string | null>);
     /** The button's full name for screen readers, starting with "Copy". */
     what: string;
     testid?: string | undefined;
@@ -22,7 +24,8 @@
 
   async function copy(): Promise<void> {
     clearTimeout(timer);
-    result = (await copyText(text)) ? 'copied' : 'failed';
+    const value = typeof text === 'string' ? text : await text();
+    result = value !== null && (await copyText(value)) ? 'copied' : 'failed';
     timer = setTimeout(() => (result = null), result === 'copied' ? COPIED_SHOWN_MS : 2 * COPIED_SHOWN_MS);
   }
 
@@ -30,9 +33,9 @@
 </script>
 
 <span class="copy">
-  <button type="button" class="text-btn sm" aria-label={what} data-testid={testid} onclick={() => void copy()}>Copy</button>
+  <button type="button" class="text-btn sm" aria-label={what} data-testid={testid} onclick={() => void copy()}>{tr('Copy')}</button>
   <span class="sm said" role="status" data-testid={testid ? `${testid}-said` : undefined}
-    >{result === 'copied' ? 'Copied' : result === 'failed' ? 'Not copied' : ''}</span
+    >{result === 'copied' ? tr('Copied') : result === 'failed' ? tr('Not copied') : ''}</span
   >
 </span>
 

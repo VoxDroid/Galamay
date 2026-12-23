@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { kimiProvider as spec } from '../../src/providers/kimi.ts';
 import { ChatAdapter } from '../../src/content/adapter.ts';
 import { chatKey } from '../../src/shared/internal.ts';
-import { $, CALL, ESCAPES, UNTAGGED, flush, load, replies, start, stop } from './provider-fixtures.ts';
+import { $, CALL, ESCAPES, UNTAGGED, flush, lexical, load, replies, start, stop } from './provider-fixtures.ts';
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -22,52 +22,6 @@ afterEach(() => {
 /** A Kimi-style chat id: hex in the uuid layout, not a standard version. */
 const ID = '1a2b3c4d-0000-81b9-8000-0123456789ab';
 const EDITOR = '.chat-input-editor[data-lexical-editor="true"]';
-
-/**
- * A Lexical stand-in, as recorded: an `insertText` input event is taken
- * with its line breaks (one paragraph, `<br>` between lines); the browser's
- * own insertion loses the line breaks; a paste over 4,000 bytes becomes a
- * file card and leaves the editor empty.
- */
-function lexical(editor: HTMLElement, onChange: (text: string) => void): { text: () => string; seen: string[] } {
-  let text = '';
-  const seen: string[] = [];
-  const render = (): void => {
-    const p = document.createElement('p');
-    if (text === '') p.append(document.createElement('br'));
-    text.split('\n').forEach((line, i) => {
-      if (i > 0) p.append(document.createElement('br'));
-      if (line !== '') p.append(Object.assign(document.createElement('span'), { textContent: line }));
-    });
-    editor.replaceChildren(p);
-    onChange(text);
-  };
-  editor.addEventListener('beforeinput', (e) => {
-    seen.push(`beforeinput:${e.inputType}`);
-    e.preventDefault();
-    if (e.inputType === 'insertText') text = e.data ?? '';
-    else if (e.inputType === 'deleteContentBackward') text = '';
-    render();
-  });
-  editor.addEventListener('paste', (e) => {
-    seen.push('paste');
-    e.preventDefault();
-    const pasted = e.clipboardData?.getData('text/plain') ?? '';
-    if (new TextEncoder().encode(pasted).length > 4000) return;
-    text = pasted;
-    render();
-  });
-  const exec = (cmd: string, _ui?: boolean, value?: string): boolean => {
-    seen.push(cmd);
-    if (cmd === 'insertText') text = (value ?? '').replace(/\n/g, '');
-    else if (cmd === 'delete') text = '';
-    else return false;
-    render();
-    return true;
-  };
-  Object.defineProperty(document, 'execCommand', { value: exec, configurable: true });
-  return { text: () => text, seen };
-}
 
 /** The page as it behaves live: the control follows the editor, and a click on it adds the turn. */
 function livePage(): { sent: string[]; seen: string[] } {
@@ -114,6 +68,23 @@ describe('Kimi', () => {
     expect(a.chatId()).toBe(id);
     expect(a.onRoute()).toBe(onRoute);
     expect(a.problems()).toEqual(onRoute ? [] : ['off_route']);
+  });
+
+  it('the plan button in the start page\'s header is what the chip stays off; a chat has none', () => {
+    load('kimi', 'idle', '/');
+    const { a } = start(spec);
+    expect(a.underChip()).toBeNull();
+    const header = document.createElement('div');
+    header.className = 'home-header-center';
+    const button = document.createElement('div');
+    button.className = 'membership-upgrade';
+    button.textContent = 'Upgrade your plan';
+    header.append(button);
+    document.body.prepend(header);
+    expect(a.state()).toBe('ready');
+    expect(a.underChip()).toBe(button);
+    header.remove();
+    expect(a.underChip()).toBeNull();
   });
 
   it('page states: a new chat is ready without a scroller; stop is busy; finished is ready', () => {

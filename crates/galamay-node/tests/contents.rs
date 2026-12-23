@@ -48,7 +48,7 @@ fn deleting_a_folder_shows_what_is_inside_it() {
     assert_eq!(p.contents, Some(photos_contents()));
     assert!(
         p.summary
-            .ends_with("It holds 4 files and 1 folder (1,300 bytes)."),
+            .ends_with("Files inside: 4, folders inside: 1 (1,300 bytes)"),
         "{}",
         p.summary
     );
@@ -88,7 +88,12 @@ fn moving_a_folder_shows_what_is_inside_it() {
     );
     assert_eq!(p.verdict, Verdict::NeedsApproval);
     assert_eq!(p.contents, Some(photos_contents()));
-    assert!(p.summary.contains("4 files and 1 folder"), "{}", p.summary);
+    assert!(
+        p.summary
+            .ends_with("Files inside: 4, folders inside: 1 (1,300 bytes)"),
+        "{}",
+        p.summary
+    );
 }
 
 #[test]
@@ -131,7 +136,7 @@ fn an_empty_folder_says_so() {
     let c = p.contents.unwrap();
     assert_eq!((c.files, c.folders, c.bytes, c.more), (0, 0, 0, 0));
     assert!(c.sample.is_empty() && c.complete);
-    assert!(p.summary.ends_with("It is empty."), "{}", p.summary);
+    assert!(p.summary.ends_with("It is empty"), "{}", p.summary);
 }
 
 #[test]

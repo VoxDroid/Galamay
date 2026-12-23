@@ -9,13 +9,13 @@ use std::sync::{Mutex, PoisonError};
 use galamay_engine::{
     Access, ApprovalMode, AttachmentSettings, CommandRule, ControlSettings, JournalEntry,
     McpConfig, OutputPage, PendingApproval, ProbeReport, ProcessInfo, ProcessSettings, RuleDraft,
-    SafetySettings, ScopeRemoval, ServerStatus, TodoList, WatchInfo,
+    SafetySettings, ScopeRemoval, ServerStatus, SignInPlan, TodoList, WatchInfo,
 };
 use galamay_engine::{AccessLevel, ChatAccess, PendingPlan, SiteSize, ToolGroup};
 use galamay_engine::{ChatInstructions, SkillInfo, WorkStyleSettings};
 use serde::Deserialize;
 use tauri::ipc::Channel;
-use tauri::{AppHandle, Manager as _, State};
+use tauri::{AppHandle, Manager as _, Runtime, State};
 use tauri_plugin_dialog::DialogExt as _;
 use tokio::sync::oneshot;
 
@@ -24,12 +24,13 @@ use crate::core::AppCore;
 use crate::error::AppError;
 use crate::model::{
     ControlStatus, DecideInput, EngineView, HistoryRow, PairingView, ScopeView, Snapshot,
-    StatusView, UiEvent, UndoOutcome,
+    StatusView, ToolServerView, UiEvent, UndoOutcome,
 };
+use crate::notify::NativeWords;
 use crate::shell;
 use crate::store::{CloseWindow, Look};
 use crate::updates::{self, UpdateView, Updates};
-use crate::validate::MAX_PATH_CHARS;
+use crate::validate::{self, MAX_PATH_CHARS};
 
 type Core<'a> = State<'a, Arc<AppCore>>;
 
@@ -74,7 +75,7 @@ fn path_len_ok(path: &str) -> Result<(), AppError> {
 /// Opens the event stream for the window and shows the window, which stays
 /// hidden until its page has loaded so it never flashes blank.
 #[tauri::command(rename_all = "snake_case")]
-pub fn subscribe(app: AppHandle, hub: State<'_, Hub>, on_event: Channel<UiEvent>) {
+pub fn subscribe<R: Runtime>(app: AppHandle<R>, hub: State<'_, Hub>, on_event: Channel<UiEvent>) {
     *hub.channel.lock().unwrap_or_else(PoisonError::into_inner) = Some(on_event);
     shell::page_ready(&app);
 }
@@ -290,7 +291,12 @@ pub enum CloseChoice {
 /// answer becomes what closing the window does from now on; if it cannot be
 /// saved, the window is still hidden or Galamay still quits.
 #[tauri::command(rename_all = "snake_case")]
-pub fn answer_close(app: AppHandle, core: Core<'_>, choice: CloseChoice, remember: bool) {
+pub fn answer_close<R: Runtime>(
+    app: AppHandle<R>,
+    core: Core<'_>,
+    choice: CloseChoice,
+    remember: bool,
+) {
     if remember {
         let _ = core.set_close_window(match choice {
             CloseChoice::Hide => CloseWindow::Tray,
@@ -325,6 +331,39 @@ pub fn set_start_in_tray(core: Core<'_>, value: bool) -> Result<(), AppError> {
 #[tauri::command(rename_all = "snake_case")]
 pub fn set_look(core: Core<'_>, value: Look) -> Result<(), AppError> {
     core.set_look(value)
+}
+
+/// The language chosen for the window; null follows the system's.
+#[tauri::command(rename_all = "snake_case")]
+pub fn language(core: Core<'_>) -> Option<String> {
+    core.language()
+}
+
+/// Sets the language of the window; null follows the system's.
+#[tauri::command(rename_all = "snake_case")]
+pub fn set_language(core: Core<'_>, value: Option<String>) -> Result<(), AppError> {
+    if let Some(v) = &value {
+        validate::language(v)?;
+    }
+    core.set_language(value)
+}
+
+/// The language the window shows now, with its words for the tray and the
+/// notifications; without words they are English.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn use_language<R: Runtime>(
+    app: AppHandle<R>,
+    core: Core<'_>,
+    code: String,
+    words: Option<NativeWords>,
+) -> Result<(), AppError> {
+    validate::language(&code)?;
+    if let Some(w) = &words {
+        w.check()?;
+    }
+    core.use_language(code, words).await;
+    crate::shell::tray_words(&app).await;
+    Ok(())
 }
 
 /// Where an update stands.
@@ -368,8 +407,8 @@ pub enum WindowAction {
 /// The buttons and the empty part of the window's own title bar. Returns
 /// whether the window now fills the screen.
 #[tauri::command(rename_all = "snake_case")]
-pub fn window_control(
-    window: tauri::WebviewWindow,
+pub fn window_control<R: Runtime>(
+    window: tauri::WebviewWindow<R>,
     action: WindowAction,
 ) -> Result<bool, AppError> {
     let failed = |e: tauri::Error| AppError::Failed(format!("The system refused: {e}"));
@@ -412,7 +451,7 @@ pub fn set_notify_when_hidden(core: Core<'_>, value: bool) -> Result<(), AppErro
 /// Quits. Unless `confirmed`, the window is asked first when the AI's
 /// processes run.
 #[tauri::command(rename_all = "snake_case")]
-pub fn quit_app(app: AppHandle, confirmed: Option<bool>) {
+pub fn quit_app<R: Runtime>(app: AppHandle<R>, confirmed: Option<bool>) {
     if confirmed == Some(true) {
         shell::quit(&app);
     } else {
@@ -510,6 +549,43 @@ pub async fn reconnect_mcp_server(core: Core<'_>, name: String) -> Result<(), Ap
     core.reconnect_mcp_server(&name).await
 }
 
+/// Finds out where a tool server signs in. Nothing opens yet: the window
+/// shows the host first.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn prepare_sign_in(core: Core<'_>, name: String) -> Result<SignInPlan, AppError> {
+    core.prepare_sign_in(&name).await
+}
+
+/// Opens the sign-in that was shown in the browser. The address does not go
+/// to the window.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn start_sign_in(
+    core: Core<'_>,
+    name: String,
+    client_id: Option<String>,
+    client_secret: Option<String>,
+    accept_apart: bool,
+) -> Result<(), AppError> {
+    let address = core
+        .start_sign_in(&name, client_id, client_secret, accept_apart)
+        .await?;
+    let opened = crate::opener::open_address(&address);
+    if opened.is_err() {
+        let _ = core.cancel_sign_in(&name).await;
+    }
+    opened
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn cancel_sign_in(core: Core<'_>, name: String) -> Result<(), AppError> {
+    core.cancel_sign_in(&name).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn sign_out_server(core: Core<'_>, name: String) -> Result<Option<String>, AppError> {
+    core.sign_out_server(&name).await
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub async fn set_attachment_settings(
     core: Core<'_>,
@@ -600,6 +676,36 @@ pub async fn set_control_settings(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+pub async fn tool_server(core: Core<'_>) -> Result<ToolServerView, AppError> {
+    core.tool_server().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_tool_server(core: Core<'_>, on: bool) -> Result<ToolServerView, AppError> {
+    core.set_tool_server(on).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn new_tool_server_port(core: Core<'_>) -> Result<ToolServerView, AppError> {
+    core.new_tool_server_port().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn tool_server_token(core: Core<'_>) -> Result<String, AppError> {
+    core.tool_server_token().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn new_tool_server_token(core: Core<'_>) -> Result<ToolServerView, AppError> {
+    core.new_tool_server_token().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn disconnect_program(core: Core<'_>, id: String) -> Result<ToolServerView, AppError> {
+    core.disconnect_program(&id).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
 pub async fn set_workstyle_settings(
     core: Core<'_>,
     settings: WorkStyleSettings,
@@ -644,6 +750,21 @@ pub async fn set_my_commands(
     core.set_my_commands(commands).await
 }
 
+/// The user's hooks, in the order they run, and the file of lost ones.
+#[tauri::command]
+pub async fn hooks(core: Core<'_>) -> Result<crate::core::HookList, AppError> {
+    core.hooks().await
+}
+
+/// Replaces the user's hooks.
+#[tauri::command]
+pub async fn set_hooks(
+    core: Core<'_>,
+    hooks: Vec<galamay_engine::SavedHook>,
+) -> Result<(), AppError> {
+    core.set_hooks(hooks).await
+}
+
 /// The user's saved prompts, in their order.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn prompts(core: Core<'_>) -> Result<Vec<galamay_engine::SavedPrompt>, AppError> {
@@ -657,6 +778,55 @@ pub async fn set_prompts(
     prompts: Vec<galamay_engine::SavedPrompt>,
 ) -> Result<(), AppError> {
     core.set_prompts(prompts).await
+}
+
+/// The scheduled messages and the chats with process updates.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn unattended(core: Core<'_>) -> Result<galamay_engine::Unattended, AppError> {
+    core.unattended().await
+}
+
+/// Makes or changes a scheduled message.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn save_schedule(
+    core: Core<'_>,
+    draft: galamay_engine::ScheduleDraft,
+) -> Result<String, AppError> {
+    core.save_schedule(draft).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn remove_schedule(core: Core<'_>, id: String) -> Result<(), AppError> {
+    core.remove_schedule(&id).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn pause_schedule(core: Core<'_>, id: String, paused: bool) -> Result<(), AppError> {
+    core.pause_schedule(&id, paused).await
+}
+
+/// Sends a scheduled message now.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn run_schedule_now(core: Core<'_>, id: String) -> Result<(), AppError> {
+    core.run_schedule_now(&id).await
+}
+
+/// Switches on or off telling the AI in a chat of ended processes.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_away_updates(core: Core<'_>, chat: String, on: bool) -> Result<(), AppError> {
+    core.set_away_updates(&chat, on).await
+}
+
+/// Lets the AI in a chat ask other chats, or no longer.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_may_ask(core: Core<'_>, chat: String, on: bool) -> Result<(), AppError> {
+    core.set_may_ask(&chat, on).await
+}
+
+/// Lets a chat take work from other chats, or no longer.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_takes_work(core: Core<'_>, chat: String, on: bool) -> Result<(), AppError> {
+    core.set_takes_work(&chat, on).await
 }
 
 /// Every skill folder found, with whether it can be used and why not.
@@ -814,4 +984,36 @@ fn open_page(address: &str) -> Result<(), AppError> {
 pub async fn open_process_log(core: Core<'_>, task: String, step: u32) -> Result<(), AppError> {
     let file = core.process_log(&task, step).await?;
     crate::opener::open(&file, "the log")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn events_reach_the_window_that_listens_and_go_nowhere_before_one_does() {
+        let hub = Hub::default();
+        assert!(!hub.has_listener());
+        hub.send(UiEvent::Resync);
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        *hub.channel.lock().unwrap() = Some(Channel::new(move |body| {
+            tx.send(body.deserialize::<serde_json::Value>().unwrap())
+                .unwrap();
+            Ok(())
+        }));
+        assert!(hub.has_listener());
+        hub.send(UiEvent::ShowApprovals);
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            serde_json::json!({"kind": "show_approvals"})
+        );
+        assert!(rx.try_recv().is_err(), "what was sent before is not kept");
+    }
+
+    #[test]
+    fn a_folder_location_may_be_as_long_as_the_system_takes() {
+        assert!(path_len_ok(&"a".repeat(MAX_PATH_CHARS)).is_ok());
+        assert!(path_len_ok(&"a".repeat(MAX_PATH_CHARS + 1)).is_err());
+    }
 }

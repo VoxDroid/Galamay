@@ -653,7 +653,7 @@ fn undo_of_delete_does_not_overwrite_a_new_file_at_the_old_place() {
     assert!(
         r.failed[0]
             .reason
-            .contains("Something new is at the original place"),
+            .contains("Something is at the original place"),
         "{r:?}"
     );
     assert_eq!(r.failed[0].path, e.p("a.txt"));

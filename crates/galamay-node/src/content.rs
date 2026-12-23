@@ -175,10 +175,7 @@ fn diff_into(b: &mut Builder, old: &str, new: &str) -> Option<(u64, u64)> {
     }
     let mut shown_to = 0usize;
     'groups: for group in d.grouped_ops(CONTEXT) {
-        let Some(first) = group.first() else {
-            continue;
-        };
-        let start = first.old_range().start;
+        let start = group.first().map_or(0, |op| op.old_range().start);
         if start > shown_to && !b.gap(start - shown_to) {
             break;
         }
@@ -364,5 +361,80 @@ mod tests {
         // Hidden characters are escaped; tabs are kept.
         let c = new_file("a\u{202E}b\tc");
         assert_eq!(c.lines[0].text, "a\\u{202E}b\tc");
+    }
+
+    #[test]
+    fn a_full_preview_stops_and_still_counts_every_change() {
+        // Far apart changes, so there are many groups and many gaps.
+        let old: String = (0..2_000).map(|i| format!("l{i}\n")).collect();
+        let new: String = (0..2_000)
+            .map(|i| match i % 20 {
+                10 => format!("L{i}\n"),
+                _ => format!("l{i}\n"),
+            })
+            .collect();
+        let c = diff(&old, &new);
+        assert!(!c.complete);
+        assert_eq!((c.added, c.removed), (100, 100));
+        assert_eq!(c.lines.len(), MAX_CONTENT_LINES);
+        // A file added after the preview is full still counts.
+        let files = [
+            ("a".to_string(), old.as_str(), new.as_str()),
+            ("b".to_string(), "x\n", "y\n"),
+        ];
+        let c = diff_files(&files);
+        assert!(!c.complete);
+        assert_eq!((c.added, c.removed), (101, 101));
+        assert_eq!(c.lines.len(), MAX_CONTENT_LINES);
+        // One file too large to compare makes the whole preview a summary.
+        let big = "x\n".repeat(DIFF_MAX_LINES + 1);
+        let files = [
+            ("a".to_string(), "x\n", "y\n"),
+            ("b".to_string(), "", big.as_str()),
+        ];
+        assert_eq!(diff_files(&files).kind, ContentKind::Summary);
+        let bytes = "x".repeat(DIFF_MAX_BYTES + 1);
+        assert_eq!(diff(&bytes, "").kind, ContentKind::Summary);
+        assert_eq!(diff("", &bytes).kind, ContentKind::Summary);
+        assert_eq!(diff("", &big).kind, ContentKind::Summary);
+    }
+
+    #[test]
+    fn a_change_that_fills_the_preview_at_a_gap_or_in_a_run_ends_there() {
+        // Every possible place of the last line: a gap or a changed line.
+        for width in 1..=12 {
+            let old: String = (0..2_000).map(|i| format!("l{i}\n")).collect();
+            let new: String = (0..2_000)
+                .map(|i| {
+                    if i % 40 >= 10 && i % 40 < 10 + width {
+                        format!("L{i}\n")
+                    } else {
+                        format!("l{i}\n")
+                    }
+                })
+                .collect();
+            let c = diff(&old, &new);
+            assert!(!c.complete, "{width}");
+            assert!(c.lines.len() <= MAX_CONTENT_LINES, "{width}");
+        }
+        // The same without any change has no lines and no closing gap.
+        let c = diff("a\n", "a\n");
+        assert_eq!((c.added, c.removed, c.lines.len()), (0, 0, 0));
+    }
+}
+
+#[cfg(test)]
+mod last_tests {
+    use super::*;
+
+    #[test]
+    fn a_preview_holds_no_more_characters_than_may_be_shown() {
+        let content = format!("{}\n", "x".repeat(MAX_CONTENT_LINE_CHARS - 1)).repeat(100);
+        for preview in [new_file(&content), diff("", &content)] {
+            let chars: usize = preview.lines.iter().map(|l| l.text.chars().count()).sum();
+            assert!(chars <= MAX_CONTENT_CHARS, "{chars}");
+            assert!(preview.lines.len() < 100 && !preview.complete);
+            assert_eq!(preview.added, 100);
+        }
     }
 }

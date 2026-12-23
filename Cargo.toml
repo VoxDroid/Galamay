@@ -5,7 +5,7 @@ members = ["crates/*", "apps/desktop/src-tauri"]
 [workspace.package]
 version = "0.3.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 publish = false
 
@@ -32,5 +32,7 @@ split-debuginfo = "packed"
 unsafe_code = "forbid"
 
 [workspace.lints.clippy]
+# An `if let` inside an `if` stays readable; no need to join them.
+collapsible_if = "allow"
 unwrap_used = "warn"
 expect_used = "warn"

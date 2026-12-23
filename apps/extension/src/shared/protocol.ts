@@ -410,6 +410,8 @@ export const CLIENT_PLATFORM_CHARS = 16;
 export interface HelloMsg extends Base<'hello'> {
   nonce: string;
   ext_version: string;
+  /** This build knows `now` on a `say`; without it the app sends it no message of its own (section 12). */
+  say_now?: boolean;
 }
 /** The browser's details, the first message of a session after `welcome` (see `ClientInfo`). */
 export interface ClientInfoMsg extends Base<'client_info'>, ClientInfo {}
@@ -429,6 +431,8 @@ export interface ChatReadyMsg extends Base<'chat_ready'> {
   title?: string;
   /** Present and false only when the site has no way for Galamay to attach files. */
   can_attach?: boolean;
+  /** Whether the site has given the conversation shown no id yet, such as on the page of a new chat. */
+  no_id?: boolean;
 }
 /** The conversation's title changed (debounced); empty means it has none. Only for a chat Galamay is used in. */
 export interface ChatTitleMsg extends Base<'chat_title'> {
@@ -445,6 +449,8 @@ export interface ChatPageMsg extends Base<'chat_page'> {
   chat: string;
   hidden: boolean;
   mode?: SiteMode;
+  /** The chosen model's name as the page shows it, when the site's adapter can read it. */
+  model?: string;
 }
 /** The most sites in one `sites` message, origins of one site, and characters of an origin or address. */
 export const SITES_MAX = 32;
@@ -473,12 +479,16 @@ export interface PageModeResultMsg extends Base<'page_mode_result'> {
 export const PROVIDER_ID_PATTERN = /^[a-z0-9-]{1,32}$/;
 export const PROVIDER_NAME_CHARS = 64;
 export const CHAT_TITLE_CHARS = 120;
+/** The most characters of a model's name (`chat_page.model`). */
+export const CHAT_MODEL_CHARS = 64;
 export interface ChatClosedMsg extends Base<'chat_closed'> {
   tab: number;
 }
 export interface UserMessageMsg extends Base<'user_message'> {
   tab: number;
   text: string;
+  /** Typed for a `say` with `now`: a message the app sent by itself, so not the user's act. */
+  own?: true;
 }
 /** Section 3, "Reply size": a reply over the limit is sent without its text. */
 export interface Oversize {
@@ -655,6 +665,8 @@ export interface SendTextMsg extends Base<'send_text'> {
   text: string;
   /** Files to attach to the same message; every one is fetched with `get_attachment` first. */
   attachments?: Attachment[];
+  /** The conversation it belongs to, as `chat_ready` named it; an older app leaves it out. */
+  chat?: string;
 }
 export interface CardsMsg extends Base<'cards'> {
   tab: number;
@@ -724,6 +736,8 @@ export interface SettingsMsg extends Base<'settings'> {
   ai_attachments: boolean;
   /** Absent when the user has none. */
   prompts?: SavedPrompt[];
+  /** The language the app's window shows, as a BCP 47 tag; absent when the app named none. */
+  language?: string;
 }
 /** The processes of a chat, newest first, running ones first; the newest message replaces what is shown. */
 export interface ProcessesMsg extends Base<'processes'> {
@@ -744,6 +758,8 @@ export interface SayMsg extends Base<'say'> {
   text: string;
   /** The conversation the tab must still show, as `chat_ready` named it; absent for any. */
   chat?: string;
+  /** Type it at once or answer `chat_busy` at once, never later. Set on the messages the app sends by itself (section 12). */
+  now?: boolean;
 }
 /** Asks the page of `tab` to press the site's mode switch; answered with `page_mode_result`. Without `any_chat`, only an empty new chat is switched. */
 export interface SetPageModeMsg extends Base<'set_page_mode'> {

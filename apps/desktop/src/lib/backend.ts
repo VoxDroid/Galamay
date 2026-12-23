@@ -3,8 +3,10 @@
 // the app.
 
 import { Channel, invoke } from '@tauri-apps/api/core';
+import { tr } from '../generated/i18n/tr.ts';
 import type {
   Look,
+  NativeWords,
   UpdateView,
   WindowAction,
   AccessLevel,
@@ -18,7 +20,9 @@ import type {
   CommandRule,
   ControlSettings,
   ControlStatus,
+  ToolServerView,
   McpConfig,
+  SignInPlan,
   ProbeReport,
   SitesView,
   RuleDraft,
@@ -42,7 +46,7 @@ import type {
   PendingApproval,
   TodoList,
   ChatInstructions,
-  Role, SavedCommand, SavedPrompt,
+  Role, SavedCommand, HookList, SavedHook, SavedPrompt, ScheduleDraft, Unattended,
   SkillInfo,
   WorkStyleSettings,
   WatchInfo,
@@ -97,6 +101,11 @@ export interface Backend {
   setStartAtLogin(on: boolean): Promise<boolean>;
   setStartInTray(value: boolean): Promise<void>;
   setNotifyWhenHidden(value: boolean): Promise<void>;
+  /** The language chosen for the window; null follows the system's. */
+  language(): Promise<string | null>;
+  setLanguage(value: string | null): Promise<void>;
+  /** Says which language the window shows, with the words for the tray and the notifications (none: English). */
+  useLanguage(code: string, words: NativeWords | null): Promise<void>;
   /** Sets how the window looks. */
   setLook(value: Look): Promise<void>;
   /** A button or a drag of the window's own title bar; returns whether the window now fills the screen. */
@@ -134,6 +143,13 @@ export interface Backend {
   setMcpConfig(config: McpConfig): Promise<void>;
   mcpServers(): Promise<ServerStatus[]>;
   reconnectMcpServer(name: string): Promise<void>;
+  /** Where a tool server's sign-in would go. */
+  prepareSignIn(name: string): Promise<SignInPlan>;
+  /** Opens the prepared sign-in in the browser. */
+  startSignIn(name: string, clientId: string | null, clientSecret: string | null, acceptApart: boolean): Promise<void>;
+  cancelSignIn(name: string): Promise<void>;
+  /** Deletes the sign-in; returns what could not be done at the service. */
+  signOutServer(name: string): Promise<string | null>;
   setAttachmentSettings(settings: AttachmentSettings): Promise<AttachmentSettings>;
   webSettings(): Promise<WebSettings>;
   /** Sets the web settings; returns those in force. A host that is not a name is refused. */
@@ -148,6 +164,14 @@ export interface Backend {
   chooseWindow(task: string, callId: string, window: number): Promise<void>;
   /** Sets the control server; returns its status read again, with the endpoint while it runs. */
   setControlSettings(settings: ControlSettings): Promise<ControlStatus>;
+  /** The tool server for other programs and who is connected to it. */
+  toolServer(): Promise<ToolServerView>;
+  setToolServer(on: boolean): Promise<ToolServerView>;
+  newToolServerPort(): Promise<ToolServerView>;
+  /** The tool server's token, only for Show and Copy. */
+  toolServerToken(): Promise<string>;
+  newToolServerToken(): Promise<ToolServerView>;
+  disconnectProgram(id: string): Promise<ToolServerView>;
   /** Asks a chat's page whether it looks as expected; null when no answer came. */
   selfCheck(): Promise<CheckLine[]>;
   probeChat(tab: number): Promise<ProbeReport | null>;
@@ -167,10 +191,29 @@ export interface Backend {
   setRoles(roles: Role[]): Promise<void>;
   /** Replaces the user's own commands. */
   setMyCommands(commands: SavedCommand[]): Promise<void>;
+  /** The user's hooks, in the order they run. */
+  hooks(): Promise<HookList>;
+  /** Replaces the user's hooks. */
+  setHooks(hooks: SavedHook[]): Promise<void>;
   /** The user's saved prompts, in their order. */
   prompts(): Promise<SavedPrompt[]>;
   /** Replaces the saved prompts; the chats get them at once. */
   setPrompts(prompts: SavedPrompt[]): Promise<void>;
+  /** The scheduled messages and the chats with process updates. */
+  unattended(): Promise<Unattended>;
+  /** Makes or changes a scheduled message; returns its id. */
+  saveSchedule(draft: ScheduleDraft): Promise<string>;
+  removeSchedule(id: string): Promise<void>;
+  /** Pauses a scheduled message, or lets it go on from now. */
+  pauseSchedule(id: string, paused: boolean): Promise<void>;
+  /** Sends a scheduled message now; returns once the page has answered. */
+  runScheduleNow(id: string): Promise<void>;
+  /** Switches telling the AI in a chat of ended processes. */
+  setAwayUpdates(chat: string, on: boolean): Promise<void>;
+  /** Lets the AI in a chat ask other chats, or no longer. */
+  setMayAsk(chat: string, on: boolean): Promise<void>;
+  /** Lets a chat take work from other chats, or no longer. */
+  setTakesWork(chat: string, on: boolean): Promise<void>;
   /** The user-wide instructions as written. */
   userInstructions(): Promise<string>;
   /** Replaces the user-wide instructions; empty text removes the file. */
@@ -235,7 +278,7 @@ export class AppFailure extends Error {
     }
     return new AppFailure(
       'failed',
-      'Something went wrong inside Galamay. Try again; if it keeps happening, quit Galamay from the tray and start it again.',
+      tr('Something went wrong inside Galamay. Try again; if it keeps happening, quit Galamay from the tray and start it again.'),
     );
   }
 }
@@ -285,6 +328,9 @@ export const tauriBackend: Backend = {
   setCloseWindow: (value) => call('set_close_window', { value }),
   setStartAtLogin: (on) => call('set_start_at_login', { on }),
   setStartInTray: (value) => call('set_start_in_tray', { value }),
+  language: () => call('language'),
+  setLanguage: (value) => call('set_language', { value }),
+  useLanguage: (code, words) => call('use_language', { code, words }),
   setLook: (value) => call('set_look', { value }),
   windowControl: (action) => call('window_control', { action }),
   updateState: () => call('update_state'),
@@ -313,6 +359,11 @@ export const tauriBackend: Backend = {
   setMcpConfig: (config) => call('set_mcp_config', { config }),
   mcpServers: () => call('mcp_servers'),
   reconnectMcpServer: (name) => call('reconnect_mcp_server', { name }),
+  prepareSignIn: (name) => call('prepare_sign_in', { name }),
+  startSignIn: (name, clientId, clientSecret, acceptApart) =>
+    call('start_sign_in', { name, client_id: clientId, client_secret: clientSecret, accept_apart: acceptApart }),
+  cancelSignIn: (name) => call('cancel_sign_in', { name }),
+  signOutServer: (name) => call('sign_out_server', { name }),
   setAttachmentSettings: (settings) => call('set_attachment_settings', { settings }),
   webSettings: () => call('web_settings'),
   setWebSettings: (settings) => call('set_web_settings', { settings }),
@@ -321,6 +372,12 @@ export const tauriBackend: Backend = {
   captureWindows: () => call('capture_windows'),
   chooseWindow: (task, callId, window) => call('choose_window', { task, call_id: callId, window }),
   setControlSettings: (settings) => call('set_control_settings', { settings }),
+  toolServer: () => call('tool_server'),
+  setToolServer: (on) => call('set_tool_server', { on }),
+  newToolServerPort: () => call('new_tool_server_port'),
+  toolServerToken: () => call('tool_server_token'),
+  newToolServerToken: () => call('new_tool_server_token'),
+  disconnectProgram: (id) => call('disconnect_program', { id }),
   selfCheck: () => call('self_check'),
   probeChat: (tab) => call('probe_chat', { tab }),
   setWorkstyleSettings: (settings) => call('set_workstyle_settings', { settings }),
@@ -329,8 +386,18 @@ export const tauriBackend: Backend = {
   setRoles: (roles) => call('set_roles', { roles }),
   setChatRole: (chat, role) => call('set_chat_role', { chat, role }),
   setMyCommands: (commands) => call('set_my_commands', { commands }),
+  hooks: () => call('hooks'),
+  setHooks: (hooks) => call('set_hooks', { hooks }),
   prompts: () => call('prompts'),
   setPrompts: (prompts) => call('set_prompts', { prompts }),
+  unattended: () => call('unattended'),
+  saveSchedule: (draft) => call('save_schedule', { draft }),
+  removeSchedule: (id) => call('remove_schedule', { id }),
+  pauseSchedule: (id, paused) => call('pause_schedule', { id, paused }),
+  runScheduleNow: (id) => call('run_schedule_now', { id }),
+  setAwayUpdates: (chat, on) => call('set_away_updates', { chat, on }),
+  setMayAsk: (chat, on) => call('set_may_ask', { chat, on }),
+  setTakesWork: (chat, on) => call('set_takes_work', { chat, on }),
   skills: () => call('skills'),
   openSkillsFolder: () => call('open_skills_folder'),
   openSkillFolder: (folder) => call('open_skill_folder', { folder }),

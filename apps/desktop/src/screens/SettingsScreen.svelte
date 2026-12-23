@@ -17,11 +17,14 @@
   import PathText from '../lib/components/PathText.svelte';
   import Confirm from '../lib/components/Confirm.svelte';
   import ExtraToolsSettings from './ExtraToolsSettings.svelte';
+  import ToolServerBlock from './ToolServerBlock.svelte';
   import CopyButton from '../lib/components/CopyButton.svelte';
   import InstructionFiles from './InstructionFiles.svelte';
   import { refocus } from '../lib/focus.ts';
-  import { CONTROL_MODE_WORDS, CONTROL_WORDS, SAFETY_WORDS, WEB_WORDS, plural } from '../lib/text.ts';
+  import { CONTROL_MODE_WORDS, CONTROL_WORDS, SAFETY_WORDS, WEB_WORDS } from '../lib/text.ts';
   import type { ProcessSettings } from '../lib/types.ts';
+  import Tr from '../generated/i18n/Tr.svelte';
+  import { say, tr, trn } from '../generated/i18n/tr.ts';
 
   let { app, go, part }: { app: AppState; go?: (s: Screen) => void; part?: Screen } = $props();
 
@@ -32,16 +35,16 @@
   const running = $derived(app.runningProcesses.length);
 
   const CHOICES: { value: CloseWindow; label: string; detail: string }[] = [
-    { value: 'ask', label: 'Ask every time', detail: 'Choose between the tray and quitting each time you close the window.' },
+    { value: 'ask', label: tr('Ask every time'), detail: tr('Choose between the tray and quitting each time you close the window.') },
     {
       value: 'tray',
-      label: 'Keep running in the tray',
-      detail: 'The window closes and Galamay stays connected. Open it again from the tray icon, or by starting Galamay again.',
+      label: tr('Keep running in the tray'),
+      detail: tr('The window closes and Galamay stays connected. Open it again from the tray icon, or by starting Galamay again.'),
     },
     {
       value: 'quit',
-      label: 'Quit Galamay',
-      detail: 'Galamay stops. The extension cannot reach it until you start Galamay again.',
+      label: tr('Quit Galamay'),
+      detail: tr('Galamay stops. The extension cannot reach it until you start Galamay again.'),
     },
   ];
 
@@ -126,7 +129,7 @@
     refocus(() => maskBox);
   }
 
-  // Web access: whether the web tools exist, local addresses, and the hosts Auto mode may call without asking.
+  // Web access: whether the web tools exist, local addresses, the hosts Auto mode may call without asking, and where searches go.
   const web = $derived(app.webSettings);
   let webError = $state<string | null>(null);
   let localAsk = $state(false);
@@ -165,6 +168,47 @@
       readText = null;
       writeText = null;
     }
+  }
+
+  // Where searches go. SearXNG is in force only once an address is saved, so
+  // picking it with no address shows the field first.
+  let searxPicked = $state(false);
+  let searxText = $state<string | null>(null);
+  let duckBox = $state<HTMLInputElement | null>(null);
+  let searxBox = $state<HTMLInputElement | null>(null);
+  const searchSource = $derived(searxPicked ? 'searxng' : (web?.search_source ?? 'duckduckgo'));
+  const searxAddress = $derived(searxText ?? web?.searxng_url ?? '');
+
+  /** The buttons show what was chosen, also after a save that failed. */
+  function syncSearch(): void {
+    if (duckBox) duckBox.checked = searchSource === 'duckduckgo';
+    if (searxBox) searxBox.checked = searchSource === 'searxng';
+  }
+
+  async function searchWithDefault(): Promise<void> {
+    webError = null;
+    searxPicked = false;
+    searxText = null;
+    if (web && web.search_source !== 'duckduckgo') {
+      const r = await app.setWebSettings({ search_source: 'duckduckgo' });
+      webError = r.ok ? null : r.error.message;
+    }
+    syncSearch();
+  }
+
+  function pickSearx(): void {
+    webError = null;
+    if (searxAddress.trim() === '') searxPicked = true;
+    else void saveSearx();
+  }
+
+  async function saveSearx(): Promise<void> {
+    if (searxAddress.trim() === '') return;
+    const r = await app.setWebSettings({ search_source: 'searxng', searxng_url: searxAddress.trim() });
+    webError = r.ok ? null : r.error.message;
+    searxPicked = !r.ok;
+    if (r.ok) searxText = null;
+    syncSearch();
   }
 
   // For developers: the control server, and whether a program may send messages into chats. Both ask first when turned on.
@@ -231,12 +275,12 @@
   }
 
   const KEYS: { keys: string; does: string }[] = [
-    { keys: 'Ctrl+1 to Ctrl+6', does: 'Open Home, Pairing, Folders, Approvals, History or Settings' },
-    { keys: 'Ctrl+7, Ctrl+8, Ctrl+9', does: 'Open Processes, Help or About' },
-    { keys: 'Tab, Shift+Tab', does: 'Move to the next or the previous control' },
-    { keys: 'Enter or Space', does: 'Press the button that has the focus' },
-    { keys: 'Hold Enter or Space', does: 'Allow a delete or a replacement, which needs a held press' },
-    { keys: 'Escape', does: 'Close an open question without answering it, as Cancel does' },
+    { keys: tr('Ctrl+1 to Ctrl+6'), does: tr('Open Home, Pairing, Folders, Approvals, History or Settings') },
+    { keys: 'Ctrl+7, Ctrl+8, Ctrl+9', does: tr('Open Processes, Help or About') },
+    { keys: 'Tab, Shift+Tab', does: tr('Move to the next or the previous control') },
+    { keys: tr('Enter or Space'), does: tr('Press the button that has the focus') },
+    { keys: tr('Hold Enter or Space'), does: tr('Allow a delete or a replacement, which needs a held press') },
+    { keys: 'Escape', does: tr('Close an open question without answering it, as Cancel does') },
   ];
 
   // Commands: kept by the engine in process-settings.json.
@@ -262,11 +306,11 @@
     e.preventDefault();
     const n = Number(waitText);
     if (!Number.isInteger(n) || n < 60 || n > 3600) {
-      procError = 'The longest wait is a whole number of seconds from 60 to 3,600.';
+      procError = tr('The longest wait is a whole number of seconds from 60 to 3,600.');
       return;
     }
     await setProc({ max_wait_secs: n });
-    if (!procError) procNote = `A command in the foreground can now wait up to ${n.toLocaleString('en')} seconds.`;
+    if (!procError) procNote = tr('A command in the foreground can now wait up to {seconds} seconds.', { seconds: n });
   }
 
   async function clearLogs(): Promise<void> {
@@ -275,7 +319,7 @@
     refocus(() => clearButton);
     if (r.ok) {
       procError = null;
-      procNote = r.files === 1 ? '1 log file was deleted.' : `${r.files.toLocaleString('en')} log files were deleted.`;
+      procNote = trn(r.files, '{n} log file was deleted.', '{n} log files were deleted.');
     } else {
       procError = r.error.message;
     }
@@ -293,12 +337,12 @@
 </script>
 
 <section aria-labelledby="settings-title" class="screen" data-testid="settings">
-  <h1 id="settings-title" class="display d2">{TITLES[part ?? 'settings'] ?? 'Settings'}</h1>
+  <h1 id="settings-title" class="display d2">{TITLES[part ?? 'settings'] ?? tr('Settings')}</h1>
 
   {#if shows('settings')}
   <fieldset class="choices" disabled={modeBusy || app.mode === null} data-testid="mode-choices">
-    <legend class="display d1">Approval mode</legend>
-    <p class="muted sm">Which changes a chat may make without asking you first.</p>
+    <legend class="display d1">{tr('Approval mode')}</legend>
+    <p class="muted sm">{tr('Which changes a chat may make without asking you first.')}</p>
     {#each MODES as m (m.value)}
       <label class="choice">
         <input
@@ -315,17 +359,17 @@
     {/each}
     <p class="muted sm">{EVERY_MODE}</p>
     <details class="exact" data-testid="mode-rules">
-      <summary class="strong">The exact rules</summary>
+      <summary class="strong">{tr('The exact rules')}</summary>
       <dl class="facts">
         {#each MODES as m (m.value)}
           <div><dt>{m.label}</dt><dd>{m.does}</dd></div>
         {/each}
       </dl>
     </details>
-    {#if app.mode === null}<p class="muted sm">The mode can be changed while Galamay's engine runs.</p>{/if}
+    {#if app.mode === null}<p class="muted sm">{tr("The mode can be changed while Galamay's engine runs.")}</p>{/if}
     {#if app.modeNote}<p class="sm muted" role="status" data-testid="settings-mode-note">{app.modeNote}</p>{/if}
   </fieldset>
-  {#if modeError}<Alert kind="failed" text={modeError} ondismiss={() => (modeError = null)} testid="mode-error" />{/if}
+  {#if modeError}<Alert kind="failed" text={say(modeError)} ondismiss={() => (modeError = null)} testid="mode-error" />{/if}
   {#if raising}<ModeConfirm {app} to={raising} onclose={closeRaise} />{/if}
 
   <ul class="places">
@@ -335,7 +379,7 @@
           <Glyph name={p.glyph} size={24} />
           <span class="words"><span class="strong">{p.label}</span> <span class="muted sm">{p.detail}</span></span>
           {#if p.id === 'processes' && running > 0}
-            <span class="count" data-palette="running" data-testid="processes-count" aria-label={plural(running, 'running', 'running')}>{running}</span>
+            <span class="count" data-palette="running" data-testid="processes-count" aria-label={trn(running, '{n} running', '{n} running')}>{running}</span>
           {/if}
           <span class="chev muted"><Glyph name="expand" size={16} /></span>
         </button>
@@ -345,7 +389,7 @@
   {/if}
   {#if shows('general')}
   <fieldset class="choices sub" disabled={busy}>
-    <legend class="display d1">When you close the window</legend>
+    <legend class="display d1">{tr('When you close the window')}</legend>
     {#each CHOICES as c (c.value)}
       <label class="choice">
         <input
@@ -359,31 +403,31 @@
         <span><span class="strong">{c.label}</span> <span class="muted">{c.detail}</span></span>
       </label>
     {/each}
-    <p class="muted sm">While Galamay's engine is not running, closing the window always quits.</p>
+    <p class="muted sm">{tr("While Galamay's engine is not running, closing the window always quits.")}</p>
   </fieldset>
-  {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="settings-error" />{/if}
+  {#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} testid="settings-error" />{/if}
 
   <fieldset class="boxes" disabled={busy}>
-    <legend class="display d1">When you sign in</legend>
+    <legend class="display d1">{tr('When you sign in')}</legend>
     <label class="box">
       <input type="checkbox" checked={app.startAtLogin} data-testid="start-at-login" onchange={(e) => void toggle(e, (on) => app.setStartAtLogin(on), () => app.startAtLogin)} />
       <span>
-        <span class="strong">Start Galamay when you sign in to your computer</span>
-        <span class="muted">Your browser can then connect without you opening Galamay first.</span>
+        <span class="strong">{tr('Start Galamay when you sign in to your computer')}</span>
+        <span class="muted">{tr('Your browser can then connect without you opening Galamay first.')}</span>
       </span>
     </label>
     <label class="box">
       <input type="checkbox" checked={app.startInTray} data-testid="start-in-tray" onchange={(e) => void toggle(e, (on) => app.setStartInTray(on), () => app.startInTray)} />
       <span>
-        <span class="strong">Start in the tray</span>
-        <span class="muted">When Galamay starts this way, the window stays closed and Galamay waits in the tray. It opens if Galamay could not start.</span>
+        <span class="strong">{tr('Start in the tray')}</span>
+        <span class="muted">{tr('When Galamay starts this way, the window stays closed and Galamay waits in the tray. It opens if Galamay could not start.')}</span>
       </span>
     </label>
   </fieldset>
-  {#if startError}<Alert kind="failed" text={startError} ondismiss={() => (startError = null)} testid="start-error" />{/if}
+  {#if startError}<Alert kind="failed" text={say(startError)} ondismiss={() => (startError = null)} testid="start-error" />{/if}
 
   <fieldset class="boxes" disabled={busy}>
-    <legend class="display d1">While the window is closed</legend>
+    <legend class="display d1">{tr('While the window is closed')}</legend>
     <label class="box">
       <input
         type="checkbox"
@@ -398,14 +442,14 @@
           )}
       />
       <span>
-        <span class="strong">Tell me when changes wait for my answer</span>
-        <span class="muted">A notification says how many, never which files. Click it to open Approvals.</span>
+        <span class="strong">{tr('Tell me when changes wait for my answer')}</span>
+        <span class="muted">{tr('A notification says how many, never which files. Click it to open Approvals.')}</span>
       </span>
     </label>
   </fieldset>
-  {#if notifyError}<Alert kind="failed" text={notifyError} ondismiss={() => (notifyError = null)} testid="notify-error" />{/if}
+  {#if notifyError}<Alert kind="failed" text={say(notifyError)} ondismiss={() => (notifyError = null)} testid="notify-error" />{/if}
 
-  <h2 class="display d1 sub">Keyboard</h2>
+  <h2 class="display d1 sub">{tr('Keyboard')}</h2>
   <dl class="facts keys" data-testid="settings-keys">
     {#each KEYS as k (k.keys)}
       <div>
@@ -415,62 +459,61 @@
     {/each}
   </dl>
 
-  <h2 class="display d1 sub">About</h2>
+  <h2 class="display d1 sub">{tr('About')}</h2>
   <dl class="facts">
     <div>
-      <dt class="muted">Version</dt>
-      <dd data-testid="settings-version">Galamay {app.appVersion}</dd>
+      <dt class="muted">{tr('Version')}</dt>
+      <dd data-testid="settings-version">{tr('Galamay {appVersion}', { appVersion: app.appVersion })}</dd>
     </div>
     <div>
-      <dt class="muted">Data folder</dt>
-      <dd data-testid="settings-data-dir"><PathText value={app.dataDir} raw copy="Copy the data folder path" copyTestid="data-dir-copy" /></dd>
+      <dt class="muted">{tr('Data folder')}</dt>
+      <dd data-testid="settings-data-dir"><PathText value={app.dataDir} raw copy={tr('Copy the data folder path')} copyTestid="data-dir-copy" /></dd>
     </div>
   </dl>
 
   {/if}
   {#if shows('commands')}
   <fieldset class="choices sub" disabled={procBusy || !ps} data-testid="commands-settings">
-    <legend class="visually-hidden">Commands</legend>
-    {#if !ps}<p class="muted sm">These can be changed while Galamay's engine runs.</p>{/if}
-    <p class="strong lead">When Galamay quits</p>
+    <legend class="visually-hidden">{tr('Commands')}</legend>
+    {#if !ps}<p class="muted sm">{tr("These can be changed while Galamay's engine runs.")}</p>{/if}
+    <p class="strong lead">{tr('When Galamay quits')}</p>
     <label class="choice">
       <input type="radio" name="on-quit" data-testid="on-quit-stop" checked={ps?.on_quit !== 'leave_running'} onchange={() => void setProc({ on_quit: 'stop' })} />
-      <span><span class="strong">Stop the AI's processes</span> <span class="muted">Everything the AI started stops with Galamay.</span></span>
+      <span><span class="strong">{tr("Stop the AI's processes")}</span> <span class="muted">{tr('Everything the AI started stops with Galamay.')}</span></span>
     </label>
     <label class="choice">
       <input type="radio" name="on-quit" data-testid="on-quit-leave" checked={ps?.on_quit === 'leave_running'} onchange={() => void setProc({ on_quit: 'leave_running' })} />
       <span
-        ><span class="strong">Leave background processes running</span>
+        ><span class="strong">{tr('Leave background processes running')}</span>
         <span class="muted"
-          >Background processes started from now on keep running after Galamay quits. Galamay then can no longer stop them, watch them or
-          show their output; only your system's own task manager can.</span
+          >{tr("Background processes started from now on keep running after Galamay quits. Galamay then can no longer stop them, watch them or show their output; only your system's own task manager can.")}</span
         ></span
       >
     </label>
-    <p class="strong lead">Local time in results</p>
+    <p class="strong lead">{tr('Local time in results')}</p>
     <label class="choice">
       <input type="radio" name="local-time" data-testid="local-time-on" checked={ps?.local_time !== 'off'} onchange={() => void setProc({ local_time: 'while_commands_on' })} />
-      <span><span class="strong">While commands are on</span> <span class="muted">Results tell the AI your local time and time zone while commands are on for a folder.</span></span>
+      <span><span class="strong">{tr('While commands are on')}</span> <span class="muted">{tr('Results tell the AI your local time and time zone while commands are on for a folder.')}</span></span>
     </label>
     <label class="choice">
       <input type="radio" name="local-time" data-testid="local-time-off" checked={ps?.local_time === 'off'} onchange={() => void setProc({ local_time: 'off' })} />
-      <span><span class="strong">Never</span> <span class="muted">The AI is not told your local time or time zone.</span></span>
+      <span><span class="strong">{tr('Never')}</span> <span class="muted">{tr('The AI is not told your local time or time zone.')}</span></span>
     </label>
-    <p class="strong lead">Process logs</p>
+    <p class="strong lead">{tr('Process logs')}</p>
     <label class="choice">
       <input type="radio" name="logs" data-testid="logs-seven-days" checked={ps?.log_retention !== 'forever'} onchange={() => void setProc({ log_retention: 'seven_days' })} />
-      <span><span class="strong">Keep for 7 days</span> <span class="muted">A log is deleted 7 days after it was last written.</span></span>
+      <span><span class="strong">{tr('Keep for 7 days')}</span> <span class="muted">{tr('A log is deleted 7 days after it was last written.')}</span></span>
     </label>
     <label class="choice">
       <input type="radio" name="logs" data-testid="logs-forever" checked={ps?.log_retention === 'forever'} onchange={() => void setProc({ log_retention: 'forever' })} />
-      <span><span class="strong">Keep until cleared</span> <span class="muted">Logs stay until you clear them; size limits still apply.</span></span>
+      <span><span class="strong">{tr('Keep until cleared')}</span> <span class="muted">{tr('Logs stay until you clear them; size limits still apply.')}</span></span>
     </label>
   </fieldset>
   {#if ps}
     {#if clearing}
       <Confirm
-        question="Delete the logs of every process that is not running?"
-        confirmLabel="Delete the logs"
+        question={tr('Delete the logs of every process that is not running?')}
+        confirmLabel={tr('Delete the logs')}
         busy={app.busy.has('clear-logs')}
         testid="clear-logs-confirm"
         onconfirm={() => void clearLogs()}
@@ -479,30 +522,32 @@
           refocus(() => clearButton);
         }}
       >
-        Their output can then no longer be read, here or by the AI. Logs of running processes are kept.
+        {tr('Their output can then no longer be read, here or by the AI. Logs of running processes are kept.')}
       </Confirm>
     {:else}
       <div>
-        <button type="button" class="btn btn-outline" data-testid="clear-logs" bind:this={clearButton} onclick={() => (clearing = true)}>Clear now</button>
+        <button type="button" class="btn btn-outline" data-testid="clear-logs" bind:this={clearButton} onclick={() => (clearing = true)}>{tr('Clear now')}</button>
       </div>
     {/if}
     <form class="wait sm" novalidate onsubmit={(e) => void setWait(e)}>
       <label
-        ><span class="strong">Longest wait for a command</span>
-        <input type="number" min="60" max="3600" step="1" bind:value={waitText} data-testid="max-wait" disabled={procBusy} /> seconds</label
+        ><Tr text={'<b>Longest wait for a command</b> {field} seconds'}>
+          {#snippet b(words)}<span class="strong">{words}</span>{/snippet}
+          {#snippet field()}<input type="number" min="60" max="3600" step="1" bind:value={waitText} data-testid="max-wait" disabled={procBusy} />{/snippet}
+        </Tr></label
       >
-      <button type="submit" class="text-btn" data-testid="max-wait-save" disabled={procBusy}>Save</button>
-      <span class="muted">From 60 to 3,600. How long Galamay may wait for a command in the foreground before the AI gets its result.</span>
+      <button type="submit" class="text-btn" data-testid="max-wait-save" disabled={procBusy}>{tr('Save')}</button>
+      <span class="muted">{tr('From 60 to 3,600. How long Galamay may wait for a command in the foreground before the AI gets its result.')}</span>
     </form>
   {/if}
-  {#if procError}<Alert kind="failed" text={procError} ondismiss={() => (procError = null)} testid="commands-settings-error" />{/if}
-  {#if procNote && !procError}<Alert kind="done" text={procNote} ondismiss={() => (procNote = null)} testid="commands-settings-note" />{/if}
+  {#if procError}<Alert kind="failed" text={say(procError)} ondismiss={() => (procError = null)} testid="commands-settings-error" />{/if}
+  {#if procNote && !procError}<Alert kind="done" text={say(procNote)} ondismiss={() => (procNote = null)} testid="commands-settings-note" />{/if}
 
   <CommandRules {app} />
   {/if}
   {#if shows('privacy')}
   <fieldset class="boxes" disabled={app.busy.has('attachments') || !app.attachmentSettings} data-testid="attachment-settings">
-    <legend class="display d1">Attachments</legend>
+    <legend class="display d1">{tr('Attachments')}</legend>
     <label class="box">
       <input
         type="checkbox"
@@ -511,8 +556,8 @@
         onchange={(e) => void toggle(e, (on) => app.setAttachmentSettings({ long_results_as_file: on }), () => app.attachmentSettings?.long_results_as_file ?? false, (m) => (attachError = m))}
       />
       <span>
-        <span class="strong">Send long results as an attached text file</span>
-        <span class="muted">Otherwise a long result stays text the AI reads in parts. Attachments may count against the chat site's upload limits.</span>
+        <span class="strong">{tr('Send long results as an attached text file')}</span>
+        <span class="muted">{tr("Otherwise a long result stays text the AI reads in parts. Attachments may count against the chat site's upload limits.")}</span>
       </span>
     </label>
     <label class="box">
@@ -523,17 +568,17 @@
         onchange={(e) => void toggle(e, (on) => app.setAttachmentSettings({ ai_attachments: on }), () => app.attachmentSettings?.ai_attachments ?? true, (m) => (attachError = m))}
       />
       <span>
-        <span class="strong">Let the AI attach files to the chat</span>
+        <span class="strong">{tr('Let the AI attach files to the chat')}</span>
         <span class="muted"
-          >Files a tool returned, only after you allowed that call. Attachments may count against the chat site's upload limits.</span
+          >{tr("Files a tool returned, only after you allowed that call. Attachments may count against the chat site's upload limits.")}</span
         >
       </span>
     </label>
   </fieldset>
-  {#if attachError}<Alert kind="failed" text={attachError} ondismiss={() => (attachError = null)} testid="attach-error" />{/if}
+  {#if attachError}<Alert kind="failed" text={say(attachError)} ondismiss={() => (attachError = null)} testid="attach-error" />{/if}
 
   <fieldset class="boxes" disabled={app.busy.has('safety') || !app.safetySettings || maskAsk} data-testid="safety-settings">
-    <legend class="display d1">Safety</legend>
+    <legend class="display d1">{tr('Safety')}</legend>
     <label class="box">
       <input
         type="checkbox"
@@ -545,6 +590,19 @@
       <span>
         <span class="strong">{SAFETY_WORDS.label}</span>
         <span class="muted" data-testid="mask-secrets-help">{SAFETY_WORDS.help}</span>
+      </span>
+    </label>
+    <label class="box">
+      <input
+        type="checkbox"
+        data-testid="pause-on-model-change"
+        checked={app.safetySettings?.pause_on_model_change ?? false}
+        onchange={(e) =>
+          void toggle(e, (on) => app.setSafetySettings({ pause_on_model_change: on }), () => app.safetySettings?.pause_on_model_change ?? false, (m) => (safetyError = m))}
+      />
+      <span>
+        <span class="strong">{SAFETY_WORDS.modelLabel}</span>
+        <span class="muted" data-testid="pause-on-model-change-help">{SAFETY_WORDS.modelHelp}</span>
       </span>
     </label>
   </fieldset>
@@ -563,11 +621,11 @@
       {SAFETY_WORDS.offDetail}
     </Confirm>
   {/if}
-  {#if safetyError}<Alert kind="failed" text={safetyError} ondismiss={() => (safetyError = null)} testid="safety-error" />{/if}
+  {#if safetyError}<Alert kind="failed" text={say(safetyError)} ondismiss={() => (safetyError = null)} testid="safety-error" />{/if}
 
   <AccessSettings {app} />
   <fieldset class="boxes" disabled={app.busy.has('safety') || !app.safetySettings} data-testid="notes-settings">
-    <legend class="display d1">Folder notes</legend>
+    <legend class="display d1">{tr('Folder notes')}</legend>
     <label class="box">
       <input
         type="checkbox"
@@ -576,9 +634,9 @@
         onchange={(e) => void toggle(e, (on) => app.setSafetySettings({ notes_in_new_chats: on }), () => app.safetySettings?.notes_in_new_chats ?? true, (m) => (safetyError = m))}
       />
       <span>
-        <span class="strong">Show my notes to the AI at the start of a new chat</span>
+        <span class="strong">{tr('Show my notes to the AI at the start of a new chat')}</span>
         <span class="muted" data-testid="notes-in-new-chats-help"
-          >The notes you keep for your granted folders are put once, with the first instructions of a new chat, marked as your notes. With this off the AI can still read them when it asks.</span
+          >{tr('The notes you keep for your granted folders are put once, with the first instructions of a new chat, marked as your notes. With this off the AI can still read them when it asks.')}</span
         >
       </span>
     </label>
@@ -617,8 +675,45 @@
     </label>
     <p class="sm muted">{WEB_WORDS.hostHelp}</p>
     <div>
-      <button type="button" class="btn btn-outline" data-testid="web-hosts-save" disabled={readText === null && writeText === null} onclick={() => void saveHosts()}>Save hosts</button>
+      <button type="button" class="btn btn-outline" data-testid="web-hosts-save" disabled={readText === null && writeText === null} onclick={() => void saveHosts()}>{tr('Save hosts')}</button>
     </div>
+    <p class="strong search-title">{WEB_WORDS.searchLegend}</p>
+    <label class="box">
+      <input type="radio" name="web-search-source" data-testid="web-search-duckduckgo" bind:this={duckBox} checked={searchSource === 'duckduckgo'} onchange={() => void searchWithDefault()} />
+      <span>
+        <span class="strong">{WEB_WORDS.duckLabel}</span>
+        <span class="muted">{WEB_WORDS.duckHelp}</span>
+      </span>
+    </label>
+    <label class="box">
+      <input type="radio" name="web-search-source" data-testid="web-search-searxng" bind:this={searxBox} checked={searchSource === 'searxng'} onchange={pickSearx} />
+      <span>
+        <span class="strong">{WEB_WORDS.searxLabel}</span>
+        <span class="muted">{WEB_WORDS.searxHelp}</span>
+      </span>
+    </label>
+    {#if searchSource === 'searxng'}
+      <label class="hosts">
+        <span class="strong">{WEB_WORDS.searxUrlLabel}</span>
+        <!-- i18n: same -->
+        <input
+          type="url"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="https://search.example.org"
+          data-testid="web-search-url"
+          value={searxAddress}
+          oninput={(e) => (searxText = e.currentTarget.value)}
+          onkeydown={(e) => {
+            if (e.key === 'Enter') void saveSearx();
+          }}
+        />
+      </label>
+      {#if searxPicked && web?.search_source !== 'searxng'}<p class="sm muted" data-testid="web-search-unsaved">{WEB_WORDS.searxUnsaved}</p>{/if}
+      <div>
+        <button type="button" class="btn btn-outline" data-testid="web-search-save" disabled={searxAddress.trim() === '' || (searxText === null && !searxPicked)} onclick={() => void saveSearx()}>{WEB_WORDS.searxSave}</button>
+      </div>
+    {/if}
   </fieldset>
   {#if localAsk}
     <Confirm
@@ -635,14 +730,15 @@
       {WEB_WORDS.localDetail}
     </Confirm>
   {/if}
-  {#if webError}<Alert kind="failed" text={webError} ondismiss={() => (webError = null)} testid="web-error" />{/if}
+  {#if webError}<Alert kind="failed" text={say(webError)} ondismiss={() => (webError = null)} testid="web-error" />{/if}
 
   {/if}
   {#if shows('developers')}
   <ExtraToolsSettings {app} />
+  <ToolServerBlock {app} />
 
   <fieldset class="boxes" data-testid="control-settings">
-    <legend class="display d1">Control server</legend>
+    <legend class="display d1">{tr('Control server')}</legend>
     <label class="box">
       <input
         type="checkbox"
@@ -664,7 +760,7 @@
           <dt class="muted">{CONTROL_WORDS.address}</dt>
           <dd>
             <span class="mono untrusted-path" data-testid="control-address">{endpoint.url}</span>
-            <CopyButton text={endpoint.url} what="Copy the control server's address" testid="control-address-copy" />
+            <CopyButton text={endpoint.url} what={tr("Copy the control server's address")} testid="control-address-copy" />
           </dd>
         </div>
         <div>
@@ -676,9 +772,9 @@
               class="text-btn sm"
               data-testid="control-token-toggle"
               aria-pressed={tokenShown}
-              onclick={() => (tokenShown = !tokenShown)}>{tokenShown ? 'Hide' : 'Show'}</button
+              onclick={() => (tokenShown = !tokenShown)}>{tokenShown ? tr('Hide') : tr('Show')}</button
             >
-            <CopyButton text={endpoint.token} what="Copy the control server's token" testid="control-token-copy" />
+            <CopyButton text={endpoint.token} what={tr("Copy the control server's token")} testid="control-token-copy" />
           </dd>
         </div>
       </dl>
@@ -741,7 +837,7 @@
       {CONTROL_WORDS.sendDetail}
     </Confirm>
   {/if}
-  {#if controlError}<Alert kind="failed" text={controlError} ondismiss={() => (controlError = null)} testid="control-error" />{/if}
+  {#if controlError}<Alert kind="failed" text={say(controlError)} ondismiss={() => (controlError = null)} testid="control-error" />{/if}
   {#if controlNote && !controlError}<Alert kind="note" text={controlNote} ondismiss={() => (controlNote = null)} testid="control-note" />{/if}
   {/if}
 </section>
@@ -894,6 +990,10 @@
   .hosts {
     display: grid;
     gap: var(--gm-space-2);
+  }
+
+  .search-title {
+    margin: var(--gm-space-3) 0 0;
   }
 
   .endpoint dd {

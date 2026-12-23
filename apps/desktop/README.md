@@ -296,7 +296,8 @@ the engine's reason, Off), its tool count, **Try again** when it failed,
 Turn off or on, Edit, and Remove, which asks first. A server is a program
 on this computer (full path, arguments one per line, an optional starting
 folder, environment entries `NAME=value`) or an address (URL and an
-optional token, sent as `Authorization: Bearer`), with a time limit per
+optional token, sent as `Authorization: Bearer`; `https://`, or `wss://` for a
+WebSocket, and `http://` or `ws://` for this computer only, checked before saving), with a time limit per
 call (1 to 3,600 seconds, 120 by default). The window says that a token and
 environment entries are stored unprotected in `mcp-servers.json` in the
 data folder. Adding a program, or changing how one is started, asks first:
@@ -306,6 +307,15 @@ latter on asks first, saying that its calls then run without approval in
 every mode, are not limited to your folders and cannot be undone. A tool's
 description is shown as "The server says: ..." in plain text. Every change
 is saved as the whole set with `set_mcp_config`, which the engine checks.
+
+A server at an address that answers 401 shows **Sign in** (OAuth).
+`prepare_sign_in` finds the service, and the question names every host, warns
+when the access goes to a host apart from the page's (the button then reads
+"Open the page anyway"), says when the access is wider than this server, says
+when it is not the server's own, and takes a client ID if the service does not
+register programs itself. `start_sign_in` opens the browser from Rust; the
+address never reaches the window. The row then shows waiting (with Cancel),
+signed in with the host and scopes, or the reason it failed, and **Sign out**.
 
 An approval for a server tool (`risk` `external`) shows "This tool comes
 from a program Galamay does not control. Galamay cannot limit it to your

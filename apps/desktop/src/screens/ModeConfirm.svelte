@@ -8,6 +8,7 @@
   import type { ApprovalMode } from '../lib/types.ts';
   import { EVERY_MODE, modeInfo } from '../lib/modes.ts';
   import Alert from '../lib/components/Alert.svelte';
+  import { say, tr, trn } from '../generated/i18n/tr.ts';
 
   let { app, to, onclose }: { app: AppState; to: ApprovalMode; onclose: (raised: boolean) => void } = $props();
 
@@ -18,10 +19,16 @@
   /** How many of the waiting calls the raise lets run, as the engine counts them now. */
   let willRun = $state<number | null>(null);
   $effect(() => {
-    const mode = to;
-    void app.modeWouldRun(mode).then((n) => {
-      if (mode === to) willRun = n;
+    // Counted again when another change arrives or one is answered elsewhere.
+    if (app.approvals.length === 0) return undefined;
+    let current = true;
+    willRun = null;
+    void app.modeWouldRun(to).then((n) => {
+      if (current) willRun = n;
     });
+    return () => {
+      current = false;
+    };
   });
 
   let cancelButton = $state<HTMLButtonElement | null>(null);
@@ -59,37 +66,37 @@
   aria-describedby="mode-text"
   data-testid="mode-confirm"
 >
-  <h2 id="mode-title" class="display d1">Switch to {info.label}?</h2>
+  <h2 id="mode-title" class="display d1">{tr('Switch to {label}?', { label: info.label })}</h2>
   <div id="mode-text" class="text">
     <p>{info.does}</p>
     <p class="muted">{EVERY_MODE}</p>
     {#if to === 'bypass'}
       <p class="strong">
-        Galamay will no longer ask about anything, commands included, even after the AI has read file contents that could
-        carry instructions meant for it. What a command does cannot be undone. Bypass lasts until Galamay quits; it then
-        starts in Manual.
+        {tr('Galamay will no longer ask about anything, commands included, even after the AI has read file contents that could carry instructions meant for it. What a command does cannot be undone. Bypass lasts until Galamay quits; it then starts in Manual.')}
       </p>
     {/if}
     {#if waiting > 0}
       <p class="strong" data-testid="mode-confirm-waiting">
-        {waiting === 1 ? '1 change waits for your answer now.' : `${String(waiting)} changes wait for your answer now.`}
+        {trn(waiting, '{n} change waits for your answer now.', '{n} changes wait for your answer now.')}
         {#if willRun === null}
-          Those {info.label} lets go ahead will run at once, without asking.
+          {tr('Those {label} lets go ahead will run at once, without asking.', { label: info.label })}
         {:else if willRun === 0}
-          None of them will run without asking; they still wait for you.
+          {tr('None of them will run without asking; they still wait for you.')}
+        {:else if willRun === waiting}
+          {waiting === 1 ? tr('It will run at once, without asking.') : tr('All of them will run at once, without asking.')}
         {:else}
-          {willRun === waiting ? (waiting === 1 ? 'It' : 'All of them') : `${String(willRun)} of them`} will run at once, without asking.
+          {trn(willRun, '{n} of them will run at once, without asking.', '{n} of them will run at once, without asking.')}
         {/if}
       </p>
     {/if}
   </div>
-  {#if error}<Alert kind="failed" text={error} testid="mode-confirm-error" />{/if}
+  {#if error}<Alert kind="failed" text={say(error)} testid="mode-confirm-error" />{/if}
   <div class="actions">
     <button type="button" class="btn btn-outline" data-testid="mode-confirm-yes" disabled={busy} onclick={() => void raise()}
-      >Switch to {info.label}</button
+      >{tr('Switch to {label}', { label: info.label })}</button
     >
     <button type="button" class="btn btn-ink cancel" data-testid="mode-confirm-cancel" bind:this={cancelButton} disabled={busy} onclick={cancel}
-      >Cancel</button
+      >{tr('Cancel')}</button
     >
   </div>
 </div>

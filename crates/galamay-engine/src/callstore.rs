@@ -374,4 +374,54 @@ mod tests {
         assert!(s.record(&batch).is_err());
         assert!(s.any_seen(&batch));
     }
+
+    #[test]
+    fn a_line_written_twice_is_one_key_and_a_start_that_cannot_rewrite_acts_on_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let line = serde_json::to_string(&key("a", 1, "c1")).unwrap();
+        fs::write(d.path().join(CALLS_FILE), format!("{line}\n{line}\n")).unwrap();
+        let (s, w) = CallStore::open(d.path());
+        assert!(w.is_empty());
+        drop(s);
+        let text = fs::read_to_string(d.path().join(CALLS_FILE)).unwrap();
+        assert_eq!(text.lines().count(), 1);
+
+        // Readable, but the compacted file cannot be made.
+        fs::create_dir(d.path().join(CALLS_FILE).with_extension("jsonl.tmp")).unwrap();
+        let (mut s, w) = CallStore::open(d.path());
+        assert!(w[0].contains("could not be written"), "{w:?}");
+        assert!(s.any_seen(&[key("a", 1, "c1")]));
+        let why = s.record(&[key("a", 2, "c1")]).unwrap_err();
+        assert!(why.contains("is not open"), "{why}");
+    }
+
+    /// A long run rewrites the record so that it does not grow without end;
+    /// when that fails, nothing more is acted on.
+    #[test]
+    fn a_long_run_rewrites_the_record_and_stops_when_it_cannot() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _) = CallStore::open(d.path());
+        let many: Vec<Key> = (0..=MAX_KEPT_CALLS as u64)
+            .map(|i| key("a", i, "c1"))
+            .collect();
+        s.record(&many).unwrap();
+        let kept = || {
+            fs::read_to_string(d.path().join(CALLS_FILE))
+                .unwrap()
+                .lines()
+                .count()
+        };
+        assert_eq!(kept(), MAX_KEPT_CALLS, "rewritten without the oldest");
+
+        fs::create_dir(d.path().join(CALLS_FILE).with_extension("jsonl.tmp")).unwrap();
+        let more: Vec<Key> = (0..=MAX_KEPT_CALLS as u64)
+            .map(|i| key("b", i, "c1"))
+            .collect();
+        let why = s.record(&more).unwrap_err();
+        assert!(why.contains("could not be compacted"), "{why}");
+        assert!(s.record(&[key("c", 1, "c1")]).is_err());
+    }
 }
+
+#[cfg(test)]
+mod rest_tests;

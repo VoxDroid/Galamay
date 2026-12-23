@@ -59,17 +59,21 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Gemini's Chat and Task switch pressed when an agent asks for a mode (a control tool, a wire field) | done |
 | A send taken in a hidden tab answers "sent, waiting for the tab" to a control client, not "not sent" | done |
 | The app says when a chat waits because its tab is hidden (a wire field) | done |
-| ChatGPT: a saved page holds two message boxes; a look at the live page | next |
+| ChatGPT: the page can hold two message boxes; on 2026-12-23 the one in use was found on the live page | done |
 | ChatGPT: Skip pressed on the 'which reply is better' card, seen on the live site | next |
-| A table in a reply is read with its cells apart | next |
-| The status chip's place checked on each site (moved below the header on AI Studio) | next |
-| A command, a background server, stop and time limit | next |
+| A table in a reply is read row by row, with its empty cells (on 2026-12-22 Qwen's came apart; put right, and seen right in a real chat the same day) | done |
+| The status chip's place checked on each site (moved below the header on AI Studio). Looked at on 2026-12-22 on eleven sites; on Kimi's start page it touched the site's plan button, and on Duck.ai the line about the daily limit: since 2026-12-23 it moves below them | done |
+| A command, a background server and stop, on Qwen on 2026-12-22 | done |
+| A command that fails, and one that reaches its time limit (both seen on Grok on 2026-12-23) | done |
 | Blender through a tool server: a render and an image result | next |
 | Attachments on each supported site | next |
-| Chat title trimming on Claude, Mistral and AI Studio | next |
-| Two chats on two sites at once | next |
+| Chat title trimming on Claude and Mistral, also DeepSeek and Grok (2026-12-22) | done |
+| Chat title trimming on AI Studio (its list of chats asks for access to Google Drive) | next |
+| Two chats on two sites at once: DeepSeek and Qwen on 2026-12-22 | done |
+| A second chat asked for help, and its answer read word for word: two chats on Qwen on 2026-12-22 | done |
+| "Attach a page" in a real browser: Brave with Qwen on 2026-12-22 | done |
 | Gemini and AI Studio: results sent in a brand-new chat | done |
-| Grok: the first message folds into the chip | next |
+| Grok: the first message folds into the chip | done |
 | Stop one call and Continue, on a real long call | next |
 | Roblox Studio as a tool server | next |
 
@@ -118,15 +122,15 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Item | Status |
 | --- | --- |
 | Web fetch and HTTP requests, local addresses guarded | done |
-| Web search | later |
-| Screenshot of the screen or a window (Windows only) | done |
+| Screenshot of the screen, or of a window on Windows | done |
+| Web search: no API key, through DuckDuckGo's results page or your own SearXNG instance, asked about like a page read. Its reader was tried on one real DuckDuckGo page (2026-12-22); not yet used in the app itself or with a real SearXNG instance | done |
 | System information | done |
 | SQLite read-only queries | done |
 | Clipboard read and write, asks every time | done |
 | Commands of the user's own, called by name with values the AI fills in; made only in the app, approved like any command (a script of several steps is such a command) | done |
 | Code navigation: an outline of a file or folder, and where a name is defined, for the common languages (by patterns, not a parser) | done |
-| Attach open tabs or a page capture to the chat | later |
-| Scheduled runs | later |
+| Attach open tabs or a page capture to the chat: "Attach a page" in the side panel, used by the user only, puts the text of up to 5 chosen tabs that is visible as far as Galamay can tell into the message box as a text file, with optional permissions given back afterwards. Galamay sends nothing of its own on that page while the file may still be in the box. Text only, no pictures of pages. The text is not masked. Tried against small page samples only: not on real sites, nor the permission questions in a real Chrome, Edge or Firefox | done |
+| Scheduled runs: messages the user sets in the app, into a chat that is already open. Tested against the engine with a stand-in extension and a moved clock; not yet tried with a real chat site, a chat in a background tab, a real sleep of the computer or a real change to summer time | done |
 | Browser automation and DevTools (own switch, off by default) | later |
 | Desktop control with screen reading (own switch, off by default) | later |
 
@@ -138,10 +142,10 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Resources and prompts, as tools of their server | done |
 | Ready-made connections with their steps: Blender, Roblox Studio, a web browser, Chrome DevTools, documents, programming guides, GitHub, Figma. The first six connected for real on 2026-12-16; GitHub (needs a token) and Figma were not tried | done |
 | SSE transport (the older HTTP with server-sent events) | done |
-| OAuth sign-in to remote servers | later |
-| WebSocket transport | later |
+| OAuth sign-in to remote servers (a "Sign in" button on the server; PKCE, tokens kept in the data folder). Tried against local stand-in servers only, not a real service or browser. No client ID metadata documents, no extra scopes after a 403 | done |
+| WebSocket transport (`ws://` or `wss://`, sub-protocol `mcp`, same checks as HTTP). Tried against a local stand-in server only, not a real server and not over `wss` | done |
 | Control server for other agents: read chats, tasks and site checks, and send a message into a chat; local only, off by default, can never approve, grant or change the mode | done |
-| Galamay's file and command tools offered as a tool server to other clients | later |
+| Galamay's file and command tools offered as a tool server to other clients: a local MCP server, off by default, with the folders, approvals, History and undo of a chat; a program starts read only. Tried with a test client only, not with a real editor or agent | done |
 
 ## H. Working style
 
@@ -153,10 +157,10 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Slash shortcuts: `/name` at the start of a message sends a saved prompt (on a mock chat; a site's own menu for `/` is not tried yet) | done |
 | Hand a long chat off to a new one, and go on there: the prompts `handoff` and `resume`, over a folder's notes | done |
 | Roles: an access level, the tools that are off and a few words for the AI under one name, given to a chat in one step | done |
-| Hooks: the user's own script before or after a tool | later |
-| Git worktree per task | later |
-| A second chat given part of the work | later |
-| Model switch awareness | later |
+| Git worktree per task: `git.worktree_add` makes a branch `galamay/<name>` with its own copy under `.galamay/worktrees`, and `git.worktree_remove` takes a clean one away, keeping the branch. A repository with Git LFS or another checkout filter, a submodule and a partial clone are refused | done (tested with real git in temporary folders on Windows; not tried in a real chat, on Linux or macOS, or with a large repository) |
+| Hooks: the user's own script before or after a tool (made only in the app, under Settings, Skills; a folder limit goes by the paths a call names, so it does not cover what a command reaches by itself; other chats wait while a hook runs before a call; tested on Windows against a mock chat, not yet on Linux or macOS, on a real chat site, or by hand in the running app) | done |
+| A second chat given part of the work: `chat.ask` and `chat.answer`, switched on per chat in the app only, one level deep, with the second chat held to the lower access level until the user writes there. Tested against the engine with a stand-in extension, and by hand with two Qwen chats on 2026-12-22 | done |
+| Model switch awareness: the chosen model shown with the chat, in History and in the side panel, a note when it changes while a task runs, and an optional pause. Read only. On ten sites; ChatGPT, DeepSeek, OpenRouter and Perplexity showed no name. Not tried in a real chat | done |
 
 ## I. Sites and reach
 
@@ -167,21 +171,23 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Firefox release: the release workflow sends the build to Mozilla for signing and publishes the signed file (0.1.0 and 0.2.0 were signed) | done |
 | Site-change detection and a health check | done |
 | The site check confirmed on each real site (Gemini and AI Studio done; an empty chat no longer warns) | now |
-| Reliable work in a background tab | next |
+| Work in a background tab: a site that does nothing until its tab is shown no longer pauses the task; the message goes out once when the tab is shown. Seen live on Qwen and Z.ai. Both also stop drawing a reply there, so it is read once the tab is shown; other sites were not checked for that. Galamay does not keep a site awake | done |
 | A slower default pace on sites that refuse fast sends (DeepSeek, Kimi, T3 Chat), and a resend after a short speed limit | done |
 | Desktop app: a list of the supported sites, each with its state and a button that opens a new chat in the browser | done |
 | Much shorter instructions for the AI (about 5,500 characters, with `galamay.help` for the rest) | done |
-| Qwen, Z.ai, Perplexity | later |
-| Copilot, Meta AI, Duck.ai, Arena, Kagi | later |
+| Qwen, Z.ai, Perplexity | done (built from recordings of the real pages of 2026-12-22 and tested with stand-ins; a first task went through on each of them; the long test on 2026-12-23 ran until the site's own limit on Perplexity and Z.ai, and passed on Qwen, where the read of a long file first stopped at a long result and went through after a correction. Qwen's code is read before the site redraws it as an editor, and a reply with a box that was not read whole is not passed on) |
+| Duck.ai (built from a recording; first tasks went through on 2026-12-22; the long test on 2026-12-23 ran until the site's daily limit. The AI there tends to call the site's own web search instead of Galamay, so its instructions have a line about it; its Stop button is found by its English label only, so in another language no reply is passed on) | done |
+| Copilot, Meta AI, Arena, Kagi (on 2026-12-22 the last three asked the user to sign in first; Kagi is a paid service) | later |
 | Public compatibility table: each site, how far it was tested and what is known not to work (`docs/providers.md`, short in the README) | done |
-| Other languages | later |
+| Fourteen languages besides English, for the window, the side panel and the chip (translated by a computer, not checked by native speakers; Filipino seen in the running app) | done |
+| Languages written from right to left, such as Arabic, and others such as Hindi (layout and fonts first) | later |
 
 ## J. Unattended work
 
 | Item | Status |
 | --- | --- |
 | "Tell the AI" button on a process, with the user's words or a request to look at it | done |
-| Updates while the user is away: off by default, switched on only in the app, capped, never in Bypass | later |
+| Updates while the user is away: off by default, switched on only in the app, capped, never in Bypass. Tested with real processes and a stand-in extension; not yet tried with a real chat site, a chat in a background tab or an unattended computer | done |
 
 ## K. Polish and release
 
@@ -200,7 +206,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Linux: deb, rpm and AppImage, tried on Ubuntu's GNOME desktop and on Fedora | done |
 | macOS: one disk image for both processors, built, tested and started by GitHub | done |
 | macOS used by a person for a day's work, and what that shows put right | next |
-| Screenshots for the AI on Linux and macOS | later |
+| Screenshots for the AI on Linux and macOS: the whole screen, by the system's own programs (a window only on Windows). Written and tested with stand-ins; not yet tried on a real Linux or macOS desktop | done |
 | `npx` install route | later |
 | Chrome Web Store and Firefox add-on listing, code signing (the only items with a fee) | later |
 
@@ -214,6 +220,6 @@ Built and tested; each still needs the user's own try on the real site (see B).
 
 Approval modes; folder grants, journal and undo; file tools (list, read, find, search, tree, count, hash,
 edit, write, append, replace, diff, restore, copy, move, delete, zip, unzip); commands and background
-processes with logs, time limits and a Processes screen; tool servers over stdio and streamable HTTP with
+processes with logs, time limits and a Processes screen; tool servers over stdio, HTTP (streamable and SSE) and WebSocket with
 per-tool switches; git status, diff, log and commit; task lists; folder notes; content shown in approvals;
-attachments from results; About and Help; pacing per site; ten supported sites.
+attachments from results; About and Help; pacing per site; fourteen supported sites.

@@ -1622,6 +1622,8 @@ pub const MAX_PROVIDER_CHARS: usize = 32;
 pub const MAX_PROVIDER_NAME_CHARS: usize = 64;
 /// Most characters of a chat's title (`chat_ready.title`, `chat_title`).
 pub const MAX_CHAT_TITLE_CHARS: usize = 120;
+/// The most characters of a model's name (`chat_page.model`).
+pub const MAX_CHAT_MODEL_CHARS: usize = 64;
 /// Most characters of `client_info.browser`.
 pub const MAX_CLIENT_BROWSER_CHARS: usize = 32;
 /// Most characters of `client_info.browser_version` and
@@ -1645,7 +1647,8 @@ pub struct ClientInfo {
 }
 
 /// Which chat something belongs to, as people read it: the chat's id, the
-/// site it is on and its title, from `chat_ready` and `chat_title`. Kept
+/// site it is on, its title and the chosen model, from `chat_ready`,
+/// `chat_title` and `chat_page`. Kept
 /// with tasks, approvals, journal rows, processes and task lists so the
 /// desktop app can say "ChatGPT, <title>" rather than a tab number.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1661,6 +1664,10 @@ pub struct ChatLabel {
     /// The chat's title when this was recorded, if the page showed one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// The chosen model's name as the page showed it (`chat_page.model`),
+    /// where the site's adapter reads one. Page text: shown as text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// A mode a site's page can be in: Gemini's Chat or Task (section 3,
@@ -2038,6 +2045,9 @@ pub enum ExtensionMessage {
         /// proven.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         client: Option<Value>,
+        /// The extension knows `now` on a `say`. Written only when true.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        say_now: bool,
     },
     /// The extension's proof of the link key, right after a `challenge` whose
     /// proof it has checked.
@@ -2106,6 +2116,11 @@ pub enum ExtensionMessage {
         /// taken as yes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         can_attach: Option<bool>,
+        /// Whether the page shows a conversation the site has given no id
+        /// yet, such as the page of a new chat. Absent: not said (an older
+        /// extension).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        no_id: Option<bool>,
     },
     /// The title of a chat changed (section 3, `chat_title`).
     ChatTitle {
@@ -2118,8 +2133,8 @@ pub enum ExtensionMessage {
         title: String,
     },
     /// Facts about a chat's page that no other message carries: whether its
-    /// tab is in the background, and the site's mode. Sent after
-    /// `chat_ready`, and again when either changes (section 3,
+    /// tab is in the background, the site's mode and the chosen model. Sent
+    /// after `chat_ready`, and again when one changes (section 3,
     /// `chat_page`).
     ChatPage {
         /// Tab id.
@@ -2133,6 +2148,10 @@ pub enum ExtensionMessage {
         /// without modes, or when it is not known.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<SiteMode>,
+        /// The chosen model's name as the page shows it; absent when the
+        /// adapter reads none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
     },
     /// The sites the extension supports, sent once per session right after
     /// `client_info` (section 3, `sites`). The app lists them and opens a
@@ -2167,6 +2186,10 @@ pub enum ExtensionMessage {
         tab: TabId,
         /// What the user typed, without the instruction block.
         text: String,
+        /// The extension typed it for a `say` with `now`: a message the app
+        /// sent by itself, so not the user's act. Written only when true.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        own: bool,
     },
     /// The AI finished a reply that the extension watched arrive.
     AssistantDone {
@@ -2363,6 +2386,11 @@ pub enum EngineMessage {
         /// or sends nothing.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<Attachment>,
+        /// The conversation it belongs to, as `chat_ready` named it: nothing
+        /// is typed when the tab shows another one by then. Left out by
+        /// engines from before it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chat: Option<String>,
     },
     /// Create or update cards.
     Cards {
@@ -2464,6 +2492,10 @@ pub enum EngineMessage {
         /// The user's saved prompts; absent when there are none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         prompts: Vec<SavedPrompt>,
+        /// The language the app's window shows, as a BCP 47 tag, so the
+        /// extension's pages show the same; absent when the app named none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        language: Option<String>,
     },
     /// Type this into the composer of `tab` and send it, as a message the
     /// user wrote themselves: it carries no `[galamay` marker. Sent only
@@ -2480,6 +2512,10 @@ pub enum EngineMessage {
         /// it; left out for any.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         chat: Option<String>,
+        /// Type it at once or answer `chat_busy` at once, never later (set
+        /// on the messages the app sends by itself). Written only when true.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        now: bool,
     },
     /// Asks the extension to press the mode switch of a site's page (Gemini:
     /// Chat or Task), and nothing else on the page. Sent only when a control
@@ -2553,9 +2589,7 @@ pub trait WireMessage: Serialize + DeserializeOwned {
     /// Rules that span fields, and the receiver's limits, checked by
     /// [`decode`] after the fields are read. An error is `bad_message` with
     /// this reason.
-    fn check(&self) -> Result<(), String> {
-        Ok(())
-    }
+    fn check(&self) -> Result<(), String>;
 }
 
 impl WireMessage for ExtensionMessage {
@@ -2678,6 +2712,7 @@ impl WireMessage for ExtensionMessage {
                 }
             }
             Self::ChatTitle { title, .. } => title_text(title),
+            Self::ChatPage { model: Some(m), .. } => label_text("`model`", m, MAX_CHAT_MODEL_CHARS),
             Self::Sites { sites } => {
                 if sites.len() > MAX_SITES {
                     return Err(format!("`sites` lists more than {MAX_SITES} sites"));
@@ -3531,6 +3566,7 @@ mod tests {
                 seq: 3,
                 text: "[galamay results]".into(),
                 attachments: Vec::new(),
+                chat: None,
             }
         );
         let again: Value = serde_json::from_str(&encode(&env).unwrap()).unwrap();

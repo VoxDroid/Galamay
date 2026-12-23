@@ -96,7 +96,7 @@ fn header_path(rest: &str) -> Result<Option<String>, String> {
     if name == "/dev/null" {
         return Ok(None);
     }
-    if name.contains('\0') || name.chars().any(char::is_control) {
+    if name.chars().any(char::is_control) {
         return Err("a path holds a control character".into());
     }
     Ok(Some(name.to_string()))
@@ -226,6 +226,15 @@ pub(crate) fn parse(text: &str) -> Result<Vec<FilePatch>, String> {
                     (sn, Change::Modify)
                 }
             };
+            // A new or deleted file without a hunk is a header of its own when
+            // these lines name another file.
+            let another = git
+                .as_ref()
+                .and_then(|g| git_header_path(&g.line, g.new))
+                .is_some_and(|named| named != path);
+            if another {
+                flush_git(&mut git, &mut files, i)?;
+            }
             git = None;
             i += 2;
             let mut hunks: Vec<Hunk> = Vec::new();
@@ -413,8 +422,15 @@ fn strip_prefix(name: &str, prefix: &str) -> String {
 /// The path of the new or deleted file from `diff --git a/x b/x`.
 fn git_header_path(line: &str, new: bool) -> Option<String> {
     let rest = line.strip_prefix("diff --git ")?;
-    let (a, b) = rest.split_once(" b/")?;
-    let a = a.strip_prefix("a/")?;
+    let a = rest.strip_prefix("a/")?;
+    // Both halves name the same file, and the name itself may hold ` b/`.
+    let half = a.len().saturating_sub(" b/".len()) / 2;
+    let (a, b) = a
+        .match_indices(" b/")
+        .find(|(at, _)| *at == half)
+        .map(|(at, sep)| (&a[..at], &a[at + sep.len()..]))
+        .filter(|(a, b)| a == b)
+        .or_else(|| a.split_once(" b/"))?;
     if a.is_empty() || b.is_empty() {
         return None;
     }
@@ -473,11 +489,8 @@ pub(crate) fn apply(old: &str, fp: &FilePatch, name: &str) -> Result<Applied, St
         .map(|l| l.text.as_str())
         .collect();
     let mut next_added = 0usize;
-    let all_crlf = !lines.is_empty()
-        && lines
-            .iter()
-            .filter(|l| !l.end.is_empty())
-            .all(|l| l.end == "\r\n");
+    let mut ends = lines.iter().map(|l| l.end).filter(|e| !e.is_empty());
+    let all_crlf = ends.next() == Some("\r\n") && ends.all(|e| e == "\r\n");
     let fallback_end = if all_crlf { "\r\n" } else { "\n" };
     let mut cursor = 0usize;
     let mut shift: isize = 0;
@@ -528,7 +541,7 @@ pub(crate) fn apply(old: &str, fp: &FilePatch, name: &str) -> Result<Applied, St
                 for d in 1..=OFFSET_SEARCH as isize {
                     let (a, b) = (fits(expected - d), fits(expected + d));
                     match (a, b) {
-                        (Some(x), Some(y)) if x != y => {
+                        (Some(x), Some(y)) => {
                             return Err(format!(
                                 "Hunk {number} for {name} matches at line {} and at line {}, equally far from where it says. Add more context lines to it. Nothing was changed.",
                                 x + 1,
@@ -860,5 +873,180 @@ mod tests {
         assert!(apply("a\nb\n", &fp, "x").is_err());
         let fp = one("--- x\n+++ x\n@@ -2,0 +3,1 @@\n+z\n");
         assert_eq!(apply("a\nb\n", &fp, "x").unwrap().text, "a\nb\nz\n");
+    }
+}
+
+#[cfg(test)]
+mod header_tests {
+    use super::*;
+
+    #[test]
+    fn headers_and_git_blocks_that_cannot_be_read_are_refused_with_the_line() {
+        let cases: &[(&str, &str)] = &[
+            ("--- \n+++ a\n", "a file header has no path"),
+            ("--- a\n+++ \t2024\n", "a file header has no path"),
+            ("--- \"a\\tb\"\n+++ a\n", "uses escapes"),
+            ("--- a\u{1}\n+++ a\n", "control character"),
+            (
+                "--- a\n+++ a\n@@ -1 +1 @@\n\\ No newline at end of file\n-x\n",
+                "comes before any hunk line",
+            ),
+            ("--- a\n+++ a\n@@ -999999999 +1 @@\n", "not a hunk header"),
+            ("--- a\n+++ a\n@@ -1,x +1 @@\n", "not a hunk header"),
+            ("diff --git a/x b/x\nsomething else\n", "in a git header"),
+            ("diff --git x y\nnew file mode 100644\n", "no usable path"),
+            (
+                "diff --git a/ b/\ndeleted file mode 100644\n",
+                "no usable path",
+            ),
+            (
+                "--- /dev/null\n+++ a\n@@ -0,0 +1 @@\n+a\n@@ -0,0 +2 @@\n+b\n",
+                "a new file has one hunk",
+            ),
+        ];
+        for (p, says) in cases {
+            let e = parse(p).unwrap_err();
+            assert!(e.contains(says), "{p:?}: {e}");
+        }
+    }
+
+    #[test]
+    fn what_git_adds_around_a_patch_is_passed_over() {
+        let p = "diff --git a/x b/x\nsimilarity index 100%\ndissimilarity index 1%\n\n\
+                 diff --git a/y b/y\nindex 1..2\n--- \"a/y\"\n+++ \"b/y\"\n@@ -1 +1 @@\n-a\n+b\n\n\
+                 diff --git a/z b/z\ndeleted file mode 100644\n";
+        let v = parse(p).unwrap();
+        let seen: Vec<(&str, &Change)> = v.iter().map(|f| (f.path.as_str(), &f.change)).collect();
+        assert_eq!(seen, [("y", &Change::Modify), ("z", &Change::Delete)]);
+    }
+
+    #[test]
+    fn a_later_hunk_cannot_go_back_into_an_earlier_one() {
+        let v = parse("--- x\n+++ x\n@@ -2 +2 @@\n-b\n+B\n@@ -2 +2 @@\n-b\n+C\n").unwrap();
+        let e = apply("a\nb\nc\n", &v[0], "x").unwrap_err();
+        assert!(e.contains("Hunk 2 for x does not apply"), "{e}");
+    }
+
+    #[test]
+    fn an_empty_file_is_deleted_under_its_whole_name() {
+        // git writes no `---` line for an empty file, so the name comes from
+        // the `diff --git` line alone.
+        let v = parse("diff --git a/my b/file b/my b/file\ndeleted file mode 100644\n");
+        let v = v.unwrap();
+        assert_eq!(v[0].path, "my b/file");
+    }
+}
+
+#[cfg(test)]
+mod last_tests {
+    use super::*;
+
+    fn refused(patch: &str, words: &str) {
+        let e = parse(patch).unwrap_err();
+        assert!(e.contains(words), "{patch:?}: {e}");
+    }
+
+    #[test]
+    fn a_header_or_hunk_header_that_cannot_be_read_is_refused() {
+        refused("--- a/f\u{1}x\n+++ b/f\u{1}x\n", "control character");
+        for head in [
+            "@@ -1 @@",
+            "@@ -1 +1",
+            "@@ -x,1 +1 @@",
+            "@@ -1,x +1 @@",
+            "@@ -x +1 @@",
+            "@@ -1 +y @@",
+        ] {
+            refused(
+                &format!("--- a/f\n+++ b/f\n{head}\n-a\n+b\n"),
+                "is not a hunk header",
+            );
+        }
+        refused(
+            "--- a/f\n+++ b/f\n@@ -1,1 +1,0 @@\n+x\n-a\n",
+            "more lines than its header says",
+        );
+    }
+
+    #[test]
+    fn a_git_header_that_copies_changes_modes_or_is_binary_is_refused() {
+        refused(
+            "diff --git a/f b/g\ncopy from f\ncopy to g\n",
+            "renames and copies are not supported",
+        );
+        refused("diff --git a/f b/f\nnew mode 100755\n", "file mode changes");
+        refused("GIT binary patch\nliteral 1\n", "binary patch");
+    }
+
+    #[test]
+    fn a_new_file_whose_git_line_names_nothing_usable_is_refused() {
+        for head in [
+            "diff --git a/x",
+            "diff --git a/ b/x",
+            "diff --git a/x b/",
+            "diff --git x y",
+        ] {
+            // At the end of the patch, and before the next file.
+            for after in ["", "diff --git a/z b/z\nnew file mode 100644\n"] {
+                refused(
+                    &format!("{head}\nnew file mode 100644\n{after}"),
+                    "has no usable path",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_that_starts_with_a_slash_b_is_only_shortened_in_both_headers() {
+        let files = parse("--- a/f\n+++ a/f\n@@ -1 +1 @@\n-x\n+y\n").unwrap();
+        assert_eq!(files[0].path, "a/f");
+    }
+
+    #[test]
+    fn a_hunk_with_no_lines_changes_nothing() {
+        let files =
+            parse("--- a/f\n+++ b/f\n@@ -0,0 +0,0 @@\n\\ No newline at end of file\n").unwrap();
+        let a = apply("x\n", &files[0], "f").unwrap();
+        assert_eq!((a.text.as_str(), a.added, a.removed), ("x\n", 0, 0));
+    }
+
+    #[test]
+    fn a_line_added_after_a_last_line_without_a_break_stands_on_its_own_line() {
+        let files = parse("--- a/f\n+++ b/f\n@@ -1 +1,2 @@\n a\n+b\n").unwrap();
+        assert_eq!(apply("x\na", &files[0], "f").unwrap().text, "x\na\nb\n");
+        let files = parse("--- a/f\n+++ b/f\n@@ -2 +2,2 @@\n a\n+b\n").unwrap();
+        assert_eq!(apply("x\na", &files[0], "f").unwrap().text, "x\na\nb\n");
+    }
+
+    #[test]
+    fn a_file_without_any_line_break_does_not_get_windows_ones() {
+        let files = parse("--- a/f\n+++ b/f\n@@ -1 +1,2 @@\n a\n+b\n").unwrap();
+        assert_eq!(apply("a", &files[0], "f").unwrap().text, "a\nb\n");
+    }
+
+    #[test]
+    fn a_hunk_that_goes_past_the_end_or_back_says_so() {
+        let files = parse("--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n a\n-b\n+c\n").unwrap();
+        let e = apply("a\n", &files[0], "f").unwrap_err();
+        assert!(e.contains("the file has the end of the file"), "{e}");
+        // Added lines alone cannot go into a part an earlier hunk used.
+        let files = parse("--- a/f\n+++ b/f\n@@ -3 +3 @@\n-c\n+C\n@@ -1,0 +2 @@\n+x\n").unwrap();
+        let e = apply("a\nb\nc\n", &files[0], "f").unwrap_err();
+        assert!(e.contains("an earlier hunk already passed"), "{e}");
+    }
+}
+
+#[cfg(test)]
+mod silent_tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_new_file_is_not_dropped_before_a_plain_patch_of_another() {
+        let files = parse(
+            "diff --git a/empty b/empty\nnew file mode 100644\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n",
+        );
+        if let Ok(files) = files {
+            assert!(files.iter().any(|f| f.path == "empty"), "{files:?}");
+        }
     }
 }

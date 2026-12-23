@@ -340,4 +340,102 @@ mod tests {
         assert!(!s.long_results_as_file);
         assert!(s.ai_attachments);
     }
+
+    fn file(stem: &str, mime: &str, ext: Option<&str>, size: usize) -> NewFile {
+        NewFile {
+            stem: stem.into(),
+            mime: mime.into(),
+            ext: ext.map(str::to_owned),
+            bytes: vec![1; size],
+        }
+    }
+
+    #[test]
+    fn a_name_or_type_from_outside_cannot_leave_its_form() {
+        let s = AttachStore::default();
+        for (mime, ext) in [
+            ("image/png", "png"),
+            ("image/jpeg; q=1", "jpg"),
+            ("image/gif", "gif"),
+            ("image/webp", "webp"),
+            ("image/svg+xml", "svg"),
+            ("image/bmp", "bmp"),
+            ("application/zip", "zip"),
+            ("audio/wav", "wav"),
+            ("audio/x-wav", "wav"),
+            ("audio/mpeg", "mp3"),
+            ("audio/ogg", "ogg"),
+            ("application/pdf", "pdf"),
+            ("application/json", "json"),
+            ("text/plain", "txt"),
+            ("text/markdown", "md"),
+            ("text/csv", "csv"),
+            ("video/mp4", "bin"),
+        ] {
+            let a = s.add("t", "c", file("f", mime, None, 1)).unwrap();
+            assert!(a.name.ends_with(&format!(".{ext}")), "{mime}: {}", a.name);
+        }
+        for bad in [
+            "",
+            "text",
+            "a/b/c",
+            "/x",
+            "te xt/plain",
+            "text/plain\r\nX: y",
+        ] {
+            let a = s.add("t", "c", file("f", bad, None, 1)).unwrap();
+            assert_eq!(a.mime, "application/octet-stream", "{bad:?}");
+        }
+        let a = s
+            .add("t", "c", file("../..\\a b", "x/y", Some("EXE!"), 1))
+            .unwrap();
+        assert!(a.name.starts_with("------a-b-"), "{}", a.name);
+        assert!(a.name.ends_with(".bin") && a.check().is_ok(), "{}", a.name);
+        let a = s
+            .add("t", "c", file(&"n".repeat(200), "x/y", Some("Tar"), 1))
+            .unwrap();
+        assert!(a.name.len() < 100 && a.name.ends_with(".tar"), "{}", a.name);
+    }
+
+    #[test]
+    fn what_is_too_large_is_refused_and_the_oldest_goes_when_too_much_is_held() {
+        let s = AttachStore::default();
+        let most = usize::try_from(MAX_ATTACHMENT_BYTES).unwrap();
+        let e = s
+            .add("t", "c", file("big", "x/y", None, most + 1))
+            .unwrap_err();
+        assert!(e.contains("an attachment may be"), "{e}");
+        let first = s.add("t", "c0", file("a", "x/y", None, most)).unwrap();
+        for n in 1..=MAX_HELD_BYTES / most {
+            s.add("t", &format!("c{n}"), file("a", "x/y", None, most))
+                .unwrap();
+        }
+        assert!(s.part("t", &first.id, 0).is_none());
+        assert!(s.for_calls("t", &["c0"]).is_empty());
+        // A part starts where a part starts, inside the file.
+        let small = s.add("t", "z", file("a", "x/y", None, 3)).unwrap();
+        assert!(s.part("t", &small.id, 1).is_none());
+        assert!(
+            s.part("t", &small.id, ATTACHMENT_PART_BYTES as u64)
+                .is_none()
+        );
+        assert!(s.part("t2", &small.id, 0).is_none());
+        let empty = s.add("t", "e", file("a", "x/y", None, 0)).unwrap();
+        assert_eq!(s.part("t", &empty.id, 0), Some((String::new(), true)));
+    }
+
+    #[test]
+    fn sizes_are_said_in_words() {
+        for (n, said) in [
+            (512, "512 bytes"),
+            (1024, "1 KB"),
+            (34 * 1024, "34 KB"),
+            (2 * 1024 * 1024 + 100 * 1024, "2.1 MB"),
+        ] {
+            assert_eq!(size_words(n), said);
+        }
+    }
 }
+
+#[cfg(test)]
+mod rest_tests;

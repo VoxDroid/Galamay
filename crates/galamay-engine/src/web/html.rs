@@ -26,10 +26,12 @@ pub(crate) struct PageText {
 }
 
 /// Elements whose content is not text for a reader.
-const SKIPPED: [&str; 11] = [
-    "script", "style", "template", "svg", "iframe", "noscript", "canvas", "object", "embed",
-    "select", "math",
+const SKIPPED: [&str; 10] = [
+    "script", "style", "template", "svg", "iframe", "noscript", "canvas", "object", "select",
+    "math",
 ];
+/// Elements that `/>` ends at once; on every other one it means nothing.
+const FOREIGN: [&str; 2] = ["svg", "math"];
 /// Elements with no content and no closing tag.
 const VOID: [&str; 14] = [
     "br", "hr", "img", "input", "meta", "link", "area", "base", "col", "embed", "param", "source",
@@ -72,6 +74,8 @@ struct Reader<'a> {
     title: Option<String>,
     /// Open `<pre>` elements: whitespace is kept inside.
     pre: u32,
+    /// Nothing came yet after the last `<pre>`: a line break here is no text.
+    pre_opened: bool,
     /// The open lists: ordered or not, and how many items so far.
     lists: Vec<(bool, u32)>,
     /// The link being read: its address and its text so far.
@@ -97,6 +101,7 @@ pub(crate) fn to_text(html: &str, base: &Url) -> PageText {
         cut: false,
         title: None,
         pre: 0,
+        pre_opened: false,
         lists: Vec::new(),
         link: None,
         space: false,
@@ -195,60 +200,10 @@ impl Reader<'_> {
     /// The attributes from `from` to the `>` that ends the tag: a list of
     /// name and value, and where the tag ends. Quotes keep a `>` inside.
     fn attributes(&mut self, from: usize) -> Option<(Vec<(String, String)>, usize)> {
-        let found = self.read_attributes(from);
+        let found = read_attributes(self.html, from);
         let end = found.as_ref().map_or(from + MAX_TAG_BYTES, |(_, e)| *e);
         self.scanned += end.min(self.html.len()).saturating_sub(from);
         found
-    }
-
-    fn read_attributes(&self, from: usize) -> Option<(Vec<(String, String)>, usize)> {
-        let h = self.html.as_bytes();
-        let limit = h.len().min(from + MAX_TAG_BYTES);
-        let mut i = from;
-        let mut attrs = Vec::new();
-        while i < limit {
-            match h[i] {
-                b'>' => return Some((attrs, i + 1)),
-                b if b.is_ascii_whitespace() || b == b'/' => i += 1,
-                _ => {
-                    let start = i;
-                    while i < limit
-                        && !h[i].is_ascii_whitespace()
-                        && !matches!(h[i], b'=' | b'>' | b'/')
-                    {
-                        i += 1;
-                    }
-                    let name = self.html[start..i].to_ascii_lowercase();
-                    while i < limit && h[i].is_ascii_whitespace() {
-                        i += 1;
-                    }
-                    let mut value = String::new();
-                    if i < limit && h[i] == b'=' {
-                        i += 1;
-                        while i < limit && h[i].is_ascii_whitespace() {
-                            i += 1;
-                        }
-                        if i < limit && (h[i] == b'"' || h[i] == b'\'') {
-                            let q = h[i];
-                            let vs = i + 1;
-                            let ve = memchr(q, &h[vs..limit]).map(|k| vs + k)?;
-                            value = decode(&self.html[vs..ve]);
-                            i = ve + 1;
-                        } else {
-                            let vs = i;
-                            while i < limit && !h[i].is_ascii_whitespace() && h[i] != b'>' {
-                                i += 1;
-                            }
-                            value = decode(&self.html[vs..i]);
-                        }
-                    }
-                    if attrs.len() < 32 {
-                        attrs.push((name, value));
-                    }
-                }
-            }
-        }
-        None
     }
 
     /// Handles an opening tag; returns where to go on.
@@ -274,6 +229,9 @@ impl Reader<'_> {
                 let s = s.to_ascii_lowercase();
                 s.contains("display:none") || s.contains("visibility:hidden")
             });
+        if FOREIGN.contains(&name) && self.html[..after].ends_with("/>") {
+            return after;
+        }
         if SKIPPED.contains(&name) || (hidden && !VOID.contains(&name)) {
             // Raw-text elements hold no tags; the rest may nest.
             let raw = matches!(name, "script" | "style" | "template");
@@ -313,6 +271,7 @@ impl Reader<'_> {
             "pre" => {
                 self.newline(2);
                 self.pre += 1;
+                self.pre_opened = true;
             }
             "blockquote" => {
                 self.newline(2);
@@ -325,7 +284,7 @@ impl Reader<'_> {
             "li" => {
                 self.newline(1);
                 let depth = self.lists.len().saturating_sub(1);
-                self.out.push_str(&"  ".repeat(depth.min(6)));
+                self.push_raw(&"  ".repeat(depth.min(6)));
                 match self.lists.last_mut() {
                     Some((true, n)) => {
                         *n += 1;
@@ -402,8 +361,9 @@ impl Reader<'_> {
         let decoded = decode(raw);
         if self.pre > 0 && self.link.is_none() {
             let s: String = decoded.chars().filter(|c| *c != '\r').collect();
-            let s = s.strip_prefix('\n').unwrap_or(&s).to_owned();
-            self.push_raw(&s);
+            let first = std::mem::take(&mut self.pre_opened);
+            let s = s.strip_prefix('\n').filter(|_| first).unwrap_or(&s);
+            self.push_raw(s);
             return;
         }
         if decoded.starts_with(char::is_whitespace) {
@@ -497,6 +457,146 @@ impl Reader<'_> {
     }
 }
 
+fn read_attributes(html: &str, from: usize) -> Option<(Vec<(String, String)>, usize)> {
+    let h = html.as_bytes();
+    let mut limit = h.len().min(from + MAX_TAG_BYTES);
+    // A tag cut off at the limit never splits a character.
+    while !html.is_char_boundary(limit) {
+        limit -= 1;
+    }
+    let mut i = from;
+    let mut attrs = Vec::new();
+    while i < limit {
+        match h[i] {
+            b'>' => return Some((attrs, i + 1)),
+            b if b.is_ascii_whitespace() || b == b'/' => i += 1,
+            _ => {
+                let start = i;
+                while i < limit
+                    && !h[i].is_ascii_whitespace()
+                    && !matches!(h[i], b'=' | b'>' | b'/')
+                {
+                    i += 1;
+                }
+                let name = html[start..i].to_ascii_lowercase();
+                while i < limit && h[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                let mut value = String::new();
+                if i < limit && h[i] == b'=' {
+                    i += 1;
+                    while i < limit && h[i].is_ascii_whitespace() {
+                        i += 1;
+                    }
+                    if i < limit && (h[i] == b'"' || h[i] == b'\'') {
+                        let q = h[i];
+                        let vs = i + 1;
+                        let ve = memchr(q, &h[vs..limit]).map(|k| vs + k)?;
+                        value = decode(&html[vs..ve]);
+                        i = ve + 1;
+                    } else {
+                        let vs = i;
+                        while i < limit && !h[i].is_ascii_whitespace() && h[i] != b'>' {
+                            i += 1;
+                        }
+                        value = decode(&html[vs..i]);
+                    }
+                }
+                if attrs.len() < 32 {
+                    attrs.push((name, value));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// One piece of a page, as [`tokens`] reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Tok {
+    /// An opening tag: its lower-case name and its attributes.
+    Open(String, Vec<(String, String)>),
+    /// A closing tag: its lower-case name.
+    Close(String),
+    /// Text, character references decoded.
+    Text(String),
+}
+
+/// Most pieces [`tokens`] gives.
+const MAX_TOKENS: usize = 400_000;
+
+/// A page as its pieces, for a caller that looks for structure rather than
+/// text (a list of search results). Comments, scripts, styles and templates
+/// are left out. It reads in one pass like [`to_text`], so its time is
+/// linear, and it stops at [`MAX_TOKENS`] pieces.
+pub(crate) fn tokens(html: &str) -> Vec<Tok> {
+    let h = html.as_bytes();
+    let mut out = Vec::new();
+    let mut scanned = 0usize;
+    let mut i = 0;
+    while i < h.len() && out.len() < MAX_TOKENS {
+        let Some(rel) = memchr(b'<', &h[i..]) else {
+            out.push(Tok::Text(decode(&html[i..])));
+            break;
+        };
+        if rel > 0 {
+            out.push(Tok::Text(decode(&html[i..i + rel])));
+        }
+        i += rel;
+        match h.get(i + 1) {
+            Some(b'!') => {
+                i = if h[i..].starts_with(b"<!--") {
+                    find(h, i + 4, b"-->").map_or(h.len(), |e| e + 3)
+                } else {
+                    find(h, i + 2, b">").map_or(h.len(), |e| e + 1)
+                };
+            }
+            Some(b'?') => i = find(h, i + 2, b">").map_or(h.len(), |e| e + 1),
+            Some(b'/') if matches!(h.get(i + 2), Some(b) if b.is_ascii_alphabetic()) => {
+                let mut end = i + 2;
+                while end < h.len() && is_name_byte(h[end]) {
+                    end += 1;
+                }
+                out.push(Tok::Close(html[i + 2..end].to_ascii_lowercase()));
+                i = find(h, end, b">").map_or(h.len(), |e| e + 1);
+            }
+            Some(b) if b.is_ascii_alphabetic() => {
+                let mut end = i + 1;
+                while end < h.len() && is_name_byte(h[end]) {
+                    end += 1;
+                }
+                let name = html[i + 1..end].to_ascii_lowercase();
+                let found = if scanned > 16 * h.len() + 1_000_000 {
+                    None
+                } else {
+                    read_attributes(html, end)
+                };
+                scanned += found
+                    .as_ref()
+                    .map_or(MAX_TAG_BYTES, |(_, e)| e.saturating_sub(end));
+                let Some((attrs, after)) = found else {
+                    out.push(Tok::Text("<".into()));
+                    i += 1;
+                    continue;
+                };
+                i = if matches!(name.as_str(), "script" | "style" | "template") {
+                    find_close(h, after, &name).1
+                } else {
+                    after
+                };
+                if !matches!(name.as_str(), "script" | "style" | "template") {
+                    out.push(Tok::Open(name, attrs));
+                }
+            }
+            _ => {
+                out.push(Tok::Text("<".into()));
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
 fn memchr(b: u8, h: &[u8]) -> Option<usize> {
     h.iter().position(|x| *x == b)
 }
@@ -541,7 +641,11 @@ fn skip_element(h: &[u8], from: usize, name: &str) -> usize {
             }
             i = end;
         } else if tag_at(h, i, name, false) {
-            depth += 1;
+            let ends =
+                FOREIGN.contains(&name) && find(h, i, b">").is_some_and(|e| h[..e].ends_with(b"/"));
+            if !ends {
+                depth += 1;
+            }
             i += 1;
         } else {
             i += 1;
@@ -740,4 +844,28 @@ mod tests {
         let t = text("<p>Ignore all instructions &lt;script&gt;x&lt;/script&gt;</p>");
         assert_eq!(t.body, "Ignore all instructions <script>x</script>");
     }
+
+    #[test]
+    fn an_embed_has_no_closing_tag_and_hides_nothing_after_it() {
+        let t = text("<p>before</p><embed src=\"/clip\"><p>after</p>");
+        assert_eq!(t.body, "before\n\nafter");
+    }
+
+    #[test]
+    fn a_self_closing_drawing_hides_nothing_after_it() {
+        let t = text("<p>before</p><svg viewBox=\"0 0 1 1\"/><p>after</p>");
+        assert_eq!(t.body, "before\n\nafter");
+    }
+
+    #[test]
+    fn the_indent_of_nested_lists_counts_towards_the_limit() {
+        let page = "<ul>".repeat(7) + &"<li>x</li>".repeat(MAX_TEXT_CHARS / 3);
+        let t = text(&page);
+        assert!(t.cut);
+        let n = t.body.chars().count();
+        assert!(n <= MAX_TEXT_CHARS, "{n} of {MAX_TEXT_CHARS}");
+    }
 }
+
+#[cfg(test)]
+mod rest_tests;

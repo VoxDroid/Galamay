@@ -118,6 +118,8 @@ export const geminiProvider: ProviderSpec = {
   },
   // Generic: no recording shows an upload control.
   attach: 'generic',
+  // 2026-12-22, read live on the start page: the picker's label.
+  model: '[data-test-id="bard-mode-menu-button"] .picker-primary-text',
   sendButton: '.send-button.submit button, button[aria-label="Send message"]',
   stopButton: '.send-button.stop button, button[aria-label="Stop response"]',
   messageList: 'infinite-scroller[data-test-id="chat-history-container"], infinite-scroller.chat-history, #chat-history',

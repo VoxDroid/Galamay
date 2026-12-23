@@ -1,13 +1,14 @@
 /**
  * A small status chip on the chat page: a glyph and a word or two (idle,
- * working, needs approval, paused, not sent, needs you) and nothing else.
+ * working, needs approval, paused, not sent, needs you, file waiting) and nothing else.
  *
  * It sits in a closed shadow root, so page scripts get `null` from
  * `shadowRoot` and page styles cannot reach inside; its own styles are
  * scoped to that root and cannot reach the page. The only text it can ever
  * hold is one of `CHIP_WORDS`, and after it a line from the background's
- * activity or, when the site needs the user, one of `NEEDS_YOU_WORDS`;
- * anything else is refused. No local content (cards, previews, file names,
+ * activity or, when the site needs the user, one of `NEEDS_YOU_WORDS`, or,
+ * while a page file waits, `FILE_WAITING_WORDS`, or, once the extension is
+ * gone from the page, `RELOAD_WORDS`; anything else is refused. No local content (cards, previews, file names,
  * results) ever goes into it.
  *
  * The chip fades after a few seconds with no change of its word, so text
@@ -28,8 +29,9 @@ import { CHIP_GLYPHS } from '../generated/chip-glyphs.ts';
 import { CHIP_FONT_FAMILY } from '../shared/assets.ts';
 import { CHIP_WORDS, type ChipWord } from '../shared/internal.ts';
 import { markImage, type MarkUrls } from './mark.ts';
-import { activityText, needsYouWords, STILL_WORKING, ticks, type Activity } from '../shared/activity.ts';
+import { activityText, FILE_WAITING_WORDS, needsYouWords, RELOAD_WORDS, STILL_WORKING, ticks, type Activity } from '../shared/activity.ts';
 import type { AdapterState } from '../shared/protocol.ts';
+import { language, trKey, trMark, type Key } from '../generated/i18n/tr.ts';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -56,14 +58,32 @@ export const CHIP_LOOK: Readonly<Record<ChipWord, { palette: string; glyph: keyo
   'not connected': { palette: 'paused', glyph: 'paused' },
   // The site waits for the user: the look of paused (the site, not the user, holds things up).
   'needs you': { palette: 'paused', glyph: 'paused' },
+  // Galamay waits for the user's message to take their file.
+  'file waiting': { palette: 'paused', glyph: 'paused' },
 };
 
-/** The words `needs you` takes the place of: while the site needs the user, they show nothing the user must know more. The rest (approval, not sent, off, not in use) stay. */
+/** Each chip word as it is drawn: the word itself stays English wherever it is stored, sent and compared. */
+export const CHIP_TEXT: Readonly<Record<ChipWord, Key>> = {
+  idle: trMark('idle'),
+  working: trMark('working'),
+  'needs approval': trMark('needs approval'),
+  paused: trMark('paused'),
+  'not sent': trMark('not sent'),
+  off: trMark('off'),
+  'not in use': trMark('not in use'),
+  'not connected': trMark('not connected'),
+  'needs you': trMark('needs you'),
+  'file waiting': trMark('file waiting'),
+};
+
+/** The words `needs you` and `file waiting` take the place of: while the site needs the user, they show nothing the user must know more. The rest (approval, not sent, off, not in use) stay. */
 const GIVES_WAY: ReadonlySet<ChipWord> = new Set<ChipWord>(['idle', 'working', 'paused']);
 
-/** The word the chip shows, from the background's word and the adapter's state on the page. */
-export function chipWordFor(background: ChipWord, state: AdapterState | null): ChipWord {
-  return GIVES_WAY.has(background) && needsYouWords(state) !== null ? 'needs you' : background;
+/** The word the chip shows, from the background's word, the adapter's state on the page and whether a page file waits. */
+export function chipWordFor(background: ChipWord, state: AdapterState | null, fileHeld = false): ChipWord {
+  if (!GIVES_WAY.has(background)) return background;
+  if (needsYouWords(state) !== null) return 'needs you';
+  return fileHeld ? 'file waiting' : background;
 }
 
 /** The largest distance from the top of the window the chip may be given, in CSS pixels. */
@@ -78,6 +98,23 @@ export function chipTopFrom(x: unknown): number | null {
 const REATTACH_LIMIT = 20;
 const REATTACH_WINDOW_MS = 10_000;
 
+/** A box in the window, in CSS pixels. */
+type Box = Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'>;
+
+/** The space between a notice of the site and the chip moved below it, in CSS pixels. */
+export const CHIP_NOTICE_GAP = 8;
+/** A notice taller than this is a page or a dialog, not a line at the top: the chip stays where it is. */
+const NOTICE_MAX_HEIGHT = 200;
+/** A site may slide its notice in: the place is read again after this. What a slow page draws later, `keepClear` sees. */
+const PLACE_AGAIN_MS = 500;
+
+/** The top that puts the chip just below a notice it would cover, or null: the chip stays in its own place. */
+export function chipTopBelow(chip: Box, notice: Box): number | null {
+  if (notice.bottom - notice.top > NOTICE_MAX_HEIGHT || notice.bottom <= notice.top) return null;
+  if (notice.right <= chip.left || notice.left >= chip.right || notice.bottom <= chip.top || notice.top >= chip.bottom) return null;
+  return chipTopFrom(Math.ceil(notice.bottom) + CHIP_NOTICE_GAP);
+}
+
 export interface ChipOptions {
   /** The extension URL of the chip's font; none in tests. */
   fontUrl?: string | undefined;
@@ -85,6 +122,8 @@ export interface ChipOptions {
   markUrls?: MarkUrls | undefined;
   /** CSS pixels from the top of the window, for a site whose own header would sit under the chip; none (or a value out of range): the usual place. */
   top?: number | undefined;
+  /** What the site shows where the chip may sit (a notice, a button): looked up each time the chip is placed; where the chip would cover it, it moves just below it. */
+  avoid?: (() => Element | null) | undefined;
 }
 
 export class StatusChip {
@@ -106,6 +145,11 @@ export class StatusChip {
   private shown: ChipWord | null = null;
   /** The adapter's state on this page, as the page reports it. */
   private site: AdapterState | null = null;
+  private fileHeld = false;
+  private readonly avoid: (() => Element | null) | undefined;
+  private again: ReturnType<typeof setTimeout> | null = null;
+  /** The extension was reloaded, updated or removed under this page: only a reload of the page brings Galamay back. */
+  private left = false;
   private watching = false;
   private fadeSeq = false;
   private readonly onMove = (e: PointerEvent): void => this.pointerAt(e.clientX, e.clientY);
@@ -121,6 +165,7 @@ export class StatusChip {
     this.fontUrl = options.fontUrl;
     this.markUrls = options.markUrls;
     this.top = chipTopFrom(options.top);
+    this.avoid = options.avoid;
   }
 
   /** Shows `word`. Returns false, and changes nothing, for anything that is not a chip word. */
@@ -131,6 +176,7 @@ export class StatusChip {
     this.paint();
     // The line may be the site's reason, which depends on the word shown.
     this.renderActivity();
+    this.placeSoon();
     return true;
   }
 
@@ -146,14 +192,86 @@ export class StatusChip {
     if (this.background === null) return;
     this.paint();
     this.renderActivity();
+    this.placeSoon();
+  }
+
+  /** Puts the chip in its place now, and again when the page has settled. */
+  private placeSoon(): void {
+    this.place();
+    if (this.avoid === undefined) return;
+    this.stopPlacing();
+    this.again = setTimeout(() => this.place(), PLACE_AGAIN_MS);
+  }
+
+  private stopPlacing(): void {
+    if (this.again !== null) clearTimeout(this.again);
+    this.again = null;
+  }
+
+  /** Called every few seconds: a page may draw what the chip has to stay off, or take it away, at any time. */
+  keepClear(): void {
+    this.place();
+  }
+
+  /** The chip's own place, or just below what the site shows there (`avoid`). */
+  private place(): void {
+    const chip = this.chip;
+    if (!chip || this.avoid === undefined) return;
+    const other = this.avoid();
+    // Measured in its own place, or a chip already moved would jump back.
+    this.setTop(this.top === null ? '' : `${String(this.top)}px`);
+    if (other === null) return;
+    const below = chipTopBelow(chip.getBoundingClientRect(), other.getBoundingClientRect());
+    if (below !== null) this.setTop(`${String(below)}px`);
+  }
+
+  private setTop(top: string): void {
+    const style = this.chip?.style;
+    if (!style || style.getPropertyValue('--gm-chip-top') === top) return;
+    if (top === '') style.removeProperty('--gm-chip-top');
+    else style.setProperty('--gm-chip-top', top);
+  }
+
+  /** A page file the user attached waits in the message box (or no longer does). Nothing shows before the background has given a word. */
+  fileWaiting(on: boolean): void {
+    this.fileHeld = on;
+    if (this.background === null) return;
+    this.paint();
+    this.renderActivity();
+  }
+
+  /**
+   * This page's copy of Galamay has lost its extension (reloaded, updated or
+   * removed). Without a word the next message would go out without Galamay
+   * unnoticed, so the chip stays and says what to do. Where Galamay was not
+   * used, or had not shown yet, it goes.
+   */
+  extensionGone(): void {
+    const was = this.background;
+    if (was === null || was === 'off' || was === 'not in use') {
+      this.dispose();
+      return;
+    }
+    this.left = true;
+    this.site = null;
+    this.fileHeld = false;
+    this.activity(null);
+    this.show('not connected');
+  }
+
+  /** Draws the word and the line again: the language changed. */
+  redraw(): void {
+    if (this.chip !== null) this.chip.lang = language();
+    this.paint();
+    this.renderActivity();
   }
 
   private paint(): void {
     const bg = this.background;
     if (bg === null) return;
-    const word = chipWordFor(bg, this.site);
+    const word = chipWordFor(bg, this.site, this.fileHeld);
     const look = CHIP_LOOK[word];
-    if (this.label) this.label.textContent = word;
+    if (this.label) this.label.textContent = trKey(CHIP_TEXT[word]);
     this.chip?.setAttribute('data-palette', look.palette);
     this.path?.setAttribute('d', CHIP_GLYPHS[look.glyph]);
     if (word !== this.shown) {
@@ -214,24 +332,25 @@ export class StatusChip {
   }
 
   private renderActivity(): void {
-    // The site needs the user: its reason, in place of what the background sent.
-    const need = this.background !== null && this.shown === 'needs you' ? needsYouWords(this.site) : null;
+    // The site needs the user, or a page file waits: that reason, in place of what the background sent.
+    const need = this.background === null ? null : this.left ? RELOAD_WORDS : this.shown === 'needs you' ? needsYouWords(this.site) : this.shown === 'file waiting' && this.fileHeld ? FILE_WAITING_WORDS : null;
     const a = this.act;
     if (this.live) {
       this.live.hidden = need === null && a === null;
-      this.live.textContent = need ?? (a === null ? '' : activityText(a, Date.now()));
+      this.live.textContent = need !== null ? trKey(need) : a === null ? '' : activityText(a, Date.now());
     }
     if (this.note) {
       // Only while a call runs (and the site does not wait for the user); otherwise it holds no text at all.
       const shown = need === null && a?.kind === 'running';
       this.note.hidden = !shown;
-      this.note.textContent = shown ? STILL_WORKING : '';
+      this.note.textContent = shown ? trKey(STILL_WORKING) : '';
     }
   }
 
   dispose(): void {
     if (this.ticker !== null) clearInterval(this.ticker);
     this.ticker = null;
+    this.stopPlacing();
     this.observer?.disconnect();
     this.observer = null;
     this.unwatch();
@@ -279,6 +398,7 @@ export class StatusChip {
       }
       const chip = doc.createElement('span');
       chip.className = 'chip';
+      chip.lang = language();
       chip.setAttribute('role', 'status');
       // Through the style object, which a page's style policy does not block; chip.css reads it for `top`.
       if (this.top !== null) chip.style.setProperty('--gm-chip-top', `${String(this.top)}px`);

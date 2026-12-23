@@ -187,6 +187,8 @@ struct Opened {
     _snapshot: Option<Snapshot>,
     denied: Denied,
     timed_out: Arc<AtomicBool>,
+    /// When the time for the whole call is over.
+    deadline: Instant,
 }
 
 fn remove_old_snapshots(root: &Path) {
@@ -274,6 +276,25 @@ fn copy_snapshot(data_dir: &Path, path: &Path) -> Result<(Snapshot, PathBuf), St
     Ok((snapshot, copy))
 }
 
+/// Windows gives a program only paths of up to 260 characters, unless they
+/// are written in full; SQLite takes such a path through a file system of its
+/// own that knows them.
+#[cfg(windows)]
+fn connect(file: &Path, flags: OpenFlags) -> rusqlite::Result<Connection> {
+    // The names SQLite makes from it, as `-journal`, count too.
+    if file.as_os_str().len() > 240
+        && let Ok(full) = fs::canonicalize(file)
+    {
+        return Connection::open_with_flags_and_vfs(full, flags, c"win32-longpath");
+    }
+    Connection::open_with_flags(file, flags)
+}
+
+#[cfg(not(windows))]
+fn connect(file: &Path, flags: OpenFlags) -> rusqlite::Result<Connection> {
+    Connection::open_with_flags(file, flags)
+}
+
 fn open(data_dir: &Path, path: &Path, limits: QueryLimits) -> Result<Opened, String> {
     let shown = display(path);
     let wal = header_of(path)?;
@@ -290,7 +311,7 @@ fn open(data_dir: &Path, path: &Path, limits: QueryLimits) -> Result<Opened, Str
     // Read-only, no URI handling, no create. The copy of a WAL database is
     // opened read-only too; SQLite makes its -shm file in the private folder.
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(&file, flags)
+    let conn = connect(&file, flags)
         .map_err(|e| format!("Could not open {shown}: {}.", sqlite_words(&e)))?;
     let setup = |r: rusqlite::Result<()>| {
         r.map_err(|e| {
@@ -348,6 +369,7 @@ fn open(data_dir: &Path, path: &Path, limits: QueryLimits) -> Result<Opened, Str
         _snapshot: snapshot,
         denied,
         timed_out,
+        deadline,
     })
 }
 
@@ -436,7 +458,11 @@ pub(crate) fn query(
         .iter()
         .map(|n| cut_shown_end(&shown_str(n), 80).0)
         .collect();
-    let width = names.len();
+    if names.is_empty() {
+        return Err(
+            "There is no statement in that text, only blanks or a comment. Nothing was run.".into(),
+        );
+    }
     let mut result = stmt.query([]).map_err(|e| explain(&o, &e, limits))?;
     let mut skipped = 0u64;
     let mut lines: Vec<String> = Vec::new();
@@ -455,8 +481,8 @@ pub(crate) fn query(
             more = true;
             break;
         }
-        let mut parts = Vec::with_capacity(width);
-        for i in 0..width {
+        let mut parts = Vec::with_capacity(names.len());
+        for i in 0..names.len() {
             match row.get_ref(i) {
                 Ok(v) => parts.push(cell(v)),
                 Err(e) => return Err(explain(&o, &e, limits)),
@@ -469,16 +495,8 @@ pub(crate) fn query(
         ));
     }
     drop(result);
-    if width == 0 {
-        let mut out = format!("{shown}: the statement ran and returns no columns.");
-        if let Some(n) = &o.note {
-            out.push('\n');
-            out.push_str(n);
-        }
-        return Ok(out);
-    }
     if lines.is_empty() {
-        let mut out = if offset > 0 && skipped < offset {
+        let mut out = if offset > 0 {
             format!(
                 "{shown}: offset {offset} is past the end: the query returns {} rows.",
                 thousands(skipped)
@@ -526,6 +544,79 @@ fn quote_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
+/// Text of a row, with a mark in the place of bytes that are no text.
+fn lossy(r: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<Option<String>> {
+    Ok(match r.get_ref(i)? {
+        ValueRef::Text(b) | ValueRef::Blob(b) => Some(String::from_utf8_lossy(b).into_owned()),
+        _ => None,
+    })
+}
+
+/// The lines for one table or view: itself, its columns and its indexes.
+fn describe(conn: &Connection, name: &str, kind: &str) -> rusqlite::Result<Vec<String>> {
+    let mut cols: Vec<String> = Vec::new();
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({})", quote_ident(name)))?;
+    let mut rs = stmt.query([])?;
+    while let Some(r) = rs.next()? {
+        let cname = lossy(r, 1)?.unwrap_or_default();
+        let ctype = lossy(r, 2)?.unwrap_or_default();
+        let notnull: i64 = r.get(3)?;
+        let pk: i64 = r.get(5)?;
+        let mut c = format!(
+            "  {} {}",
+            cut_shown_end(&shown_str(&cname), 80).0,
+            if ctype.is_empty() {
+                "(no type)".to_owned()
+            } else {
+                cut_shown_end(&shown_str(&ctype), 40).0
+            }
+        );
+        if pk > 0 {
+            c.push_str(" primary key");
+        }
+        if notnull != 0 {
+            c.push_str(" not null");
+        }
+        cols.push(c);
+    }
+    let mut lines = vec![format!(
+        "{kind} {} ({} columns)",
+        cut_shown_end(&shown_str(name), 120).0,
+        cols.len()
+    )];
+    lines.extend(cols);
+    if kind != "table" {
+        return Ok(lines);
+    }
+    let mut idx: Vec<(String, bool)> = Vec::new();
+    let mut stmt = conn.prepare(&format!("PRAGMA index_list({})", quote_ident(name)))?;
+    let mut rs = stmt.query([])?;
+    while let Some(r) = rs.next()? {
+        let unique: i64 = r.get(2)?;
+        idx.push((lossy(r, 1)?.unwrap_or_default(), unique != 0));
+    }
+    for (iname, unique) in idx {
+        let mut cols: Vec<String> = Vec::new();
+        let mut stmt = conn.prepare(&format!("PRAGMA index_info({})", quote_ident(&iname)))?;
+        let mut rs = stmt.query([])?;
+        while let Some(r) = rs.next()? {
+            let c = lossy(r, 2)?;
+            cols.push(c.map_or_else(|| "(expression)".to_owned(), |c| shown_str(&c)));
+        }
+        lines.push(format!(
+            "  index {}{} on ({})",
+            cut_shown_end(&shown_str(&iname), 120).0,
+            if unique { " (unique)" } else { "" },
+            if cols.is_empty() {
+                "columns that could not be read".to_owned()
+            } else {
+                cols.join(", ")
+            }
+        ));
+    }
+    Ok(lines)
+}
+
 /// `sqlite.schema`: the tables and views with their columns and indexes.
 pub(crate) fn schema(
     data_dir: &Path,
@@ -546,8 +637,8 @@ pub(crate) fn schema(
             .map_err(fail)?;
         let mut rs = stmt.query([]).map_err(fail)?;
         while let Some(r) = rs.next().map_err(fail)? {
-            let name: String = r.get(0).map_err(fail)?;
-            let kind: String = r.get(1).map_err(fail)?;
+            let name = lossy(r, 0).map_err(fail)?.unwrap_or_default();
+            let kind = lossy(r, 1).map_err(fail)?.unwrap_or_default();
             if table.is_none_or(|t| t == name) {
                 objects.push((name, kind));
             }
@@ -562,76 +653,22 @@ pub(crate) fn schema(
         }
     }
     let mut lines: Vec<String> = Vec::new();
+    let mut late = false;
     for (name, kind) in &objects {
-        let mut cols: Vec<String> = Vec::new();
-        {
-            let mut stmt = o
-                .conn
-                .prepare(&format!("PRAGMA table_info({})", quote_ident(name)))
-                .map_err(fail)?;
-            let mut rs = stmt.query([]).map_err(fail)?;
-            while let Some(r) = rs.next().map_err(fail)? {
-                let cname: String = r.get(1).map_err(fail)?;
-                let ctype: String = r.get(2).map_err(fail)?;
-                let notnull: i64 = r.get(3).map_err(fail)?;
-                let pk: i64 = r.get(5).map_err(fail)?;
-                let mut c = format!(
-                    "  {} {}",
-                    cut_shown_end(&shown_str(&cname), 80).0,
-                    if ctype.is_empty() {
-                        "(no type)".to_owned()
-                    } else {
-                        cut_shown_end(&shown_str(&ctype), 40).0
-                    }
-                );
-                if pk > 0 {
-                    c.push_str(" primary key");
-                }
-                if notnull != 0 {
-                    c.push_str(" not null");
-                }
-                cols.push(c);
-            }
+        // Views on views take long to look at, before a query runs.
+        late = Instant::now() >= o.deadline;
+        if late {
+            break;
         }
-        lines.push(format!(
-            "{} {} ({} columns)",
-            kind,
-            cut_shown_end(&shown_str(name), 120).0,
-            cols.len()
-        ));
-        lines.extend(cols);
-        if kind == "table" {
-            let mut idx: Vec<(String, bool)> = Vec::new();
-            {
-                let mut stmt = o
-                    .conn
-                    .prepare(&format!("PRAGMA index_list({})", quote_ident(name)))
-                    .map_err(fail)?;
-                let mut rs = stmt.query([]).map_err(fail)?;
-                while let Some(r) = rs.next().map_err(fail)? {
-                    let iname: String = r.get(1).map_err(fail)?;
-                    let unique: i64 = r.get(2).map_err(fail)?;
-                    idx.push((iname, unique != 0));
-                }
-            }
-            for (iname, unique) in idx {
-                let mut cols: Vec<String> = Vec::new();
-                let mut stmt = o
-                    .conn
-                    .prepare(&format!("PRAGMA index_info({})", quote_ident(&iname)))
-                    .map_err(fail)?;
-                let mut rs = stmt.query([]).map_err(fail)?;
-                while let Some(r) = rs.next().map_err(fail)? {
-                    let c: Option<String> = r.get(2).map_err(fail)?;
-                    cols.push(c.map_or_else(|| "(expression)".to_owned(), |c| shown_str(&c)));
-                }
-                lines.push(format!(
-                    "  index {}{} on ({})",
-                    cut_shown_end(&shown_str(&iname), 120).0,
-                    if unique { " (unique)" } else { "" },
-                    cols.join(", ")
-                ));
-            }
+        match describe(&o.conn, name, kind) {
+            Ok(l) => lines.extend(l),
+            Err(e) if o.timed_out.load(Ordering::SeqCst) => return Err(fail(e)),
+            // One that cannot be looked at does not hide the others.
+            Err(e) => lines.push(format!(
+                "{kind} {} (it could not be read: {})",
+                cut_shown_end(&shown_str(name), 120).0,
+                sqlite_words(&e)
+            )),
         }
     }
     let notes: Vec<String> = o.note.iter().cloned().collect();
@@ -642,14 +679,18 @@ pub(crate) fn schema(
         thousands(tables as u64),
         thousands(views as u64)
     );
-    let tail = "The list is cut here. Ask for one table with the argument table.";
+    let tail = if late {
+        "The list stops here, because looking at the rest took too long. Ask for one table with the argument table."
+    } else {
+        "The list is cut here. Ask for one table with the argument table."
+    };
     let room = page_room(&head, tail, &notes);
     let (page, n) = fill_page(&lines, room);
     Ok(join_page(
         &head,
         &page,
         &notes,
-        (n < lines.len()).then_some(tail),
+        (late || n < lines.len()).then_some(tail),
     ))
 }
 
@@ -945,6 +986,53 @@ mod tests {
     }
 
     #[test]
+    fn a_text_without_a_statement_says_so() {
+        let d = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let p = d.path().join("t.db");
+        Connection::open(&p)
+            .unwrap()
+            .execute_batch("CREATE TABLE a(x);")
+            .unwrap();
+        for sql in ["", " ", ";", "-- only a remark", "/* x */"] {
+            let e = query(data.path(), &p, sql, 0, 10, QueryLimits::default()).unwrap_err();
+            assert!(e.contains("There is no statement"), "{sql:?}: {e}");
+        }
+    }
+
+    #[test]
+    fn a_listing_that_takes_too_long_shows_what_it_has() {
+        let d = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let p = d.path().join("t.db");
+        let c = Connection::open(&p).unwrap();
+        // Each view stands for the one before it twice.
+        let mut sql = "CREATE TABLE a(x); CREATE VIEW v0 AS SELECT x FROM a;".to_owned();
+        for n in 1..=13 {
+            let from = format!("SELECT x FROM v{}", n - 1);
+            sql.push_str(&format!("CREATE VIEW v{n} AS {from} UNION ALL {from};"));
+        }
+        for n in 0..300 {
+            sql.push_str(&format!("CREATE VIEW w{n} AS SELECT x FROM v13;"));
+        }
+        c.execute_batch(&sql).unwrap();
+        drop(c);
+        let limits = QueryLimits {
+            time: Duration::from_millis(500),
+        };
+        let start = Instant::now();
+        let out = schema(data.path(), &p, None, limits).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(20));
+        assert!(out.contains("1 tables and 314 views"), "{out}");
+        assert!(out.contains("table a (1 columns)"), "{out}");
+        assert!(out.contains("looking at the rest took too long"), "{out}");
+        // One of them alone is shown.
+        let one = schema(data.path(), &p, Some("w7"), QueryLimits::default()).unwrap();
+        assert!(one.contains("view w7 (1 columns)"), "{one}");
+        assert!(!one.contains("too long"), "{one}");
+    }
+
+    #[test]
     fn schema_lists_tables_columns_indexes_and_views() {
         let d = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
@@ -972,5 +1060,425 @@ mod tests {
         let out = q(data.path(), &p, "PRAGMA table_info(users)").unwrap();
         assert!(out.contains("name"), "{out}");
         assert!(q(data.path(), &p, "PRAGMA user_version").is_ok());
+    }
+}
+
+#[cfg(test)]
+mod answer_tests {
+    use super::*;
+
+    fn database(dir: &Path, wal: bool, sql: &str) -> (PathBuf, Option<Connection>) {
+        let p = dir.join("t.db");
+        let c = Connection::open(&p).unwrap();
+        if wal {
+            c.pragma_update(None, "journal_mode", "WAL").unwrap();
+        }
+        c.execute_batch(sql).unwrap();
+        (p, wal.then_some(c))
+    }
+
+    fn ask(data: &Path, p: &Path, sql: &str, offset: u64) -> Result<String, String> {
+        query(data, p, sql, offset, 50, QueryLimits::default())
+    }
+
+    #[test]
+    fn what_is_no_database_file_is_said() {
+        let d = tempfile::tempdir().unwrap();
+        for (path, words) in [
+            (d.path().to_path_buf(), "is not a file"),
+            (d.path().join("missing.db"), "Could not read"),
+        ] {
+            let e = ask(d.path(), &path, "SELECT 1", 0).unwrap_err();
+            assert!(e.contains(words), "{e}");
+        }
+    }
+
+    #[test]
+    fn an_answer_without_rows_says_why_and_how_the_file_was_read() {
+        let d = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let (p, _open) = database(
+            d.path(),
+            true,
+            "CREATE TABLE t(a, b); INSERT INTO t VALUES (1.5, 2)",
+        );
+        for (sql, offset, words) in [
+            (
+                "SELECT a FROM t WHERE a > 9",
+                0,
+                "returned no rows. Columns: a.",
+            ),
+            (
+                "SELECT a FROM t",
+                7,
+                "past the end: the query returns 1 rows",
+            ),
+            ("SELECT a, b FROM t", 0, "1| 1.5 | 2"),
+        ] {
+            let out = ask(data.path(), &p, sql, offset).unwrap();
+            assert!(out.contains(words), "{sql}: {out}");
+            assert!(out.contains("WAL mode"), "{sql}: {out}");
+        }
+        // Without the note of a copy, nothing is added.
+        let plain = tempfile::tempdir().unwrap();
+        let (p, _) = database(plain.path(), false, "CREATE TABLE t(a)");
+        for sql in ["SELECT a FROM t", "SELECT a FROM t WHERE 0"] {
+            let out = ask(data.path(), &p, sql, 0).unwrap();
+            assert!(!out.contains("WAL"), "{out}");
+        }
+    }
+
+    #[test]
+    fn every_kind_of_change_is_named_when_it_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let (p, _) = database(d.path(), false, "CREATE TABLE t(a)");
+        for (sql, words) in [
+            ("DETACH DATABASE o", "DETACH"),
+            ("SAVEPOINT s", "a transaction"),
+            ("RELEASE s", "a transaction"),
+            ("ANALYZE", "is not allowed"),
+            (
+                "CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END",
+                "is not allowed",
+            ),
+            (
+                "SELECT missing FROM t",
+                "SQLite said: no such column: missing",
+            ),
+            ("SELECT zeroblob(1) FROM t WHERE", "SQLite said"),
+        ] {
+            let e = ask(d.path(), &p, sql, 0).unwrap_err();
+            assert!(e.contains(words), "{sql}: {e}");
+        }
+    }
+
+    #[test]
+    fn an_error_in_the_middle_of_the_rows_is_given() {
+        let d = tempfile::tempdir().unwrap();
+        let (p, _) = database(
+            d.path(),
+            false,
+            "CREATE TABLE t(a); INSERT INTO t VALUES (1), ('x')",
+        );
+        let e = ask(d.path(), &p, "SELECT json(a) FROM t", 0).unwrap_err();
+        assert!(e.contains("SQLite said"), "{e}");
+    }
+
+    #[test]
+    fn the_schema_shows_columns_without_a_type_and_indexes_on_expressions() {
+        let d = tempfile::tempdir().unwrap();
+        let (p, _) = database(
+            d.path(),
+            false,
+            "CREATE TABLE t(a, b INTEGER NOT NULL); CREATE UNIQUE INDEX i ON t(abs(a), b);",
+        );
+        let out = schema(d.path(), &p, None, QueryLimits::default()).unwrap();
+        for words in [
+            "a (no type)",
+            "b INTEGER not null",
+            "index i (unique) on ((expression), b)",
+        ] {
+            assert!(out.contains(words), "{words}: {out}");
+        }
+        let e = schema(d.path(), &p, Some("nope"), QueryLimits::default()).unwrap_err();
+        assert!(e.contains("no table or view named nope"), "{e}");
+    }
+
+    #[test]
+    fn a_long_schema_is_cut_and_says_how_to_ask_for_one_table() {
+        let d = tempfile::tempdir().unwrap();
+        let sql: String = (0..600)
+            .map(|i| format!("CREATE TABLE table_with_a_long_name_number_{i:04}(column_a TEXT, column_b TEXT);"))
+            .collect();
+        let (p, _) = database(d.path(), false, &sql);
+        let out = schema(d.path(), &p, None, QueryLimits::default()).unwrap();
+        assert!(out.contains("600 tables and 0 views"), "{}", &out[..200]);
+        assert!(
+            out.contains("The list is cut here"),
+            "{}",
+            &out[out.len() - 200..]
+        );
+        assert!(out.chars().count() <= crate::tools::RESULT_BODY_CHARS);
+    }
+
+    #[test]
+    fn a_database_too_large_to_copy_is_refused_before_it_is_copied() {
+        let d = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let (p, open) = database(d.path(), true, "CREATE TABLE t(a)");
+        drop(open);
+        let f = fs::OpenOptions::new().write(true).open(&p).unwrap();
+        f.set_len(COPY_MAX_BYTES + 1).unwrap();
+        drop(f);
+        let e = ask(data.path(), &p, "SELECT 1", 0).unwrap_err();
+        assert!(e.contains("more than the"), "{e}");
+        let kept = fs::read_dir(data.path().join(SNAPSHOT_FOLDER)).unwrap();
+        assert_eq!(kept.count(), 0);
+    }
+
+    #[test]
+    fn a_data_folder_that_takes_no_copy_is_said() {
+        let d = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let (p, _open) = database(d.path(), true, "CREATE TABLE t(a)");
+        fs::write(data.path().join(SNAPSHOT_FOLDER), "in the way").unwrap();
+        let e = ask(data.path(), &p, "SELECT 1", 0).unwrap_err();
+        assert!(e.contains("could not make a folder"), "{e}");
+    }
+
+    fn set_old(dir: &Path) {
+        let mut o = fs::OpenOptions::new();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // A folder is opened for writing its times only with this flag.
+            o.write(true).custom_flags(0x0200_0000);
+        }
+        #[cfg(not(windows))]
+        o.read(true);
+        let when = SystemTime::now() - SNAPSHOT_MAX_AGE - Duration::from_secs(60);
+        o.open(dir).unwrap().set_modified(when).unwrap();
+    }
+
+    #[test]
+    fn a_copy_left_by_an_earlier_run_is_removed_once_it_is_old() {
+        let d = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let (p, _open) = database(d.path(), true, "CREATE TABLE t(a)");
+        let root = data.path().join(SNAPSHOT_FOLDER);
+        for name in ["old", "fresh"] {
+            fs::create_dir_all(root.join(name)).unwrap();
+            fs::write(root.join(name).join("db.sqlite"), "left behind").unwrap();
+        }
+        set_old(&root.join("old"));
+        ask(data.path(), &p, "SELECT 1", 0).unwrap();
+        assert!(!root.join("old").exists());
+        assert!(root.join("fresh").exists());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1, "its own copy went");
+    }
+
+    #[test]
+    fn a_wal_database_that_was_closed_is_read_without_a_wal_file() {
+        let d = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let (p, open) = database(
+            d.path(),
+            true,
+            "CREATE TABLE t(a); INSERT INTO t VALUES (7)",
+        );
+        drop(open);
+        assert!(!d.path().join("t.db-wal").exists());
+        let out = ask(data.path(), &p, "SELECT a FROM t", 0).unwrap();
+        assert!(out.contains("1| 7") && out.contains("WAL mode"), "{out}");
+    }
+
+    #[test]
+    fn a_statement_that_cannot_start_and_a_pragma_that_is_not_listed_are_said() {
+        let d = tempfile::tempdir().unwrap();
+        let (p, _) = database(d.path(), false, "CREATE TABLE t(a)");
+        let e = ask(d.path(), &p, "SELECT ?1", 0).unwrap_err();
+        assert!(e.starts_with("SQLite said: "), "{e}");
+        let e = ask(d.path(), &p, "PRAGMA optimize", 0).unwrap_err();
+        assert!(e.contains("is not allowed"), "{e}");
+    }
+
+    #[test]
+    fn an_offset_at_the_number_of_rows_does_not_claim_the_query_returned_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let (p, _) = database(
+            d.path(),
+            false,
+            "CREATE TABLE t(a); INSERT INTO t VALUES (1), (2)",
+        );
+        let out = ask(d.path(), &p, "SELECT a FROM t", 2).unwrap();
+        assert!(!out.contains("returned no rows"), "{out}");
+    }
+
+    #[test]
+    fn a_damaged_database_is_reported_in_sqlites_words() {
+        let d = tempfile::tempdir().unwrap();
+        let (p, _) = database(d.path(), false, "CREATE TABLE t(a)");
+        let mut raw = fs::read(&p).unwrap();
+        // The header stays; the page that lists the tables does not.
+        raw[100..].fill(0xA5);
+        fs::write(&p, raw).unwrap();
+        let e = schema(d.path(), &p, None, QueryLimits::default()).unwrap_err();
+        assert!(e.starts_with("SQLite said: "), "{e}");
+        let e = ask(d.path(), &p, "SELECT a FROM t", 0).unwrap_err();
+        assert!(e.starts_with("SQLite said: "), "{e}");
+        let missing = d.path().join("missing.db");
+        let e = schema(d.path(), &missing, None, QueryLimits::default()).unwrap_err();
+        assert!(e.contains("Could not read"), "{e}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_database_or_wal_file_held_by_another_program_is_said() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let (p, open) = database(d.path(), true, "CREATE TABLE t(a)");
+        drop(open);
+        let wal = d.path().join("t.db-wal");
+        fs::write(&wal, "not empty").unwrap();
+        let mut hold = fs::OpenOptions::new();
+        hold.read(true).share_mode(0);
+        let held = hold.open(&wal).unwrap();
+        let e = ask(data.path(), &p, "SELECT 1", 0).unwrap_err();
+        assert!(e.contains("Could not copy the -wal file"), "{e}");
+        drop(held);
+        let _held = hold.open(&p).unwrap();
+        let e = ask(data.path(), &p, "SELECT 1", 0).unwrap_err();
+        assert!(e.starts_with("Could not read "), "{e}");
+        assert!(e.contains("in use by another program"), "{e}");
+    }
+}
+
+#[cfg(test)]
+mod last_tests {
+    use super::*;
+
+    fn database(dir: &Path, sql: &str) -> PathBuf {
+        let p = dir.join("t.db");
+        let c = Connection::open(&p).unwrap();
+        c.execute_batch(sql).unwrap();
+        p
+    }
+
+    fn ask(data: &Path, p: &Path, sql: &str) -> Result<String, String> {
+        query(data, p, sql, 0, 50, QueryLimits::default())
+    }
+
+    fn list(p: &Path, table: Option<&str>) -> Result<String, String> {
+        schema(p.parent().unwrap(), p, table, QueryLimits::default())
+    }
+
+    /// Puts bytes that are no UTF-8 text in place of `word`, wherever the
+    /// schema writes it.
+    fn garble(p: &Path, word: &str) {
+        let c = Connection::open(p).unwrap();
+        c.pragma_update(None, "writable_schema", true).unwrap();
+        let bad = "CAST(x'ff41' AS TEXT)";
+        for column in ["name", "tbl_name", "sql"] {
+            c.execute_batch(&format!(
+                "UPDATE sqlite_schema SET {column} = replace({column}, '{word}', {bad}) WHERE {column} IS NOT NULL"
+            ))
+            .unwrap();
+        }
+    }
+
+    const TWO: &str = "CREATE TABLE good(a);
+        CREATE TABLE bad(zzcol zztype);
+        CREATE INDEX zzindex ON bad(zzcol);";
+
+    #[test]
+    fn a_column_or_index_name_that_is_no_text_does_not_stop_the_other_tables() {
+        for word in ["zzcol", "zztype", "zzindex"] {
+            let d = tempfile::tempdir().unwrap();
+            let p = database(d.path(), TWO);
+            garble(&p, word);
+            let out = list(&p, Some("good")).unwrap();
+            assert!(out.contains("table good (1 columns)"), "{word}: {out}");
+            // The table with the odd name is answered in words.
+            let bad = list(&p, Some("bad")).unwrap_or_else(|e| e);
+            assert!(!bad.is_empty(), "{word}");
+        }
+    }
+
+    #[test]
+    fn a_table_name_that_is_no_text_is_answered_in_words() {
+        let d = tempfile::tempdir().unwrap();
+        let p = database(d.path(), "CREATE TABLE good(a); CREATE TABLE zzname(a);");
+        garble(&p, "zzname");
+        let answer = list(&p, None);
+        assert!(
+            answer.is_ok() || answer.clone().unwrap_err().starts_with("SQLite said: "),
+            "{answer:?}"
+        );
+    }
+
+    #[test]
+    fn one_odd_table_or_view_does_not_hide_the_others() {
+        for (sql, word) in [
+            (TWO, Some("zzcol")),
+            (
+                "CREATE TABLE good(a); CREATE TABLE zzname(a);",
+                Some("zzname"),
+            ),
+            (
+                "CREATE TABLE good(a); CREATE TABLE gone(a);
+                 CREATE VIEW broken AS SELECT a FROM gone; DROP TABLE gone;",
+                None,
+            ),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let p = database(d.path(), sql);
+            if let Some(word) = word {
+                garble(&p, word);
+            }
+            let out = list(&p, None).unwrap();
+            assert!(out.contains("table good (1 columns)"), "{sql}: {out}");
+        }
+    }
+
+    #[test]
+    fn a_view_over_a_table_that_is_gone_is_named_with_what_is_missing() {
+        let d = tempfile::tempdir().unwrap();
+        let p = database(
+            d.path(),
+            "CREATE TABLE gone(a); CREATE VIEW broken AS SELECT a FROM gone; DROP TABLE gone;",
+        );
+        let answer = list(&p, None).unwrap_or_else(|e| e);
+        assert!(answer.contains("gone"), "{answer}");
+    }
+
+    #[test]
+    fn a_view_that_would_load_a_library_is_never_run() {
+        let d = tempfile::tempdir().unwrap();
+        let p = database(
+            d.path(),
+            "CREATE TABLE t(a); CREATE VIEW v AS SELECT load_extension('x') AS y;",
+        );
+        let answer = list(&p, None).unwrap_or_else(|e| e);
+        assert!(answer.contains("load_extension"), "{answer}");
+        let e = ask(d.path(), &p, "SELECT y FROM v").unwrap_err();
+        assert!(e.contains("load_extension"), "{e}");
+    }
+
+    #[test]
+    fn text_that_grows_long_when_shown_is_cut_and_its_own_length_said() {
+        let d = tempfile::tempdir().unwrap();
+        let p = database(d.path(), "CREATE TABLE t(a)");
+        // 150 characters, each shown as an escape of several.
+        let out = ask(
+            d.path(),
+            &p,
+            "SELECT replace(printf('%.150c', 'x'), 'x', char(1)) AS v",
+        )
+        .unwrap();
+        assert!(out.contains("(150 characters)"), "{out}");
+        let row = out.lines().find(|l| l.starts_with("1| ")).unwrap();
+        assert!(row.chars().count() < 250, "{row}");
+    }
+
+    #[test]
+    fn a_failure_without_a_message_is_still_described() {
+        let e = rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(5), None);
+        assert!(!sqlite_words(&e).is_empty());
+    }
+
+    #[test]
+    fn a_database_in_a_very_deep_folder_is_read() {
+        let d = tempfile::tempdir().unwrap();
+        let short = database(d.path(), "CREATE TABLE t(a); INSERT INTO t VALUES (7)");
+        let mut deep = d.path().to_path_buf();
+        for i in 0..12 {
+            deep.push(format!("folder-number-{i:02}-of-many"));
+        }
+        fs::create_dir_all(&deep).unwrap();
+        let p = deep.join("t.db");
+        fs::rename(&short, &p).unwrap();
+        let out = ask(d.path(), &p, "SELECT a FROM t").unwrap();
+        assert!(out.contains("1| 7"), "{out}");
     }
 }

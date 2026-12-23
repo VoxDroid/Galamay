@@ -124,6 +124,13 @@ pub(crate) enum OpRecord {
         #[serde(default)]
         commit: Option<String>,
     },
+    /// A `git.worktree_add` or `git.worktree_remove`: never undone by
+    /// Galamay. `path` is the worktree's folder.
+    GitWorktree {
+        repo: String,
+        path: String,
+        branch: String,
+    },
     /// A call to a connected server's tool (section 8): never undone.
     /// `arguments` is the JSON sent, cut to 4,000 characters; `end` says how
     /// it ended, once it did.
@@ -143,6 +150,42 @@ pub(crate) enum OpRecord {
 }
 
 impl OpRecord {
+    /// The same record, with the fingerprint of the moved item if it has none.
+    pub(crate) fn fingerprinted(mut self, read: impl FnOnce() -> Option<String>) -> Self {
+        if let OpRecord::Move { fingerprint, .. } | OpRecord::Delete { fingerprint, .. } = &mut self
+            && fingerprint.is_none()
+        {
+            *fingerprint = read();
+        }
+        self
+    }
+
+    /// The record as the journal keeps it. A worktree is kept as a note that
+    /// carries it: 0.3.0 reads every row of a task at once and knows no
+    /// worktrees, so it could undo nothing of a task that used one.
+    fn stored(&self) -> serde_json::Result<String> {
+        if let OpRecord::GitWorktree { path, branch, .. } = self {
+            return Ok(serde_json::json!({
+                "op": "note",
+                "text": format!("A git worktree in {path}, branch {branch}."),
+                "worktree": self,
+            })
+            .to_string());
+        }
+        serde_json::to_string(self)
+    }
+
+    /// Reads what [`OpRecord::stored`] wrote.
+    fn read(data: &str) -> serde_json::Result<Self> {
+        if data.contains(r#""worktree":{"#) {
+            let mut v: serde_json::Value = serde_json::from_str(data)?;
+            if v["op"] == "note" && v["worktree"].is_object() {
+                return serde_json::from_value(v["worktree"].take());
+            }
+        }
+        serde_json::from_str(data)
+    }
+
     /// The step whose undo also undoes this one (see `Overwrite::part_of`).
     pub(crate) fn part_of(&self) -> Option<u32> {
         match self {
@@ -164,6 +207,7 @@ impl OpRecord {
             OpRecord::Run { cwd, .. } => vec![cwd],
             OpRecord::External { .. } | OpRecord::Note { .. } => Vec::new(),
             OpRecord::GitCommit { repo, .. } => vec![repo],
+            OpRecord::GitWorktree { path, .. } => vec![path],
         }
     }
 }
@@ -176,11 +220,30 @@ pub(crate) enum Progress {
     /// A move by rename is about to happen (atomic: done or not).
     Rename,
     /// A copy to another volume is under way into `temp`.
-    Copying { temp: String },
-    /// The copy is complete and verified; the source is being removed.
-    Copied,
+    Copying {
+        temp: String,
+        /// The move is being taken back: the source is whole again and the
+        /// copy at the target is being removed.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        back: bool,
+    },
+    /// The copy is complete and verified; the source is being removed. Only
+    /// these two, by their identities, may still be compared and removed at a
+    /// later start: another drive may be there by then under the same name.
+    Copied {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        src: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dst: Option<String>,
+    },
     /// Undo moved the file aside to `aside`; `temp` is a restore in progress.
-    Aside { aside: String, temp: Option<String> },
+    Aside {
+        aside: String,
+        temp: Option<String>,
+        /// It was checked there, found unchanged and is being removed.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        removing: bool,
+    },
 }
 
 /// A journal row about to be written as `pending`.
@@ -407,7 +470,7 @@ impl Db {
     /// The journal rows of commands that never ended, in any task.
     pub fn open_run_rows(&self) -> Result<Vec<Row>, NodeError> {
         Ok(self
-            .rows("tool = ?1 AND status = 'done'", "proc.run")?
+            .rows("WHERE tool = ?1 AND status = 'done' ORDER BY task, step", &"proc.run")?
             .into_iter()
             .filter(|r| matches!(&r.record, OpRecord::Run { end, .. } if end.as_ref().is_none_or(|e| e.left_running)))
             .collect())
@@ -561,7 +624,7 @@ impl Db {
         } = row;
         let by = allowed_by.map(AllowedBy::to_db);
         let chat = chat.map(serde_json::to_string).transpose()?;
-        let data = serde_json::to_string(record)?;
+        let data = record.stored()?;
         let prog = progress.map(serde_json::to_string).transpose()?;
         let now = now_secs();
         let tx = self.conn.transaction()?;
@@ -598,7 +661,7 @@ impl Db {
         progress: Option<&Progress>,
         note: Option<&str>,
     ) -> Result<(), NodeError> {
-        let data = serde_json::to_string(record)?;
+        let data = record.stored()?;
         let prog = progress.map(serde_json::to_string).transpose()?;
         let n = self.conn.execute(
             "UPDATE journal SET status = ?2, data = ?3, progress = ?4, note = ?5, updated_at = ?6
@@ -611,11 +674,12 @@ impl Db {
         Ok(())
     }
 
-    fn rows(&self, where_sql: &str, arg: &str) -> Result<Vec<Row>, NodeError> {
+    /// The rows `rest` picks and orders, with `arg` for its `?1`.
+    fn rows(&self, rest: &str, arg: &dyn rusqlite::ToSql) -> Result<Vec<Row>, NodeError> {
         let sql = format!(
             "SELECT id, task, step, call_id, tool, status, summary, data, progress, note,
                     created_at, updated_at, allowed_by, chat
-             FROM journal WHERE {where_sql} ORDER BY task, step"
+             FROM journal {rest}"
         );
         let mut st = self.conn.prepare(&sql)?;
         let raw = st.query_map(params![arg], |r| {
@@ -642,7 +706,7 @@ impl Db {
                 row?;
             let status = StepStatus::from_db(&status)
                 .ok_or_else(|| NodeError::Database(format!("unknown step status `{status}`")))?;
-            let record: OpRecord = serde_json::from_str(&data)?;
+            let record = OpRecord::read(&data)?;
             let progress = match prog {
                 Some(p) => Some(serde_json::from_str::<Progress>(&p)?),
                 None => None,
@@ -668,11 +732,16 @@ impl Db {
     }
 
     pub fn rows_with_status(&self, status: StepStatus) -> Result<Vec<Row>, NodeError> {
-        self.rows("status = ?1", status.as_str())
+        self.rows("WHERE status = ?1 ORDER BY task, step", &status.as_str())
     }
 
     pub fn task_rows(&self, task: &str) -> Result<Vec<Row>, NodeError> {
-        self.rows("task = ?1", task)
+        self.rows("WHERE task = ?1 ORDER BY task, step", &task)
+    }
+
+    /// The newest rows of all tasks, the newest first.
+    pub fn newest_rows(&self, most: u32) -> Result<Vec<Row>, NodeError> {
+        self.rows("ORDER BY id DESC LIMIT ?1", &most)
     }
 
     pub fn tasks(&self) -> Result<Vec<TaskInfo>, NodeError> {
@@ -720,6 +789,29 @@ mod tests {
 
     /// A journal written before `allowed_by` existed opens, gains the
     /// column, and its rows read with no `allowed_by`.
+    /// 0.3.0 knows no worktrees and refuses a whole task whose rows it cannot
+    /// read, so the row must be one of the kinds it knows.
+    #[test]
+    fn a_worktree_is_kept_as_a_note_and_read_back() {
+        let rec = OpRecord::GitWorktree {
+            repo: "C:/r".into(),
+            path: "C:/r/.galamay/worktrees/x".into(),
+            branch: "galamay/x".into(),
+        };
+        let data = rec.stored().unwrap();
+        let v: serde_json::Value = serde_json::from_str(&data).unwrap();
+        assert_eq!(v["op"], "note");
+        assert!(v["text"].as_str().unwrap().contains("galamay/x"), "{data}");
+        assert_eq!(OpRecord::read(&data).unwrap(), rec);
+        // As this branch wrote it before, and a note that only talks of one.
+        let plain = serde_json::to_string(&rec).unwrap();
+        assert_eq!(OpRecord::read(&plain).unwrap(), rec);
+        let note = OpRecord::Note {
+            text: r#""worktree":{}"#.into(),
+        };
+        assert_eq!(OpRecord::read(&note.stored().unwrap()).unwrap(), note);
+    }
+
     #[test]
     fn a_journal_from_before_allowed_by_still_reads() {
         let d = tempfile::tempdir().unwrap();
@@ -783,6 +875,7 @@ mod tests {
                 site: Some("chatgpt".into()),
                 site_name: Some("ChatGPT".into()),
                 title: Some("Photos".into()),
+                model: None,
             }),
         })
         .unwrap();
@@ -814,5 +907,282 @@ mod tests {
             assert_eq!(AllowedBy::from_db(&by.to_db()), Some(by));
         }
         assert_eq!(AllowedBy::from_db("someone new"), None);
+    }
+
+    #[test]
+    fn an_object_that_only_looks_like_a_worktree_note_is_read_as_what_it_is() {
+        let data = r#"{"op":"mkdir","path":"p","created":[],"x":{"worktree":{}}}"#;
+        assert!(matches!(
+            OpRecord::read(data).unwrap(),
+            OpRecord::Mkdir { .. }
+        ));
+    }
+
+    #[test]
+    fn only_commands_that_never_ended_are_open() {
+        let d = tempfile::tempdir().unwrap();
+        let mut db = Db::open(&d.path().join("j.db"), "j").unwrap();
+        let ended = |left_running: bool| crate::types::RunEnd {
+            state: "s".into(),
+            exit_code: None,
+            ran_ms: 1,
+            stopped_by: None,
+            left_running,
+        };
+        let mut open = Vec::new();
+        for end in [None, Some(ended(true)), Some(ended(false))] {
+            let record = OpRecord::Run {
+                program: "p".into(),
+                args: Vec::new(),
+                line: "p".into(),
+                cwd: "c".into(),
+                background: true,
+                pid: None,
+                log: None,
+                detached: false,
+                end: end.clone(),
+                class: None,
+            };
+            let (id, _) = db
+                .insert_pending(NewRow {
+                    task: "t",
+                    call_id: "c",
+                    tool: "proc.run",
+                    summary: "s",
+                    record: &record,
+                    progress: None,
+                    allowed_by: None,
+                    chat: None,
+                })
+                .unwrap();
+            db.update(id, StepStatus::Done, &record, None, None)
+                .unwrap();
+            if end.is_none_or(|e| e.left_running) {
+                open.push(id);
+            }
+        }
+        let got: Vec<i64> = db.open_run_rows().unwrap().iter().map(|r| r.id).collect();
+        assert_eq!(got, open);
+        // A row that is gone cannot be updated as if it were there.
+        let note = OpRecord::Note { text: "n".into() };
+        let why = db
+            .update(999, StepStatus::Done, &note, None, None)
+            .unwrap_err();
+        assert!(why.to_string().contains("999"), "{why}");
+    }
+
+    #[test]
+    fn a_grant_given_its_own_identity_again_stays() {
+        let d = tempfile::tempdir().unwrap();
+        let db = Db::open(&d.path().join("j.db"), "j").unwrap();
+        db.grant_scope("a", "C:/a", Access::Read).unwrap();
+        let key = db.scopes().unwrap()[0].key;
+        db.set_scope_ident(key, "a").unwrap();
+        assert_eq!(db.scopes().unwrap().len(), 1);
+        db.set_scope_ident(key, "b").unwrap();
+        assert_eq!(db.scopes().unwrap()[0].ident.as_deref(), Some("b"));
+    }
+
+    /// A journal with one grant, one task with a remembered tool and one row.
+    fn filled(d: &tempfile::TempDir) -> Db {
+        let mut db = Db::open(&d.path().join("j.db"), "j").unwrap();
+        db.grant_scope("a", "C:/a", Access::Read).unwrap();
+        db.remember("t", "fs.write").unwrap();
+        let record = OpRecord::Note { text: "n".into() };
+        db.insert_pending(note_row(&record)).unwrap();
+        // So that a damaged value can be put in any column.
+        db.conn
+            .execute_batch("PRAGMA ignore_check_constraints = ON;")
+            .unwrap();
+        db
+    }
+
+    fn note_row(record: &OpRecord) -> NewRow<'_> {
+        NewRow {
+            task: "t",
+            call_id: "c",
+            tool: "note",
+            summary: "s",
+            record,
+            progress: None,
+            allowed_by: None,
+            chat: None,
+        }
+    }
+
+    /// Runs `read` on a journal that `sql` has damaged: it is an error.
+    #[track_caller]
+    fn unreadable<T>(sql: &str, read: impl FnOnce(&mut Db) -> Result<T, NodeError>) {
+        let d = tempfile::tempdir().unwrap();
+        let mut db = filled(&d);
+        db.conn.execute_batch(sql).unwrap();
+        assert!(read(&mut db).is_err(), "{sql}");
+    }
+
+    #[test]
+    fn a_value_of_the_wrong_kind_is_an_error_and_not_a_guess() {
+        for set in [
+            "task = X'00'",
+            "step = 'x'",
+            "call_id = X'00'",
+            "tool = X'00'",
+            "status = X'00'",
+            "status = 'half'",
+            "summary = X'00'",
+            "data = X'00'",
+            "data = '{}'",
+            "progress = X'00'",
+            "progress = '{}'",
+            "note = X'00'",
+            "created_at = 'x'",
+            "updated_at = 'x'",
+            "allowed_by = X'00'",
+            "chat = X'00'",
+        ] {
+            unreadable(&format!("UPDATE journal SET {set}"), |db| db.newest_rows(9));
+        }
+        for set in [
+            "ident = X'00'",
+            "path = X'00'",
+            "access = X'00'",
+            "access = 'all'",
+            "added_at = 'x'",
+            "commands = 'x'",
+        ] {
+            unreadable(&format!("UPDATE grants SET {set}"), |db| db.scopes());
+        }
+        for set in ["id = X'00'", "created_at = 'x'", "tainted = 'x'"] {
+            unreadable(&format!("UPDATE tasks SET {set}"), |db| db.tasks());
+        }
+        unreadable("UPDATE tasks SET tainted = 'x'", |db| db.task_state("t"));
+        unreadable("UPDATE remembered SET tool = X'00'", |db| {
+            db.task_state("t")
+        });
+        unreadable("UPDATE remembered SET tool = X'00'", |db| db.tasks());
+        unreadable("UPDATE journal SET step = 5000000000", |db| {
+            db.insert_pending(note_row(&OpRecord::Note { text: "n".into() }))
+        });
+        // The next step number does not fit any more.
+        unreadable("UPDATE journal SET step = 9223372036854775807", |db| {
+            db.insert_pending(note_row(&OpRecord::Note { text: "n".into() }))
+        });
+    }
+
+    #[test]
+    fn a_table_that_is_gone_is_an_error() {
+        unreadable("DROP TABLE grants", |db| db.scopes());
+        unreadable("DROP TABLE grants", |db| db.set_scope_ident(1, "b"));
+        unreadable("DROP TABLE remembered", |db| db.task_state("t"));
+        unreadable("DROP TABLE tasks", |db| db.task_state("t"));
+        unreadable("DROP TABLE tasks", |db| db.task_exists("t"));
+        unreadable("DROP TABLE tasks", |db| db.tasks());
+        unreadable("DROP TABLE journal", |db| db.tasks());
+        unreadable("DROP TABLE journal", |db| db.open_run_rows());
+        unreadable("DROP TABLE journal", |db| {
+            db.insert_pending(note_row(&OpRecord::Note { text: "n".into() }))
+        });
+    }
+
+    #[test]
+    fn a_change_the_journal_cannot_keep_is_an_error() {
+        let note = OpRecord::Note { text: "n".into() };
+        let refuse = |event: &str, table: &str| {
+            format!(
+                "CREATE TRIGGER refuse BEFORE {event} ON {table}
+                 BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;"
+            )
+        };
+        let grants = |event| refuse(event, "grants");
+        unreadable(&grants("INSERT"), |db| {
+            db.grant_scope("b", "C:/b", Access::Read)
+        });
+        unreadable(&grants("UPDATE"), |db| db.set_scope_commands(1, true));
+        unreadable(&grants("UPDATE"), |db| db.set_scope_ident(1, "b"));
+        unreadable(&grants("UPDATE"), |db| db.set_scope_unresolved(1));
+        unreadable(&grants("UPDATE"), |db| db.set_scope_path(1, "C:/c"));
+        unreadable(&grants("DELETE"), |db| db.delete_scope(1));
+        // The time a grant was first made cannot be read back.
+        unreadable(
+            "CREATE TRIGGER damage AFTER INSERT ON grants
+             BEGIN UPDATE grants SET added_at = 'x'; END;",
+            |db| db.grant_scope("b", "C:/b", Access::Read),
+        );
+        // Two rows of one folder become one: both steps of that can fail.
+        let twice = "INSERT INTO grants(ident, path, access, added_at)
+                     VALUES(NULL, 'C:/old', 'read', 1);";
+        for event in ["UPDATE", "DELETE"] {
+            unreadable(&format!("{twice}{}", grants(event)), |db| {
+                db.set_scope_ident(2, "a")
+            });
+        }
+        unreadable(&refuse("INSERT", "tasks"), |db| db.ensure_task("u"));
+        unreadable(&refuse("INSERT", "tasks"), |db| db.set_tainted("u"));
+        unreadable(&refuse("UPDATE", "tasks"), |db| db.set_tainted("t"));
+        unreadable(&refuse("INSERT", "tasks"), |db| db.remember("u", "x"));
+        unreadable(&refuse("INSERT", "remembered"), |db| db.remember("t", "x"));
+        unreadable(&refuse("INSERT", "tasks"), |db| {
+            db.insert_pending(NewRow {
+                task: "u",
+                ..note_row(&note)
+            })
+        });
+        unreadable(&refuse("INSERT", "journal"), |db| {
+            db.insert_pending(note_row(&note))
+        });
+        unreadable(&refuse("UPDATE", "journal"), |db| {
+            db.update(1, StepStatus::Done, &note, None, None)
+        });
+    }
+
+    #[test]
+    fn a_journal_that_cannot_be_brought_up_to_date_is_not_opened() {
+        let wide = |named: &[&str]| {
+            // SQLite takes no more columns than this, so none can be added.
+            let mut columns: Vec<String> = named.iter().map(|c| (*c).to_string()).collect();
+            columns.extend((columns.len()..2000).map(|i| format!("c{i}")));
+            format!("CREATE TABLE journal({});", columns.join(","))
+        };
+        for made in [
+            // An index or a view where a table belongs.
+            "CREATE TABLE x(a); CREATE INDEX grants ON x(a);".to_string(),
+            "CREATE VIEW grants AS SELECT 1 AS id;".to_string(),
+            "CREATE TABLE x(a); CREATE INDEX tasks ON x(a);".to_string(),
+            "CREATE VIEW journal AS SELECT 1 AS status;".to_string(),
+            // An older list of grants that lacks what is carried over.
+            "CREATE TABLE scopes(path TEXT);".to_string(),
+            wide(&["status"]),
+            wide(&["status", "allowed_by"]),
+            wide(&["id"]).replace("TABLE journal", "TABLE grants"),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let path = d.path().join("j.db");
+            Connection::open(&path)
+                .unwrap()
+                .execute_batch(&made)
+                .unwrap();
+            assert!(Db::open(&path, "j").is_err(), "{made:.60}");
+        }
+        // A folder where the file belongs, a file that is no database and a
+        // database that cannot take a write-ahead log.
+        let d = tempfile::tempdir().unwrap();
+        assert!(Db::open(d.path(), "j").is_err());
+        let path = d.path().join("j.db");
+        std::fs::write(&path, "not a database. ".repeat(100)).unwrap();
+        assert!(matches!(Db::open(&path, "j"), Err(NodeError::Database(_))));
+        let Err(e) = Db::open(Path::new(":memory:"), "j") else {
+            panic!("a journal in memory was taken");
+        };
+        assert!(e.to_string().contains("write-ahead"), "{e}");
+    }
+
+    #[test]
+    fn a_journal_another_program_writes_to_is_in_use() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("j.db");
+        let other = Connection::open(&path).unwrap();
+        other
+            .execute_batch("CREATE TABLE x(a); BEGIN EXCLUSIVE;")
+            .unwrap();
+        assert!(matches!(Db::open(&path, "j"), Err(NodeError::InUse(_))));
     }
 }

@@ -39,6 +39,37 @@ export function lettersKey(s: string): string {
   return s.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 }
 
+/** A last line with at least this many letters says enough to be looked for anywhere in the page's text. */
+const LAST_LINE_SURE = 12;
+/** What a site may add behind the text (a button's word), in letters. */
+const LAST_LINE_ROOM = 24;
+
+/**
+ * Whether the page's text ends with the last line of the text sent, as far as
+ * letters go (a site may draw a list number as a marker, which is no text). A
+ * very short line must be the very end.
+ */
+export function endsAlike(pageText: string, sentText: string): boolean {
+  if (endsWithLast(pageText, sentText)) return true;
+  // A site that draws the message as markdown shows a link as its words, and a picture as no text.
+  const drawn = sentText.replace(LINK, (_all, picture: string, words: string) => (picture === '' ? words : ''));
+  // Nothing but a picture behind the instructions: their own end proves nothing.
+  return drawn !== sentText && lettersKey(drawn) !== '' && !/\[\/galamay [a-z]+\]\s*$/i.test(drawn) && endsWithLast(pageText, drawn);
+}
+
+/** A markdown link or picture: `[words](address "title")`. */
+const LINK = /(!?)\[([^[\]\n]*)\]\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)/g;
+
+function endsWithLast(pageText: string, sentText: string): boolean {
+  const letters = (s: string): string => lettersKey(s).replace(/\p{N}/gu, '');
+  const lines = sentText.split(/\r\n|\r|\n/);
+  // A last line of digits only is compared as it is.
+  const last = lines.findLast((l) => lettersKey(l) !== '') ?? '';
+  const [page, want] = letters(last) === '' ? [lettersKey(pageText), lettersKey(last)] : [letters(pageText), letters(last)];
+  if (want.length >= LAST_LINE_SURE) return page.includes(want);
+  return want.length >= 4 ? page.slice(-(want.length + LAST_LINE_ROOM)).includes(want) : page.endsWith(want);
+}
+
 export interface LooseOptions {
   /** The site shows only the start of the message (its own "show more" control is there). */
   cut?: boolean;

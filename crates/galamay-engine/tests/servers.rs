@@ -698,3 +698,62 @@ foreach ($p in $all) {{ if (($tree -contains $p.ProcessId) -and $p.ProcessId -ne
     std::fs::write(report, text).unwrap();
     env.stop().await;
 }
+
+/// What `galamay_task` says about a server call that reports its progress.
+#[tokio::test]
+async fn a_control_client_sees_how_far_a_server_call_is() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    connect(&env, true).await;
+    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+    env.engine()
+        .set_control_settings(galamay_engine::ControlSettings {
+            enabled: true,
+            allow_send: false,
+            allow_mode_switch: false,
+        })
+        .await
+        .unwrap();
+    let at = env.engine().control_endpoint().unwrap();
+    let host = at
+        .url
+        .strip_prefix("http://")
+        .and_then(|r| r.strip_suffix("/mcp"))
+        .unwrap()
+        .to_owned();
+    let mut c = env.ready(1).await;
+    c.calls(1, 1, json!([call("r", "mcp.stub.render", json!({}))]))
+        .await;
+    c.expect("progress", |v| {
+        v["type"] == "cards" && v["cards"][0]["progress"]["done"].is_u64()
+    })
+    .await;
+    let task = env.engine().live_tasks().await.unwrap()[0].task.clone();
+
+    let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "galamay_task", "arguments": {"task": task}}})
+    .to_string();
+    let request = format!(
+        "POST /mcp HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+        at.token,
+        body.len()
+    );
+    let mut s = tokio::net::TcpStream::connect(host.as_str()).await.unwrap();
+    s.write_all(request.as_bytes()).await.unwrap();
+    let mut reply = String::new();
+    tokio::time::timeout(Duration::from_secs(8), s.read_to_string(&mut reply))
+        .await
+        .unwrap()
+        .unwrap();
+    let answer: Value = serde_json::from_str(reply.split_once("\r\n\r\n").unwrap().1).unwrap();
+    let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+    let cards: Value = serde_json::from_str(text).unwrap();
+    let progress = &cards["cards"][0]["progress"];
+    assert_eq!(progress["total"], 4, "{cards}");
+    assert!(
+        progress["message"].as_str().unwrap().contains("frame"),
+        "{cards}"
+    );
+    env.stop().await;
+}

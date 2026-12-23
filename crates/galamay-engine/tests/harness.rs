@@ -1629,6 +1629,32 @@ async fn a_missing_delivery_answer_counts_as_a_failure_after_thirty_seconds() {
     env.stop().await;
 }
 
+/// Results name the chat they belong to. When the tab showed another one
+/// before they were sent, they are not sent again by themselves, and Continue
+/// types them once more.
+#[tokio::test]
+async fn results_name_their_chat_and_a_changed_chat_is_final() {
+    let mut env = Env::new().await;
+    env.grant(Access::Read).await;
+    let mut c = env.ready(1).await;
+    c.calls(
+        1,
+        1,
+        json!([{"id": "c1", "tool": "fs.list", "args": {"path": env.dir()}}]),
+    )
+    .await;
+    let first = c.send_text(1).await;
+    assert_eq!(first["chat"], json!("chat1"), "{first}");
+    c.fail_delivery(&first, "chat_changed").await;
+    let paused = c.task_state("paused").await;
+    let reason = paused["reason"].as_str().unwrap();
+    assert!(reason.contains("another chat"), "{reason}");
+    c.none_of("send_text").await;
+    c.user(1, "Go on.").await;
+    c.task_state("running").await;
+    env.stop().await;
+}
+
 /// The site turned the text into an attachment, which the extension
 /// removed: nothing was sent, and sending it again would do the same. The
 /// task pauses at once, in plain words, and the text is not sent again.

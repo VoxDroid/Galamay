@@ -36,6 +36,8 @@ export interface ChatLabel {
   site_name?: string | null;
   /** The chat's title when this was recorded. */
   title?: string | null;
+  /** The chosen model's name as the page showed it, where Galamay can read it. */
+  model?: string | null;
 }
 
 /** The browser the paired extension runs in, as the extension says. */
@@ -124,6 +126,30 @@ export interface SavedCommand {
   program: string;
   args: string[];
   cwd: string;
+}
+
+/** When a hook runs (galamay-engine HookWhen). */
+export type HookWhen = 'before' | 'after';
+
+/** One of the user's hooks (galamay-engine SavedHook). */
+export interface SavedHook {
+  name: string;
+  when: HookWhen;
+  /** Tool names, or a start with a star at the end. */
+  tools: string[];
+  /** Only calls in this granted folder; null for all. */
+  folder: string | null;
+  program: string;
+  args: string[];
+  timeout_secs: number;
+  enabled: boolean;
+}
+
+/** The user's hooks, and the file of a list that could not be read. */
+export interface HookList {
+  hooks: SavedHook[];
+  /** While set, the calls a hook may be for are all refused. */
+  lost: string | null;
 }
 
 /** One skill folder (galamay-engine SkillInfo). */
@@ -238,7 +264,8 @@ export interface ExternalPreview {
 /** How Galamay reaches a tool server. */
 export type Transport =
   | { kind: 'stdio'; program: string; args: string[]; cwd?: string | null; env: Record<string, string> }
-  | { kind: 'http'; url: string; headers: Record<string, string> };
+  | { kind: 'http'; url: string; headers: Record<string, string> }
+  | { kind: 'websocket'; url: string; headers: Record<string, string> };
 
 export interface ToolSetting {
   enabled: boolean;
@@ -275,10 +302,44 @@ export interface ServerTool {
   destructive: boolean;
 }
 
+/** How the sign-in to a tool server stands. It never holds a token. */
+export interface SignInView {
+  state: 'not_needed' | 'needed' | 'waiting' | 'signed_in' | 'failed';
+  /** A sign-in is kept, so there is something to sign out of. */
+  stored: boolean;
+  host: string;
+  scopes: string[];
+  error?: string;
+}
+
+/** What is shown before the browser opens for a sign-in. */
+/** A host of a sign-in that is not the one the browser opens. */
+export interface PlanHost {
+  role: 'issuer' | 'tokens' | 'registration' | 'sign_out';
+  host: string;
+}
+
+export interface SignInPlan {
+  host: string;
+  other_hosts: PlanHost[];
+  /** Hosts apart from the page's: the sign-in needs the user's yes to them. */
+  apart: string[];
+  /** What the access is valid for, when that is more than this server. */
+  resource_wider: string | null;
+  server_host: string;
+  other_host: boolean;
+  /** The service registers Galamay by itself; otherwise a client ID is typed. */
+  registers: boolean;
+  client_id: string;
+  redirect_address: string;
+  scopes: string[];
+}
+
 export interface ServerStatus {
   name: string;
   enabled: boolean;
-  state: 'off' | 'connecting' | 'ready' | 'failed' | 'blocked';
+  state: 'off' | 'connecting' | 'ready' | 'failed' | 'blocked' | 'sign_in';
+  sign_in: SignInView;
   rule: ServerRule;
   error?: string;
   server_name: string;
@@ -292,7 +353,7 @@ export interface AttachmentSettings {
   ai_attachments: boolean;
 }
 
-/** What the user allows the web tools (`web.fetch`, `http.request`). */
+/** What the user allows the web tools (`web.fetch`, `web.search`, `http.request`). */
 export interface WebSettings {
   enabled: boolean;
   /** Lets a call reach this computer or the local network; such a call asks every time. */
@@ -301,6 +362,10 @@ export interface WebSettings {
   read_hosts: string[];
   /** Hosts whose reads and changes run without asking in Auto mode. */
   write_hosts: string[];
+  /** Where `web.search` looks. */
+  search_source: 'duckduckgo' | 'searxng';
+  /** The address of the user's SearXNG instance; empty when there is none. */
+  searxng_url: string;
 }
 
 /** Whether values that look like secrets are masked in what is typed into a chat. */
@@ -308,6 +373,8 @@ export interface SafetySettings {
   mask_secrets: boolean;
   /** Whether the notes of the granted folders go to the AI once, at the start of a new chat. */
   notes_in_new_chats: boolean;
+  /** Whether a task that runs is paused when the chosen model changes. */
+  pause_on_model_change: boolean;
 }
 
 /** Where the control server is and the token a program needs for it. The token is a secret. */
@@ -327,6 +394,30 @@ export interface ControlSettings {
 /** The control server's settings with, while it runs, where it is. */
 export interface ControlStatus extends ControlSettings {
   endpoint: ControlEndpoint | null;
+}
+
+/** A program connected to the tool server. */
+export interface ConnectedProgram {
+  /** Its chat id, as `chat_access` lists it. */
+  id: string;
+  /** How it is named: "Another program", and what it calls itself. */
+  chat: ChatLabel;
+  /** Milliseconds since 1970. */
+  connected_at: number;
+  last_used_at: number;
+  task: string | null;
+}
+
+/** The tool server for other programs. Its token is asked for only when it is shown or copied. */
+export interface ToolServerView {
+  enabled: boolean;
+  /** Where it is, while it runs. */
+  url: string | null;
+  /** Why it does not run although it is on. */
+  problem: string | null;
+  /** The kept port is in use by something else. */
+  port_taken: boolean;
+  programs: ConnectedProgram[];
 }
 
 /** The state a chat page reports (protocol section 3, `chat_ready`). */
@@ -529,6 +620,8 @@ export interface PendingApproval {
   access?: AccessLevel;
   /** Plan mode is on in that chat. */
   plan?: boolean;
+  /** The other chat whose question these calls answer. */
+  asked_by?: string | null;
 }
 
 export type FailureKind = 'ports' | 'in_use' | 'data_folder' | 'journal' | 'other';
@@ -553,6 +646,9 @@ export interface PairingLock {
   remaining_secs: number;
 }
 
+/** Chrome, Edge, Brave and the like cannot be told apart by their extension's origin. */
+export type BrowserFamily = 'chromium' | 'firefox';
+
 export interface StatusView {
   port: number;
   connected: boolean;
@@ -560,6 +656,8 @@ export interface StatusView {
   paired_origin: string | null;
   /** What is known of the paired extension, when paired. */
   paired?: PairingDetails | null;
+  /** The kind of browser whose extension was refused a moment ago because another one is paired. */
+  other_browser?: BrowserFamily | null;
   pairing: PairingView | null;
   /** The pairing lock after several wrong codes, while there is one. */
   pairing_lock?: PairingLock | null;
@@ -597,6 +695,8 @@ export interface ChatAccess {
   off?: ToolGroup[];
   /** The name of the role the user gave this chat. */
   role?: string | null;
+  /** Another chat asked this one for work: the level that holds until the user writes in it. */
+  asked?: AccessLevel | null;
   /** A chat tab shows this chat now. */
   open: boolean;
 }
@@ -793,6 +893,18 @@ export interface RecoveryReport {
 }
 
 /** How the window looks: how much moves, the size of the text, the colours and the room between things. */
+/** What the tray and the notifications say in the window's language (`notify.rs`). */
+export interface NativeWords {
+  open: string;
+  quit: string;
+  waiting: string[];
+  tip: string[];
+  running: string[];
+  modes: Record<string, string>;
+  process: string;
+  schedule: string;
+}
+
 export interface Look {
   style: 'lively' | 'still' | 'simple';
   text: 'medium' | 'large' | 'larger';
@@ -843,6 +955,8 @@ export interface Snapshot {
   extra_tools?: ExtraTools | null;
   /** The control server, while the engine runs; its token is in it while it is on. */
   control: ControlStatus | null;
+  /** The tool server for other programs, while the engine runs. */
+  tool_server?: ToolServerView | null;
   /** The newest site check of each chat of the history that has one. */
   probes: ProbeReport[];
   /** The AI's task list of each chat, the one written last first. */
@@ -889,11 +1003,85 @@ export interface PairingClosed {
   reason: string;
 }
 
+/** When a scheduled message goes, in the computer's local time (protocol section 12). */
+export type When =
+  /** `at` is `YYYY-MM-DDTHH:MM`. */
+  | { kind: 'once'; at: string }
+  /** `days` are 1 (Monday) to 7 (Sunday); `time` is `HH:MM`. */
+  | { kind: 'days'; days: number[]; time: string }
+  | { kind: 'hours'; hours: number };
+
+/** A scheduled message as it is saved. Exactly one of `text` and `prompt`. */
+export interface ScheduleDraft {
+  id: string | null;
+  name: string;
+  text: string | null;
+  prompt: string | null;
+  site: string;
+  chat: string;
+  when: When;
+}
+
+export interface LastRun {
+  /** Milliseconds since 1970. */
+  at: number;
+  result: 'sent' | 'missed' | 'failed';
+  why?: string | null;
+}
+
+export interface ScheduleInfo {
+  id: string;
+  name: string;
+  text?: string | null;
+  prompt?: string | null;
+  chat: ChatLabel;
+  /** A chat tab shows the chat now. */
+  chat_open: boolean;
+  when: When;
+  paused: boolean;
+  failures: number;
+  /** Milliseconds since 1970. */
+  next?: number | null;
+  /** Why a message that is due has not gone yet. */
+  waiting?: string | null;
+  last?: LastRun | null;
+}
+
+/** A chat whose ended processes the AI is told of. */
+export interface AwayChat {
+  chat: string;
+  /** It has had its five updates in a row and waits for the user. */
+  resting: boolean;
+}
+
+export interface Unattended {
+  schedules: ScheduleInfo[];
+  away: AwayChat[];
+  /** A schedule has been saved before. */
+  told: boolean;
+  /** The extension connected cannot take messages Galamay sends by itself. */
+  update_extension: boolean;
+  /** The chats that may ask other chats or take work from them. */
+  helpers: HelpChat[];
+  /** A chat has been let take work before. */
+  takes_told: boolean;
+}
+
+/** A chat with one of the two switches for work between chats on. */
+export interface HelpChat {
+  chat: string;
+  /** The short name Galamay made for it, such as chat-1. */
+  name: string;
+  may_ask: boolean;
+  takes: boolean;
+}
+
 /** An engine event, as the engine serializes it (tagged by `event`). */
 export type EngineEvent =
   | { event: 'listening'; port: number }
   | { event: 'recovered'; report: RecoveryReport }
   | { event: 'connection'; connected: boolean; ext_version?: string }
+  | { event: 'other_browser'; browser: BrowserFamily }
   | { event: 'pairing_opened'; expires_in_secs: number }
   | { event: 'pairing_closed'; reason: string; cause: PairingClosedCause }
   | { event: 'pairing_locked'; remaining_secs: number }
@@ -919,7 +1107,10 @@ export type EngineEvent =
   | { event: 'process_notice'; id: string; what: string }
   | { event: 'servers_changed' }
   | { event: 'chats_changed' }
+  | { event: 'programs_changed' }
   | { event: 'probe_report'; report: ProbeReport }
+  | { event: 'unattended_changed' }
+  | { event: 'unattended_notice'; what: string }
   | { event: 'warning'; message: string };
 
 export type UiEvent =
@@ -929,6 +1120,7 @@ export type UiEvent =
   | { kind: 'close_requested' }
   | { kind: 'show_approvals' }
   | { kind: 'show_processes' }
+  | { kind: 'show_schedules' }
   | { kind: 'quit_requested' }
   | { kind: 'update'; update: UpdateView };
 

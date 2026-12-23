@@ -84,3 +84,6 @@ mod tests {
         assert_eq!(got.last().unwrap().1, "n1099");
     }
 }
+
+#[cfg(test)]
+mod rest_tests;

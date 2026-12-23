@@ -4,9 +4,12 @@
   // a single press of Enter never confirms. Keyboard: hold Enter or Space.
   import Glyph from './Glyph.svelte';
   import type { GlyphName } from '../../generated/glyphs.ts';
+  import { tr } from '../../generated/i18n/tr.ts';
+  import { holdText } from '../text.ts';
 
   let {
     label,
+    text,
     glyph = null,
     disabled = false,
     // The same time as --gm-dur-hold, which the fill animates over.
@@ -15,6 +18,8 @@
     testid,
   }: {
     label: string;
+    /** What the button says, whole; left out, it is found by the label. */
+    text?: string | undefined;
     glyph?: GlyphName | null;
     disabled?: boolean;
     holdMs?: number;
@@ -70,7 +75,7 @@
   class:holding
   {disabled}
   data-testid={testid}
-  title="Press and hold to confirm"
+  title={tr('Press and hold to confirm')}
   onpointerdown={(e) => {
     if (e.button === 0) begin();
   }}
@@ -84,7 +89,7 @@
 >
   <span class="fill" aria-hidden="true"></span>
   {#if glyph}<Glyph name={glyph} size={16} />{/if}
-  <span class="label">Hold to {label.toLowerCase()}</span>
+  <span class="label">{text ?? holdText(label)}</span>
 </button>
 
 <style>

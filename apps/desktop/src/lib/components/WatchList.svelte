@@ -6,8 +6,9 @@
   import type { WatchInfo } from '../types.ts';
   import ChatName from './ChatName.svelte';
   import PathText from './PathText.svelte';
-  import { duration, plural } from '../text.ts';
+  import { duration } from '../text.ts';
   import { onMount } from 'svelte';
+  import { tr, trn } from '../../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -27,9 +28,9 @@
 
 {#if app.watches.length > 0}
   <section class="watches" aria-labelledby="watches-title" data-testid="watch-list">
-    <h2 id="watches-title" class="display d1">Watched files and folders</h2>
+    <h2 id="watches-title" class="display d1">{tr('Watched files and folders')}</h2>
     <p class="sm muted">
-      The AI asked to be told when these change. Each ends by itself when the AI stops reading it. Galamay only looks; it changes nothing.
+      {tr('The AI asked to be told when these change. Each ends by itself when the AI stops reading it. Galamay only looks; it changes nothing.')}
     </p>
     {#if error}<p class="sm" role="alert" data-testid="watch-error">{error}</p>{/if}
     <ul class="list">
@@ -38,14 +39,14 @@
           <div class="info">
             <PathText value={w.path} />
             <span class="sm meta">
-              <span>{w.recursive ? 'with everything below it' : 'this level only'}</span>
-              <span>{plural(w.entries, 'entry', 'entries')}</span>
-              <span>{w.waiting} waiting to be read</span>
-              <span class="faint">ends by itself in {duration(w.ends_in_secs * 1000)} without a read</span>
+              <span>{w.recursive ? tr('with everything below it') : tr('this level only')}</span>
+              <span>{trn(w.entries, '{n} entry', '{n} entries')}</span>
+              <span>{tr('{waiting} waiting to be read', { waiting: w.waiting })}</span>
+              <span class="faint">{tr('ends by itself in {time} without a read', { time: duration(w.ends_in_secs * 1000) })}</span>
               <ChatName chat={w.chat} tab={null} id={w.chat.chat} testid="watch-chat" />
             </span>
           </div>
-          <button type="button" class="btn btn-outline" data-testid="watch-stop" disabled={app.busy.has(`watch:${w.id}`)} onclick={() => void stop(w)}>Stop</button>
+          <button type="button" class="btn btn-outline" data-testid="watch-stop" disabled={app.busy.has(`watch:${w.id}`)} onclick={() => void stop(w)}>{tr('Stop')}</button>
         </li>
       {/each}
     </ul>

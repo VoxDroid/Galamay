@@ -26,12 +26,17 @@ import type { SendResult } from './adapter.ts';
 /** A message of Galamay's counts for a limit notice that shows up within this long after it went out. */
 export const RECENT_MS = 30_000;
 
+/** How often a send again looks whether the user's page file has gone. */
+export const FILE_WAIT_MS = 2000;
+
 /** What the page's adapter gives the controller. */
 export interface CapRetryPage {
   /** The spec's rule: first wait in ms and most tries; null for a site whose limit is no short one. */
   capRetry(): { afterMs: number; times: number; whileShown: boolean } | null;
   capSituation(): 'cap' | 'clear' | 'other';
   capRetryOffered(): boolean;
+  /** A page file of the user's may be in the message box: nothing is typed again until it is gone. */
+  pageFileWaiting(): boolean;
   send(text: string, key: string | null, files: readonly File[], resend: boolean): Promise<SendResult>;
 }
 
@@ -133,6 +138,11 @@ export class CapRetry {
     const own = this.own;
     const rule = this.page.capRetry();
     if (own === null || this.replied || rule === null) return this.stop();
+    if (this.page.pageFileWaiting()) {
+      // Waits, and uses up no try.
+      this.timer = setTimeout(() => void this.fire(), FILE_WAIT_MS);
+      return;
+    }
     const seen = this.page.capSituation();
     if (seen === 'other') return this.stop();
     if (seen === 'cap' && !rule.whileShown && !this.page.capRetryOffered()) {

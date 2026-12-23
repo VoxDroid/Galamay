@@ -6,7 +6,7 @@ import SkillsScreen from '../../src/screens/SkillsScreen.svelte';
 import StatusScreen from '../../src/screens/StatusScreen.svelte';
 import { instructionUseFor } from '../../src/lib/chat.ts';
 import { INSTRUCTION_WORDS, SKILL_WORDS } from '../../src/lib/text.ts';
-import type { ChatInstructions, SkillInfo } from '../../src/lib/types.ts';
+import type { ChatInstructions, SavedHook, SkillInfo } from '../../src/lib/types.ts';
 import { HOSTILE, allByTestId, byTestId, chatLabel, click, render, row, settle, snapshot, started } from './helpers.ts';
 
 const fail = (message: string): { code: string; message: string } => ({ code: 'failed', message });
@@ -262,6 +262,105 @@ describe("the user's own commands", () => {
     click(target.querySelector('[data-testid="my-command-delete"]') as Element);
     await settle();
     expect(backend.setMyCommands).toHaveBeenLastCalledWith([build]);
+  });
+});
+
+describe("the user's hooks", () => {
+  const GUARD: SavedHook = {
+    name: 'guard',
+    when: 'before',
+    tools: ['fs.write'],
+    folder: null,
+    program: 'C:/tools/check.exe',
+    args: ['--strict'],
+    timeout_secs: 10,
+    enabled: true,
+  };
+  const type = (target: Element, id: string, value: string): void => {
+    const el = byTestId<HTMLInputElement>(target, id);
+    el.value = value;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+
+  it('adds one switched on, switches, orders and deletes only on the second press', async () => {
+    const { app, backend } = await started(snapshot());
+    vi.mocked(backend.hooks).mockResolvedValue({ hooks: [GUARD], lost: null });
+    const { target } = render(SkillsScreen, { app });
+    await settle();
+    expect(byTestId(target, 'hook-for').textContent).toBe('before fs.write, at most 10 s');
+    expect(byTestId(target, 'hook-command').textContent).toBe('C:/tools/check.exe --strict');
+    click(byTestId(target, 'hook-add'));
+    await settle();
+    type(target, 'hook-name', 'Format');
+    type(target, 'hook-tools', 'fs.write, fs.edit\nfs.patch\n');
+    type(target, 'hook-program', ' C:/tools/fmt.exe ');
+    type(target, 'hook-args', 'two words\n');
+    type(target, 'hook-time', '30');
+    await settle();
+    click(byTestId(target, 'hook-save'));
+    await settle();
+    const fmt: SavedHook = {
+      name: 'format',
+      when: 'before',
+      tools: ['fs.write', 'fs.edit', 'fs.patch'],
+      folder: null,
+      program: 'C:/tools/fmt.exe',
+      args: ['two words'],
+      timeout_secs: 30,
+      enabled: true,
+    };
+    expect(backend.setHooks).toHaveBeenLastCalledWith([GUARD, fmt]);
+    click(allByTestId<HTMLButtonElement>(target, 'hook-up')[1] as HTMLButtonElement);
+    await settle();
+    expect(backend.setHooks).toHaveBeenLastCalledWith([fmt, GUARD]);
+    click(allByTestId<HTMLButtonElement>(target, 'hook-on')[0] as unknown as HTMLElement);
+    await settle();
+    expect(backend.setHooks).toHaveBeenLastCalledWith([{ ...fmt, enabled: false }, GUARD]);
+    const calls = vi.mocked(backend.setHooks).mock.calls.length;
+    click(allByTestId<HTMLButtonElement>(target, 'hook-delete')[0] as HTMLButtonElement);
+    await settle();
+    expect(backend.setHooks).toHaveBeenCalledTimes(calls);
+    click(allByTestId<HTMLButtonElement>(target, 'hook-delete')[0] as HTMLButtonElement);
+    await settle();
+    expect(backend.setHooks).toHaveBeenLastCalledWith([GUARD]);
+  });
+
+  it('says when the list could not be read and goes on without it on a press', async () => {
+    const { app, backend } = await started(snapshot());
+    vi.mocked(backend.hooks).mockResolvedValue({ hooks: [], lost: 'C:/data/hooks.json' });
+    const { target } = render(SkillsScreen, { app });
+    await settle();
+    expect(byTestId(target, 'hooks-lost').textContent).toContain('C:/data/hooks.json');
+    expect(target.querySelector('[data-testid="hooks-empty"]')).toBeNull();
+    click(byTestId(target, 'hooks-go-on'));
+    await settle();
+    expect(backend.setHooks).toHaveBeenLastCalledWith([]);
+    expect(target.querySelector('[data-testid="hooks-lost"]')).toBeNull();
+    expect(byTestId(target, 'hooks-empty').textContent).toBe('No hooks yet.');
+  });
+
+  it('shows why a hook was not saved and keeps the form', async () => {
+    const { app, backend } = await started(snapshot());
+    const { target } = render(SkillsScreen, { app });
+    await settle();
+    click(byTestId(target, 'hook-add'));
+    await settle();
+    type(target, 'hook-name', 'a');
+    type(target, 'hook-tools', 'fs.write');
+    type(target, 'hook-program', 'check');
+    type(target, 'hook-time', '90');
+    await settle();
+    click(byTestId(target, 'hook-save'));
+    await settle();
+    expect(byTestId(target, 'hooks-error').textContent).toContain('from 1 to 60');
+    expect(backend.setHooks).not.toHaveBeenCalled();
+    vi.mocked(backend.setHooks).mockRejectedValue({ code: 'refused', message: 'Nothing was saved: the program must be a full path.' });
+    type(target, 'hook-time', '5');
+    await settle();
+    click(byTestId(target, 'hook-save'));
+    await settle();
+    expect(byTestId(target, 'hooks-error').textContent).toContain('full path');
+    expect(byTestId<HTMLInputElement>(target, 'hook-program').value).toBe('check');
   });
 });
 

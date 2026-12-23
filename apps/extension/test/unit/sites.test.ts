@@ -19,7 +19,7 @@ const entry = { id: 'chatgpt', name: 'ChatGPT', origins: ['https://chatgpt.com']
 
 describe('every supported site has a new-chat address of its own', () => {
   it('each production spec names one, on its own https origin and on a page of the site where Galamay works', () => {
-    expect(PROD.length).toBe(10);
+    expect(PROD.length).toBe(14);
     for (const p of PROD) {
       expect(p.newChatUrl, p.id).toBeDefined();
       const url = new URL(p.newChatUrl ?? '');
@@ -122,10 +122,13 @@ describe('chat_page, page_mode_result and set_page_mode on the wire', () => {
 
 describe('the page and the background pass the page report and the mode request on', () => {
   it('page and mode_result come from the page only in their exact shape', () => {
-    expect(parseContentMessage({ k: 'page', hidden: true, mode: null })).toEqual({ k: 'page', hidden: true, mode: null });
-    expect(parseContentMessage({ k: 'page', hidden: false, mode: 'task' })).toEqual({ k: 'page', hidden: false, mode: 'task' });
-    expect(parseContentMessage({ k: 'page', hidden: 'yes', mode: null })).toBeNull();
-    expect(parseContentMessage({ k: 'page', hidden: false, mode: 'agent' })).toBeNull();
+    const page = (over: Record<string, unknown>): unknown => ({ k: 'page', hidden: false, mode: null, model: null, ...over });
+    expect(parseContentMessage(page({ hidden: true }))).toEqual({ k: 'page', hidden: true, mode: null, model: null });
+    expect(parseContentMessage(page({ mode: 'task', model: 'Fast' }))).toEqual({ k: 'page', hidden: false, mode: 'task', model: 'Fast' });
+    expect(parseContentMessage(page({ hidden: 'yes' }))).toBeNull();
+    expect(parseContentMessage(page({ mode: 'agent' }))).toBeNull();
+    expect(parseContentMessage(page({ model: 7 }))).toBeNull();
+    expect(parseContentMessage(page({ model: 'x'.repeat(1000) }))).toBeNull();
     expect(parseContentMessage({ k: 'mode_result', rid: 'r', result: 'ok', mode: 'chat' })).toEqual({ k: 'mode_result', rid: 'r', result: 'ok', mode: 'chat' });
     expect(parseContentMessage({ k: 'mode_result', rid: 'r', result: 'pressed', mode: 'chat' })).toBeNull();
     expect(parseContentMessage({ k: 'mode_result', rid: '', result: 'ok', mode: null })).toBeNull();
@@ -151,7 +154,7 @@ describe('the announcer tells the app only what differs from a chat shown with n
       active: () => false,
       providerName: () => 'Gemini',
     });
-    return { a, sent, use, tab: { tab: 7, provider: 'gemini', state: 'ready', chat: 'sess-1' } };
+    return { a, sent, use, tab: { tab: 7, provider: 'gemini', state: 'ready', chat: 'sess-1', chatId: null } };
   }
   const pages = (sent: Outgoing[]): unknown[] => sent.filter((m) => m.type === 'chat_page');
 

@@ -26,6 +26,11 @@ pub struct SafetySettings {
     /// notes (section 6, "Folder notes").
     #[serde(default = "yes")]
     pub notes_in_new_chats: bool,
+    /// "Pause the task when the model changes". Off by default. A task that
+    /// runs in a chat is paused when the model the page shows changes (only
+    /// where the site's adapter reads it).
+    #[serde(default)]
+    pub pause_on_model_change: bool,
 }
 
 fn yes() -> bool {
@@ -37,6 +42,7 @@ impl Default for SafetySettings {
         Self {
             mask_secrets: true,
             notes_in_new_chats: true,
+            pause_on_model_change: false,
         }
     }
 }
@@ -69,14 +75,17 @@ mod tests {
     fn masking_is_on_by_default_and_the_file_is_kept() {
         let dir = tempfile::tempdir().unwrap();
         assert!(SafetySettings::load(dir.path()).mask_secrets);
+        assert!(!SafetySettings::load(dir.path()).pause_on_model_change);
         SafetySettings {
             mask_secrets: false,
             notes_in_new_chats: false,
+            pause_on_model_change: true,
         }
         .save(dir.path())
         .unwrap();
         assert!(!SafetySettings::load(dir.path()).mask_secrets);
         assert!(!SafetySettings::load(dir.path()).notes_in_new_chats);
+        assert!(SafetySettings::load(dir.path()).pause_on_model_change);
         std::fs::write(dir.path().join(SAFETY_SETTINGS_FILE), "{}").unwrap();
         assert!(SafetySettings::load(dir.path()).mask_secrets);
         assert!(SafetySettings::load(dir.path()).notes_in_new_chats);

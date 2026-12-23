@@ -879,6 +879,94 @@ mod tests {
         );
         assert_eq!(normal_path(r"\\?\UNC\srv\share\x.exe"), "//srv/share/x.exe");
     }
+
+    fn draft(program: &str, scope: RuleScope, args: &[&str]) -> Result<String, String> {
+        check_draft(&RuleDraft {
+            program: program.into(),
+            scope,
+            args: args.iter().map(|s| (*s).to_string()).collect(),
+        })
+    }
+
+    #[test]
+    fn a_rule_is_stored_only_when_its_program_and_arguments_are_well_formed() {
+        use RuleScope::{Any, Exact, Prefix};
+        assert_eq!(draft(" Lint ", Any, &[]).unwrap(), "lint");
+        assert_eq!(
+            draft(r"C:\Tools\Lint.exe", Exact, &[]).unwrap(),
+            "c:/tools/lint.exe"
+        );
+        assert_eq!(
+            draft(r"\\srv\share\lint.exe", Exact, &[]).unwrap(),
+            "//srv/share/lint.exe"
+        );
+        assert_eq!(draft("lint", Prefix, &["--fix"]).unwrap(), "lint");
+        let long_name = "n".repeat(65);
+        let long_program = "c:/".to_string() + &"n".repeat(MAX_RULE_PROGRAM_CHARS);
+        for p in [
+            "",
+            "   ",
+            "a\u{7}b",
+            &long_name,
+            &long_program,
+            ".hidden",
+            "a b",
+            // Not full paths.
+            "a/",
+            "c:",
+            "./lint.exe",
+            "//",
+            "///x/lint.exe",
+            "c:/a/../lint.exe",
+            "c:/a/./lint.exe",
+            "c:/tools/lint.ps1",
+        ] {
+            assert!(draft(p, Exact, &[]).is_err(), "{p:?}");
+        }
+        let long_arg = "a".repeat(MAX_RULE_ARG_CHARS + 1);
+        assert!(draft("lint", Exact, &[&long_arg]).is_err());
+        assert!(draft("lint", Exact, &["a\0b"]).is_err());
+        assert!(draft("lint", Exact, &vec!["a"; MAX_RULE_ARGS + 1]).is_err());
+        assert!(draft("lint", Prefix, &[]).is_err());
+        assert!(draft("lint", Any, &["x"]).is_err());
+        assert!(draft("cmd", Any, &[]).is_err());
+        assert!(draft("cmd", Prefix, &["/c"]).is_err());
+        assert!(draft("cmd", Exact, &["/c", "dir"]).is_ok());
+    }
+
+    #[test]
+    fn a_wider_rule_needs_words_of_its_own_and_a_reason_to_compare() {
+        // As a store that was edited by hand could hold it.
+        let f = facts("lint.exe", true, &["--fix"]);
+        assert!(!rule("lint", RuleScope::Prefix, &[]).matches(&f));
+        // Without the reason the plan gave, nothing but reading is covered.
+        let mut unsaid = facts("git.exe", true, &["add", "x"]);
+        unsaid.why = String::new();
+        assert!(!rule("git", RuleScope::Prefix, &["add"]).matches(&unsaid));
+        assert!(rule("git", RuleScope::Exact, &["add", "x"]).matches(&unsaid));
+    }
+
+    #[test]
+    fn a_rule_is_offered_only_for_what_one_may_cover() {
+        let ok = facts("lint.exe", true, &["--fix"]);
+        assert!(offers(&ok).exact);
+        let none = Offers::default();
+        let mut f = ok.clone();
+        f.args = vec![String::new(); MAX_RULE_ARGS + 1];
+        assert_eq!(offers(&f), none);
+        let mut f = ok.clone();
+        f.args = vec!["a".repeat(MAX_RULE_ARG_CHARS + 1)];
+        assert_eq!(offers(&f), none);
+        let mut f = ok.clone();
+        f.name = String::new();
+        assert_eq!(offers(&f), none);
+        assert!(draft_from(&f, RuleScope::Exact).is_err());
+        assert!(draft_from(&ok, RuleScope::Prefix).is_err());
+        assert_eq!(
+            describe("x", RuleScope::Exact, &["".into(), "a\"b".into()]),
+            r#"x "" "a\"b""#
+        );
+    }
 }
 
 #[cfg(all(test, unix))]

@@ -7,11 +7,12 @@
   // It is a picture of what waits, never a control that answers: it lets
   // every click through, except the tag itself, which opens Approvals. It
   // never crosses a question that is still open.
-  import { onMount, tick, untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import type { AppState } from '../state.svelte.ts';
   import { Stage, TAG_WIDTH, type Rect, type Rest } from '../stage.ts';
   import { hasArm } from '../look.ts';
   import { cutEnd, proseParts, tagWords, toolInfo } from '../text.ts';
+  import { tr, trn } from '../../generated/i18n/tr.ts';
   import Glyph from './Glyph.svelte';
   import Pieces from './Pieces.svelte';
   import type { GlyphName } from '../../generated/glyphs.ts';
@@ -32,12 +33,12 @@
     const plans = app.pendingPlans.length;
     const first = calls[0];
     if (calls.length + plans > 1) {
-      return { key: `many:${String(calls.length + plans)}`, glyph: 'needs-approval', text: `${String(calls.length + plans)} questions are waiting`, tone: 'ask' };
+      return { key: `many:${String(calls.length + plans)}`, glyph: 'needs-approval', text: trn(calls.length + plans, '{n} question is waiting', '{n} questions are waiting', { n: String(calls.length + plans) }), tone: 'ask' };
     }
     if (first) {
       return { key: `${first.task}:${first.c.call_id}`, glyph: toolInfo(first.c.tool).glyph, text: tagWords(first.c), tone: 'ask' };
     }
-    return plans === 1 ? { key: 'plan', glyph: 'needs-approval', text: 'A plan is waiting for your answer', tone: 'ask' } : null;
+    return plans === 1 ? { key: 'plan', glyph: 'needs-approval', text: tr('A plan is waiting for your answer'), tone: 'ask' } : null;
   });
 
   let root = $state<HTMLElement | null>(null);
@@ -113,9 +114,17 @@
     });
   }
 
-  onMount(() => {
+  // The arm is set up when its layer is drawn, also when the look is changed to one with an arm later,
+  // and taken down with it.
+  $effect(() => {
     if (!root || !back || !front || !tag || !shade || !body || !eyelet || !label) return undefined;
-    const s = new Stage({ back, front, tag, shade, body, eyelet, label });
+    const parts = { back, front, tag, shade, body, eyelet, label };
+    const layer = root;
+    return untrack(() => setUp(layer, parts));
+  });
+
+  function setUp(layer: HTMLElement, parts: ConstructorParameters<typeof Stage>[0]): () => void {
+    const s = new Stage(parts);
     stage = s;
     const query = window.matchMedia('(prefers-reduced-motion: reduce)');
     const motion = (): void => {
@@ -124,17 +133,16 @@
     motion();
     query.addEventListener('change', motion);
     const size = new ResizeObserver(() => {
-      if (!root) return;
-      s.resize(root.clientWidth, root.clientHeight);
+      s.resize(layer.clientWidth, layer.clientHeight);
       settle();
     });
-    size.observe(root);
+    size.observe(layer);
     // A bar over the page makes it shorter, and everything in it lies lower.
     const page = document.querySelector('main');
     if (page) size.observe(page);
     const move = (e: PointerEvent): void => {
-      const b = root?.getBoundingClientRect();
-      if (b) s.pointer(e.clientX - b.left, e.clientY - b.top + scrolled);
+      const b = layer.getBoundingClientRect();
+      s.pointer(e.clientX - b.left, e.clientY - b.top + scrolled);
     };
     window.addEventListener('pointermove', move, { passive: true });
     return () => {
@@ -144,7 +152,7 @@
       s.stop();
       stage = null;
     };
-  });
+  }
 
   let before: { screen: string; key: string | null } = { screen: '', key: null };
 
@@ -181,8 +189,17 @@
       if (!stage || app.screen !== 'approvals' || open > 0 || !card) return;
       const from = rectOf(card);
       const into = document.querySelector('[data-testid="tab-history"]');
-      const what = a.calls.length > 1 ? `${String(a.calls.length)} changes` : a.text;
-      shown = { key: 'answered', glyph: a.allow ? 'approve' : 'deny', text: `${a.allow ? 'Allowed' : 'Denied'}: ${what}`, tone: a.allow ? 'yes' : 'no' };
+      const n = a.calls.length;
+      const many = { n: String(n) };
+      const text =
+        n > 1
+          ? a.allow
+            ? trn(n, 'Allowed: {n} change', 'Allowed: {n} changes', many)
+            : trn(n, 'Denied: {n} change', 'Denied: {n} changes', many)
+          : a.allow
+            ? tr('Allowed: {what}', { what: a.text })
+            : tr('Denied: {what}', { what: a.text });
+      shown = { key: 'answered', glyph: a.allow ? 'approve' : 'deny', text, tone: a.allow ? 'yes' : 'no' };
       void tick().then(() => {
         if (!stage || !root) return;
         stage.carry(from, a.allow && into ? rectOf(into) : null, () => {

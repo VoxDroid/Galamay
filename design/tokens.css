@@ -290,3 +290,48 @@
     --gm-dur-wave: 0ms;
   }
 }
+
+/* Languages the bundled faces cannot write. Atkinson Hyperlegible Next has no
+   Cyrillic and only part of Vietnamese, Fraunces has no Cyrillic: such a text
+   is set whole in a face of the system, never letter by letter in two. For
+   Chinese, Japanese and Korean the bundled faces keep the Latin words and a
+   face of the system draws the rest. */
+:root:lang(ru),
+:root:lang(vi) {
+  --gm-font-text: "Segoe UI", system-ui, "Noto Sans", sans-serif;
+  --gm-font-mono: "Cascadia Mono", Consolas, "SF Mono", "Noto Sans Mono", monospace;
+}
+
+:root:lang(ru) {
+  --gm-font-display: "Iowan Old Style", Georgia, "Noto Serif", serif;
+}
+
+:root:lang(ja) {
+  --gm-font-text: "Atkinson Hyperlegible Next", "Yu Gothic UI", "Hiragino Sans", "Noto Sans CJK JP", "Noto Sans JP", system-ui, sans-serif;
+  --gm-font-display: "Fraunces", "Yu Mincho", "Hiragino Mincho ProN", "Noto Serif CJK JP", "Noto Serif JP", serif;
+  --gm-font-mono: "Atkinson Hyperlegible Mono", "Cascadia Mono", "BIZ UDGothic", "Hiragino Sans", "Noto Sans Mono CJK JP", monospace;
+}
+
+:root:lang(ko) {
+  --gm-font-text: "Atkinson Hyperlegible Next", "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans CJK KR", "Noto Sans KR", system-ui, sans-serif;
+  --gm-font-display: "Fraunces", "Malgun Gothic", "Apple SD Gothic Neo", "Noto Serif CJK KR", "Noto Serif KR", sans-serif;
+  --gm-font-mono: "Atkinson Hyperlegible Mono", "Cascadia Mono", "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans Mono CJK KR", monospace;
+}
+
+:root:lang(zh) {
+  --gm-font-text: "Atkinson Hyperlegible Next", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", "Noto Sans SC", system-ui, sans-serif;
+  --gm-font-display: "Fraunces", "Songti SC", "Noto Serif CJK SC", "Noto Serif SC", "Microsoft YaHei UI", sans-serif;
+  --gm-font-mono: "Atkinson Hyperlegible Mono", "Cascadia Mono", "Microsoft YaHei UI", "PingFang SC", "Noto Sans Mono CJK SC", monospace;
+}
+
+/* Lines break between words: Korean at its spaces, Japanese between phrases
+   where the browser knows them. */
+:root:lang(ko) {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+:root:lang(ja) {
+  word-break: auto-phrase;
+  overflow-wrap: anywhere;
+}

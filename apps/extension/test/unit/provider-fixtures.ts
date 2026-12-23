@@ -18,9 +18,15 @@ export const UNTAGGED = '```\nalpha\n[galamay results]\nomega\n```';
 /** A made-up conversation id in the form these sites use. */
 export const UUID = '11111111-2222-4333-8444-555555555555';
 
-/** Puts a fixture page into the test document at `path`. */
-export function load(site: string, state: string, path: string): void {
-  const html = readFileSync(join(FIXTURES, site, `2026-12-09-${state}.html`), 'utf8');
+/** A request with one long line, as a site must give it back: backslashes, markup and an entity as literal text. */
+export const LONG_CALL =
+  String.raw`{"id":"x1","tool":"fs.write","args":{"path":"C:\\test\\a.txt","content":"line 1\nline 2\t<b>&amp;</b> ` +
+  Array.from({ length: 300 }, (_, i) => String(i + 1)).join(' ') +
+  '"}}';
+
+/** Puts a fixture page into the test document at `path`. `date` is the day the site's page was recorded. */
+export function load(site: string, state: string, path: string, date = '2026-12-09'): void {
+  const html = readFileSync(join(FIXTURES, site, `${date}-${state}.html`), 'utf8');
   const parsed = new DOMParser().parseFromString(html, 'text/html');
   document.body.replaceChildren(...Array.from(parsed.body.childNodes).map((n) => document.importNode(n, true)));
   history.replaceState(null, '', path);
@@ -103,4 +109,50 @@ export function proseMirror(editor: HTMLElement, onChange: (text: string) => voi
   editor.addEventListener('beforeinput', () => seen.push('beforeinput'));
   editor.addEventListener('paste', () => seen.push('paste'));
   return { lines, seen };
+}
+
+/**
+ * A Lexical stand-in, as recorded: an `insertText` input event is taken
+ * with its line breaks (one paragraph, `<br>` between lines); the browser's
+ * own insertion loses the line breaks; a paste over 4,000 bytes becomes a
+ * file card and leaves the editor empty.
+ */
+export function lexical(editor: HTMLElement, onChange: (text: string) => void): { text: () => string; seen: string[] } {
+  let text = '';
+  const seen: string[] = [];
+  const render = (): void => {
+    const p = document.createElement('p');
+    if (text === '') p.append(document.createElement('br'));
+    text.split('\n').forEach((line, i) => {
+      if (i > 0) p.append(document.createElement('br'));
+      if (line !== '') p.append(Object.assign(document.createElement('span'), { textContent: line }));
+    });
+    editor.replaceChildren(p);
+    onChange(text);
+  };
+  editor.addEventListener('beforeinput', (e) => {
+    seen.push(`beforeinput:${e.inputType}`);
+    e.preventDefault();
+    if (e.inputType === 'insertText') text = e.data ?? '';
+    else if (e.inputType === 'deleteContentBackward') text = '';
+    render();
+  });
+  editor.addEventListener('paste', (e) => {
+    seen.push('paste');
+    e.preventDefault();
+    const pasted = e.clipboardData?.getData('text/plain') ?? '';
+    if (new TextEncoder().encode(pasted).length > 4000) return;
+    text = pasted;
+    render();
+  });
+  const exec = (cmd: string, _ui?: boolean, value?: string): boolean => {
+    seen.push(cmd);
+    if (cmd === 'insertText') text = (value ?? '').replace(/\n/g, '');
+    else if (cmd === 'delete') text = '';
+    else return false;
+    render();
+    return true;
+  };
+  Object.defineProperty(document, 'execCommand', { value: exec, configurable: true });
+  return { text: () => text, seen };
 }

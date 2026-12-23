@@ -72,8 +72,8 @@ impl AccessLevel {
 ///   `proc.list` read what a process already wrote; `proc.ports` only lists
 ///   ports (with `stop` the call needs what `proc.stop` needs, see
 ///   [`required_level_for`]); `galamay.help` shows text.
-/// - `ReadWrite`: changes files inside the granted folders (`git.commit`
-///   and `notes.write` too), or stops a process Galamay started, which can
+/// - `ReadWrite`: changes files inside the granted folders (`git.commit`,
+///   the two git worktree tools and `notes.write` too), or stops a process Galamay started, which can
 ///   start nothing.
 /// - `Full`: runs a program (`proc.run`, `proc.shell`, and `proc.restart`,
 ///   which starts the same program again), types into one (`proc.write`), or
@@ -104,6 +104,8 @@ pub const TOOL_CLASSES: &[(&str, AccessLevel)] = &[
     ("git.diff", AccessLevel::ReadOnly),
     ("git.log", AccessLevel::ReadOnly),
     ("git.commit", AccessLevel::ReadWrite),
+    ("git.worktree_add", AccessLevel::ReadWrite),
+    ("git.worktree_remove", AccessLevel::ReadWrite),
     ("todo.write", AccessLevel::ReadOnly),
     ("todo.read", AccessLevel::ReadOnly),
     ("fs.zip", AccessLevel::ReadWrite),
@@ -127,6 +129,7 @@ pub const TOOL_CLASSES: &[(&str, AccessLevel)] = &[
     ("skills.list", AccessLevel::ReadOnly),
     ("skills.read", AccessLevel::ReadOnly),
     ("web.fetch", AccessLevel::ReadOnly),
+    ("web.search", AccessLevel::ReadOnly),
     ("http.request", AccessLevel::Full),
     ("fs.patch", AccessLevel::ReadWrite),
     ("notebook.read", AccessLevel::ReadOnly),
@@ -140,6 +143,12 @@ pub const TOOL_CLASSES: &[(&str, AccessLevel)] = &[
     ("clipboard.read", AccessLevel::Full),
     ("clipboard.write", AccessLevel::Full),
     ("screen.capture", AccessLevel::Full),
+    // Section 13: a chat needs no more than to read to ask another one. The
+    // question itself is approved by the user, and the helper gets no more
+    // than the asking chat.
+    ("chat.list", AccessLevel::ReadOnly),
+    ("chat.ask", AccessLevel::ReadOnly),
+    ("chat.answer", AccessLevel::ReadOnly),
 ];
 
 /// A group of tools the user can switch off in one chat (section 7, "Tools
@@ -152,7 +161,7 @@ pub enum ToolGroup {
     Commands,
     /// `git.*`.
     Git,
-    /// `web.fetch` and `http.request`.
+    /// `web.fetch`, `web.search` and `http.request`.
     Web,
     /// The tools of connected servers, and `tools.list`.
     Servers,
@@ -356,6 +365,12 @@ mod tests {
                     assert_eq!(level, AccessLevel::Full, "{}", def.name())
                 }
                 ToolKind::Read => assert_eq!(level, AccessLevel::ReadOnly, "{}", def.name()),
+                // A question to another chat changes nothing here: the
+                // user approves it, and the helper gets no more than the
+                // asking chat (section 13).
+                ToolKind::Change if def.name() == "chat.ask" => {
+                    assert_eq!(level, AccessLevel::ReadOnly)
+                }
                 ToolKind::Change => assert!(level >= AccessLevel::ReadWrite, "{}", def.name()),
                 ToolKind::Run => assert_eq!(level, AccessLevel::Full, "{}", def.name()),
                 ToolKind::Control => {}
@@ -386,6 +401,8 @@ mod tests {
             "fs.write",
             "fs.delete",
             "git.commit",
+            "git.worktree_add",
+            "git.worktree_remove",
             "notes.write",
             "proc.run",
             "proc.stop",
@@ -416,7 +433,7 @@ mod tests {
                     assert!(
                         [
                             "fs", "todo", "notes", "galamay", "plan", "project", "skills",
-                            "notebook"
+                            "notebook", "chat"
                         ]
                         .contains(&first),
                         "say in ToolGroup::of whether `{}` can be switched off",

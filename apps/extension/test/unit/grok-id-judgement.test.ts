@@ -11,7 +11,7 @@
  * the Grok-shaped fake of test/unit/grok-page.ts, with the real Grok spec.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ID_JUDGEMENT_MS, PROBLEM_HOLD_MS } from '../../src/content/adapter.ts';
+import { ID_BLANK_MS, ID_JUDGEMENT_MS, PROBLEM_HOLD_MS } from '../../src/content/adapter.ts';
 import { grokProvider } from '../../src/providers/grok.ts';
 import type { ProviderSpec } from '../../src/providers/spec.ts';
 import { CALL, UUID } from './provider-fixtures.ts';
@@ -132,13 +132,12 @@ describe('an id arrives for a new chat whose user row the page drew again, witho
     expectJudgedSame(t, 2000);
   });
 
-  it('d. the text comes 3.5 s later: the reply was reported while the judgement was open, and nothing is taken back', async () => {
+  it('d. the text comes 3.5 s later: the reply waits for the judgement, and is then reported', async () => {
     const t = await replay({ textAfterMs: 3500 });
     expectOneReply(t);
     expectJudgedSame(t, 3500);
     const tx = texts(t);
-    // Reported with the chat known then, before the judgement.
-    expect(tx.findIndex((x) => x.startsWith('reply_reported'))).toBeLessThan(tx.findIndex((x) => x.startsWith('chat_judged same')));
+    expect(tx.findIndex((x) => x.startsWith('reply_reported'))).toBeGreaterThan(tx.findIndex((x) => x.startsWith('chat_judged same')));
   });
 
   it('the reply row the page drew again is followed in place of the one followed before', async () => {
@@ -166,7 +165,8 @@ describe('an id arrives for a new chat whose user row the page drew again, witho
     expect(t.adapter.conv().chatId).toBe(UUID);
     // The block is not put in front of the next message here again.
     expect(t.adapter.gate.pending(UUID)).toBeNull();
-    expect(t.undone).toEqual([]);
+    // Told to nobody before the id is known to be this chat's.
+    expect(t.told).toEqual([]);
     // What was sent stays remembered for the recheck while the judgement is open.
     expect(lastSent(t)).toMatchObject({ turn: 1, reported: false });
   });
@@ -196,7 +196,7 @@ describe('the id arrives and the page shows another conversation', () => {
     expect(t.adapter.conv().session).not.toBe(before.session);
     expect(t.adapter.conv().chatId).toBe(OTHER);
     // The record that the block went into that chat is taken back: it never did.
-    expect(t.undone).toEqual([OTHER]);
+    expect(t.told).toEqual([]);
     // A real change of conversation: nothing is looked for any more.
     expect(lastSent(t)).toBeNull();
     expect(t.adapter.gate.pending(OTHER)).not.toBeNull();
@@ -246,11 +246,11 @@ describe('the id arrives and the page shows another conversation', () => {
     page.startReply();
     await tick(100);
     page.empty(`/c/${UUID}`);
-    await tick(ID_JUDGEMENT_MS - 250);
+    await tick(ID_BLANK_MS - 250);
     expect(texts(t).some((x) => x.startsWith('chat_judged'))).toBe(false);
     await tick(250);
     const tx = texts(t);
-    expect(tx.some((x) => /^chat_judged same why=nothing_to_compare ms=4000$/.test(x))).toBe(true);
+    expect(tx.some((x) => /^chat_judged same why=nothing_to_compare ms=15000$/.test(x))).toBe(true);
     expect(tx.some((x) => x.startsWith('reset_conversation'))).toBe(false);
     // The page then shows the rows with their text and the finished reply: reported once.
     page.drawAgain(true);
@@ -262,7 +262,7 @@ describe('the id arrives and the page shows another conversation', () => {
     expect(t.replies.map((d) => d.text)).toEqual([REQUEST]);
   });
 
-  it('a reply that was reported when the judgement ended with another conversation is not taken back', async () => {
+  it('a finished reply the page shows meanwhile is not reported: it was the other conversation\'s', async () => {
     const { page, t } = await begin();
     page.startReply();
     page.route(`/c/${UUID}`);
@@ -272,12 +272,13 @@ describe('the id arrives and the page shows another conversation', () => {
     await tick(100);
     page.finish();
     await tick(2000);
-    expect(t.out.filter((o) => o.type === 'assistant_done').map((d) => d.text)).toEqual([REQUEST]);
+    expect(t.out.filter((o) => o.type === 'assistant_done')).toEqual([]);
     // The text never comes; the page shows another chat's text instead.
     page.fillUserTextOf('Something else entirely.');
     await tick(ID_JUDGEMENT_MS);
     expect(texts(t).some((x) => /^chat_judged other ms=\d+$/.test(x))).toBe(true);
-    expect(t.out.filter((o) => o.type === 'assistant_done')).toHaveLength(1);
+    await tick(20_000);
+    expect(t.out.filter((o) => o.type === 'assistant_done')).toEqual([]);
   });
 });
 

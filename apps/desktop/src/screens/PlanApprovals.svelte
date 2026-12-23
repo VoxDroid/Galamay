@@ -10,11 +10,17 @@
   import SafeText from '../lib/components/SafeText.svelte';
   import Glyph from '../lib/components/Glyph.svelte';
   import Alert from '../lib/components/Alert.svelte';
+  import { Stillness } from '../lib/still.svelte.ts';
+  import { say, tr } from '../generated/i18n/tr.ts';
 
-  let { app }: { app: AppState } = $props();
+  /** `list`: whether something on the screen has just moved. */
+  let { app, list }: { app: AppState; list: Stillness } = $props();
 
   const notes = $state<Record<string, string | undefined>>({});
   const errors = $state<Record<string, string | undefined>>({});
+
+  // A plan that has just appeared cannot be answered by a press meant for what was there before.
+  const still = new Stillness(() => app.pendingPlans.map((p) => `${p.chat.chat}:${String(p.seq)}`), true);
 
   function backTo(p: PendingPlan): string {
     const row = app.chatAccess.find((c) => c.chat.chat === p.chat.chat);
@@ -22,6 +28,7 @@
   }
 
   async function answer(p: PendingPlan, approve: boolean): Promise<void> {
+    if (still.moved || !list.holds()) return;
     const id = p.chat.chat;
     const note = approve ? null : (notes[id]?.trim() ?? '') || null;
     const r = await app.answerPlan(id, p.seq, approve, note);
@@ -34,15 +41,15 @@
   <h2 class="display d1">{ACCESS_WORDS.plansHeading}</h2>
   {#each app.pendingPlans as p (`${p.chat.chat}:${String(p.seq)}`)}
     {@const id = p.chat.chat}
-    {@const busy = app.busy.has(`plan:${id}`)}
-    <section class="plan" data-testid="plan" aria-label="A plan waiting for your answer">
+    {@const busy = still.moved || list.moved || app.busy.has(`plan:${id}`)}
+    <section class="plan" data-testid="plan" aria-label={tr('A plan waiting for your answer')}>
       <p class="sm from">
-        <span class="muted">From the chat</span>
+        <span class="muted">{tr('From the chat')}</span>
         <ChatName chat={p.chat} />
       </p>
       <div class="text" data-testid="plan-text"><SafeText value={p.text} max={4000} /></div>
       <label class="note sm">
-        <span class="muted">Note for the AI if you reject (optional)</span>
+        <span class="muted">{tr('Note for the AI if you reject (optional)')}</span>
         <textarea
           rows="2"
           maxlength={PLAN_NOTE_MAX}
@@ -51,16 +58,16 @@
           oninput={(e) => (notes[id] = e.currentTarget.value)}
         ></textarea>
       </label>
-      {#if errors[id]}<Alert kind="failed" text={errors[id] ?? ''} ondismiss={() => (errors[id] = undefined)} testid="plan-error" />{/if}
+      {#if errors[id]}<Alert kind="failed" text={say(errors[id] ?? '')} ondismiss={() => (errors[id] = undefined)} testid="plan-error" />{/if}
       <div class="buttons">
         <button type="button" class="btn btn-accent" data-testid="plan-approve" disabled={busy} onclick={() => void answer(p, true)}
-          ><Glyph name="approve" size={16} /> Approve the plan</button
+          ><Glyph name="approve" size={16} /> {tr('Approve the plan')}</button
         >
         <button type="button" class="btn btn-outline" data-testid="plan-reject" disabled={busy} onclick={() => void answer(p, false)}
-          ><Glyph name="deny" size={16} /> Reject</button
+          ><Glyph name="deny" size={16} /> {tr('Reject')}</button
         >
       </div>
-      <p class="muted sm" data-testid="plan-effect">Approving ends plan mode: the chat goes back to {backTo(p)}. Rejecting keeps plan mode on.</p>
+      <p class="muted sm" data-testid="plan-effect">{tr('Approving ends plan mode: the chat goes back to {level}. Rejecting keeps plan mode on.', { level: backTo(p) })}</p>
     </section>
   {/each}
 {/if}

@@ -1,5 +1,6 @@
 // The History screen's filter, over the rows already loaded: nothing is
 // asked of the engine.
+import { say } from '../generated/i18n/tr.ts';
 import { chatWords, siteKey } from './chat.ts';
 import { TASK_LOOK } from './text.ts';
 import type { HistoryRow, HistoryState } from './types.ts';
@@ -20,7 +21,7 @@ export function filterHistory(rows: readonly HistoryRow[], text: string, state: 
     if (state !== 'all' && r.state !== state) return false;
     if (site !== ANY_SITE && siteKey(r.chat) !== site) return false;
     if (words.length === 0) return true;
-    const hay = [r.goal ?? '', r.reason ?? '', TASK_LOOK[r.state].word, r.chat ? chatWords(r.chat).full : ''].join('\n').toLocaleLowerCase();
+    const hay = [r.goal ?? '', say(r.reason ?? ''), TASK_LOOK[r.state].word, r.chat ? chatWords(r.chat).full : ''].join('\n').toLocaleLowerCase();
     return words.every((w) => hay.includes(w));
   });
 }

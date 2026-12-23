@@ -485,7 +485,7 @@ describe('session exchange', () => {
     expect(types(s)).toEqual(['hello', 'prove', 'client_info']);
     // hello carries a fresh nonce and the version, nothing else: nothing about the browser.
     const hello = JSON.parse(s?.raw[0] ?? '{}') as Record<string, unknown>;
-    expect(Object.keys(hello).sort()).toEqual(['ext_version', 'id', 'nonce', 'type', 'v']);
+    expect(Object.keys(hello).sort()).toEqual(['ext_version', 'id', 'nonce', 'say_now', 'type', 'v']);
     expect(hello).toMatchObject({ v: 3, type: 'hello', ext_version: '0.1.0' });
     expect(t.statuses.at(-1)).toEqual({ kind: 'connected', port: 47618, appVersion: '9.9', pathStyle: 'windows' });
     t.link.dispose();
@@ -640,7 +640,9 @@ describe('session exchange', () => {
     expect(t.net.sockets).toHaveLength(10);
     await vi.advanceTimersByTimeAsync(1);
     await settle();
-    expect(t.net.sockets).toHaveLength(20);
+    // The next one tries only the default port: a browser holds back a process whose WebSockets keep failing.
+    expect(t.net.sockets).toHaveLength(11);
+    expect(t.net.sockets.at(-1)?.port).toBe(47615);
     expect(t.statuses.at(-1)).toEqual({ kind: 'app_not_found', retryInMs: 500, found: 'nothing' });
     t.net.engine(47615, { key: t.key });
     await vi.advanceTimersByTimeAsync(500);
@@ -657,9 +659,79 @@ describe('session exchange', () => {
     void t.link.ensureConnected();
     await settle();
     expect(t.link.isReady).toBe(false);
-    await vi.advanceTimersByTimeAsync(3000);
+    // Longer than the 5 seconds a browser may hold a connection back.
+    await vi.advanceTimersByTimeAsync(5500);
+    await settle();
+    expect(t.net.sockets).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(2500);
     await settle();
     expect(t.link.connectedPort).toBe(47616);
+    t.link.dispose();
+  });
+
+  it('searches every port again after two minutes, or at once when asked to', async () => {
+    const t = setup({ random: () => 0 });
+    void t.link.ensureConnected();
+    await settle();
+    t.net.engine(47620, { key: t.key });
+    await advance(60_000, 500);
+    expect(t.link.isReady).toBe(false);
+    expect(t.net.sockets.slice(10).every((s) => s.port === 47615)).toBe(true);
+    await advance(66_000, 500);
+    expect(t.link.connectedPort).toBe(47620);
+    t.link.dispose();
+
+    const u = setup({ random: () => 0 });
+    void u.link.ensureConnected();
+    await settle();
+    u.net.engine(47620, { key: u.key });
+    void u.link.reconnectNow();
+    await settle();
+    expect(u.link.connectedPort).toBe(47620);
+    u.link.dispose();
+  });
+
+  it('starts with the port the app was last on', async () => {
+    const t = setup({ random: () => 0 });
+    t.net.engine(47618, { key: t.key });
+    void t.link.ensureConnected();
+    await settle();
+    const before = t.net.sockets.length;
+    t.net.current()?.drop();
+    await vi.advanceTimersByTimeAsync(250);
+    await settle();
+    expect(t.link.connectedPort).toBe(47618);
+    expect(t.net.sockets).toHaveLength(before + 1);
+    t.link.dispose();
+  });
+
+  it('pairing does not wait for a search that is running', async () => {
+    const t = setup();
+    // The search for the old pairing hangs on the first port.
+    const e = t.net.engine(47615, { kind: 'hang' });
+    void t.link.ensureConnected();
+    await settle();
+    expect(t.net.sockets).toHaveLength(1);
+    e.kind = 'engine';
+    e.code = '123456';
+    const paired = t.link.pair('123456');
+    await settle();
+    await expect(paired).resolves.toEqual({ ok: true });
+    expect(t.link.connectedPort).toBe(47615);
+    expect(t.net.sockets).toHaveLength(2);
+    t.link.dispose();
+  });
+
+  it('unpairing ends a search that is running', async () => {
+    const t = setup();
+    t.net.engine(47615, { kind: 'hang' });
+    t.net.engine(47616, { key: t.key });
+    void t.link.ensureConnected();
+    await settle();
+    await t.link.unpair();
+    await advance(20_000, 500);
+    expect(t.net.sockets).toHaveLength(1);
+    expect(t.link.status).toEqual({ kind: 'not_paired' });
     t.link.dispose();
   });
 
@@ -1936,5 +2008,1045 @@ describe('pending pairing and the two-key check (section 2)', () => {
     const r = t.link.pair(CODE);
     await settle();
     await expect(r).resolves.toMatchObject({ ok: false, reason: 'pairing_closed', cause: 'cancelled' });
+  });
+});
+/** The key of a pairing cut off before `welcome`. */
+const newerKey = (): Bytes => new Uint8Array(32).map((_, i) => 0x10 + i);
+
+const PAIR_CODE = '123456';
+const NOT_COMPLETE = 'Pairing did not complete. Start pairing in the Galamay app again and type the new code.';
+const NOBODY_WAITING = 'No Galamay app is waiting for a code. Start pairing in the Galamay app.';
+
+/** The next socket that opens does so and then, before the client writes to it, `then` runs. */
+function onceOpened(then: (s: FakeSocket) => void): void {
+  vi.spyOn(FakeSocket.prototype, 'open').mockImplementationOnce(function (this: FakeSocket) {
+    this.readyState = 1;
+    this.onopen?.({});
+    then(this);
+  });
+}
+
+/** Answers with `a` and in the same moment runs `then`, before the client has read the answer. */
+function answerAnd(t: ReturnType<typeof setup>, s: FakeSocket, a: Record<string, unknown>, then: () => void): null {
+  t.net.reply(s, a);
+  then();
+  return null;
+}
+
+describe('the app quits or breaks in the middle of an exchange', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('an error and a close for one broken connection count once, and the next port is tried', async () => {
+    for (const at of ['hello', 'prove'] as const) {
+      const t = setup();
+      const e = t.net.engine(47615, { key: t.key });
+      e.tamper = (a, to, s) => {
+        if (to.type !== at) return a;
+        s.fail();
+        return null;
+      };
+      t.net.engine(47616, { key: t.key });
+      void t.link.ensureConnected();
+      await settle();
+      expect(t.link.connectedPort, at).toBe(47616);
+      expect(t.welcomes, at).toEqual([1]);
+      t.link.dispose();
+    }
+  });
+
+  it('a connection that closes right after opening, or errs while connecting, is passed over', async () => {
+    const t = setup();
+    t.net.engine(47615, { key: t.key });
+    t.net.engine(47616, { key: t.key });
+    // The app is going down: the socket opens and is closing before the first message can be written.
+    onceOpened((s) => (s.readyState = 2));
+    void t.link.ensureConnected();
+    await settle();
+    expect(t.net.on(47615)[0]?.sent).toEqual([]);
+    expect(t.link.connectedPort).toBe(47616);
+    t.link.dispose();
+
+    const u = setup();
+    u.net.engine(47615, { key: u.key });
+    u.net.engine(47616, { key: u.key });
+    // A close with no error before it, while still connecting.
+    vi.spyOn(FakeSocket.prototype, 'open').mockImplementationOnce(function (this: FakeSocket) {
+      this.onclose?.({ code: 1006, reason: '' });
+    });
+    void u.link.ensureConnected();
+    await settle();
+    expect(u.link.connectedPort).toBe(47616);
+    u.link.dispose();
+  });
+
+  it('an address the browser refuses to open is passed over like a closed port', async () => {
+    const net = new FakeNet();
+    const key = new Uint8Array(32).map((_, i) => 0xa0 + i);
+    net.engine(47616, { key });
+    const create = (url: string): SocketLike => {
+      if (url.includes(':47615/')) throw new Error('refused by the browser');
+      return net.create(url);
+    };
+    const link = new LinkClient({ createSocket: create, pairing: new MemoryPairing({ kind: 'key', key }), extVersion: '0.1.0', origin: ORIGIN });
+    void link.ensureConnected();
+    await settle();
+    expect(link.connectedPort).toBe(47616);
+    link.dispose();
+  });
+
+  it('a connection that is closing when the proof is to be written gets no proof', async () => {
+    const t = setup();
+    const e = t.net.engine(47615, { key: t.key });
+    e.tamper = (a, to, s) => (to.type === 'hello' ? answerAnd(t, s, a, () => (s.readyState = 2)) : a);
+    t.net.engine(47616, { key: t.key });
+    void t.link.ensureConnected();
+    await settle();
+    expect(types(t.net.on(47615)[0])).toEqual(['hello']);
+    expect(t.link.connectedPort).toBe(47616);
+    t.link.dispose();
+  });
+
+  it('pairing: a connection that is closing before pair, the share or the tag is written leaks nothing more', async () => {
+    // Before `pair`: nothing was asked, so the same code still goes to the next port.
+    const a = setup({ paired: false });
+    a.net.engine(47615, { code: PAIR_CODE });
+    onceOpened((s) => (s.readyState = 2));
+    const first = a.link.pair(PAIR_CODE);
+    await settle();
+    await expect(first).resolves.toEqual({ ok: false, reason: 'pairing_closed', cause: 'none_open', message: NOBODY_WAITING });
+    expect(a.net.on(47615)[0]?.sent).toEqual([]);
+
+    // Before the share or the tag: the port is spent for this code, as for any cut after the share.
+    for (const [at, sent] of [
+      ['pair', ['pair']],
+      ['pair_share', ['pair', 'pair_share']],
+    ] as const) {
+      const t = setup({ paired: false });
+      const e = t.net.engine(47615, { code: PAIR_CODE });
+      e.tamper = (x, to, s) => (to.type === at ? answerAnd(t, s, x, () => (s.readyState = 2)) : x);
+      const r = t.link.pair(PAIR_CODE);
+      await settle();
+      await expect(r, at).resolves.toEqual({ ok: false, reason: 'incomplete', message: NOT_COMPLETE });
+      expect(types(t.net.on(47615)[0]), at).toEqual(sent);
+      e.tamper = undefined;
+      const again = t.link.pair(PAIR_CODE);
+      await settle();
+      await expect(again, at).resolves.toEqual({ ok: false, reason: 'incomplete', message: NOT_COMPLETE });
+      expect(t.net.on(47615), at).toHaveLength(1);
+      expect(t.pairing.stored, at).toEqual({ kind: 'none' });
+    }
+  });
+
+  it('pairing: a connection that is closing after a right paired, before hello or prove, keeps no new key', async () => {
+    const atHello = setup();
+    const e = atHello.net.engine(47615, { key: atHello.key, code: PAIR_CODE });
+    e.tamper = (a, to, s) => (to.type === 'pair_confirm' ? answerAnd(atHello, s, a, () => (s.readyState = 2)) : a);
+    const r = atHello.link.pair(PAIR_CODE);
+    await settle();
+    await expect(r).resolves.toEqual({ ok: false, reason: 'incomplete', message: NOT_COMPLETE });
+    expect(types(atHello.net.on(47615)[0])).toEqual(['pair', 'pair_share', 'pair_confirm']);
+    expect(atHello.pairing.adds).toBe(0);
+    expect(atHello.pairing.stored).toEqual({ kind: 'key', key: atHello.key });
+    atHello.link.dispose();
+
+    const atProve = setup();
+    atProve.net.engine(47615, { key: atProve.key, code: PAIR_CODE });
+    const add = atProve.pairing.addUnconfirmed;
+    vi.spyOn(atProve.pairing, 'addUnconfirmed').mockImplementation(async (key) => {
+      await add(key);
+      const s = atProve.net.current();
+      if (s) s.readyState = 2;
+    });
+    const p = atProve.link.pair(PAIR_CODE);
+    await settle();
+    await expect(p).resolves.toEqual({ ok: false, reason: 'incomplete', message: NOT_COMPLETE });
+    // Nothing was sent, so the engine cannot have kept the key: it is not kept here either.
+    expect(types(atProve.net.on(47615)[0])).toEqual(['pair', 'pair_share', 'pair_confirm', 'hello']);
+    expect(atProve.pairing.adds).toBe(1);
+    expect(atProve.pairing.stored).toEqual({ kind: 'key', key: atProve.key });
+    atProve.link.dispose();
+  });
+});
+
+describe('answers that are wrong in other ways', () => {
+  it('session: a wrong answer to hello or prove ends the exchange with nothing after it', async () => {
+    const cases: Array<[string, 'hello' | 'prove', (re: string) => Record<string, unknown>, string]> = [
+      ['an error to hello', 'hello', (re) => ({ type: 'error', re, code: 'internal', message: 'x' }), 'other_app'],
+      ['an answer of the pairing exchange to hello', 'hello', (re) => ({ type: 'pair_challenge', re, nonce: PREVIEW }), 'other_app'],
+      ['another answer to prove', 'prove', (re) => ({ type: 'pong', re }), 'other_app'],
+      ['a second challenge to prove', 'prove', (re) => ({ type: 'challenge', re, nonce: PREVIEW, proof: PREVIEW }), 'other_app'],
+      ['welcome for another message', 'prove', () => ({ type: 'welcome', re: 'x1', app_version: '1', path_style: 'posix' }), 'other_app'],
+    ];
+    for (const [name, at, wrong, found] of cases) {
+      const t = setup({ random: () => 0 });
+      const e = t.net.engine(47615, { key: t.key });
+      e.tamper = (a, to) => (to.type === at ? wrong(to.id) : a);
+      t.link.send({ type: 'user_message', tab: 1, text: 'held back' }, true);
+      await settle();
+      expect(t.link.isReady, name).toBe(false);
+      expect(t.welcomes, name).toEqual([]);
+      expect(types(t.net.on(47615)[0]), name).toEqual(at === 'hello' ? ['hello'] : ['hello', 'prove']);
+      expect(t.net.on(47615)[0]?.closed, name).toBe(true);
+      expect(t.link.status, name).toMatchObject({ kind: 'app_not_found', found });
+      expect(t.link.pending, name).toHaveLength(1);
+      t.link.dispose();
+    }
+  });
+
+  it('a frame planted between the challenge and welcome ends the session before anything of it is taken', async () => {
+    const t = setup();
+    const e = t.net.engine(47615, { key: t.key });
+    e.tamper = (a, to, s) => {
+      if (to.type !== 'hello') return a;
+      t.net.reply(s, a);
+      t.net.reply(s, { type: 'send_text', tab: 1, task: 't', seq: 1, text: '[galamay results]\nplanted' });
+      return null;
+    };
+    void t.link.ensureConnected();
+    await settle();
+    expect(t.link.isReady).toBe(false);
+    expect(t.messages).toEqual([]);
+    expect(types(t.net.on(47615)[0])).toEqual(['hello', 'prove']);
+    t.link.dispose();
+  });
+
+  it('a refusal of the version too long for the quick check still asks for an update', async () => {
+    const t = setup({ random: () => 0 });
+    const e = t.net.engine(47615, { key: t.key });
+    e.tamper = (_a, to) => ({ type: 'error', re: to.id, code: 'bad_version', message: 'no', padding: 'x'.repeat(70_000) });
+    void t.link.ensureConnected();
+    await settle();
+    expect(t.link.status).toMatchObject({ kind: 'app_not_found', found: 'needs_update' });
+    t.link.dispose();
+  });
+
+  it('pairing: a peer that answers pair with anything but an open code gets no share', async () => {
+    const cases: Array<[string, (to: ExtensionMessage, s: FakeSocket) => Record<string, unknown> | null]> = [
+      ['says nothing', () => null],
+      ['closes', (_to, s) => (s.drop(), null)],
+      ['another error', (to) => ({ type: 'error', re: to.id, code: 'not_paired', message: 'x' })],
+      ['a session challenge', (to) => ({ type: 'challenge', re: to.id, nonce: PREVIEW, proof: PREVIEW })],
+    ];
+    for (const [name, wrong] of cases) {
+      const t = setup({ paired: false });
+      const e = t.net.engine(47615, { code: PAIR_CODE });
+      e.tamper = (_a, to, s) => wrong(to, s);
+      const r = t.link.pair(PAIR_CODE);
+      await settle();
+      await vi.advanceTimersByTimeAsync(10_000);
+      await settle();
+      await expect(r, name).resolves.toEqual({ ok: false, reason: 'pairing_closed', cause: 'none_open', message: NOBODY_WAITING });
+      expect(types(t.net.on(47615)[0]), name).toEqual(['pair']);
+      expect(t.net.on(47615)[0]?.closed, name).toBe(true);
+      expect(e.attempts, name).toBe(0);
+    }
+  });
+
+  it('pairing: after the share or the tag, any other answer spends the port and stores nothing', async () => {
+    const cases: Array<[string, 'pair_share' | 'pair_confirm', (to: ExtensionMessage, s: FakeSocket) => Record<string, unknown> | null]> = [
+      ['another error to the share', 'pair_share', (to) => ({ type: 'error', re: to.id, code: 'not_paired', message: 'x' })],
+      ['another message to the share', 'pair_share', (to) => ({ type: 'pong', re: to.id })],
+      ['silence after the tag', 'pair_confirm', () => null],
+      ['closed after the tag', 'pair_confirm', (_to, s) => (s.drop(), null)],
+      ['another error to the tag', 'pair_confirm', (to) => ({ type: 'error', re: to.id, code: 'internal', message: 'x' })],
+      ['welcome instead of paired', 'pair_confirm', (to) => ({ type: 'welcome', re: to.id, app_version: '1', path_style: 'posix' })],
+    ];
+    for (const [name, at, wrong] of cases) {
+      const t = setup({ paired: false });
+      const e = t.net.engine(47615, { code: PAIR_CODE });
+      e.tamper = (a, to, s) => (to.type === at ? wrong(to, s) : a);
+      const r = t.link.pair(PAIR_CODE);
+      await settle();
+      await vi.advanceTimersByTimeAsync(10_000);
+      await settle();
+      await expect(r, name).resolves.toEqual({ ok: false, reason: 'incomplete', message: NOT_COMPLETE });
+      expect(t.pairing.stored, name).toEqual({ kind: 'none' });
+      expect(t.link.isReady, name).toBe(false);
+      e.tamper = undefined;
+      const again = t.link.pair(PAIR_CODE);
+      await settle();
+      await expect(again, name).resolves.toMatchObject({ ok: false, reason: 'incomplete' });
+      expect(t.net.on(47615), name).toHaveLength(1);
+    }
+  });
+
+  it('pairing: after a right paired, a wrong answer to hello keeps no new key', async () => {
+    const cases: Array<[string, (re: string, ne: string) => Record<string, unknown>]> = [
+      ['its own nonce sent back', (re, ne) => ({ type: 'challenge', re, nonce: ne, proof: PREVIEW })],
+      ['another message', (re) => ({ type: 'pong', re })],
+    ];
+    for (const [name, wrong] of cases) {
+      const t = setup();
+      const e = t.net.engine(47615, { key: t.key, code: PAIR_CODE });
+      e.tamper = (a, to) => (to.type === 'hello' ? wrong(to.id, to.nonce) : a);
+      const r = t.link.pair(PAIR_CODE);
+      await settle();
+      await expect(r, name).resolves.toEqual({ ok: false, reason: 'incomplete', message: NOT_COMPLETE });
+      expect(types(t.net.on(47615)[0]), name).toEqual(['pair', 'pair_share', 'pair_confirm', 'hello']);
+      expect(t.pairing.stored, name).toEqual({ kind: 'key', key: t.key });
+      t.link.dispose();
+    }
+  });
+
+  it('pairing: an unknown answer to the confirming prove keeps both keys until the engine shows which it holds', async () => {
+    for (const wrong of [{ type: 'error', code: 'busy', message: 'x' }, { type: 'pong' }]) {
+      const t = setup({ random: () => 0 });
+      const e = t.net.engine(47615, { key: t.key, code: PAIR_CODE });
+      e.tamper = (a, to) => (to.type === 'prove' ? { ...wrong, re: to.id } : a);
+      const r = t.link.pair(PAIR_CODE);
+      await settle();
+      await expect(r, wrong.type).resolves.toEqual({ ok: false, reason: 'incomplete', message: NOT_COMPLETE });
+      expect(t.pairing.hex(), wrong.type).toBe(toHex(t.key));
+      expect(t.pairing.unconfirmedHex(), wrong.type).toHaveLength(1);
+      t.link.dispose();
+    }
+  });
+
+  it('a message that belongs to the exchanges is refused before anything is written', async () => {
+    const t = setup();
+    t.net.engine(47615, { key: t.key });
+    void t.link.ensureConnected();
+    await settle();
+    expect(() => t.link.send({ type: 'prove', proof: PREVIEW }, true)).toThrow('prove belongs to the link exchanges');
+    expect(types(t.net.current())).toEqual(['hello', 'prove', 'client_info']);
+    expect(t.link.pending).toEqual([]);
+    t.link.dispose();
+  });
+});
+
+describe('the user unpairs, or the link is shut down, while an answer is being handled', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** After the unpair: nothing more is written, nothing is stored again, nothing is retried. */
+  async function staysUnpaired(t: ReturnType<typeof setup>, sent: readonly string[], name: string): Promise<void> {
+    await settle();
+    await vi.advanceTimersByTimeAsync(60_000);
+    await settle();
+    expect(t.net.sockets, name).toHaveLength(1);
+    expect(types(t.net.sockets[0]), name).toEqual(sent);
+    expect(t.net.sockets[0]?.closed, name).toBe(true);
+    expect(t.link.status, name).toEqual({ kind: 'not_paired' });
+    expect(t.pairing.stored, name).toEqual({ kind: 'none' });
+    expect(t.welcomes, name).toEqual([]);
+  }
+
+  it('connecting: the challenge or welcome that came at that moment changes nothing', async () => {
+    for (const [at, sent] of [
+      ['hello', ['hello']],
+      ['prove', ['hello', 'prove']],
+    ] as const) {
+      const t = setup();
+      const e = t.net.engine(47615, { key: t.key });
+      e.tamper = (a, to, s) => (to.type === at ? answerAnd(t, s, a, () => void t.link.unpair()) : a);
+      void t.link.ensureConnected();
+      await staysUnpaired(t, sent, at);
+    }
+  });
+
+  it('pairing: no answer that came at that moment leads to a further step', async () => {
+    const all = ['pair', 'pair_share', 'pair_confirm', 'hello', 'prove'];
+    for (const [i, at] of all.entries()) {
+      const t = setup({ paired: false });
+      const e = t.net.engine(47615, { code: PAIR_CODE });
+      e.tamper = (a, to, s) => (to.type === at ? answerAnd(t, s, a, () => void t.link.unpair()) : a);
+      const r = t.link.pair(PAIR_CODE);
+      await staysUnpaired(t, all.slice(0, i + 1), at);
+      await expect(r, at).resolves.toMatchObject({ ok: false });
+      expect(t.pairing.saves, at).toBe(0);
+    }
+  });
+
+  it('while a proof is being checked or made: the proof is not sent', async () => {
+    for (const paired of [true, false]) {
+      // The first HMAC after the challenge checks the engine's proof, the second makes the extension's.
+      for (const nth of [1, 2]) {
+        const name = `${paired ? 'connecting' : 'pairing'}, step ${nth}`;
+        const t = setup({ paired });
+        let left = 0;
+        const sign = crypto.subtle.sign.bind(crypto.subtle);
+        const spy = vi.spyOn(crypto.subtle, 'sign').mockImplementation((...args) => {
+          if (left > 0 && --left === 0) void t.link.unpair();
+          return sign(...args);
+        });
+        const e = t.net.engine(47615, paired ? { key: t.key } : { code: PAIR_CODE });
+        e.tamper = (a) => {
+          if (a['type'] === 'challenge') left = nth;
+          return a;
+        };
+        if (paired) void t.link.ensureConnected();
+        else void t.link.pair(PAIR_CODE);
+        await staysUnpaired(t, paired ? ['hello'] : ['pair', 'pair_share', 'pair_confirm', 'hello'], name);
+        spy.mockRestore();
+      }
+    }
+  });
+
+  it('while the new key is being stored: prove is not sent, or the session does not open', async () => {
+    for (const [at, sent] of [
+      ['addUnconfirmed', ['pair', 'pair_share', 'pair_confirm', 'hello']],
+      ['save', ['pair', 'pair_share', 'pair_confirm', 'hello', 'prove']],
+    ] as const) {
+      const t = setup({ paired: false });
+      t.net.engine(47615, { code: PAIR_CODE });
+      const original = t.pairing[at];
+      vi.spyOn(t.pairing, at).mockImplementation(async (key) => {
+        await original(key);
+        void t.link.unpair();
+      });
+      const r = t.link.pair(PAIR_CODE);
+      await staysUnpaired(t, sent, at);
+      await expect(r, at).resolves.toMatchObject({ ok: false });
+    }
+  });
+
+  it('while an unconfirmed key is being settled: the proof is not sent', async () => {
+    const t = setup();
+    t.pairing.stored = { kind: 'unconfirmed', unconfirmed: [t.key] };
+    t.net.engine(47615, { key: t.key });
+    const save = t.pairing.save;
+    vi.spyOn(t.pairing, 'save').mockImplementation(async (key) => {
+      await save(key);
+      void t.link.unpair();
+    });
+    void t.link.ensureConnected();
+    await staysUnpaired(t, ['hello'], 'settling');
+  });
+
+  it('while a round without a right proof drops the unconfirmed key: nothing is retried', async () => {
+    const t = setup();
+    t.pairing.stored = { kind: 'key', key: t.key, unconfirmed: [newerKey()] };
+    t.net.engine(47615, { key: null });
+    const drop = t.pairing.dropUnconfirmed;
+    vi.spyOn(t.pairing, 'dropUnconfirmed').mockImplementation(async (key) => {
+      await drop(key);
+      void t.link.unpair();
+    });
+    void t.link.ensureConnected();
+    await settle();
+    const tried = t.net.sockets.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    await settle();
+    expect(t.net.sockets).toHaveLength(tried);
+    expect(t.link.status).toEqual({ kind: 'not_paired' });
+  });
+
+  it('while a port is opening: the connection is closed unused', async () => {
+    const t = setup();
+    t.net.engine(47615, { key: t.key });
+    onceOpened(() => t.link.dispose());
+    await t.link.ensureConnected();
+    await settle();
+    expect(t.net.sockets).toHaveLength(1);
+    expect(t.net.sockets[0]?.sent).toEqual([]);
+    expect(t.net.sockets[0]?.closed).toBe(true);
+  });
+
+  it('while the engine is silent: the search ends at once, not after the answer time', async () => {
+    const t = setup();
+    const e = t.net.engine(47615, { key: t.key });
+    e.kind = 'silent';
+    const search = t.link.ensureConnected();
+    await settle();
+    await t.link.unpair();
+    await settle();
+    // No fake time passed since the unpair.
+    await expect(Promise.race([search.then(() => 'ended'), settle().then(() => 'still waiting')])).resolves.toBe('ended');
+    expect(t.net.sockets).toHaveLength(1);
+    expect(t.link.status).toEqual({ kind: 'not_paired' });
+  });
+
+  it('while the last port is still opening: no retry is scheduled', async () => {
+    const t = setup();
+    t.net.engine(47624, { kind: 'hang' });
+    void t.link.ensureConnected();
+    await settle();
+    expect(t.net.sockets).toHaveLength(10);
+    await t.link.unpair();
+    await advance(30_000, 1000);
+    expect(t.net.sockets).toHaveLength(10);
+    expect(t.statuses.at(-1)).toEqual({ kind: 'not_paired' });
+  });
+
+  it('a link that was shut down does nothing more', async () => {
+    const t = setup();
+    t.net.engine(47615, { key: t.key, code: PAIR_CODE });
+    t.link.dispose();
+    await t.link.ensureConnected();
+    await t.link.reconnectNow();
+    await expect(t.link.pair(PAIR_CODE)).resolves.toEqual({ ok: false, reason: 'error', message: 'Pairing did not finish.' });
+    await settle();
+    expect(t.net.sockets).toHaveLength(0);
+  });
+});
+
+describe('a store that fails', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const disk = (): Promise<never> => Promise.reject(new Error('disk full'));
+
+  it('cannot be read: it is tried again, and nothing is said about pairing', async () => {
+    const t = setup({ random: () => 0 });
+    t.net.engine(47615, { key: t.key });
+    const load = vi.spyOn(t.pairing, 'load').mockImplementationOnce(disk);
+    await expect(t.link.ensureConnected()).resolves.toBeUndefined();
+    expect(t.link.status).toEqual({ kind: 'app_not_found', retryInMs: 250, found: 'nothing' });
+    await vi.advanceTimersByTimeAsync(250);
+    await settle();
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(t.link.isReady).toBe(true);
+    t.link.dispose();
+  });
+
+  it('a late failure to read does not disturb a search that another call started meanwhile', async () => {
+    const t = setup();
+    t.net.engine(47615, { key: t.key });
+    let fail: (e: Error) => void = () => {};
+    vi.spyOn(t.pairing, 'load').mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
+    const early = t.link.ensureConnected();
+    void t.link.ensureConnected();
+    await settle();
+    expect(t.link.isReady).toBe(true);
+    fail(new Error('gone'));
+    await early;
+    expect(t.link.status.kind).toBe('connected');
+    t.link.dispose();
+  });
+
+  it('cannot take the new key: prove is not sent, the user is told why, and the earlier pairing stays', async () => {
+    const t = setup();
+    t.net.engine(47615, { key: t.key, code: PAIR_CODE });
+    vi.spyOn(t.pairing, 'addUnconfirmed').mockImplementation(disk);
+    const r = t.link.pair(PAIR_CODE);
+    await settle();
+    await expect(r).resolves.toEqual({ ok: false, reason: 'error', message: 'The pairing could not be stored: Error: disk full' });
+    expect(types(t.net.on(47615)[0])).toEqual(['pair', 'pair_share', 'pair_confirm', 'hello']);
+    expect(t.pairing.stored).toEqual({ kind: 'key', key: t.key });
+    t.link.dispose();
+  });
+
+  it('cannot write the confirmed key: the session opens, and the next session writes it', async () => {
+    const t = setup({ random: () => 0 });
+    const e = t.net.engine(47615, { key: t.key, code: PAIR_CODE });
+    vi.spyOn(t.pairing, 'save').mockImplementationOnce(disk);
+    const r = t.link.pair(PAIR_CODE);
+    await settle();
+    await expect(r).resolves.toEqual({ ok: true });
+    expect(t.pairing.hex()).toBe(toHex(t.key));
+    expect(t.pairing.unconfirmedHex()).toEqual([toHex(e.key ?? new Uint8Array())]);
+    t.net.current()?.drop();
+    await vi.advanceTimersByTimeAsync(1000);
+    await settle();
+    expect(t.link.isReady).toBe(true);
+    expect(t.pairing.stored).toEqual({ kind: 'key', key: e.key });
+    t.link.dispose();
+  });
+
+  it('cannot settle the unconfirmed keys: the session still opens with the key the engine proved', async () => {
+    const t = setup();
+    t.pairing.stored = { kind: 'key', key: newerKey(), unconfirmed: [t.key] };
+    t.net.engine(47615, { key: t.key });
+    vi.spyOn(t.pairing, 'save').mockImplementation(disk);
+    void t.link.ensureConnected();
+    await settle();
+    expect(t.link.status).toMatchObject({ kind: 'connected', keptAfterCut: true });
+    expect(t.pairing.stored).toEqual({ kind: 'key', key: newerKey(), unconfirmed: [t.key] });
+    t.link.dispose();
+  });
+
+  it('cannot drop a key the engine refused: pairing still ends with its words', async () => {
+    const t = setup();
+    t.net.engine(47615, { key: t.key, code: PAIR_CODE, prove: 'unauthorized' });
+    vi.spyOn(t.pairing, 'dropUnconfirmed').mockImplementation(disk);
+    const r = t.link.pair(PAIR_CODE);
+    await settle();
+    await expect(r).resolves.toEqual({ ok: false, reason: 'incomplete', message: NOT_COMPLETE });
+    expect(t.pairing.hex()).toBe(toHex(t.key));
+    t.link.dispose();
+  });
+
+  it('cannot be read when a new pairing starts: the pairing still runs', async () => {
+    const t = setup();
+    t.net.engine(47615, { code: PAIR_CODE });
+    vi.spyOn(t.pairing, 'load').mockImplementationOnce(disk);
+    const r = t.link.pair(PAIR_CODE);
+    await settle();
+    await expect(r).resolves.toEqual({ ok: true });
+    t.link.dispose();
+  });
+
+  it('cannot be read after a pairing that failed: the user still gets the answer', async () => {
+    const t = setup({ paired: false });
+    t.net.engine(47615, { code: '999999' });
+    vi.spyOn(t.pairing, 'load').mockResolvedValueOnce({ kind: 'none' }).mockImplementation(disk);
+    const r = t.link.pair(PAIR_CODE);
+    const got = r.then(
+      (x) => (x.ok ? 'paired' : x.reason),
+      () => 'rejected',
+    );
+    await settle();
+    await expect(got).resolves.toBe('bad_code');
+  });
+
+  it('cannot be read after the unconfirmed key was dropped: the search goes on', async () => {
+    const t = setup({ random: () => 0 });
+    t.pairing.stored = { kind: 'key', key: t.key, unconfirmed: [newerKey()] };
+    t.net.engine(47615, { key: null });
+    const load = t.pairing.load;
+    const drop = t.pairing.dropUnconfirmed;
+    vi.spyOn(t.pairing, 'dropUnconfirmed').mockImplementation(async (key) => {
+      await drop(key);
+      vi.spyOn(t.pairing, 'load').mockImplementationOnce(disk).mockImplementation(load);
+    });
+    const search = t.link.ensureConnected().catch(() => {});
+    await settle();
+    await search;
+    expect(t.link.status.kind).toBe('app_not_found');
+  });
+
+  it('cannot forget the pairing: the connection is closed and nothing more goes to the app', async () => {
+    const t = setup();
+    t.net.engine(47615, { key: t.key });
+    void t.link.ensureConnected();
+    await settle();
+    const s = t.net.current();
+    vi.spyOn(t.pairing, 'clear').mockImplementation(disk);
+    await t.link.unpair().catch(() => {});
+    expect(s?.closed).toBe(true);
+    expect(t.link.send({ type: 'user_message', tab: 1, text: 'after' })).toBeNull();
+    expect(types(s)).toEqual(['hello', 'prove', 'client_info']);
+    t.link.dispose();
+  });
+
+  it('cannot forget the pairing: the user is not left looking at a connected app', async () => {
+    const t = setup();
+    t.net.engine(47615, { key: t.key });
+    void t.link.ensureConnected();
+    await settle();
+    vi.spyOn(t.pairing, 'clear').mockImplementation(disk);
+    const done = t.link.unpair().then(
+      () => 'handled',
+      () => 'rejected',
+    );
+    await settle();
+    const got = { done: await done, saysConnected: t.link.status.kind === 'connected' };
+    t.link.dispose();
+    expect(got).toEqual({ done: 'handled', saysConnected: false });
+  });
+});
+
+describe('unpairing while something else runs', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('a pairing the store could not forget is not used again, and is forgotten once the store works', async () => {
+    const t = setup();
+    t.net.engine(47615, { key: t.key });
+    const clear = vi.spyOn(t.pairing, 'clear').mockRejectedValue(new Error('disk full'));
+    await t.link.unpair();
+    await t.link.ensureConnected();
+    await settle();
+    expect(t.net.sockets).toHaveLength(0);
+    expect(t.link.status.kind).toBe('not_paired');
+    clear.mockRestore();
+    await t.link.ensureConnected();
+    await settle();
+    expect(t.pairing.stored.kind).toBe('none');
+    expect(t.net.sockets).toHaveLength(0);
+  });
+
+  it('forgotten again while a new pairing waits for the first forgetting: none is made', async () => {
+    const t = setup();
+    t.net.engine(47615, { code: PAIR_CODE });
+    vi.spyOn(t.pairing, 'clear').mockRejectedValueOnce(new Error('disk full'));
+    await t.link.unpair();
+    const clear = t.pairing.clear.bind(t.pairing);
+    let second: Promise<void> | null = null;
+    vi.spyOn(t.pairing, 'clear').mockImplementationOnce(async () => {
+      second = t.link.unpair();
+      await clear();
+    });
+    const r = t.link.pair(PAIR_CODE);
+    await settle();
+    expect(second).not.toBeNull();
+    await expect(r).resolves.toMatchObject({ ok: false, reason: 'error' });
+    expect(t.net.sockets).toHaveLength(0);
+    expect(t.pairing.stored.kind).toBe('none');
+  });
+
+  it('forgotten while the last port is asked, or what is left is read: no failed pairing, and no search', async () => {
+    for (const at of ['port', 'store'] as const) {
+      const t = setup();
+      t.net.engine(47624, at === 'port' ? { kind: 'hang' } : { code: '999999' });
+      if (at === 'store') {
+        const load = t.pairing.load.bind(t.pairing);
+        vi.spyOn(t.pairing, 'load').mockImplementation(async () => {
+          const stored = await load();
+          if (t.link.status.kind === 'pairing_failed') void t.link.unpair();
+          return stored;
+        });
+      }
+      const r = t.link.pair(PAIR_CODE);
+      await settle();
+      if (at === 'port') await t.link.unpair();
+      await advance(40_000, 1000);
+      await expect(r, at).resolves.toMatchObject({ ok: false });
+      expect(t.link.status.kind, at).toBe('not_paired');
+      t.link.dispose();
+    }
+  });
+
+  it('a message that waits does not start a search in the moment before a pairing asks the ports', async () => {
+    const t = setup();
+    t.net.engine(47615, { code: PAIR_CODE });
+    const drop = t.pairing.load.bind(t.pairing);
+    let asked = 0;
+    vi.spyOn(t.pairing, 'load').mockImplementation(async () => {
+      if (asked++ === 0) void t.link.ensureConnected();
+      return drop();
+    });
+    const r = t.link.pair(PAIR_CODE);
+    await settle();
+    await expect(r).resolves.toEqual({ ok: true });
+    expect(asked).toBeGreaterThan(0);
+    t.link.dispose();
+  });
+
+  it('and no new pairing is made beside it, which would be forgotten with it', async () => {
+    const t = setup();
+    t.net.engine(47615, { code: PAIR_CODE });
+    const clear = vi.spyOn(t.pairing, 'clear').mockRejectedValue(new Error('disk full'));
+    await t.link.unpair();
+    await expect(t.link.pair(PAIR_CODE)).resolves.toMatchObject({ ok: false, reason: 'error' });
+    expect(t.link.status.kind).toBe('not_paired');
+    expect(t.net.sockets).toHaveLength(0);
+    clear.mockRestore();
+    const r = t.link.pair(PAIR_CODE);
+    await settle();
+    await expect(r).resolves.toEqual({ ok: true });
+    t.link.dispose();
+    await t.link.ensureConnected();
+    expect(t.pairing.stored.kind).toBe('key');
+  });
+
+  it('a pairing forgotten before it asked any port goes to none, and the page does not say it is still pairing', async () => {
+    const t = setup();
+    t.net.engine(47615, { kind: 'hang' });
+    void t.link.ensureConnected();
+    await settle();
+    const before = t.net.sockets.length;
+    const r = t.link.pair(PAIR_CODE);
+    await t.link.unpair();
+    await settle();
+    await expect(r).resolves.toMatchObject({ ok: false, reason: 'error' });
+    expect(t.link.status.kind).toBe('not_paired');
+    expect(t.net.sockets).toHaveLength(before);
+  });
+
+  it('a code whose share or tag is out when the pairing is forgotten does not go to that port again', async () => {
+    for (const at of ['pair_share', 'pair_confirm'] as const) {
+      const t = setup({ paired: false });
+      const e = t.net.engine(47615, { code: PAIR_CODE });
+      e.tamper = (x, to, s) => (to.type === at ? answerAnd(t, s, x, () => void t.link.unpair()) : x);
+      void t.link.pair(PAIR_CODE);
+      await settle();
+      e.tamper = undefined;
+      const again = t.link.pair(PAIR_CODE);
+      await settle();
+      await expect(again, at).resolves.toMatchObject({ ok: false, reason: 'incomplete' });
+      expect(t.net.on(47615), at).toHaveLength(1);
+      expect(t.pairing.stored, at).toEqual({ kind: 'none' });
+    }
+  });
+
+  it('forgetting the pairing while a new one is looking for the app leaves this browser unpaired', async () => {
+    const t = setup();
+    t.net.engine(47615, { kind: 'hang' });
+    t.net.engine(47616, { code: PAIR_CODE });
+    void t.link.pair(PAIR_CODE);
+    await settle();
+    // "Forget this pairing" is offered on the pairing page while the pairing runs.
+    await t.link.unpair();
+    await advance(10_000, 500);
+    const got = { stored: t.pairing.stored.kind, ready: t.link.isReady };
+    t.link.dispose();
+    expect(got).toEqual({ stored: 'none', ready: false });
+  });
+
+  it('a search that was reading the pairing when the user unpaired does not connect', async () => {
+    const t = setup();
+    t.net.engine(47615, { key: t.key });
+    let answer: () => void = () => {};
+    const stored = t.pairing.stored;
+    vi.spyOn(t.pairing, 'load').mockImplementationOnce(() => new Promise((resolve) => (answer = () => resolve(stored))));
+    void t.link.ensureConnected();
+    const unpaired = t.link.unpair();
+    // The store runs its operations in order: the read is answered first.
+    answer();
+    await unpaired;
+    await settle();
+    const ready = t.link.isReady;
+    t.link.dispose();
+    expect(ready).toBe(false);
+  });
+});
+
+describe('the open session', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('reconnects when the connection reports an error', async () => {
+    const t = setup({ random: () => 0 });
+    t.net.engine(47615, { key: t.key });
+    void t.link.ensureConnected();
+    await settle();
+    t.net.current()?.onerror?.({});
+    expect(t.link.status).toEqual({ kind: 'disconnected', retryInMs: 250, found: 'nothing' });
+    expect(t.net.sockets[0]?.closed).toBe(true);
+    await vi.advanceTimersByTimeAsync(250);
+    await settle();
+    expect(t.welcomes).toEqual([1, 2]);
+    t.link.dispose();
+  });
+
+  it('waits longer after every failed try, never more than 8 seconds', async () => {
+    const t = setup({ random: () => 1 });
+    void t.link.ensureConnected();
+    await settle();
+    const delays: number[] = [];
+    for (let i = 0; i < 7; i++) {
+      const s = t.link.status;
+      if (s.kind !== 'app_not_found') throw new Error(s.kind);
+      delays.push(s.retryInMs);
+      await vi.advanceTimersByTimeAsync(s.retryInMs);
+      await settle();
+    }
+    expect(delays).toEqual([500, 1000, 2000, 4000, 8000, 8000, 8000]);
+    t.link.dispose();
+  });
+
+  it('does not start a second search beside a running one, a session or a waiting retry', async () => {
+    const t = setup({ random: () => 0 });
+    t.net.engine(47615, { key: t.key });
+    void t.link.ensureConnected();
+    void t.link.ensureConnected();
+    await settle();
+    await t.link.ensureConnected();
+    expect(t.net.sockets).toHaveLength(1);
+    // A call while the first search is running waits for that one.
+    const u = setup();
+    u.net.engine(47615, { kind: 'hang' });
+    void u.link.ensureConnected();
+    await settle();
+    void u.link.ensureConnected();
+    await settle();
+    expect(u.net.sockets).toHaveLength(1);
+    u.link.dispose();
+    // While a retry waits, another call does not bring it forward.
+    const e = t.net.engine(47615, { kind: 'refuse' });
+    t.net.current()?.drop();
+    await settle();
+    await t.link.ensureConnected();
+    expect(t.net.sockets).toHaveLength(1);
+    e.kind = 'refuse';
+    t.link.dispose();
+  });
+
+  it('keeps the words of a failed pairing when the worker wakes and there is nothing to connect to', async () => {
+    const t = setup({ paired: false });
+    const r = t.link.pair(PAIR_CODE);
+    await settle();
+    await expect(r).resolves.toMatchObject({ ok: false });
+    await t.link.ensureConnected();
+    expect(t.link.status).toMatchObject({ kind: 'pairing_failed', reason: 'pairing_closed' });
+  });
+
+  it('sends an outbox put back while a session is open at once', async () => {
+    const t = setup();
+    t.net.engine(47615, { key: t.key });
+    void t.link.ensureConnected();
+    await settle();
+    t.link.restoreOutbox([]);
+    t.link.restoreOutbox([{ type: 'user_message', tab: 1, text: 'kept' }]);
+    expect(types(t.net.current()).at(-1)).toBe('user_message');
+    expect(t.link.pending).toEqual([]);
+    t.link.dispose();
+  });
+
+  it('keeps the rest of the outbox, in order, when the connection closes while it is being sent', async () => {
+    const t = setup({ random: () => 0 });
+    t.net.engine(47615, { key: t.key });
+    for (const text of ['one', 'two', 'three']) t.link.send({ type: 'user_message', tab: 1, text }, true);
+    const send = Object.getOwnPropertyDescriptor(FakeSocket.prototype, 'send')?.value as (this: FakeSocket, data: string) => void;
+    let closing = true;
+    vi.spyOn(FakeSocket.prototype, 'send').mockImplementation(function (this: FakeSocket, data: string) {
+      send.call(this, data);
+      if (closing && data.includes('"one"')) {
+        closing = false;
+        this.readyState = 2;
+      }
+    });
+    await settle();
+    expect(t.link.pending.map((m) => (m.type === 'user_message' ? m.text : m.type))).toEqual(['two', 'three']);
+    t.net.sockets[0]?.drop();
+    await vi.advanceTimersByTimeAsync(1000);
+    await settle();
+    const texts = t.net.sockets.flatMap((s) => s.sent.flatMap((m) => (m.type === 'user_message' ? [m.text] : [])));
+    expect(texts).toEqual(['one', 'two', 'three']);
+    expect(t.link.pending).toEqual([]);
+    t.link.dispose();
+  });
+
+  it('notices a connection that closed right behind welcome', async () => {
+    const t = setup({ random: () => 0 });
+    const e = t.net.engine(47615, { key: t.key });
+    e.tamper = (a, to, s) => {
+      if (to.type !== 'prove') return a;
+      t.net.reply(s, a);
+      t.net.reply(s, { type: 'synced', tasks: 0 });
+      s.drop();
+      return null;
+    };
+    void t.link.ensureConnected();
+    await settle();
+    expect(t.link.isReady).toBe(false);
+    expect(t.link.status).toEqual({ kind: 'disconnected', retryInMs: 250, found: 'nothing' });
+    expect(t.syncs).toEqual([0]);
+    e.tamper = undefined;
+    await vi.advanceTimersByTimeAsync(250);
+    await settle();
+    expect(t.link.isReady).toBe(true);
+    t.link.dispose();
+  });
+
+  it('delivers nothing more once the link is ended while the frames behind welcome are handled', async () => {
+    const net = new FakeNet();
+    const key = new Uint8Array(32).map((_, i) => 0xa0 + i);
+    const e = net.engine(47615, { key, sync: false });
+    e.tamper = (a, to, s) => {
+      if (to.type !== 'prove') return a;
+      net.reply(s, a);
+      net.reply(s, { type: 'mode', mode: 'auto' });
+      net.reply(s, { type: 'synced', tasks: 0 });
+      return null;
+    };
+    const got: string[] = [];
+    const link: LinkClient = new LinkClient(
+      { createSocket: net.create, pairing: new MemoryPairing({ kind: 'key', key }), extVersion: '0.1.0', origin: ORIGIN },
+      { message: (m) => (got.push(m.type), link.dispose()) },
+    );
+    void link.ensureConnected();
+    await settle();
+    expect(got).toEqual(['mode']);
+    expect(link.isReady).toBe(false);
+  });
+
+  it('sends a code to a port again only after the longest time a code could live has passed', async () => {
+    const t = setup({ paired: false });
+    const e = t.net.engine(47615, { code: PAIR_CODE });
+    e.tamper = (a, to, s) => (to.type === 'pair_share' ? (s.drop(), null) : a);
+    void t.link.pair(PAIR_CODE);
+    await settle();
+    e.tamper = undefined;
+    await vi.advanceTimersByTimeAsync(5 * 60_000 - 1000);
+    const early = t.link.pair(PAIR_CODE);
+    await settle();
+    await expect(early).resolves.toMatchObject({ ok: false, reason: 'incomplete' });
+    expect(t.net.on(47615)).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(2000);
+    const late = t.link.pair(PAIR_CODE);
+    await settle();
+    await expect(late).resolves.toEqual({ ok: true });
+    expect(t.net.on(47615)).toHaveLength(2);
+    t.link.dispose();
+  });
+});
+
+describe('the edges of a session and of a search', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('a bad frame right behind welcome is reported and the session stays open', async () => {
+    const t = setup();
+    const e = t.net.engine(47615, { key: t.key });
+    e.tamper = (a, to, s) => {
+      if (to.type !== 'prove') return a;
+      t.net.reply(s, a);
+      s.deliver('not json');
+      t.net.reply(s, { type: 'synced', tasks: 0 });
+      return null;
+    };
+    void t.link.ensureConnected();
+    await settle();
+    expect(t.invalid).toHaveLength(1);
+    expect(t.link.isSynced).toBe(true);
+    t.link.dispose();
+  });
+
+  it('sends nothing of the outbox when the link is ended the moment the session opens', async () => {
+    const net = new FakeNet();
+    const key = new Uint8Array(32).map((_, i) => 0xa0 + i);
+    net.engine(47615, { key });
+    const link: LinkClient = new LinkClient(
+      { createSocket: net.create, pairing: new MemoryPairing({ kind: 'key', key }), extVersion: '0.1.0', origin: ORIGIN },
+      { welcome: () => link.dispose() },
+    );
+    link.send({ type: 'user_message', tab: 1, text: 'for later' }, true);
+    await settle();
+    expect(types(net.on(47615)[0])).toEqual(['hello', 'prove', 'client_info']);
+    expect(link.pending).toHaveLength(1);
+  });
+
+  it('a pairing started while the running search fails still runs', async () => {
+    const t = setup();
+    t.pairing.stored = { kind: 'key', key: t.key, unconfirmed: [newerKey()] };
+    const e = t.net.engine(47615, { key: null });
+    const load = t.pairing.load;
+    const drop = t.pairing.dropUnconfirmed;
+    let paired: Promise<unknown> = Promise.resolve();
+    vi.spyOn(t.pairing, 'dropUnconfirmed').mockImplementation(async (key) => {
+      await drop(key);
+      // The read right after it fails, and the user presses Pair at that moment.
+      vi.spyOn(t.pairing, 'load')
+        .mockImplementationOnce(() => {
+          e.code = PAIR_CODE;
+          paired = t.link.pair(PAIR_CODE);
+          return Promise.reject(new Error('gone'));
+        })
+        .mockImplementation(load);
+    });
+    const search = t.link.ensureConnected().catch(() => {});
+    await settle();
+    await search;
+    await expect(paired).resolves.toEqual({ ok: true });
+    t.link.dispose();
+  });
+
+  it('a link shut down while the store is failing schedules no further try', async () => {
+    const t = setup();
+    t.pairing.stored = { kind: 'key', key: t.key, unconfirmed: [newerKey()] };
+    t.net.engine(47615, { key: null });
+    const load = t.pairing.load;
+    let reads = 0;
+    vi.spyOn(t.pairing, 'load').mockImplementation(() => {
+      // The first read starts the search; the second belongs to the end of the round.
+      if (++reads === 1) return load();
+      t.link.dispose();
+      return Promise.reject(new Error('gone'));
+    });
+    void t.link.ensureConnected();
+    await settle();
+    const tried = t.net.sockets.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    await settle();
+    expect(t.net.sockets).toHaveLength(tried);
   });
 });

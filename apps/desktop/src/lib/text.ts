@@ -9,7 +9,8 @@
 // in the browser extension (apps/extension/src/ui/lib/visible.ts); the table
 // in test/fixtures/visible-table.json holds both apps to them.
 
-import type { CallPreview, CheckLine, CommandClass, EffectOp, HistoryState, PageState, PathStyle, Risk, SiteMode, StepStatus } from './types.ts';
+import { language, num, say, tr, trn } from '../generated/i18n/tr.ts';
+import type { LastRun, When, CallPreview, CheckLine, CommandClass, EffectOp, HistoryState, PageState, PathStyle, Risk, SiteMode, StepStatus } from './types.ts';
 
 const hex = (c: string): string => `\\u{${(c.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`;
 
@@ -18,18 +19,20 @@ const hex = (c: string): string => `\\u{${(c.codePointAt(0) ?? 0).toString(16).t
  * section 7 item 11): controls (including line breaks), format characters
  * (direction controls, zero-width characters and joiners, the byte order
  * mark, soft hyphen, tags), line and paragraph separators, blank-looking
- * letters, and an unpaired surrogate, which is no character at all. In
+ * letters, every other character Unicode says to draw as nothing (the
+ * variation selectors, but see `keepsForm`), and an unpaired surrogate, which
+ * is no character at all. In
  * prose, line breaks and tabs are kept for layout and handled apart.
  * Combining marks past the third in a row are escaped too, below.
  */
-const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\u{115F}\u{1160}\u{3164}\u{FFA0}\u{2800}]/u;
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u{2800}]/u;
 
 /**
  * What the engine writes as an escape in its own text (section 7 item 11):
  * everything in `HIDDEN`, a combining mark (the fourth or later in a row),
  * and a part of a name that is not valid Unicode, `\u{D800}` to `\u{DFFF}`.
  */
-const ENGINE_HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{M}\u{115F}\u{1160}\u{3164}\u{FFA0}\u{2800}]/u;
+const ENGINE_HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{M}\p{Default_Ignorable_Code_Point}\u{2800}]/u;
 
 /** Text in the form of an escape, as the engine writes one. */
 const ENGINE_ESCAPE = /(\\u\{[0-9A-Fa-f]{1,6}\})/;
@@ -39,6 +42,20 @@ const MAX_MARKS = 3;
 
 const MARK = /\p{M}/u;
 const BACKSLASH = 0x5c;
+
+/** A symbol that has an emoji form: an emoji that is not a letter. */
+const SYMBOL = /^(?!\p{L})\p{Emoji}$/u;
+const KEYCAP_BASE = /^[0-9#*]$/;
+
+/**
+ * Whether `c`, between `before` and `after`, is a variation selector that is
+ * shown as it is: the one U+FE0E or U+FE0F directly after a symbol with an
+ * emoji form, which picks how that symbol is drawn; after a digit, `#` or `*`
+ * only in a keycap (U+20E3 follows). The same rule as the engine's.
+ */
+function keepsForm(before: string | undefined, c: string, after: string | undefined): boolean {
+  return (c === '\uFE0E' || c === '\uFE0F') && before !== undefined && SYMBOL.test(before) && (!KEYCAP_BASE.test(before) || after === '\u20E3');
+}
 
 /** A run of displayed text: plain text, or the escape of a hidden character. */
 export interface Piece {
@@ -63,7 +80,7 @@ function escapeUnits(s: string, backslash: boolean): Piece[] {
     const mark = MARK.test(c);
     marks = mark ? marks + 1 : 0;
     const hidden =
-      HIDDEN.test(c) ||
+      (HIDDEN.test(c) && !keepsForm(chars[i - 1], c, chars[i + 1])) ||
       (mark && marks > MAX_MARKS) ||
       (backslash && c.codePointAt(0) === BACKSLASH && chars[i + 1] === 'u' && chars[i + 2] === '{');
     out.push(hidden ? { text: hex(c), escape: true } : { text: c, escape: false });
@@ -127,6 +144,33 @@ export function isFullPath(p: string): boolean {
   return pathStyle === 'windows' ? /^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/u.test(p) : p.startsWith('/');
 }
 
+/**
+ * How an address typed for a tool server is reached, or what is wrong with it. As the engine checks it: `https`
+ * or `wss`, and `http` or `ws` only to this computer. `wss` and `ws` mean a WebSocket.
+ */
+export function serverAddress(raw: string): { kind: 'http' | 'websocket' } | { error: string } {
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    return { error: tr('The address is not a valid URL. Type it in full, such as https://example.com/mcp or wss://example.com/mcp.') };
+  }
+  const host = url.hostname.replace(/^\[|\]$/gu, '').toLowerCase();
+  const local = host === 'localhost' || host === '::1' || /^127(?:\.\d{1,3}){3}$/u.test(host);
+  switch (url.protocol) {
+    case 'https:':
+      return { kind: 'http' };
+    case 'wss:':
+      return { kind: 'websocket' };
+    case 'http:':
+      return local ? { kind: 'http' } : { error: tr('A server on another computer must use https, so what is sent to it cannot be read on the way.') };
+    case 'ws:':
+      return local ? { kind: 'websocket' } : { error: tr('A server on another computer must use wss, so what is sent to it cannot be read on the way.') };
+    default:
+      return { error: tr('The address must start with https:// or wss://.') };
+  }
+}
+
 /** A program typed by name alone, such as `node`: no folder and no drive in it. */
 export function isBareProgramName(p: string): boolean {
   const name = p.trim();
@@ -136,13 +180,13 @@ export function isBareProgramName(p: string): boolean {
 /** Why a tool server's program cannot be used as typed: it is not a full path. With an example for this system. */
 export function programNotFullPath(): string {
   const example = pathStyle === 'windows' ? 'C:\\Program Files\\nodejs\\node.exe' : '/usr/local/bin/node';
-  return `The program must be given with its full path, such as ${example}. A name alone, such as node, is not looked up in PATH, so Galamay could not start it.`;
+  return tr('The program must be given with its full path, such as {example}. A name alone, such as node, is not looked up in PATH, so Galamay could not start it.', { example });
 }
 
 /** The same for the folder a tool server starts in. */
 export function startFolderNotFullPath(): string {
   const example = pathStyle === 'windows' ? 'C:\\Projects\\notes' : '/home/projects/notes';
-  return `The folder it starts in must be given with its full path, such as ${example}.`;
+  return tr('The folder it starts in must be given with its full path, such as {example}.', { example });
 }
 
 /** A folder as a person would type it on this system. */
@@ -201,11 +245,19 @@ function markBackslashes(us: Piece[]): Piece[] {
 function units(s: string, prose: boolean): Piece[] {
   const out: Piece[] = [];
   let marks = 0;
-  const push = (c: string, fromEngine: boolean): void => {
+  const chars: [string, boolean][] = [];
+  s.split(ENGINE_ESCAPE).forEach((part, i) => {
+    const c = i % 2 === 1 ? engineEscaped(part) : null;
+    if (c !== null) chars.push([c, true]);
+    else for (const ch of part) chars.push([ch, false]);
+  });
+  // A neighbour as it stands in the text; an escape of the engine's is no symbol.
+  const plain = (i: number): string | undefined => (chars[i]?.[1] === false ? chars[i][0] : undefined);
+  chars.forEach(([c, fromEngine], i) => {
     if (prose && (c === '\n' || c === '\t') && !fromEngine) {
       marks = 0;
       out.push({ text: c, escape: false });
-    } else if (fromEngine || HIDDEN.test(c)) {
+    } else if (fromEngine || (HIDDEN.test(c) && !keepsForm(plain(i - 1), c, plain(i + 1)))) {
       marks = 0;
       out.push({ text: hex(c), escape: true });
     } else if (MARK.test(c)) {
@@ -215,11 +267,6 @@ function units(s: string, prose: boolean): Piece[] {
       marks = 0;
       out.push({ text: c, escape: false });
     }
-  };
-  s.split(ENGINE_ESCAPE).forEach((part, i) => {
-    const c = i % 2 === 1 ? engineEscaped(part) : null;
-    if (c !== null) push(c, true);
-    else for (const ch of part) push(ch, false);
   });
   return markBackslashes(out);
 }
@@ -325,7 +372,9 @@ export function tagWords(call: Pick<CallPreview, 'summary' | 'effects'>): string
     const to = splitShortened(shownPath(only.to)).path;
     const name = lastPart(to);
     const folder = lastPart(to.slice(0, Math.max(0, to.lastIndexOf('/'))));
-    if (from !== to && name !== '' && folder !== '' && lastPart(from) === name) return `${OP_WORDS[only.op]} ${name} into ${folder}`;
+    if (from !== to && name !== '' && folder !== '' && lastPart(from) === name) {
+      return only.op === 'move' ? tr('Move {name} into {folder}', { name, folder }) : tr('Copy {name} into {folder}', { name, folder });
+    }
   }
   const names = new Map<string, string>();
   for (const p of call.effects.flatMap((e) => [e.path, e.from, e.to])) {
@@ -335,7 +384,7 @@ export function tagWords(call: Pick<CallPreview, 'summary' | 'effects'>): string
       if (name !== '' && name !== form) names.set(form, name);
     }
   }
-  let out = call.summary;
+  let out = say(call.summary);
   for (const [form, name] of [...names].sort((a, b) => b[0].length - a[0].length)) out = out.split(form).join(name);
   return out;
 }
@@ -457,51 +506,59 @@ export function plural(n: number, one: string, many: string): string {
 
 /** A size in bytes, in the largest unit that keeps it at 1 or more. */
 export function size(bytes: number): string {
-  if (bytes < 1024) return plural(bytes, 'byte', 'bytes');
-  const units = ['KB', 'MB', 'GB', 'TB'];
+  if (bytes < 1024) return trn(bytes, '{n} byte', '{n} bytes');
   let v = bytes / 1024;
   let u = 0;
-  while (v >= 1024 && u < units.length - 1) {
+  while (v >= 1024 && u < 3) {
     v /= 1024;
     u += 1;
   }
-  const shown = v < 10 ? v.toLocaleString('en', { maximumFractionDigits: 1 }) : Math.round(v).toLocaleString('en');
-  return `${shown} ${units[u] ?? 'TB'}`;
+  const n = v < 10 ? num(v, { maximumFractionDigits: 1 }) : num(Math.round(v));
+  switch (u) {
+    case 0:
+      return tr('{n} KB', { n });
+    case 1:
+      return tr('{n} MB', { n });
+    case 2:
+      return tr('{n} GB', { n });
+    default:
+      return tr('{n} TB', { n });
+  }
 }
 
 /** What a folder holds, in one sentence. */
 export function folderContentsLine(c: { files: number; folders: number; bytes: number; complete: boolean }): string {
-  if (c.files === 0 && c.folders === 0) return c.complete ? 'The folder is empty.' : 'No files were counted before Galamay stopped counting.';
-  const parts = `${plural(c.files, 'file', 'files')} and ${plural(c.folders, 'folder', 'folders')}`;
-  return c.complete ? `${parts}, ${size(c.bytes)} in total.` : `At least ${parts}, at least ${size(c.bytes)}.`;
+  if (c.files === 0 && c.folders === 0) return c.complete ? tr('The folder is empty.') : tr('No files were counted before Galamay stopped counting.');
+  const vars = { files: trn(c.files, '{n} file', '{n} files'), folders: trn(c.folders, '{n} folder', '{n} folders'), size: size(c.bytes) };
+  return c.complete ? tr('{files} and {folders}, {size} in total.', vars) : tr('At least {files} and {folders}, at least {size}.', vars);
 }
 
 /** The notice for a chat reply too long to read. */
 export function replyTooLargeText(chars: number, limit: number): string {
-  return `A reply in a chat was too long for Galamay to read: it has ${chars.toLocaleString('en')} characters and the limit is ${limit.toLocaleString('en')}. Nothing in it was run, and Galamay told the AI in that chat.`;
+  return tr('A reply in a chat was too long for Galamay to read: it has {chars} characters and the limit is {limit}. Nothing in it was run, and Galamay told the AI in that chat.', { chars, limit });
 }
 
 /** Why a pairing code stopped working, in the app's words. */
 export function pairingClosedText(closed: { cause: string; reason: string }): string {
   switch (closed.cause) {
     case 'unfinished':
-      return 'The browser started pairing with this code but did not finish, so the code is used up. Any earlier pairing still works.';
+      return tr('The browser started pairing with this code but did not finish, so the code is used up. Any earlier pairing still works.');
     case 'attempts':
-      return 'All five tries with this code failed or did not finish, so the code no longer works.';
+      return tr('All five tries with this code failed or did not finish, so the code no longer works.');
     case 'locked':
-      return 'Pairing was locked after several wrong codes, so this code no longer works.';
+      return tr('Pairing was locked after several wrong codes, so this code no longer works.');
     case 'expired':
-      return 'The code ran out of time.';
+      return tr('The code ran out of time.');
     case 'replaced':
-      return 'A newer code replaced this one.';
+      return tr('A newer code replaced this one.');
     case 'cancelled':
-      return 'Pairing was cancelled.';
+      return tr('Pairing was cancelled.');
     case 'paired':
-      return 'A browser paired with this code.';
+      return tr('A browser paired with this code.');
     case 'error':
-      return `The code was right, but Galamay could not finish pairing. ${closed.reason}`;
+      return tr('The code was right, but Galamay could not finish pairing. {reason}', { reason: say(closed.reason) });
     default:
-      return closed.reason;
+      return say(closed.reason);
   }
 }
 
@@ -511,21 +568,28 @@ export function countdown(ms: number): string {
   return `${String(Math.floor(s / 60))}:${String(s % 60).padStart(2, '0')}`;
 }
 
+/** The ports a process listens on, each once: `port 8765` or `ports 5173, 24678`. */
+export function portsText(ports: readonly { port: number }[]): string {
+  const each = [...new Set(ports.map((p) => p.port))];
+  return trn(each.length, 'port {list}', 'ports {list}', { list: each.join(', ') });
+}
+
 /** A length of time in words: "9 min 57 s", "2 h 5 min", "12 s". */
 export function duration(ms: number): string {
   const s = Math.floor(Math.max(0, ms) / 1000);
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
   const r = s % 60;
-  if (h > 0) return `${String(h)} h ${String(m)} min`;
-  if (m > 0) return `${String(m)} min ${String(r)} s`;
-  return `${String(r)} s`;
+  if (h > 0) return tr('{h} h {m} min', { h: String(h), m: String(m) });
+  if (m > 0) return tr('{m} min {s} s', { m: String(m), s: String(r) });
+  return tr('{s} s', { s: String(r) });
 }
 
 /** How far a call is, as its server reported: "3 of 10" with a total, "3 done" without. */
 export function progressText(p: { done: number; total?: number | null }): string {
-  const n = (x: number): string => x.toLocaleString('en');
-  return p.total != null && p.total > 0 ? `${n(Math.min(p.done, p.total))} of ${n(p.total)}` : `${n(p.done)} done`;
+  return p.total != null && p.total > 0
+    ? tr('{done} of {total}', { done: Math.min(p.done, p.total), total: p.total })
+    : trn(p.done, '{n} done', '{n} done');
 }
 
 /** The share done, from 0 to 1, or null when the server gave no total. */
@@ -543,18 +607,20 @@ export function codeGroups(code: string): [string, string] {
   return [code.slice(0, 3), code.slice(3)];
 }
 
-const timeFmt = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
-const dateFmt = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+/** The system's own way for English, as before; the language's otherwise. */
+const locale = language() === 'en' ? undefined : language();
+const timeFmt = new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit' });
+const dateFmt = new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short', year: 'numeric' });
 
 /** "Today 14:02", "Yesterday 09:15" or "3 Dec 2026 09:15". */
 export function when(secs: number, now: Date = new Date()): string {
   const d = new Date(secs * 1000);
-  if (Number.isNaN(d.getTime())) return 'unknown time';
+  if (Number.isNaN(d.getTime())) return tr('unknown time');
   const day = (x: Date): number => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
   const diff = Math.round((day(now) - day(d)) / 86_400_000);
   const t = timeFmt.format(d);
-  if (diff === 0) return `Today ${t}`;
-  if (diff === 1) return `Yesterday ${t}`;
+  if (diff === 0) return tr('Today {time}', { time: t });
+  if (diff === 1) return tr('Yesterday {time}', { time: t });
   return `${dateFmt.format(d)} ${t}`;
 }
 
@@ -574,7 +640,8 @@ export function browserText(client: { browser: string; browser_version?: string 
   if (browser === '') return null;
   const version = clean(client?.browser_version);
   const platform = clean(client?.platform);
-  return `${browser}${version ? ` ${version}` : ''}${platform ? ` on ${platform}` : ''}`;
+  const named = version ? `${browser} ${version}` : browser;
+  return platform ? tr('{browser} on {platform}', { browser: named, platform }) : named;
 }
 
 /**
@@ -585,79 +652,87 @@ export function browserText(client: { browser: string; browser_version?: string 
 export function originText(origin: string): string {
   const m = /^(chrome-extension|moz-extension):\/\/([A-Za-z0-9-]+)$/.exec(origin);
   if (!m) return oneLine(visiblePath(origin));
-  const browser = m[1] === 'moz-extension' ? 'Firefox' : 'Chrome or Edge';
-  return `${browser}, id ${(m[2] as string).slice(0, 8)}`;
+  const id = (m[2] as string).slice(0, 8);
+  return m[1] === 'moz-extension' ? tr('Firefox, id {id}', { id }) : tr('Chrome or Edge, id {id}', { id });
 }
 
 /** A tool, in words and with its glyph. Unknown tools show their name. */
 export function toolInfo(tool: string): { words: string; glyph: ToolGlyph; known: boolean } {
   const known = TOOLS[tool];
   if (known) return { ...known, known: true };
-  if (tool.startsWith('mcp.')) return { words: "A tool server's tool", glyph: 'running', known: true };
-  return { words: oneLine(visiblePath(tool)) || 'Unknown tool', glyph: 'file', known: false };
+  if (tool.startsWith('mcp.')) return { words: tr("A tool server's tool"), glyph: 'running', known: true };
+  return { words: oneLine(visiblePath(tool)) || tr('Unknown tool'), glyph: 'file', known: false };
 }
 
 type ToolGlyph = 'list' | 'file' | 'read' | 'mkdir' | 'write' | 'copy' | 'move' | 'delete' | 'running' | 'stop';
 
 const TOOLS: Record<string, { words: string; glyph: ToolGlyph } | undefined> = {
-  'fs.list': { words: 'List a folder', glyph: 'list' },
-  'fs.stat': { words: 'Look at a file', glyph: 'file' },
-  'fs.read': { words: 'Read a file', glyph: 'read' },
-  'fs.mkdir': { words: 'Create a folder', glyph: 'mkdir' },
-  'fs.write': { words: 'Write a file', glyph: 'write' },
-  'fs.copy': { words: 'Copy a file', glyph: 'copy' },
-  'fs.move': { words: 'Move or rename', glyph: 'move' },
-  'fs.delete': { words: 'Delete', glyph: 'delete' },
-  'proc.run': { words: 'Run a command', glyph: 'running' },
-  'proc.read': { words: "Read a process's output", glyph: 'read' },
-  'proc.stop': { words: 'Stop a process', glyph: 'stop' },
-  'proc.list': { words: 'List processes', glyph: 'list' },
-  'web.fetch': { words: 'Read a web page', glyph: 'read' },
-  'http.request': { words: 'Send a web request', glyph: 'running' },
-  'fs.find': { words: 'Find files by name', glyph: 'list' },
-  'fs.search': { words: 'Search inside files', glyph: 'read' },
-  'fs.outline': { words: 'Show what code files define', glyph: 'list' },
-  'fs.tree': { words: 'Show a folder as a tree', glyph: 'list' },
-  'fs.count': { words: 'Count files and lines', glyph: 'list' },
-  'fs.hash': { words: "Check a file's fingerprint", glyph: 'file' },
-  'fs.diff': { words: 'Compare two files', glyph: 'read' },
-  'fs.attach': { words: 'Attach files to the chat', glyph: 'file' },
-  'fs.edit': { words: 'Edit a file', glyph: 'write' },
-  'fs.replace': { words: 'Find and replace', glyph: 'write' },
-  'fs.patch': { words: 'Apply a patch', glyph: 'write' },
-  'fs.zip': { words: 'Pack files into a zip', glyph: 'write' },
-  'fs.unzip': { words: 'Unpack a zip', glyph: 'write' },
-  'fs.restore': { words: 'Put back an earlier version', glyph: 'write' },
-  'notebook.read': { words: 'Read a notebook', glyph: 'read' },
-  'notebook.edit': { words: 'Edit a notebook', glyph: 'write' },
-  'fs.watch': { words: 'Watch for changes', glyph: 'read' },
-  'fs.watch.read': { words: 'Read the changes of a watch', glyph: 'read' },
-  'fs.watch.stop': { words: 'Stop a watch', glyph: 'stop' },
-  'proc.restart': { words: 'Restart a command', glyph: 'running' },
-  'proc.shell': { words: 'Run a line in a terminal', glyph: 'running' },
-  'proc.write': { words: 'Type into a command', glyph: 'running' },
-  'proc.ports': { words: 'List the open ports', glyph: 'list' },
-  'git.status': { words: 'Show what changed in Git', glyph: 'list' },
-  'git.diff': { words: 'Show the changes in Git', glyph: 'read' },
-  'git.log': { words: 'Show the Git history', glyph: 'list' },
-  'git.commit': { words: 'Commit with Git', glyph: 'write' },
-  'clipboard.read': { words: 'Read the clipboard', glyph: 'read' },
-  'clipboard.write': { words: 'Put text on the clipboard', glyph: 'write' },
-  'screen.capture': { words: 'Take a picture of the screen', glyph: 'read' },
-  'todo.write': { words: 'Update its task list', glyph: 'write' },
-  'todo.read': { words: 'Read its task list', glyph: 'read' },
-  'notes.read': { words: "Read the folder's notes", glyph: 'read' },
-  'notes.write': { words: "Write in the folder's notes", glyph: 'write' },
-  'skills.list': { words: 'List the skills', glyph: 'list' },
-  'skills.read': { words: 'Read a skill', glyph: 'read' },
-  'plan.enter': { words: 'Start a plan', glyph: 'list' },
-  'plan.submit': { words: 'Show you its plan', glyph: 'list' },
-  'galamay.help': { words: 'Look up how a tool works', glyph: 'read' },
-  'tools.list': { words: "List a server's tools", glyph: 'list' },
-  'project.instructions': { words: "Read the folder's instructions", glyph: 'read' },
-  'sys.info': { words: 'Look at this computer', glyph: 'read' },
-  'sqlite.query': { words: 'Ask a database', glyph: 'read' },
-  'sqlite.schema': { words: 'Look at a database', glyph: 'list' },
+  'fs.list': { words: tr('List a folder'), glyph: 'list' },
+  'fs.stat': { words: tr('Look at a file'), glyph: 'file' },
+  'fs.read': { words: tr('Read a file'), glyph: 'read' },
+  'fs.mkdir': { words: tr('Create a folder'), glyph: 'mkdir' },
+  'fs.write': { words: tr('Write a file'), glyph: 'write' },
+  'fs.copy': { words: tr('Copy a file'), glyph: 'copy' },
+  'fs.move': { words: tr('Move or rename'), glyph: 'move' },
+  'fs.delete': { words: tr('Delete'), glyph: 'delete' },
+  'proc.run': { words: tr('Run a command'), glyph: 'running' },
+  'proc.read': { words: tr("Read a process's output"), glyph: 'read' },
+  'proc.stop': { words: tr('Stop a process'), glyph: 'stop' },
+  'proc.list': { words: tr('List processes'), glyph: 'list' },
+  'web.fetch': { words: tr('Read a web page'), glyph: 'read' },
+  'web.search': { words: tr('Search the web'), glyph: 'read' },
+  'http.request': { words: tr('Send a web request'), glyph: 'running' },
+  'fs.find': { words: tr('Find files by name'), glyph: 'list' },
+  'fs.search': { words: tr('Search inside files'), glyph: 'read' },
+  'fs.outline': { words: tr('Show what code files define'), glyph: 'list' },
+  'fs.tree': { words: tr('Show a folder as a tree'), glyph: 'list' },
+  'fs.count': { words: tr('Count files and lines'), glyph: 'list' },
+  'fs.hash': { words: tr("Check a file's fingerprint"), glyph: 'file' },
+  'fs.diff': { words: tr('Compare two files'), glyph: 'read' },
+  'fs.attach': { words: tr('Attach files to the chat'), glyph: 'file' },
+  'fs.edit': { words: tr('Edit a file'), glyph: 'write' },
+  'fs.replace': { words: tr('Find and replace'), glyph: 'write' },
+  'fs.patch': { words: tr('Apply a patch'), glyph: 'write' },
+  'fs.zip': { words: tr('Pack files into a zip'), glyph: 'write' },
+  'fs.unzip': { words: tr('Unpack a zip'), glyph: 'write' },
+  'fs.restore': { words: tr('Put back an earlier version'), glyph: 'write' },
+  'notebook.read': { words: tr('Read a notebook'), glyph: 'read' },
+  'notebook.edit': { words: tr('Edit a notebook'), glyph: 'write' },
+  'fs.watch': { words: tr('Watch for changes'), glyph: 'read' },
+  'fs.watch.read': { words: tr('Read the changes of a watch'), glyph: 'read' },
+  'fs.watch.stop': { words: tr('Stop a watch'), glyph: 'stop' },
+  'hook.before': { words: tr('Your hook, before a tool'), glyph: 'running' },
+  'hook.after': { words: tr('Your hook, after a tool'), glyph: 'running' },
+  'proc.restart': { words: tr('Restart a command'), glyph: 'running' },
+  'proc.shell': { words: tr('Run a line in a terminal'), glyph: 'running' },
+  'proc.write': { words: tr('Type into a command'), glyph: 'running' },
+  'proc.ports': { words: tr('List the open ports'), glyph: 'list' },
+  'git.status': { words: tr('Show what changed in Git'), glyph: 'list' },
+  'git.diff': { words: tr('Show the changes in Git'), glyph: 'read' },
+  'git.log': { words: tr('Show the Git history'), glyph: 'list' },
+  'git.commit': { words: tr('Commit with Git'), glyph: 'write' },
+  'git.worktree_add': { words: tr('Make a Git worktree'), glyph: 'write' },
+  'git.worktree_remove': { words: tr('Remove a Git worktree'), glyph: 'delete' },
+  'clipboard.read': { words: tr('Read the clipboard'), glyph: 'read' },
+  'clipboard.write': { words: tr('Put text on the clipboard'), glyph: 'write' },
+  'screen.capture': { words: tr('Take a picture of the screen'), glyph: 'read' },
+  'todo.write': { words: tr('Update its task list'), glyph: 'write' },
+  'todo.read': { words: tr('Read its task list'), glyph: 'read' },
+  'notes.read': { words: tr("Read the folder's notes"), glyph: 'read' },
+  'notes.write': { words: tr("Write in the folder's notes"), glyph: 'write' },
+  'skills.list': { words: tr('List the skills'), glyph: 'list' },
+  'skills.read': { words: tr('Read a skill'), glyph: 'read' },
+  'plan.enter': { words: tr('Start a plan'), glyph: 'list' },
+  'plan.submit': { words: tr('Show you its plan'), glyph: 'list' },
+  'chat.list': { words: tr('See which chats take work'), glyph: 'list' },
+  'chat.ask': { words: tr('Ask another chat'), glyph: 'write' },
+  'chat.answer': { words: tr("Read another chat's answer"), glyph: 'read' },
+  'galamay.help': { words: tr('Look up how a tool works'), glyph: 'read' },
+  'tools.list': { words: tr("List a server's tools"), glyph: 'list' },
+  'project.instructions': { words: tr("Read the folder's instructions"), glyph: 'read' },
+  'sys.info': { words: tr('Look at this computer'), glyph: 'read' },
+  'sqlite.query': { words: tr('Ask a database'), glyph: 'read' },
+  'sqlite.schema': { words: tr('Look at a database'), glyph: 'list' },
 };
 
 /** Whether a tool runs a command, whose effects Galamay cannot undo. */
@@ -665,58 +740,98 @@ export function isCommand(tool: string): boolean {
   return tool === 'proc.run' || tool === 'proc.shell' || tool === 'proc.write';
 }
 
-/** Whether undo can reverse a kind of step: a change to files, not a command, a Git commit, or a call to a connected server, which names no file. */
+/** The Git tools that change a repository; Galamay cannot undo any of them. */
+const GIT_CHANGES: readonly string[] = ['git.commit', 'git.worktree_add', 'git.worktree_remove'];
+
+/** Whether undo can reverse a kind of step: a change to files, not a command, a Git commit or worktree, or a call to a connected server, which names no file. */
 export function reversibleStep(step: { tool: string; paths: readonly string[] }): boolean {
-  return !step.tool.startsWith('proc.') && step.tool !== 'git.commit' && step.paths.length > 0;
+  return !step.tool.startsWith('proc.') && !GIT_CHANGES.includes(step.tool) && step.paths.length > 0;
 }
 
 /** What an effect does, as a short phrase that comes before its path. */
 export const OP_WORDS: Record<EffectOp, string> = {
-  list: 'List',
-  stat: 'Look at',
-  read: 'Read',
-  mkdir: 'Create the folder',
-  write: 'Create the file',
-  overwrite: 'Replace the content of',
-  copy: 'Copy',
-  move: 'Move',
-  delete: "Move to Galamay's trash",
-  run: 'Run in',
-  call: 'Call',
+  list: tr('List'),
+  stat: tr('Look at'),
+  read: tr('Read'),
+  mkdir: tr('Create the folder'),
+  write: tr('Create the file'),
+  overwrite: tr('Replace the content of'),
+  copy: tr('Copy'),
+  move: tr('Move'),
+  delete: tr("Move to Galamay's trash"),
+  run: tr('Run in'),
+  call: tr('Call'),
 };
 
 /** What a call risks, in words. */
 export const RISK_WORDS: Record<Risk, string> = {
-  write: 'Creates or moves files',
-  overwrite: "Replaces a file's content",
-  delete: "Deletes (moves to Galamay's trash)",
-  run: 'Runs a command',
-  external: 'Calls a connected server',
+  write: tr('Creates or moves files'),
+  overwrite: tr("Replaces a file's content"),
+  delete: tr("Deletes (moves to Galamay's trash)"),
+  run: tr('Runs a command'),
+  external: tr('Calls a connected server'),
 };
+
+/** Galamay's own tools with the risk `external`: they call no connected server. */
+const OWN_EXTERNAL: Readonly<Record<string, string>> = {
+  'web.fetch': tr('Loads a page from the web'),
+  'web.search': tr('Searches the web'),
+  'clipboard.read': tr('Reads the clipboard'),
+  'clipboard.write': tr('Replaces what is on the clipboard'),
+  'screen.capture': tr('Takes a picture of the screen'),
+  'chat.ask': tr('Sends a message to another chat'),
+};
+
+/** What kind of change a call is, in words. */
+export function kindOfChange(p: CallPreview): string {
+  return (p.risk === 'external' && Object.hasOwn(OWN_EXTERNAL, p.tool) ? OWN_EXTERNAL[p.tool] : undefined) ?? RISK_WORDS[p.risk];
+}
 
 /** The approve button's label: the action, never "OK" or "Approve". */
 export function allowLabel(p: CallPreview): string {
-  if (p.risk === 'delete') return 'Delete';
-  if (p.risk === 'overwrite') return 'Replace file';
-  if (p.risk === 'run') return 'Run command';
-  if (p.risk === 'external') return 'Run this tool';
+  if (p.risk === 'delete') return tr('Delete');
+  if (p.risk === 'overwrite') return tr('Replace file');
+  if (p.risk === 'run') return tr('Run command');
+  if (p.tool === 'chat.ask') return tr('Send');
+  if (p.risk === 'external') return tr('Run this tool');
   switch (p.tool) {
     case 'fs.mkdir':
-      return 'Create folder';
+      return tr('Create folder');
     case 'fs.write':
-      return 'Create file';
+      return tr('Create file');
     case 'fs.copy':
-      return 'Copy file';
+      return tr('Copy file');
     case 'fs.move':
-      return 'Move';
+      return tr('Move');
     default:
-      return 'Allow this change';
+      return tr('Allow this change');
   }
+}
+
+/** What a button that has to be held says, for each approve label. */
+const HOLD_WORDS = new Map<string, string>([
+  [tr('Delete'), tr('Hold to delete')],
+  [tr('Replace file'), tr('Hold to replace file')],
+  [tr('Run command'), tr('Hold to run command')],
+  [tr('Send'), tr('Hold to send')],
+  [tr('Run this tool'), tr('Hold to run this tool')],
+  [tr('Create folder'), tr('Hold to create folder')],
+  [tr('Create file'), tr('Hold to create file')],
+  [tr('Copy file'), tr('Hold to copy file')],
+  [tr('Move'), tr('Hold to move')],
+  [tr('Allow this change'), tr('Hold to allow this change')],
+]);
+
+/** The words of a held button with this label. */
+export function holdText(label: string): string {
+  return HOLD_WORDS.get(label) ?? tr('Hold to {label}', { label: label.toLowerCase() });
 }
 
 /** The approve-all button's label. */
 export function allowAllLabel(calls: CallPreview[]): string {
-  return `Allow all ${plural(calls.length, 'change', 'changes')}`;
+  const label = trn(calls.length, 'Allow all {n} change', 'Allow all {n} changes');
+  HOLD_WORDS.set(label, trn(calls.length, 'Hold to allow all {n} change', 'Hold to allow all {n} changes'));
+  return label;
 }
 
 /** Chip styles, one per status palette in the design. */
@@ -751,27 +866,27 @@ export type NoticeKind = 'failed' | 'done' | 'note';
  * beside a sentence it does not name.
  */
 export const NOTICE_LOOK: Record<NoticeKind, { glyph: 'failed' | 'done' | null; word: string | null }> = {
-  failed: { glyph: 'failed', word: 'Not done.' },
-  done: { glyph: 'done', word: 'Done.' },
+  failed: { glyph: 'failed', word: tr('Not done.') },
+  done: { glyph: 'done', word: tr('Done.') },
   note: { glyph: null, word: null },
 };
 
 export const TASK_LOOK: Record<HistoryState, StatusLook> = {
-  running: { palette: 'running', glyph: 'running', word: 'running' },
-  waiting_approval: { palette: 'approval', glyph: 'needs-approval', word: 'needs approval' },
-  paused: { palette: 'paused', glyph: 'paused', word: 'paused' },
-  done: { palette: 'done', glyph: 'done', word: 'done' },
-  stopped: { palette: 'paused', glyph: 'stop', word: 'stopped' },
-  failed: { palette: 'failed', glyph: 'failed', word: 'failed' },
-  unknown: { palette: 'waiting', glyph: 'waiting', word: 'ended' },
+  running: { palette: 'running', glyph: 'running', word: tr('running') },
+  waiting_approval: { palette: 'approval', glyph: 'needs-approval', word: tr('needs approval') },
+  paused: { palette: 'paused', glyph: 'paused', word: tr('paused') },
+  done: { palette: 'done', glyph: 'done', word: tr('done') },
+  stopped: { palette: 'paused', glyph: 'stop', word: tr('stopped') },
+  failed: { palette: 'failed', glyph: 'failed', word: tr('failed') },
+  unknown: { palette: 'waiting', glyph: 'waiting', word: tr('ended') },
 };
 
 export const STEP_LOOK: Record<StepStatus, StatusLook> = {
-  pending: { palette: 'waiting', glyph: 'waiting', word: 'not finished' },
-  done: { palette: 'done', glyph: 'done', word: 'done' },
-  failed: { palette: 'failed', glyph: 'failed', word: 'failed' },
-  undoing: { palette: 'running', glyph: 'running', word: 'undoing' },
-  undone: { palette: 'waiting', glyph: 'undone', word: 'undone' },
+  pending: { palette: 'waiting', glyph: 'waiting', word: tr('not finished') },
+  done: { palette: 'done', glyph: 'done', word: tr('done') },
+  failed: { palette: 'failed', glyph: 'failed', word: tr('failed') },
+  undoing: { palette: 'running', glyph: 'running', word: tr('undoing') },
+  undone: { palette: 'waiting', glyph: 'undone', word: tr('undone') },
 };
 
 /**
@@ -796,9 +911,9 @@ export function todoLook(status: string): StatusLook {
  * inverts). The word always sits beside the glyph.
  */
 export const COMMAND_CLASS_LOOK: Record<CommandClass, StatusLook> = {
-  safe: { palette: 'done', glyph: 'done', word: 'safe' },
-  caution: { palette: 'approval', glyph: 'needs-approval', word: 'caution' },
-  dangerous: { palette: 'failed', glyph: 'failed', word: 'dangerous' },
+  safe: { palette: 'done', glyph: 'done', word: tr('safe') },
+  caution: { palette: 'approval', glyph: 'needs-approval', word: tr('caution') },
+  dangerous: { palette: 'failed', glyph: 'failed', word: tr('dangerous') },
 };
 
 /** The chip look of a command's class; null when the class is not known. */
@@ -808,41 +923,46 @@ export function commandClassLook(c: string | null | undefined): StatusLook | nul
 
 /** A sentence that explains a history state. */
 export const TASK_STATE_SENTENCE: Record<HistoryState, string> = {
-  running: 'This task is still running.',
-  waiting_approval: 'This task is waiting for your answer.',
-  paused: 'This task is paused. Write in the chat to carry on.',
-  done: 'This task finished.',
-  stopped: 'This task was stopped.',
-  failed: 'This task failed.',
-  unknown: 'This task ended before Galamay could record how.',
+  running: tr('This task is still running.'),
+  waiting_approval: tr('This task is waiting for your answer.'),
+  paused: tr('This task is paused. Write in the chat to carry on.'),
+  done: tr('This task finished.'),
+  stopped: tr('This task was stopped.'),
+  failed: tr('This task failed.'),
+  unknown: tr('This task ended before Galamay could record how.'),
 };
 
 /** What Settings says about masking values that look like secrets. */
 export const SAFETY_WORDS = {
-  label: 'Mask values that look like secrets',
-  help: 'Before results are typed into a chat, Galamay replaces values that look like passwords, keys or tokens with [masked by Galamay]. The files on your computer are not changed. It works by pattern and can miss a secret of an unusual shape.',
-  offQuestion: 'Turn masking off?',
-  offDetail: 'Results typed into a chat can then contain passwords, keys and tokens from your files and command output.',
-  offConfirm: 'Turn masking off',
+  label: tr('Mask values that look like secrets'),
+  help: tr('Before results are typed into a chat, Galamay replaces values that look like passwords, keys or tokens with [masked by Galamay]. The files on your computer are not changed. It works by pattern and can miss a secret of an unusual shape.'),
+  offQuestion: tr('Turn masking off?'),
+  offDetail: tr('Results typed into a chat can then contain passwords, keys and tokens from your files and command output.'),
+  offConfirm: tr('Turn masking off'),
+  modelLabel: tr('Pause the task when the model changes'),
+  modelHelp: tr('A task that runs is paused when the chat page shows another model than before; a step in progress is finished first. Galamay can read the model on Mistral Le Chat, Qwen, Z.ai and Duck.ai, and never changes it.'),
 } as const;
 
 /** What Safety settings and the approval say about the Auto allow-list. */
 export const RULE_WORDS = {
-  heading: 'Commands that run without asking',
+  heading: tr('Commands that run without asking'),
   intro:
-    'In Auto mode a command asks for your answer unless it matches a rule here. A rule names a program and the arguments it may have. A dangerous command always asks, whatever rules there are, and only you can add or remove a rule.',
-  empty: 'There are no rules. Every command asks.',
+    tr('In Auto mode a command asks for your answer unless it matches a rule here. A rule names a program and the arguments it may have. A dangerous command always asks, whatever rules there are, and only you can add or remove a rule.'),
+  empty: tr('There are no rules. Every command asks.'),
   nameHelp: (): string =>
-    `Write a program name such as git, and Galamay lets through only the program it finds through PATH under that name, never a file of that name in a folder the AI can write to. Or write the full path of one program, such as ${onWindows() ? 'C:/Tools/lint.exe' : '/usr/local/bin/lint'}; that file must lie outside the folders you gave the AI to read and change.`,
+    tr(
+      'Write a program name such as git, and Galamay lets through only the program it finds through PATH under that name, never a file of that name in a folder the AI can write to. Or write the full path of one program, such as {example}; that file must lie outside the folders you gave the AI to read and change.',
+      { example: onWindows() ? 'C:/Tools/lint.exe' : '/usr/local/bin/lint' },
+    ),
   codeHelp:
-    'A shell, an interpreter, or a tool that runs a project\'s own scripts (cmd, powershell, python, node, npm, cargo, make and the like) can only have a rule with exact arguments, because the AI can write what they run.',
-  anyWarning: 'With any arguments, Auto mode runs every command of a program Galamay does not know, unless it is dangerous. For a program it knows, such as git, it runs only the commands that read; the rest still asks.',
-  offerExact: 'Always allow this program with these arguments',
-  offerAny: 'Always allow this program with any arguments',
-  offerNote: 'Auto mode will then run it without asking. You can remove the rule in Settings, under Commands.',
-  offerDangerous: 'A dangerous command always asks, so no rule can allow it.',
+    tr('A shell, an interpreter, or a tool that runs a project\'s own scripts (cmd, powershell, python, node, npm, cargo, make and the like) can only have a rule with exact arguments, because the AI can write what they run.'),
+  anyWarning: tr('With any arguments, Auto mode runs every command of a program Galamay does not know, unless it is dangerous. For a program it knows, such as git, it runs only the commands that read; the rest still asks.'),
+  offerExact: tr('Always allow this program with these arguments'),
+  offerAny: tr('Always allow this program with any arguments'),
+  offerNote: tr('Auto mode will then run it without asking. You can remove the rule in Settings, under Commands.'),
+  offerDangerous: tr('A dangerous command always asks, so no rule can allow it.'),
   offerNone:
-    'No rule is offered for this program: it runs code the AI can write, or it lies in a folder the AI can change.',
+    tr('No rule is offered for this program: it runs code the AI can write, or it lies in a folder the AI can change.'),
 } as const;
 
 /** A rule in plain words, as the engine states it in the journal. */
@@ -851,73 +971,73 @@ export function ruleText(r: { program: string; scope: 'exact' | 'prefix' | 'any'
   const args = r.args.map(quote).join(' ');
   switch (r.scope) {
     case 'any':
-      return `${r.program} with any arguments`;
+      return tr('{program} with any arguments', { program: r.program });
     case 'exact':
-      return r.args.length === 0 ? `${r.program} with no arguments` : `${r.program} ${args}`;
+      return r.args.length === 0 ? tr('{program} with no arguments', { program: r.program }) : `${r.program} ${args}`;
     case 'prefix':
-      return `${r.program} ${args} and anything after`;
+      return tr('{program} {args} and anything after', { program: r.program, args });
   }
 }
 
 /** What Settings says about instruction files, and what the status shows of them. */
 export const INSTRUCTION_WORDS = {
-  legend: 'Instruction files',
-  label: 'Give the AI my instruction files at the start of a chat',
-  help: 'A file named GALAMAY.md, AGENTS.md or .galamay/instructions.md in a folder you gave Galamay, and in the folders above it up to that folder, is read as text and given to the AI once, marked as your instructions. At most 12,000 characters go in; the rest is cut. A file can ask the AI for things, but cannot widen what Galamay allows. Includes with @ are not followed. Chats that start later use this setting.',
-  userLabel: 'Instructions for every chat',
-  userHelp: 'Kept in Galamay\'s own folder and given first, before any file of a folder. At most 12,000 characters.',
-  saved: 'The instructions were saved. New chats get them.',
-  opened: 'The file is open in Notepad. Save it there; new chats then get the change.',
-  useTitle: 'Instructions this chat was given',
-  userWide: 'Your own:',
-  cut: ', cut at the limit',
-  masked: (n: number): string => `, ${plural(n, 'secret', 'secrets')} masked`,
-  skillsListed: (n: number): string => `${plural(n, 'skill', 'skills')} listed by name.`,
+  legend: tr('Instruction files'),
+  label: tr('Give the AI my instruction files at the start of a chat'),
+  help: tr('A file named GALAMAY.md, AGENTS.md or .galamay/instructions.md in a folder you gave Galamay, and in the folders above it up to that folder, is read as text and given to the AI once, marked as your instructions. At most 12,000 characters go in; the rest is cut. A file can ask the AI for things, but cannot widen what Galamay allows. Includes with @ are not followed. Chats that start later use this setting.'),
+  userLabel: tr('Instructions for every chat'),
+  userHelp: tr('Kept in Galamay\'s own folder and given first, before any file of a folder. At most 12,000 characters.'),
+  saved: tr('The instructions were saved. New chats get them.'),
+  opened: tr('The file is open in Notepad. Save it there; new chats then get the change.'),
+  useTitle: tr('Instructions this chat was given'),
+  userWide: tr('Your own:'),
+  cut: tr(', cut at the limit'),
+  masked: (n: number): string => trn(n, ', {n} secret masked', ', {n} secrets masked'),
+  skillsListed: (n: number): string => trn(n, '{n} skill listed by name.', '{n} skills listed by name.'),
 } as const;
 
 /** What the Skills screen says of the prompt library. */
 export const PROMPT_WORDS = {
-  title: 'Your prompts',
+  title: tr('Your prompts'),
   explain:
-    'Texts you send again and again. In a chat, start your message with the name, like /review, and Galamay sends the text in its place. The side panel can also put one into the message box for you to change first.',
-  none: 'No prompts yet.',
+    tr('Texts you send again and again. In a chat, start your message with the name, like /review, and Galamay sends the text in its place. The side panel can also put one into the message box for you to change first.'),
+  none: tr('No prompts yet.'),
   name: 'Name',
-  nameHelp: 'Up to 32 of a-z, 0-9, - and _.',
-  text: 'Text',
-  textHelp: 'Write {input} where the rest of your message should go. Without it, the rest goes at the end.',
-  sure: 'Delete it?',
+  nameHelp: tr('Up to 32 of a-z, 0-9, - and _.'),
+  text: tr('Text'),
+  textHelp: tr('Write {input} where the rest of your message should go. Without it, the rest goes at the end.'),
+  sure: tr('Delete it?'),
 } as const;
 
 /** What the block of roles and the role picker of a chat say. */
 export const ROLE_WORDS = {
-  title: 'Your roles',
+  title: tr('Your roles'),
   explain:
-    'A role sets up a chat for one kind of work in one step: what the AI may do, which tools are off, and a few words about what you want. Give a chat its role on Home, under Chats.',
-  none: 'No roles yet.',
+    tr('A role sets up a chat for one kind of work in one step: what the AI may do, which tools are off, and a few words about what you want. Give a chat its role on Home, under Chats.'),
+  none: tr('No roles yet.'),
   name: 'Name',
-  nameHelp: 'Up to 40 characters.',
-  words: 'What the AI is told',
-  wordsHelp: 'Up to 1,500 characters. Leave it empty to set only what the AI may do.',
-  access: 'Access',
-  tools: 'Tools',
-  toolsHelp: 'The AI cannot use what you switch off.',
-  keeps: 'A chat keeps its role as it was when you gave it. Give it again after a change.',
-  sure: 'Delete it?',
-  pick: 'Role',
-  noRole: 'No role',
+  nameHelp: tr('Up to 40 characters.'),
+  words: tr('What the AI is told'),
+  wordsHelp: tr('Up to 1,500 characters. Leave it empty to set only what the AI may do.'),
+  access: tr('Access'),
+  tools: tr('Tools'),
+  toolsHelp: tr('The AI cannot use what you switch off.'),
+  keeps: tr('A chat keeps its role as it was when you gave it. Give it again after a change.'),
+  sure: tr('Delete it?'),
+  pick: tr('Role'),
+  noRole: tr('No role'),
 } as const;
 
 /** What the block of the user's own commands says. */
 export const COMMAND_WORDS = {
-  title: 'Your commands',
+  title: tr('Your commands'),
   explain:
-    'Commands you want the AI to have at hand, such as building a project or running one test. The AI asks for one by its name. It is approved and run like any other command: you see the whole command line first.',
-  none: 'No commands yet.',
-  off: 'Commands are off for every folder, so the AI is not told of these. Turn them on for a folder under Folders.',
-  nameHelp: 'Up to 32 of a-z, 0-9, - and _. The AI calls it my.name.',
-  argsHelp: 'Write {word} where the AI should fill something in, like {file}. Do not write secrets here: the file is not protected.',
-  folderHelp: 'A folder you granted, with commands on.',
-  sure: 'Delete it?',
+    tr('Commands you want the AI to have at hand, such as building a project or running one test. The AI asks for one by its name. It is approved and run like any other command: you see the whole command line first.'),
+  none: tr('No commands yet.'),
+  off: tr('Commands are off for every folder, so the AI is not told of these. Turn them on for a folder under Folders.'),
+  nameHelp: tr('Up to 32 of a-z, 0-9, - and _. The AI calls it my.name.'),
+  argsHelp: tr('Write {word} where the AI should fill something in, like {file}. Do not write secrets here: the file is not protected.'),
+  folderHelp: tr('A folder you granted, with commands on.'),
+  sure: tr('Delete it?'),
 } as const;
 
 /** The values a command's arguments ask the AI for, each once (as the engine reads them). */
@@ -931,115 +1051,191 @@ export function commandLine(c: { program: string; args: string[] }): string {
   return [c.program, ...c.args].map((a) => (a === '' || /[\s"]/.test(a) ? JSON.stringify(a) : a)).join(' ');
 }
 
+export const HOOK_WORDS = {
+  title: tr('Your hooks'),
+  explain:
+    tr('A hook is a program of yours that Galamay runs by itself before or after a tool, to check a change or to tidy a file. Before a tool it can only stop the call: unless it ends with exit code 0 in its time, the call is not run. After a tool it can only add a note to the result. While a hook runs before a call, the calls of other chats wait.'),
+  trust:
+    tr('You are not asked before a hook runs, in any approval mode. It gets the call as JSON on its standard input, with the arguments whole, and starts in the folder of its program, without a shell. Keep the program and its scripts where the AI cannot write.'),
+  none: tr('No hooks yet.'),
+  on: tr('On'),
+  before: tr('Before the tool'),
+  after: tr('After the tool'),
+  nameHelp: tr('Up to 32 of a-z, 0-9, - and _.'),
+  toolsHelp:
+    tr('A tool such as fs.write, or a start with a star, such as fs.* or *. Your own commands run as proc.run, and a hook for proc.run also sees lines in a terminal, restarts and text typed into a program. No hook runs for the help, the task list, plan mode, skills, project instructions, watches, reading and stopping processes, or chat.list and chat.answer. Hooks run in the order of this list, and the first that refuses ends it.'),
+  anyFolder: tr('Any folder'),
+  folderHelp:
+    tr('For calls that name a place in this folder, or a folder that holds it. A command can reach files its call does not name, so this limit does not cover them.'),
+  lost: tr('Your list of hooks could not be read, so nothing the AI asks for is run. Go on without the old hooks, or add them anew. The file:'),
+  goOn: tr('Go on without the old hooks'),
+  programHelp: tr('Its full path.'),
+  argsHelp: tr('Given as written; nothing of the call is put into them. Do not write secrets here: the file is not protected.'),
+  timeHelp: tr('1 to 60. A hook that takes longer is stopped.'),
+  badTime: tr('The time limit is a number of seconds from 1 to 60.'),
+  sure: tr('Delete it?'),
+} as const;
+
+/** When a hook runs and for what, as one line. */
+export function hookLine(h: { when: 'before' | 'after'; tools: string[]; timeout_secs: number }): string {
+  const vars = { tools: h.tools.join(', '), secs: String(h.timeout_secs) };
+  return h.when === 'before' ? tr('before {tools}, at most {secs} s', vars) : tr('after {tools}, at most {secs} s', vars);
+}
+
 /** What the Skills screen says. */
 export const SKILL_WORDS = {
   explain:
-    'A skill is a folder with a SKILL.md file of instructions for one kind of task. The AI is told each skill\'s name and one line, and reads the rest only when a task fits.',
+    tr('A skill is a folder with a SKILL.md file of instructions for one kind of task. The AI is told each skill\'s name and one line, and reads the rest only when a task fits.'),
   trust:
-    'A skill is text instructions that can ask the AI to run commands. Commands still need your approval as usual, but only add skills you trust.',
-  where: 'Skills in a granted folder are found in its .galamay/skills folder.',
-  none: 'No skills yet. Put a folder with a SKILL.md file in the skills folder.',
-  userSource: 'Yours, for every chat',
-  projectSource: 'From a granted folder',
-  broken: 'Broken, not offered',
-  on: 'On',
+    tr('A skill is text instructions that can ask the AI to run commands. Commands still need your approval as usual, but only add skills you trust.'),
+  where: tr('Skills in a granted folder are found in its .galamay/skills folder.'),
+  none: tr('No skills yet. Put a folder with a SKILL.md file in the skills folder.'),
+  userSource: tr('Yours, for every chat'),
+  projectSource: tr('From a granted folder'),
+  broken: tr('Broken, not offered'),
+  on: tr('On'),
 } as const;
 
 /** What Settings says about the web tools. */
 export const WEB_WORDS = {
-  legend: 'Web access',
-  label: 'Let the AI read web pages and send web requests',
-  help: 'Every call asks first, with the full address shown. Galamay refuses addresses on this computer and your network unless you allow them below, and never reaches the cloud metadata address.',
-  localLabel: 'Allow addresses on this computer and network',
-  localHelp: 'Such a call asks every time, in every mode except Bypass, and an allowed host below never covers it.',
-  localQuestion: 'Allow web calls to this computer and your network?',
-  localDetail: 'A page the AI reads could point it at your router, a local service or a program on this computer. Each call still asks, with the address shown.',
-  localConfirm: 'Allow local addresses',
-  readLabel: 'Hosts that may be read without asking in Auto mode',
-  writeLabel: 'Hosts that may also be changed without asking in Auto mode',
-  hostHelp: 'Host names such as docs.rs, one per line. *.docs.rs means every host below docs.rs.',
+  legend: tr('Web access'),
+  label: tr('Let the AI search the web, read web pages and send web requests'),
+  help: tr('Every call asks first, with the full address shown. Galamay refuses addresses on this computer and your network unless you allow them below, and never reaches the cloud metadata address.'),
+  localLabel: tr('Allow addresses on this computer and network'),
+  localHelp: tr('Such a call asks every time, in every mode except Bypass, and an allowed host below never covers it.'),
+  localQuestion: tr('Allow web calls to this computer and your network?'),
+  localDetail: tr('A page the AI reads could point it at your router, a local service or a program on this computer. Each call still asks, with the address shown.'),
+  localConfirm: tr('Allow local addresses'),
+  readLabel: tr('Hosts that may be read without asking in Auto mode'),
+  writeLabel: tr('Hosts that may also be changed without asking in Auto mode'),
+  hostHelp: tr('Host names such as docs.rs, one per line. *.docs.rs means every host below docs.rs.'),
+  searchLegend: tr('Where the AI searches'),
+  duckLabel: tr("DuckDuckGo's results page"),
+  duckHelp:
+    tr('No key and no account. The search words go to DuckDuckGo. Galamay reads its public page, which can change or refuse; the AI is then told that the search was not done.'),
+  searxLabel: tr('Your own SearXNG instance'),
+  searxHelp:
+    tr('The search words go to the instance you name, which passes them on to the search services it uses. It has to allow the JSON format. For one on this computer or network, allow local addresses above; each search then asks.'),
+  searxUrlLabel: tr('Address of the instance'),
+  searxUnsaved: tr('Not saved yet. Searches still go to DuckDuckGo until you save an address.'),
+  searxSave: tr('Save address'),
 } as const;
 
 /** What Settings says about the optional tool groups. */
 export const EXTRA_TOOL_WORDS = {
-  legend: 'Extra tools',
-  intro: 'Optional tools for the AI. Each is off until you turn it on, and the AI is told about a tool only while it is on.',
+  legend: tr('Extra tools'),
+  intro: tr('Optional tools for the AI. Each is off until you turn it on, and the AI is told about a tool only while it is on.'),
   groups: [
     {
       key: 'sys_info',
-      label: 'System information',
-      help: 'Lets the AI read the operating system, processor, memory, disks and the versions of a few developer tools. It never sees your user name, computer name, folders, network addresses or running programs. No question is asked.',
+      label: tr('System information'),
+      help: tr('Lets the AI read the operating system, processor, memory, disks and the versions of a few developer tools. It never sees your user name, computer name, folders, network addresses or running programs. No question is asked.'),
     },
     {
       key: 'sqlite',
-      label: 'Read SQLite databases',
-      help: 'Lets the AI run read-only queries on SQLite files inside a folder you gave it. It cannot change a database or open one outside your folders. No question is asked.',
+      label: tr('Read SQLite databases'),
+      help: tr('Lets the AI run read-only queries on SQLite files inside a folder you gave it. It cannot change a database or open one outside your folders. No question is asked.'),
     },
     {
       key: 'clipboard',
-      label: 'Clipboard',
-      help: 'Lets the AI ask to read or replace the text on your clipboard. You are asked every time, in every mode, and shown the text first. Nothing is sent until you allow it.',
+      label: tr('Clipboard'),
+      help: tr('Lets the AI ask to read or replace the text on your clipboard. You are asked every time, in every mode, and shown the text first. Nothing is sent until you allow it.'),
     },
     {
       key: 'screen',
-      label: 'Screenshots',
-      help: 'Lets the AI ask for a picture of a screen or of a window you choose. You are asked every time, in every mode, and shown the picture first. Nothing is sent until you allow it. Screenshots work on Windows only for now; on other systems the AI is told they are not available.',
+      label: tr('Screenshots'),
+      help: tr("Lets the AI ask for a picture of a screen or of a window you choose. You are asked every time, in every mode, and shown the picture first. Nothing is sent until you allow it. On Windows you can pick a window. On macOS and Linux only the whole screen is captured, by the system's own screenshot program. macOS needs Galamay allowed in System Settings, under Privacy and Security, Screen Recording; without that the picture can show the desktop without your windows. Linux needs one of grim, gnome-screenshot, spectacle, scrot, maim or ImageMagick."),
     },
   ],
 } as const;
 
 /** What an approval says about a clipboard or screen call. */
 export const EXTRA_CALL_WORDS = {
-  readTitle: 'The AI asks to read your clipboard.',
-  readNote: 'This is the text on the clipboard now. If you allow, the AI receives exactly this text, with values that look like secrets masked.',
-  readEmpty: 'The clipboard holds no text.',
-  writeTitle: 'The AI asks to put text on your clipboard.',
-  writeNote: 'This replaces what is on the clipboard now. The text below is exactly what will be put there.',
-  screenTitle: 'The AI asks for a picture of your screen.',
-  screenNote: 'This is the picture. If you allow, the AI receives exactly this picture, as a file attached to the chat.',
-  chooseTitle: 'The AI asks for a picture of a window. Choose which one.',
-  chooseNote: 'Nothing is captured until you pick a window. The AI cannot pick it for you.',
-  chooseLoad: 'Show open windows',
-  chooseNone: 'No window can be captured now.',
-  chooseButton: 'Use this window',
+  readTitle: tr('The AI asks to read your clipboard.'),
+  readNote: tr('This is the text on the clipboard now. If you allow, the AI receives exactly this text, with values that look like secrets masked.'),
+  readEmpty: tr('The clipboard holds no text.'),
+  writeTitle: tr('The AI asks to put text on your clipboard.'),
+  writeNote: tr('This replaces what is on the clipboard now. The text below is exactly what will be put there.'),
+  screenTitle: tr('The AI asks for a picture of your screen.'),
+  screenNote: tr('This is the picture. If you allow, the AI receives exactly this picture, as a file attached to the chat.'),
+  chooseTitle: tr('The AI asks for a picture of a window. Choose which one.'),
+  chooseNote: tr('Nothing is captured until you pick a window. The AI cannot pick it for you.'),
+  chooseLoad: tr('Show open windows'),
+  chooseNone: tr('No window can be captured now.'),
+  chooseButton: tr('Use this window'),
 } as const;
 
 /** What Settings says about the control server, for developers. */
 export const CONTROL_WORDS = {
-  legend: 'For developers',
-  label: 'Control server',
-  help: "Lets a program on this computer, such as a coding agent, see Galamay's chats, tasks and events, to find faults or to pass work to a chat. It cannot approve a request, grant a folder, change the mode or change any setting.",
-  onQuestion: 'Turn the control server on?',
-  onDetail: "Any program running under your user account can then read what Galamay sees: chat titles, task summaries, results and events.",
-  onConfirm: 'Turn on the control server',
-  address: 'Address',
-  token: 'Token',
-  tokenChanges: 'The token changes every time the control server starts.',
-  sendLabel: 'Allow sending messages into chats',
+  legend: tr('For developers'),
+  label: tr('Control server'),
+  help: tr("Lets a program on this computer, such as a coding agent, see Galamay's chats, tasks and events, to find faults or to pass work to a chat. It cannot approve a request, grant a folder, change the mode or change any setting."),
+  onQuestion: tr('Turn the control server on?'),
+  onDetail: tr("Any program running under your user account can then read what Galamay sees: chat titles, task summaries, results and events."),
+  onConfirm: tr('Turn on the control server'),
+  address: tr('Address'),
+  token: tr('Token'),
+  tokenChanges: tr('The token changes every time the control server starts.'),
+  sendLabel: tr('Allow sending messages into chats'),
   sendHelp:
-    'A program can then type a message into a chat as if you had typed it, at most one every 10 seconds per chat and 30 an hour. Use it only with a program you trust, on chats you do not mind it writing in.',
-  sendQuestion: 'Allow sending?',
-  sendDetail: 'A program on this computer can then write messages in your signed-in chats. It still cannot approve anything.',
-  sendConfirm: 'Allow sending',
-  turnedOff: 'The control server is off.',
-  turnedOffSending: 'The control server is off. Sending messages into chats is off too.',
+    tr('A program can then type a message into a chat as if you had typed it, at most one every 10 seconds per chat, and 30 an hour in all chats together. Use it only with a program you trust, on chats you do not mind it writing in.'),
+  sendQuestion: tr('Allow sending?'),
+  sendDetail: tr('A program on this computer can then write messages in your signed-in chats. It still cannot approve anything.'),
+  sendConfirm: tr('Allow sending'),
+  turnedOff: tr('The control server is off.'),
+  turnedOffSending: tr('The control server is off. Sending messages into chats is off too.'),
 } as const;
 
 /** What Settings says about letting an agent switch a site's two modes. */
 export const CONTROL_MODE_WORDS = {
-  label: 'Let agents switch Gemini between Chat and Task',
-  help: "A program using the control server can then ask a Gemini chat to switch, also when the chat already has messages. Galamay presses Gemini's own mode switch only when it is asked, and never Gemini's Allow button. With this off, only an empty new chat is switched. It changes the site's page, not anything in Galamay.",
+  label: tr('Let agents switch Gemini between Chat and Task'),
+  help: tr("A program using the control server can then ask a Gemini chat to switch, also when the chat already has messages. Galamay presses Gemini's own mode switch only when it is asked, and never Gemini's Allow button. With this off, only an empty new chat is switched. It changes the site's page, not anything in Galamay."),
 } as const;
 
+/** What Settings says about the tool server for other programs. */
+export const TOOL_SERVER_WORDS = {
+  legend: tr('Tool server'),
+  label: tr("Let other programs use Galamay's tools"),
+  help: tr('Another program on this computer that speaks MCP, such as an editor, a desktop chat app or an agent in a terminal, can then read and change files and run commands with Galamay, in your folders and with your approvals, History and Undo. It is not the control server below, which lets a program look at Galamay itself.'),
+  onQuestion: tr('Turn the tool server on?'),
+  onDetail:
+    tr('A program that has the address and the token can then use these tools. Each one starts read only and can read the files in your folders. You raise it under Chat access, and it asks for approval as a chat does; in Bypass it is treated as Auto. Give the token only to programs you trust.'),
+  onConfirm: tr('Turn on the tool server'),
+  address: tr('Address'),
+  token: tr('Token'),
+  add: tr('To add it to a program, choose an HTTP tool server (also called Streamable HTTP), give it this address, and add a header named Authorization whose value is the word Bearer, a space, and the token.'),
+  kept: tr('The address and the token stay the same when Galamay starts again.'),
+  newToken: tr('New token'),
+  newTokenQuestion: tr('Make a new token?'),
+  newTokenDetail: tr('Every program that has the old token is cut off and needs the new one.'),
+  newTokenConfirm: tr('Make a new token'),
+  newPort: tr('Use another port'),
+  newPortNote: tr('Programs then need the new address.'),
+  programs: tr('Connected programs'),
+  none: tr('No program is connected.'),
+  disconnect: tr('Disconnect'),
+  disconnectNote: tr('Disconnecting stops its work and what it left running.'),
+  turnedOff: tr('The tool server is off.'),
+} as const;
+
+/** The note under a connected program in Chat access. */
+export const PROGRAM_ACCESS_WORDS = {
+  own: tr('Set by you for this program, while it is connected.'),
+  starts: tr('A program starts read only. What you set here holds while it is connected.'),
+} as const;
+
+/** Said where a task or a request belongs to a connected program. */
+export const FROM_PROGRAM = tr('From another program on this computer, not from a browser chat.');
+
 /** The two modes of a site that has them, as the chat's name is followed by. */
-export const SITE_MODE_WORDS: Record<SiteMode, string> = { chat: 'Chat', task: 'Task' };
+export const SITE_MODE_WORDS: Record<SiteMode, string> = { chat: tr('Chat'), task: tr('Task') };
 
 /**
  * A chat tab that waits because it is in the background. One sentence, for
  * Status, the task's page and the Sites screen, worded as the extension's
  * own page note is.
  */
-export const TAB_HIDDEN_WORDS = "This chat's tab is in the background. Open it so the site goes on.";
+export const TAB_HIDDEN_WORDS = tr("This chat's page is not on screen: its tab is in the background, or another window covers the browser. Show it so the site goes on.");
 
 /**
  * A chat page's state in the words the page's chip uses: ready, working,
@@ -1047,58 +1243,149 @@ export const TAB_HIDDEN_WORDS = "This chat's tab is in the background. Open it s
  * site needs the user; null when it does not.
  */
 export const CHAT_STATE_WORDS: Record<PageState, { word: string; needs: string | null }> = {
-  ready: { word: 'ready', needs: null },
-  busy: { word: 'working', needs: null },
-  signed_out: { word: 'needs you', needs: 'Signed out of the site' },
-  message_cap: { word: 'needs you', needs: "The site's message limit is reached" },
-  captcha: { word: 'needs you', needs: 'The site is checking that you are a person' },
-  needs_user: { word: 'needs you', needs: 'The site is asking something' },
-  error: { word: 'not readable', needs: 'Galamay could not read the page' },
+  ready: { word: tr('ready'), needs: null },
+  busy: { word: tr('working'), needs: null },
+  signed_out: { word: tr('needs you'), needs: tr('Signed out of the site') },
+  message_cap: { word: tr('needs you'), needs: tr("The site's message limit is reached") },
+  captcha: { word: tr('needs you'), needs: tr('The site is checking that you are a person') },
+  needs_user: { word: tr('needs you'), needs: tr('The site is asking something') },
+  error: { word: tr('not readable'), needs: tr('Galamay could not read the page') },
 };
 
 /** What the Sites screen says. */
 export const SITES_WORDS = {
-  title: 'Sites',
-  lead: 'The chat sites Galamay works on, and the chats open on them now. Galamay works in the browser where the extension is installed: open a site there, or press Open to start a new chat in your default browser.',
-  noExtension: 'No browser is connected.',
+  title: tr('Sites'),
+  lead: tr('The chat sites Galamay works on, and the chats open on them now. Galamay works in the browser where the extension is installed: open a site there, or press Open to start a new chat in your default browser.'),
+  noExtension: tr('No browser is connected.'),
   noExtensionDetail:
-    'Galamay works in the browser where the extension is installed. Open that browser with the Galamay extension; the sites it supports are listed here once it connects.',
-  noChat: 'No chat is open on this site.',
-  open: 'Open',
-  openLabel: (name: string): string => `Open a new chat on ${name}`,
-  opens: 'Opens a new chat in your default browser. You sign in on the site yourself.',
-  lastCheck: (fine: boolean, when: string): string => `Last check ${when}: ${fine ? 'the page looks as expected.' : "the page does not look the way Galamay expects."}`,
-  noCheck: 'Not checked yet.',
+    tr('Galamay works in the browser where the extension is installed. Open that browser with the Galamay extension; the sites it supports are listed here once it connects.'),
+  noChat: tr('No chat is open on this site.'),
+  open: tr('Open'),
+  openLabel: (name: string): string => tr('Open a new chat on {name}', { name }),
+  opens: tr('Opens a new chat in your default browser. You sign in on the site yourself.'),
+  lastCheck: (fine: boolean, when: string): string =>
+    fine ? tr('Last check {when}: the page looks as expected.', { when }) : tr('Last check {when}: the page does not look the way Galamay expects.', { when }),
+  noCheck: tr('Not checked yet.'),
 } as const;
 
 /** What the site check says about a chat's page. */
 export const SITE_CHECK_WORDS = {
-  warning: "This site's page does not look the way Galamay expects. Sending or reading may fail until Galamay is updated.",
-  again: 'Check again',
-  start: "Check this site's page",
-  checking: 'Checking the page.',
-  fine: 'Checked just now: the page looks as expected.',
-  noAnswer: "The browser did not answer. Is the chat's tab still open?",
+  warning: tr("This site's page does not look the way Galamay expects. Sending or reading may fail until Galamay is updated."),
+  again: tr('Check again'),
+  start: tr("Check this site's page"),
+  checking: tr('Checking the page.'),
+  fine: tr('Checked just now: the page looks as expected.'),
+  noAnswer: tr("The browser did not answer. Is the chat's tab still open?"),
 } as const;
 
 export const SELF_CHECK_LOOK: Record<CheckLine['state'], StatusLook> = {
-  ok: { palette: 'done', glyph: 'done', word: 'works' },
-  todo: { palette: 'waiting', glyph: 'waiting', word: 'to do' },
-  problem: { palette: 'failed', glyph: 'failed', word: 'problem' },
+  ok: { palette: 'done', glyph: 'done', word: tr('works') },
+  todo: { palette: 'waiting', glyph: 'waiting', word: tr('to do') },
+  problem: { palette: 'failed', glyph: 'failed', word: tr('problem') },
 };
 
 export const SELF_CHECK_WORDS = {
-  what: 'Galamay tries its data folder, the link with the browser, your folders and the open chat pages. It writes nothing in your folders.',
-  running: 'Checking.',
-  fine: 'Everything works.',
-  notAll: 'Some lines need a look.',
-  start: 'Check that everything works',
-  again: 'Check again',
-  names: { storage: 'Saving', extension: 'Browser extension', folders: 'Your folders', page: 'Chat pages' },
+  what: tr('Galamay tries its data folder, the link with the browser, your folders and the open chat pages. It writes nothing in your folders.'),
+  running: tr('Checking.'),
+  fine: tr('Everything works.'),
+  notAll: tr('Some lines need a look.'),
+  start: tr('Check that everything works'),
+  again: tr('Check again'),
+  names: { storage: tr('Saving'), extension: tr('Browser extension'), folders: tr('Your folders'), page: tr('Chat pages') },
   places: {
     storage: null,
-    extension: { screen: 'pairing', label: 'Go to pairing' },
-    folders: { screen: 'folders', label: 'Go to folders' },
-    page: { screen: 'sites', label: 'See the sites' },
+    extension: { screen: 'pairing', label: tr('Go to pairing') },
+    folders: { screen: 'folders', label: tr('Go to folders') },
+    page: { screen: 'sites', label: tr('See the sites') },
   },
 } as const;
+
+/** The extension connected does not know how to type a message of Galamay's at once. */
+export const UPDATE_EXTENSION = tr('Update the Galamay extension: this version cannot take the messages Galamay sends by itself, so none is sent.');
+
+export const SCHEDULE_WORDS = {
+  title: tr('Scheduled messages'),
+  explain:
+    tr('Galamay types a message into a chat at a set time and sends it as yours, with a first line that says Galamay sent it and you may be away. It does this only while it runs, and only into a chat that is open: it opens no tab and no new chat.'),
+  limits:
+    tr('If the chat is busy or not open, Galamay waits up to 15 minutes, then the message counts as missed. Three misses or failures in a row pause it. Nothing is sent in Bypass. At most one a minute and 24 a day in one chat, and 60 a day in all. After such a message, until you write in that chat, Galamay is as careful there as after the AI has read a file: Auto then asks before a delete too.'),
+  sites: tr("The chat site counts these messages like your own. Some sites do not allow automatic use, so know their rules before you save one."),
+  none: tr('No scheduled messages yet.'),
+  noChat: tr('Open a chat on one of the sites first: a message goes into a chat that is already there.'),
+  add: tr('Add a message'),
+  name: 'Name',
+  chat: tr('Chat'),
+  source: tr('Message'),
+  ownText: tr('Written here'),
+  savedPrompt: tr('One of your saved prompts'),
+  text: tr('Text'),
+  prompt: tr('Saved prompt'),
+  promptHelp: tr('The prompt is read when the message is sent. {input} in it is left empty.'),
+  noPrompts: tr('You have no saved prompts.'),
+  when: tr('When'),
+  once: tr('Once'),
+  days: tr('On chosen days'),
+  hours: tr('Every few hours'),
+  at: tr('Date and time'),
+  time: tr('Time'),
+  every: tr('Hours between two messages'),
+  timeHelp: tr("Times are this computer's local time."),
+  runNow: tr('Run now'),
+  pause: tr('Pause'),
+  goOn: tr('Go on'),
+  sure: tr('Remove it'),
+  paused: tr('Paused.'),
+  pausedByFailures: tr('Paused after three misses or failures in a row.'),
+  notOpen: tr('The chat is not open now.'),
+  gone: (name: string): string => tr('"{name}" is not among your saved prompts any more.', { name }),
+} as const;
+
+export const AWAY_WORDS = {
+  label: tr('Tell the AI when its processes end'),
+  on: tr('While you are away, Galamay writes one short message into this chat when a command it left running ends. After one, until you write there, Auto asks before a delete too. Nothing in Bypass, and at most 5 in a row without a word from you.'),
+  resting: tr('It has had 5 in a row. Write in this chat or answer an approval there, and it goes on.'),
+} as const;
+
+/** The two switches for work between chats, and what goes with them. */
+export const HELPER_WORDS = {
+  ask: tr('May ask other chats'),
+  takes: tr('Takes work from other chats'),
+  last: tr('Last request:'),
+  named: (name: string): string => tr('Other chats and the AI know this chat as {name}.', { name }),
+  told: tr('A question from another chat is typed into this one, so its text goes to another service, and the site counts the message like your own. The answer goes back to the asking chat\'s site, and may hold what this chat contains, including output of commands running in it.'),
+  asked: (level: string): string =>
+    tr('Another chat asked this one for work. Until you write in it, its access is {level}, Bypass counts as Auto, and it cannot ask other chats.', { level }),
+} as const;
+
+export const WEEKDAYS = [tr('Mon'), tr('Tue'), tr('Wed'), tr('Thu'), tr('Fri'), tr('Sat'), tr('Sun')] as const;
+
+/** When a scheduled message goes, in words. */
+export function scheduleWords(w: When): string {
+  switch (w.kind) {
+    case 'once': {
+      const d = new Date(w.at);
+      return tr('Once, {time}', { time: Number.isNaN(d.getTime()) ? w.at : `${dateFmt.format(d)} ${timeFmt.format(d)}` });
+    }
+    case 'days': {
+      if (w.days.length === 7) return tr('Every day at {time}', { time: w.time });
+      const days = [...w.days].sort((a, b) => a - b).map((d) => WEEKDAYS[d - 1]).join(', ');
+      return tr('{days} at {time}', { days, time: w.time });
+    }
+    case 'hours':
+      return trn(w.hours, 'Every hour', 'Every {n} hours', { n: String(w.hours) });
+  }
+}
+
+/** The last thing a schedule did, in words. */
+export function lastRunWords(last: LastRun, now: Date = new Date()): string {
+  const vars = { when: whenMs(last.at, now), why: say(last.why ?? '') };
+  switch (last.result) {
+    case 'sent':
+      return last.why ? tr('Sent {when}: {why}.', vars) : tr('Sent {when}.', vars);
+    case 'missed':
+      return last.why ? tr('Missed {when}: {why}.', vars) : tr('Missed {when}.', vars);
+    case 'failed':
+      return last.why ? tr('Failed {when}: {why}.', vars) : tr('Failed {when}.', vars);
+  }
+}
+

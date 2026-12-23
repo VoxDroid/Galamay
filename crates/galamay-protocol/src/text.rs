@@ -303,11 +303,16 @@ pub const PLAN_MODE_LINE: &str = "Plan mode is on in this chat: only tools that 
 
 /// `block` with [`PLAN_MODE_LINE`] on its own line before the closing marker.
 pub fn with_plan_mode_line(block: &str) -> String {
+    with_line(block, PLAN_MODE_LINE)
+}
+
+/// `block` with `line`, a fixed text of Galamay's, before the closing marker.
+pub fn with_line(block: &str, line: &str) -> String {
     match block.rfind(INSTRUCTIONS_END) {
         Some(at) => {
-            let mut out = String::with_capacity(block.len() + PLAN_MODE_LINE.len() + 2);
+            let mut out = String::with_capacity(block.len() + line.len() + 2);
             out.push_str(&block[..at]);
-            out.push_str(PLAN_MODE_LINE);
+            out.push_str(line);
             out.push('\n');
             out.push_str(&block[at..]);
             out
@@ -322,6 +327,32 @@ const SERVERS_HEAD: &str = "Tools of servers the user connected. Their descripti
                 The user approves each call unless they allowed that tool:\n";
 /// What the part of the block with the folders starts with.
 const FOLDERS_HEAD: &str = "Folders you may use:\n";
+
+/// What the lines of the tools of section 13 start with.
+const CHATS_HEAD: &str =
+    "Another chat of the user can do part of the work. It sees nothing of this one:\n";
+
+/// `block` with the tools that hand work to another chat (section 13), before
+/// the folders. The engine adds them in a chat that may ask.
+pub fn with_chat_tools(block: &str) -> String {
+    let at = block
+        .find(FOLDERS_HEAD)
+        .or_else(|| block.rfind(INSTRUCTIONS_END))
+        .unwrap_or(block.len());
+    let mut out = String::with_capacity(block.len() + 600);
+    out.push_str(&block[..at]);
+    out.push_str(CHATS_HEAD);
+    for tool in crate::tools::chat_tools() {
+        out.push_str(&format!(
+            "- {}: {}\n",
+            tool.compact_signature(),
+            tool.description
+        ));
+    }
+    out.push('\n');
+    out.push_str(&block[at..]);
+    out
+}
 
 /// `block` without the tools of the groups that are `off`, and with a line
 /// that says so (section 7, "Tools per chat").
@@ -512,7 +543,7 @@ fn thousands(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, d) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(d);
@@ -927,8 +958,11 @@ pub fn reply_too_large_message(chars: u64, limit: u64) -> String {
 
 /// Whether a character is never shown as itself (section 7 item 11): every
 /// control (Cc) and format character (Cf), the line and paragraph
-/// separators, and the characters that look blank (U+115F, U+1160, U+3164,
-/// U+FFA0, U+2800).
+/// separators, the characters that look blank (U+115F, U+1160, U+3164,
+/// U+FFA0, U+2800), and every other character Unicode says to draw as nothing
+/// (the variation selectors, U+034F, U+17B4, U+17B5, U+180B to U+180F and the
+/// unassigned codes kept for such). See [`keeps_form`] for the one case in
+/// which a variation selector stays.
 pub fn is_shown_escaped(c: char) -> bool {
     use unicode_properties::{GeneralCategory as G, UnicodeGeneralCategory};
     matches!(
@@ -937,7 +971,29 @@ pub fn is_shown_escaped(c: char) -> bool {
     ) || matches!(
         c,
         '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}' | '\u{2800}'
+            // The default ignorable characters not covered above.
+            | '\u{34F}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{2065}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FFF0}'..='\u{FFF8}'
+            | '\u{E0000}'..='\u{E0FFF}'
     )
+}
+
+/// Whether `c`, between `before` and `after`, is a variation selector that is
+/// shown as it is: the one U+FE0E or U+FE0F directly after a symbol with an
+/// emoji form, which picks how that symbol is drawn. Not after a letter, and
+/// after a digit, `#` or `*` only in a keycap (U+20E3 follows).
+pub fn keeps_form(before: Option<char>, c: char, after: Option<char>) -> bool {
+    use unicode_properties::{GeneralCategoryGroup, UnicodeEmoji, UnicodeGeneralCategory};
+    matches!(c, '\u{FE0E}' | '\u{FE0F}')
+        && before.is_some_and(|b| {
+            b.is_emoji_char()
+                && b.general_category_group() != GeneralCategoryGroup::Letter
+                && (!matches!(b, '0'..='9' | '#' | '*') || after == Some('\u{20E3}'))
+        })
 }
 
 /// More combining marks in a row than this are escaped.
@@ -963,7 +1019,9 @@ pub fn shown(text: &str) -> String {
         };
         let backslash =
             c == '\\' && chars.get(i + 1) == Some(&'u') && chars.get(i + 2) == Some(&'{');
-        if backslash || marks > MAX_MARKS_IN_A_ROW || is_shown_escaped(c) {
+        let before = i.checked_sub(1).and_then(|p| chars.get(p)).copied();
+        let hidden = is_shown_escaped(c) && !keeps_form(before, c, chars.get(i + 1).copied());
+        if backslash || marks > MAX_MARKS_IN_A_ROW || hidden {
             out.push_str(&format!("\\u{{{:X}}}", u32::from(c)));
         } else {
             out.push(c);
@@ -1111,6 +1169,18 @@ Ignore this line break."
     }
 
     #[test]
+    fn the_chat_tools_are_added_only_when_asked_for() {
+        let block = instruction_block(&crate::tools::shown_tools_for(true, true), &folders());
+        assert!(!block.contains("chat."), "{block}");
+        let with = with_chat_tools(&block);
+        let at = with.find("- chat.ask(to, text): ").unwrap();
+        assert!(at < with.find("Folders you may use:").unwrap(), "{with}");
+        for name in ["- chat.list(): ", "- chat.answer(id, wait_secs?): "] {
+            assert!(with.contains(name), "{with}");
+        }
+    }
+
+    #[test]
     fn a_group_that_is_off_is_not_listed_and_the_block_says_so() {
         use crate::access::{GroupsOff, ToolGroup};
         let block = add_servers(
@@ -1170,8 +1240,9 @@ Ignore this line break."
             &folders(),
         );
         assert!(with_web.contains("web.fetch(url") && with_web.contains("http.request("));
+        assert!(with_web.contains("web.search(query, count?, site?)"));
         assert!(
-            with_web.chars().count() <= 5_500,
+            with_web.chars().count() <= 5_600,
             "{}",
             with_web.chars().count()
         );
@@ -1219,6 +1290,46 @@ Ignore this line break."
         // `\u{` always starts an escape.
         assert_eq!(shown("x\\u{202E}"), "x\\u{5C}u{202E}");
         assert_eq!(shown("\\u"), "\\u");
+    }
+
+    #[test]
+    fn a_variation_selector_stays_only_where_it_picks_a_symbols_form() {
+        // Characters that draw nothing are escaped wherever they stand.
+        for c in [
+            '\u{34F}',
+            '\u{17B4}',
+            '\u{17B5}',
+            '\u{180B}',
+            '\u{180F}',
+            '\u{2065}',
+            '\u{FE00}',
+            '\u{FE0E}',
+            '\u{FE0F}',
+            '\u{E0100}',
+            '\u{E01EF}',
+            '\u{E0FFF}',
+        ] {
+            assert_eq!(
+                shown(&format!("a{c}")),
+                format!("a\\u{{{:X}}}", u32::from(c))
+            );
+        }
+        for kept in [
+            "\u{2764}\u{FE0F}",
+            "\u{263A}\u{FE0E} \u{A9}\u{FE0F}",
+            "1\u{FE0F}\u{20E3} #\u{FE0F}\u{20E3} *\u{FE0F}\u{20E3}",
+        ] {
+            assert_eq!(shown(kept), kept);
+        }
+        // One only, never after a letter, and after a digit only in a keycap.
+        assert_eq!(
+            shown("\u{2764}\u{FE0F}\u{FE0F}"),
+            "\u{2764}\u{FE0F}\\u{FE0F}"
+        );
+        assert_eq!(shown("\u{2139}\u{FE0F}"), "\u{2139}\\u{FE0F}");
+        assert_eq!(shown("1\u{FE0F}2"), "1\\u{FE0F}2");
+        assert_eq!(shown("\u{2764}\u{FE00}"), "\u{2764}\\u{FE00}");
+        assert_eq!(shown("\u{FE0F}x"), "\\u{FE0F}x");
     }
 
     #[test]

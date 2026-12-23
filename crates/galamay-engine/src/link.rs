@@ -38,7 +38,7 @@ use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 
 use crate::config::{EXCHANGE_TIMEOUT, IDLE_TIMEOUT, MAX_REFUSALS};
 use crate::core::CoreMsg;
-use crate::events::EngineEvent;
+use crate::events::{BrowserFamily, EngineEvent};
 use crate::mapping::clip;
 use crate::pairing::{ClosedWhy, Exchange, Failed};
 use crate::secure::{new_nonce, new_scalar_seed};
@@ -80,6 +80,15 @@ pub(crate) fn origin_is_extension(origin: &str) -> bool {
         .is_some_and(is_firefox_uuid)
 }
 
+/// The kind of browser of an origin that [`origin_is_extension`] accepts.
+fn family(origin: &str) -> BrowserFamily {
+    if origin.starts_with(FIREFOX_ORIGIN_PREFIX) {
+        BrowserFamily::Firefox
+    } else {
+        BrowserFamily::Chromium
+    }
+}
+
 fn is_firefox_uuid(id: &str) -> bool {
     let groups: Vec<&str> = id.split('-').collect();
     groups.len() == 5
@@ -97,7 +106,8 @@ pub(crate) enum Refusal {
     Path,
     Host,
     Origin,
-    NotPairedOrigin,
+    /// An extension, but not the paired one.
+    NotPairedOrigin(BrowserFamily),
     NotUpgrade,
 }
 
@@ -155,7 +165,7 @@ pub(crate) fn check_upgrade(
     }
     if let Some(paired) = paired_origin {
         if origin != paired {
-            return Err(Refusal::NotPairedOrigin);
+            return Err(Refusal::NotPairedOrigin(family(origin)));
         }
     }
     let upgrade = single_header(&req, "upgrade").ok_or(Refusal::NotUpgrade)?;
@@ -310,7 +320,10 @@ async fn upgrade(shared: &Shared, tcp: &mut TcpStream) -> Option<(String, Vec<u8
     let paired = shared.pairing().paired_origin().map(str::to_owned);
     let accepted = match check_upgrade(&head, shared.port, paired.as_deref()) {
         Ok(a) => a,
-        Err(_) => {
+        Err(why) => {
+            if let Refusal::NotPairedOrigin(browser) = why {
+                shared.turned_away(browser);
+            }
             let _ = tokio::time::timeout(Duration::from_secs(2), async {
                 let _ = tcp.write_all(FORBIDDEN).await;
                 let _ = tcp.shutdown().await;
@@ -367,6 +380,8 @@ enum Stage {
     HelloChallenged {
         ex: Exchange,
         ext_version: String,
+        /// The extension knows `now` on a `say`.
+        say_now: bool,
         pending: bool,
     },
     /// `welcome` sent: the session is open.
@@ -617,18 +632,22 @@ impl Conn {
                 // details are taken only from `client_info`, after the
                 // session is proven.
                 ExtensionMessage::Hello {
-                    nonce, ext_version, ..
+                    nonce,
+                    ext_version,
+                    say_now,
+                    ..
                 },
-            ) if !self.hello_used => self.on_hello(id, *nonce.bytes(), &ext_version),
+            ) if !self.hello_used => self.on_hello(id, *nonce.bytes(), &ext_version, say_now),
             (
                 Stage::HelloChallenged {
                     ex,
                     ext_version,
+                    say_now,
                     pending,
                 },
                 ExtensionMessage::Prove { proof },
             ) => {
-                self.on_prove(id, &ex, proof.bytes(), &ext_version, pending)
+                self.on_prove(id, &ex, proof.bytes(), (&ext_version, say_now), pending)
                     .await
             }
             (Stage::Authed, m) => {
@@ -861,7 +880,7 @@ impl Conn {
     /// `hello`: answer with the engine's nonce and its proof of `K`, or
     /// `not_paired`. A connection whose pending pairing is gone by now is
     /// told how its code ended.
-    fn on_hello(&mut self, id: MessageId, ne: [u8; 32], ext_version: &str) -> Flow {
+    fn on_hello(&mut self, id: MessageId, ne: [u8; 32], ext_version: &str, say_now: bool) -> Flow {
         self.hello_used = true;
         if let Some(why) = self.pending_gone() {
             let _ = self.closed(id, why);
@@ -911,6 +930,7 @@ impl Conn {
         self.stage = Stage::HelloChallenged {
             ex,
             ext_version: clip(ext_version, 64),
+            say_now,
             pending,
         };
         self.set_phase(Phase::Exchange { since: now });
@@ -929,7 +949,7 @@ impl Conn {
         id: MessageId,
         ex: &Exchange,
         proof: &[u8; 32],
-        ext_version: &str,
+        (ext_version, say_now): (&str, bool),
         pending: bool,
     ) -> Flow {
         // A pending pairing gone by now is told how its code ended.
@@ -1005,6 +1025,7 @@ impl Conn {
             conn: self.id,
             tx: self.out.clone(),
             ext_version: ext_version.to_owned(),
+            say_now,
         };
         if self.core_tx.send(msg).await.is_err() {
             return Flow::Close(KILL_SHUTDOWN);
@@ -1311,7 +1332,7 @@ mod tests {
                 47615,
                 Some(firefox)
             ),
-            Err(Refusal::NotPairedOrigin)
+            Err(Refusal::NotPairedOrigin(BrowserFamily::Chromium))
         );
         assert_eq!(
             check_upgrade(
@@ -1319,7 +1340,7 @@ mod tests {
                 47615,
                 Some(ORIGIN)
             ),
-            Err(Refusal::NotPairedOrigin)
+            Err(Refusal::NotPairedOrigin(BrowserFamily::Firefox))
         );
     }
 
@@ -1332,7 +1353,7 @@ mod tests {
                 47615,
                 Some(ORIGIN)
             ),
-            Err(Refusal::NotPairedOrigin)
+            Err(Refusal::NotPairedOrigin(BrowserFamily::Chromium))
         );
         assert!(
             check_upgrade(

@@ -3,10 +3,12 @@
   import type { ApprovalMode, CallPreview, PathStyle, Remember } from '../../shared/protocol.ts';
   import { EARLIER_TASKS_SHOWN, newerFirst, type BgToPanel, type Mode, type Snapshot } from '../../shared/internal.ts';
   import { connectBackground, type BackgroundLink } from '../lib/background.ts';
-  import { adapterStateText, filesNoteText, linkNeedsPairing, noticeAlertKind, pageNoteText, pageProblemText, plural, PROBE_PROBLEM_TEXT } from '../lib/text.ts';
+  import { adapterStateText, filesNoteText, linkNeedsPairing, noticeAlertKind, pageNoteText, pageProblemText, PROBE_PROBLEM_TEXT } from '../lib/text.ts';
   import { setPathStyle } from '../lib/visible.ts';
   import { keepUnchanged } from '../lib/snapshot.ts';
   import Alert from '../components/Alert.svelte';
+  import PageFileNotice from '../components/PageFileNotice.svelte';
+  import { claimsAgain } from '../lib/attach-page.ts';
   import ApprovalModeRow from '../components/ApprovalModeRow.svelte';
   import ChatLimitsLine from '../components/ChatLimitsLine.svelte';
   import EarlierTasks from '../components/EarlierTasks.svelte';
@@ -18,7 +20,11 @@
   import TaskPanel from '../components/TaskPanel.svelte';
   import ActivityLine from '../components/ActivityLine.svelte';
   import PromptList from '../components/PromptList.svelte';
+  import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+  import AttachPage from '../components/AttachPage.svelte';
+  import { ATTACH_LOST } from '../lib/attach-page.ts';
   import SiteAccess from '../components/SiteAccess.svelte';
+  import { tr, trn } from '../../generated/i18n/tr.ts';
 
   /** A panel opened for one tab carries `?tab=<id>`; the global panel follows the active tab. */
 
@@ -72,16 +78,20 @@
       snapshot = keepUnchanged(snapshot, m.snapshot);
       if (notice && notice.at !== standing()) notice = null;
     } else if (m.k === 'refused') notice = { text: m.why, note: m.note === true, at: standing() };
+    else if (m.k === 'attach_result') attachAnswered(m.req, m.error);
   }
 
   async function followActiveTab(): Promise<void> {
     if (fixedTab !== null) return;
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    activeTab = tab?.id ?? null;
+    const next = tab?.id ?? null;
+    // What was not done was about the tab left.
+    if (next !== activeTab) notice = null;
+    activeTab = next;
   }
 
   onMount(() => {
-    bg = connectBackground(onMessage);
+    bg = connectBackground(onMessage, attachLost, () => claimsAgain(claimed));
     void followActiveTab();
     const onActivated = (): void => void followActiveTab();
     const onUpdated = (): void => void followActiveTab();
@@ -129,6 +139,38 @@
     if (activeTab !== null) bg?.post({ k: 'again', tab: activeTab });
   }
 
+  /** "Attach a page" requests waiting for the background, by number. */
+  const attaching = new SvelteMap<number, (error: string | null) => void>();
+  let attachReq = 0;
+
+  function sendPages(tab: number, name: string, text: string): Promise<string | null> {
+    return new Promise((resolve) => {
+      const req = ++attachReq;
+      attaching.set(req, resolve);
+      if (bg === null) attachAnswered(req, ATTACH_LOST);
+      else bg.post({ k: 'attach_page', req, tab, name, text });
+    });
+  }
+
+  function attachAnswered(req: number, error: string | null): void {
+    attaching.get(req)?.(error);
+    attaching.delete(req);
+  }
+
+  /** The background restarted: it no longer knows what was asked. */
+  function attachLost(): void {
+    for (const req of [...attaching.keys()]) attachAnswered(req, ATTACH_LOST);
+  }
+
+  /** The permission entries "Attach a page" has open in this panel (src/shared/page-access.ts). */
+  const claimed = new SvelteSet<string>();
+
+  function claimAccess(id: string, open: boolean): void {
+    if (open) claimed.add(id);
+    else claimed.delete(id);
+    bg?.post({ k: 'page_access', id, open });
+  }
+
   function insertPrompt(name: string): void {
     if (activeTab !== null) bg?.post({ k: 'insert', tab: activeTab, name });
   }
@@ -162,14 +204,15 @@
   <header class="top">
     <Mark size={24} />
     <h1 class="display d1">Galamay</h1>
-    <span class="spacer"></span>
-    <!-- Pairing again, or with another app, should not depend on the link being down. While the
-         status line below offers "Pair with the app", that is the one Pairing control shown. -->
-    {#if snapshot === null || !linkNeedsPairing(snapshot.link)}
-      <button type="button" class="text-btn sm" data-testid="open-pairing" onclick={openPairing}>Pairing</button>
-    {/if}
-    <button type="button" class="text-btn sm" data-testid="open-help" onclick={() => (info = 'help')}>Help</button>
-    <button type="button" class="text-btn sm" data-testid="open-about" onclick={() => (info = 'about')}>About</button>
+    <div class="links">
+      <!-- Pairing again, or with another app, should not depend on the link being down. While the
+           status line below offers "Pair with the app", that is the one Pairing control shown. -->
+      {#if snapshot === null || !linkNeedsPairing(snapshot.link)}
+        <button type="button" class="text-btn sm" data-testid="open-pairing" onclick={openPairing}>{tr('Pairing')}</button>
+      {/if}
+      <button type="button" class="text-btn sm" data-testid="open-help" onclick={() => (info = 'help')}>{tr('Help')}</button>
+      <button type="button" class="text-btn sm" data-testid="open-about" onclick={() => (info = 'about')}>{tr('About')}</button>
+    </div>
   </header>
 
   <SiteAccess />
@@ -177,13 +220,14 @@
   {#if info !== null}
     <InfoView view={info} onback={() => (info = null)} />
   {:else if snapshot === null}
-    <p class="sm muted">Loading.</p>
+    <p class="sm muted">{tr('Loading.')}</p>
   {:else}
     <LinkStatusLine status={snapshot.link} onPair={openPairing} onRetry={() => bg?.post({ k: 'reconnect' })} />
     {#if tabInfo}
       <p class="chat sm" data-testid="chat-state" data-state={tabInfo.state}>
         <span class="strong">{tabInfo.providerName}</span>
-        <span class="muted">{tabInfo.live ? adapterStateText(tabInfo.state) : 'Page closed or reloading'}</span>
+        <span class="muted">{tabInfo.live ? adapterStateText(tabInfo.state) : tr('Page closed or reloading')}</span>
+        {#if tabInfo.model !== undefined}<span class="muted" data-testid="chat-model">{tr('Model: {model}', { model: tabInfo.model })}</span>{/if}
       </p>
       {#if tabInfo.live && pageProblemText(tabInfo.problems) !== null}
         <p class="sm" data-testid="page-problem">{pageProblemText(tabInfo.problems)}</p>
@@ -191,8 +235,12 @@
       {#if tabInfo.live && tabInfo.probeFailed === true && !tabInfo.problems.includes('off_route')}
         <p class="sm muted" data-testid="probe-problem">
           {PROBE_PROBLEM_TEXT}
-          <button type="button" class="text-btn sm" data-testid="probe-again" onclick={checkAgain}>Check again</button>
+          <button type="button" class="text-btn sm" data-testid="probe-again" onclick={checkAgain}>{tr('Check again')}</button>
         </p>
+      {/if}
+      {#if tabInfo.pageFile === true}
+        {@const tab = tabInfo.tab}
+        <PageFileNotice gone={() => bg?.post({ k: 'file_gone', tab })} />
       {/if}
       {#if tabInfo.live}
         {#each tabInfo.notes as note (note)}
@@ -228,6 +276,18 @@
       onlower={lowerMode}
     />
     {#if chatPage !== null && snapshot.prompts.length > 0}<PromptList prompts={snapshot.prompts} oninsert={insertPrompt} />{/if}
+    {#if chatPage !== null && tabInfo}
+      {@const tab = tabInfo.tab}
+      {@const provider = snapshot.providers.find((p) => p.id === tabInfo.provider)}
+      {#key tab}
+        <AttachPage
+          site={tabInfo.providerName}
+          noWay={provider?.attach === 'none'}
+          send={(name: string, text: string) => sendPages(tab, name, text)}
+          claim={claimAccess}
+        />
+      {/key}
+    {/if}
 
     <hr class="hair" />
 
@@ -238,29 +298,29 @@
       <Alert kind="app_error" text={snapshot.lastError} testid="last-error" />
     {/if}
     {#if snapshot.dropped > 0}
-      <p class="sm muted" data-testid="dropped">Ignored {snapshot.dropped} invalid {snapshot.dropped === 1 ? 'message' : 'messages'} from the app.</p>
+      <p class="sm muted" data-testid="dropped">{trn(snapshot.dropped, 'Ignored {n} invalid message from the app.', 'Ignored {n} invalid messages from the app.', { n: String(snapshot.dropped) })}</p>
     {/if}
     {#if !connected && snapshot.waiting > 0}
       <p class="sm muted" data-testid="waiting">
-        {plural(snapshot.waiting, 'message waits', 'messages wait')} for the app and {snapshot.waiting === 1 ? 'goes' : 'go'} out once it is connected.
+        {trn(snapshot.waiting, '{n} message waits for the app and goes out once it is connected.', '{n} messages wait for the app and go out once it is connected.')}
       </p>
     {/if}
     {#each notices as n (n.id)}
       <div class="tab-notice" data-testid="tab-notice" data-kind={n.kind}>
         <Alert kind={noticeAlertKind(n.kind)} text={n.text} />
-        <button type="button" class="text-btn sm" data-testid="dismiss-notice" onclick={() => bg?.post({ k: 'dismiss', id: n.id })}>Dismiss</button>
+        <button type="button" class="text-btn sm" data-testid="dismiss-notice" onclick={() => bg?.post({ k: 'dismiss', id: n.id })}>{tr('Dismiss')}</button>
       </div>
     {/each}
 
     {#if snapshot.providers.length === 0}
       <div class="note" data-testid="no-providers">
-        <p>This build of Galamay supports no chat site.</p>
-        <p class="sm muted">It does nothing on any page. Chat sites are added only once their pages have been recorded and tested.</p>
+        <p>{tr('This build of Galamay supports no chat site.')}</p>
+        <p class="sm muted">{tr('It does nothing on any page. Chat sites are added only once their pages have been recorded and tested.')}</p>
       </div>
     {:else if !tabInfo}
       <div class="note" data-testid="not-a-chat">
-        <p>Open a supported chat page to use Galamay here.</p>
-        <p class="sm muted">Supported: {snapshot.providers.map((p) => p.name).join(', ')}.</p>
+        <p>{tr('Open a supported chat page to use Galamay here.')}</p>
+        <p class="sm muted">{tr('Supported: {sites}.', { sites: snapshot.providers.map((p) => p.name).join(', ') })}</p>
       </div>
     {:else}
       {#if tabInfo.activity}
@@ -288,7 +348,7 @@
           <EarlierTasks tasks={earlier} {connected} {undo} />
         {/key}
       {:else}
-        <p class="sm muted" data-testid="no-task">No task in this tab yet. Ask the AI for something that needs your files.</p>
+        <p class="sm muted" data-testid="no-task">{tr('No task in this tab yet. Ask the AI for something that needs your files.')}</p>
       {/if}
       {#if tabInfo.processes}<ProcessesStrip processes={tabInfo.processes} />{/if}
     {/if}
@@ -305,12 +365,16 @@
 
   .top {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: var(--gm-space-3);
+    gap: 0 var(--gm-space-3);
   }
 
-  .spacer {
-    flex: 1;
+  .links {
+    display: flex;
+    gap: var(--gm-space-3);
+    margin-left: auto;
+    white-space: nowrap;
   }
 
   .note {

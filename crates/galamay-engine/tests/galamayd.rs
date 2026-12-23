@@ -663,3 +663,185 @@ async fn galamayd_ends_the_pairing_lock_over_stdin_and_the_link_cannot() {
     d.reply("shutdown").await;
     assert_eq!(d.exit_code().await, Some(0));
 }
+
+/// Every setting and every process command of the desktop app can be given on
+/// stdin, and what cannot be done is answered with the reason.
+#[tokio::test]
+async fn galamayd_takes_the_settings_and_process_commands() {
+    let data = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let dir = fwd(root.path());
+    let mut d = Daemon::start(data.path());
+    d.event("listening").await;
+    d.ok(json!({"cmd": "add_scope", "path": dir, "access": "read_write"}))
+        .await;
+    let scope = d
+        .ok(json!({"cmd": "set_commands", "path": dir, "on": true}))
+        .await;
+    assert_eq!(scope["commands"], true, "{scope}");
+    assert_eq!(d.ok(json!({"cmd": "processes"})).await, json!([]));
+    assert_eq!(d.ok(json!({"cmd": "clear_process_logs"})).await, 0);
+    for cmd in [
+        json!({"cmd": "process_output", "id": "p9"}),
+        json!({"cmd": "stop_process", "id": "p9"}),
+        json!({"cmd": "more_time", "id": "p9", "secs": 5}),
+        json!({"cmd": "to_background", "id": "p9"}),
+        json!({"cmd": "set_process_limit", "id": "p9"}),
+        json!({"cmd": "reconnect_mcp_server", "name": "p9"}),
+        json!({"cmd": "set_chat_role", "chat": "chat1", "role": "Nobody"}),
+        json!({"cmd": "stop_task", "task": "p9"}),
+    ] {
+        let name = cmd["cmd"].as_str().unwrap().to_owned();
+        d.cmd(cmd);
+        let r = d.reply(&name).await;
+        assert_eq!(r["ok"], false, "{r}");
+        let why = r["error"].as_str().unwrap();
+        assert!(why.contains("p9") || why.contains("Nobody"), "{r}");
+    }
+    let mut process = d.ok(json!({"cmd": "process_settings"})).await;
+    process["max_wait_secs"] = json!(120);
+    let set = d
+        .ok(json!({"cmd": "set_process_settings", "settings": process}))
+        .await;
+    assert_eq!(set["max_wait_secs"], 120);
+    let files = json!({"long_results_as_file": true, "ai_attachments": false});
+    d.ok(json!({"cmd": "set_attachment_settings", "settings": files}))
+        .await;
+    assert_eq!(d.ok(json!({"cmd": "attachment_settings"})).await, files);
+    let config = d.ok(json!({"cmd": "mcp_config"})).await;
+    d.ok(json!({"cmd": "set_mcp_config", "config": config}))
+        .await;
+    assert_eq!(d.ok(json!({"cmd": "mcp_servers"})).await, json!([]));
+    d.ok(json!({"cmd": "set_roles", "roles": [
+        {"name": "Reader", "words": "Only read.", "access": "read_only", "off": []}]}))
+        .await;
+    assert_eq!(d.ok(json!({"cmd": "roles"})).await[0]["name"], "Reader");
+    d.ok(json!({"cmd": "set_chat_role", "chat": "chat1", "role": "Reader"}))
+        .await;
+    d.ok(json!({"cmd": "set_my_commands", "commands": []}))
+        .await;
+    assert_eq!(d.ok(json!({"cmd": "my_commands"})).await, json!([]));
+    d.ok(json!({"cmd": "set_prompts", "prompts": []})).await;
+    assert_eq!(d.ok(json!({"cmd": "prompts"})).await, json!([]));
+    // The old form of a decision is refused whatever comes with it.
+    d.cmd(json!({"cmd": "decide", "task": "t", "calls": [], "call_ids": [], "allow": true}));
+    let r = d.reply("decide").await;
+    assert!(
+        r["error"].as_str().unwrap().contains("no longer accepted"),
+        "{r}"
+    );
+    d.cmd(json!({"cmd": "shutdown"}));
+    d.reply("shutdown").await;
+    assert_eq!(d.exit_code().await, Some(0));
+}
+
+/// A line that cannot be read is answered and the next one is taken.
+#[tokio::test]
+async fn galamayd_answers_lines_it_cannot_read_and_goes_on() {
+    let data = tempfile::tempdir().unwrap();
+    let mut d = Daemon::start(data.path());
+    d.event("listening").await;
+    let stdin = d.stdin.as_mut().unwrap();
+    stdin.write_all(&vec![b'x'; 1024 * 1024 + 1]).unwrap();
+    stdin.write_all(b"\n\n   \n\xff\xfe\n").unwrap();
+    stdin.write_all(b"{\"cmd\":\"mode\"}\r\n").unwrap();
+    stdin.flush().unwrap();
+    for words in ["longer than 1 MiB", "not valid UTF-8"] {
+        let r = d
+            .expect(words, |v| v["ok"] == false && v["cmd"].is_null())
+            .await;
+        assert!(r["error"].as_str().unwrap().contains(words), "{r}");
+    }
+    assert_eq!(d.reply("mode").await["result"], "manual");
+    // The last line needs no line end.
+    let stdin = d.stdin.as_mut().unwrap();
+    stdin.write_all(b"{\"cmd\":\"status\"}").unwrap();
+    drop(d.stdin.take());
+    assert_eq!(d.reply("status").await["ok"], true);
+    assert_eq!(d.exit_code().await, Some(0));
+}
+
+#[tokio::test]
+async fn galamayd_says_what_is_wrong_with_its_arguments() {
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_galamayd"))
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        (out.status.code(), text(&out.stderr), text(&out.stdout))
+    };
+    let (code, err, _) = run(&["--help"]);
+    assert_eq!(code, Some(2));
+    assert!(err.starts_with("usage: galamayd"), "{err}");
+    let (code, err, _) = run(&["--colour"]);
+    assert_eq!(code, Some(2));
+    assert!(err.contains("unknown argument --colour"), "{err}");
+    // A data folder that cannot be made: the reason comes on stdout.
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a-file");
+    std::fs::write(&file, "x").unwrap();
+    let (code, _, out) = run(&["--data", &file.to_string_lossy(), "--port", "0"]);
+    assert_eq!(code, Some(1));
+    let line: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
+    assert_eq!(line["event"], "fatal", "{out}");
+}
+
+/// What the engine found wrong at its start is said on stdout too, and the
+/// home folder is shown in full when that was asked for.
+#[tokio::test]
+async fn galamayd_reports_what_was_wrong_at_the_start() {
+    let data = tempfile::tempdir().unwrap();
+    std::fs::write(data.path().join(galamay_engine::MODE_FILE), "damaged").unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_galamayd"))
+        .arg("--data")
+        .arg(data.path())
+        .args(["--port", "0", "--full-home-paths"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    drop(child.stdin.take());
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let out = String::from_utf8_lossy(&out.stdout);
+    assert!(out.contains("approval mode record"), "{out}");
+}
+
+/// When nothing reads its output any more, the daemon still does what it is
+/// told and ends when its input does.
+#[tokio::test]
+async fn galamayd_ends_when_nobody_reads_its_output() {
+    let data = tempfile::tempdir().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_galamayd"))
+        .arg("--data")
+        .arg(data.path())
+        .args(["--port", "0"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let mut stdin = child.stdin.take().unwrap();
+    for _ in 0..3 {
+        writeln!(stdin, "{}", json!({"cmd": "set_mode", "mode": "auto"})).unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    drop(stdin);
+    let deadline = std::time::Instant::now() + WAIT;
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("galamayd did not exit");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+    // The command was carried out all the same.
+    let mut d = Daemon::start(data.path());
+    d.event("listening").await;
+    assert_eq!(d.ok(json!({"cmd": "mode"})).await, "auto");
+}

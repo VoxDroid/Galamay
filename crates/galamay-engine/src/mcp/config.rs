@@ -48,6 +48,17 @@ pub enum Transport {
         #[serde(default)]
         headers: BTreeMap<String, String>,
     },
+    /// A server reached over a WebSocket with the sub-protocol `mcp`: `wss`,
+    /// or `ws` to this computer only.
+    #[serde(rename = "websocket")]
+    WebSocket {
+        /// Its address.
+        url: String,
+        /// Headers sent with the opening request, such as `Authorization`.
+        /// These may hold tokens.
+        #[serde(default)]
+        headers: BTreeMap<String, String>,
+    },
 }
 
 /// What the user set for one tool of a server.
@@ -219,6 +230,15 @@ impl McpConfig {
                         return Err(format!("{} has too many headers.", s.name));
                     }
                 }
+                Transport::WebSocket { url, headers } => {
+                    super::client::check_ws_url(url)
+                        .map_err(|e| format!("The address of {}: {e}.", s.name))?;
+                    if headers.len() > 32 {
+                        return Err(format!("{} has too many headers.", s.name));
+                    }
+                    super::client::check_ws_headers(headers)
+                        .map_err(|e| format!("The headers of {}: {e}.", s.name))?;
+                }
             }
         }
         Ok(())
@@ -258,14 +278,26 @@ impl McpConfig {
         }
     }
 
-    /// Writes the file: a temporary file, then a rename.
+    /// Writes the file: a temporary file, then a rename. A file that is not
+    /// a valid configuration is kept under another name.
     pub fn save(&self, dir: &Path) -> Result<(), String> {
+        if McpConfig::load(dir).1.is_some() {
+            McpConfig::put_aside(dir)?;
+        }
         let path = dir.join(MCP_SERVERS_FILE);
         let tmp = dir.join(format!("{MCP_SERVERS_FILE}.tmp"));
         let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
         std::fs::write(&tmp, bytes)
             .and_then(|()| std::fs::rename(&tmp, &path))
             .map_err(|e| format!("the connected servers could not be saved ({e})"))
+    }
+
+    /// Keeps the file under another name, so that a new one does not lose
+    /// the servers in it.
+    pub(crate) fn put_aside(dir: &Path) -> Result<(), String> {
+        crate::liststore::put_aside(dir, MCP_SERVERS_FILE, "mcp-servers.damaged.json").map_err(
+            |e| format!("the damaged file of the connected servers could not be put aside ({e})"),
+        )
     }
 }
 
@@ -312,6 +344,45 @@ mod tests {
     }
 
     #[test]
+    fn a_websocket_address_is_checked_like_an_http_one() {
+        let server = |url: &str, headers: &[(&str, &str)]| McpConfig {
+            servers: vec![ServerConfig {
+                name: "w".into(),
+                enabled: true,
+                transport: Transport::WebSocket {
+                    url: url.into(),
+                    headers: headers
+                        .iter()
+                        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                        .collect(),
+                },
+                tools: BTreeMap::new(),
+                call_secs: DEFAULT_CALL_SECS,
+                rule: ServerRule::Ask,
+            }],
+        };
+        assert!(server("wss://example.com/mcp", &[]).check().is_ok());
+        assert!(server("ws://127.0.0.1:9/mcp", &[]).check().is_ok());
+        assert!(
+            server("wss://example.com/mcp", &[("Authorization", "Bearer t")])
+                .check()
+                .is_ok()
+        );
+        assert!(server("ws://example.com/mcp", &[]).check().is_err());
+        assert!(server("https://example.com/mcp", &[]).check().is_err());
+        assert!(
+            server("wss://example.com/mcp", &[("Sec-WebSocket-Key", "x")])
+                .check()
+                .is_err()
+        );
+        // It is kept in the file as `websocket`.
+        let text = serde_json::to_string(&server("wss://example.com/mcp", &[])).unwrap();
+        assert!(text.contains(r#""kind":"websocket""#), "{text}");
+        let back: McpConfig = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, server("wss://example.com/mcp", &[]));
+    }
+
+    #[test]
     fn a_tool_not_listed_is_on_and_asks() {
         let s: ServerConfig = serde_json::from_str(
             r#"{"name":"x","transport":{"kind":"stdio","program":"C:/x.exe"},"tools":{"t":{"allow":true}}}"#,
@@ -334,4 +405,185 @@ mod tests {
             }
         );
     }
+
+    fn one(transport: Transport) -> McpConfig {
+        McpConfig {
+            servers: vec![ServerConfig {
+                name: "s".into(),
+                enabled: true,
+                transport,
+                tools: BTreeMap::new(),
+                call_secs: DEFAULT_CALL_SECS,
+                rule: ServerRule::Ask,
+            }],
+        }
+    }
+
+    fn full(rest: &str) -> String {
+        if cfg!(windows) {
+            format!("C:/{rest}")
+        } else {
+            format!("/{rest}")
+        }
+    }
+
+    fn stdio(
+        program: &str,
+        args: Vec<String>,
+        cwd: Option<&str>,
+        env: &[(&str, &str)],
+    ) -> McpConfig {
+        one(Transport::Stdio {
+            program: program.into(),
+            args,
+            cwd: cwd.map(str::to_owned),
+            env: env
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+        })
+    }
+
+    #[test]
+    fn a_configuration_past_a_limit_is_refused_with_the_reason() {
+        let program = full("tools/server");
+        let refused = |c: McpConfig, why: &str| {
+            let e = c.check().unwrap_err();
+            assert!(e.contains(why), "{e}");
+        };
+        assert!(
+            stdio(&program, Vec::new(), Some(&full("tools")), &[("A", "1")])
+                .check()
+                .is_ok()
+        );
+
+        let mut many = stdio(&program, Vec::new(), None, &[]);
+        many.servers = (0..=MAX_SERVERS)
+            .map(|n| {
+                let mut s = many.servers[0].clone();
+                s.name = format!("s{n}");
+                s
+            })
+            .collect();
+        refused(many.clone(), "At most 16 servers");
+        many.servers.pop();
+        assert!(many.check().is_ok());
+
+        let mut c = stdio(&program, Vec::new(), None, &[]);
+        c.servers[0].name = "Not A Name".into();
+        refused(c, "is not valid");
+        for secs in [0, MAX_CALL_SECS + 1] {
+            let mut c = stdio(&program, Vec::new(), None, &[]);
+            c.servers[0].call_secs = secs;
+            refused(c, "must be 1 to 3600 seconds");
+        }
+        // A bare program name would be looked up on PATH.
+        refused(stdio("server", Vec::new(), None, &[]), "full path");
+        refused(
+            stdio(&program, vec![String::new(); 65], None, &[]),
+            "arguments",
+        );
+        refused(
+            stdio(&program, vec!["x".repeat(4_097)], None, &[]),
+            "arguments",
+        );
+        refused(
+            stdio(&program, Vec::new(), Some("tools"), &[]),
+            "start folder",
+        );
+        for bad in [("", "v"), ("A=B", "v"), ("A\0", "v"), ("A", "v\0")] {
+            refused(
+                stdio(&program, Vec::new(), None, &[bad]),
+                "environment variable",
+            );
+        }
+        let headers: BTreeMap<String, String> = (0..33)
+            .map(|n| (format!("x-{n}"), "v".to_owned()))
+            .collect();
+        refused(
+            one(Transport::Http {
+                url: "https://example.com/".into(),
+                headers: headers.clone(),
+            }),
+            "too many headers",
+        );
+        refused(
+            one(Transport::WebSocket {
+                url: "wss://example.com/".into(),
+                headers,
+            }),
+            "too many headers",
+        );
+        assert_eq!(
+            [ServerRule::Allow, ServerRule::Ask, ServerRule::Block].map(ServerRule::as_str),
+            ["allow", "ask", "block"]
+        );
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_used_connects_nothing_says_why_and_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(McpConfig::load(dir.path()), (McpConfig::default(), None));
+        let file = dir.path().join(MCP_SERVERS_FILE);
+        for bad in [
+            "{ not json",
+            r#"{"servers":[{"name":"s","transport":{"kind":"stdio","program":"relative"}}]}"#,
+        ] {
+            std::fs::write(&file, bad).unwrap();
+            let (c, warning) = McpConfig::load(dir.path());
+            assert!(c.servers.is_empty());
+            let warning = warning.unwrap();
+            assert!(
+                warning.contains("are not valid") && warning.contains("none are connected"),
+                "{warning}"
+            );
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), bad);
+        }
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        let (c, warning) = McpConfig::load(dir.path());
+        assert!(c.servers.is_empty());
+        assert!(warning.unwrap().contains("could not be read"));
+        // What stands at its place is put aside, whatever it is.
+        McpConfig::default().save(dir.path()).unwrap();
+        assert!(file.is_file() && dir.path().join("mcp-servers.damaged.json").is_dir());
+        std::fs::create_dir(dir.path().join(format!("{MCP_SERVERS_FILE}.tmp"))).unwrap();
+        let e = McpConfig::default().save(dir.path()).unwrap_err();
+        assert!(e.contains("could not be saved"), "{e}");
+
+        let other = tempfile::tempdir().unwrap();
+        let kept = one(Transport::Http {
+            url: "https://example.com/mcp".into(),
+            headers: BTreeMap::new(),
+        });
+        kept.save(other.path()).unwrap();
+        assert_eq!(McpConfig::load(other.path()), (kept, None));
+    }
+
+    #[test]
+    fn a_damaged_list_of_servers_is_kept_when_a_new_one_is_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        // One typing mistake in a file with a server and its token.
+        let old = r#"{"servers":[{"name":"mine","transport":{"kind":"http","url":"https://example.com/mcp","headers":{"Authorization":"Bearer kept-token"}}},]}"#;
+        std::fs::write(dir.path().join(MCP_SERVERS_FILE), old).unwrap();
+        let (mut config, warning) = McpConfig::load(dir.path());
+        assert!(warning.is_some());
+        // The user adds a server in the app, which saves the whole list.
+        config.servers.push(
+            one(Transport::Http {
+                url: "https://example.org/mcp".into(),
+                headers: BTreeMap::new(),
+            })
+            .servers
+            .remove(0),
+        );
+        config.save(dir.path()).unwrap();
+        let kept = std::fs::read_dir(dir.path())
+            .unwrap()
+            .any(|e| std::fs::read_to_string(e.unwrap().path()).is_ok_and(|t| t == old));
+        assert!(kept, "the old list is gone");
+    }
 }
+
+#[cfg(test)]
+mod rest_tests;

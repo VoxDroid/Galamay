@@ -45,6 +45,9 @@ async function allText(dir: string): Promise<Map<string, string>> {
 }
 
 /** The match patterns of the supported chat sites, exactly (docs/providers.md). */
+/** The one script in the page's own world, on Qwen only: it answers with the text of a code box (src/shared/page-code.ts). */
+const PAGE_CODE = { matches: ['https://chat.qwen.ai/*'], js: ['page-code.js'], run_at: 'document_start', all_frames: false, world: 'MAIN' };
+
 const SITE_MATCHES = [
   'https://aistudio.google.com/*',
   'https://gemini.google.com/*',
@@ -56,6 +59,10 @@ const SITE_MATCHES = [
   'https://www.kimi.ai/*',
   'https://openrouter.ai/*',
   'https://t3.chat/*',
+  'https://chat.z.ai/*',
+  'https://www.perplexity.ai/*',
+  'https://chat.qwen.ai/*',
+  'https://duck.ai/*',
 ];
 const MOCK_MATCHES = [`http://127.0.0.1:${MOCK_CHAT_PORT}/*`, `http://127.0.0.1:${MOCK_CHAT_NOID_PORT}/*`];
 
@@ -77,8 +84,10 @@ describe('production build', () => {
     const manifest = JSON.parse(await readFile(path.join(prodDir, 'manifest.json'), 'utf8')) as Record<string, unknown>;
     expect(manifest['manifest_version']).toBe(3);
     expect(manifest['host_permissions']).toBeUndefined();
-    expect(manifest['optional_host_permissions']).toBeUndefined();
-    expect(manifest['content_scripts']).toEqual([{ matches: SITE_MATCHES, js: ['content.js'], run_at: 'document_start', all_frames: false }]);
+    // Optional, for "Attach a page": asked at the click, one origin at a time, and given back.
+    expect(manifest['optional_host_permissions']).toEqual(['http://*/*', 'https://*/*']);
+    expect(manifest['optional_permissions']).toEqual(['tabs', 'scripting']);
+    expect(manifest['content_scripts']).toEqual([{ matches: SITE_MATCHES, js: ['content.js'], run_at: 'document_start', all_frames: false }, PAGE_CODE]);
     expect(manifest['web_accessible_resources']).toEqual([
       { resources: [CHIP_FONT_PATH, CHIP_MARK_PATHS.x1, CHIP_MARK_PATHS.x2], matches: SITE_MATCHES, use_dynamic_url: true },
     ]);

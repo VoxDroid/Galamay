@@ -11,6 +11,7 @@
   import PathText from '../lib/components/PathText.svelte';
   import SafeText from '../lib/components/SafeText.svelte';
   import { tick } from 'svelte';
+  import { say, tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -52,7 +53,7 @@
 
   function connect(r: ReadyServer): void {
     if (r.kind === 'address' && r.token?.needed && token.trim() === '') {
-      error = 'Paste the access token first.';
+      error = tr('Paste the access token first.');
       return;
     }
     error = null;
@@ -68,8 +69,8 @@
 </script>
 
 <section aria-labelledby="ready-title" class="ready">
-  <h2 id="ready-title" class="display d1">Ready-made connections</h2>
-  <p class="muted lead">Pick a program and follow its steps. The AI can then use it, and Galamay asks you before each call.</p>
+  <h2 id="ready-title" class="display d1">{tr('Ready-made connections')}</h2>
+  <p class="muted lead">{tr('Pick a program and follow its steps. The AI can then use it, and Galamay asks you before each call.')}</p>
 
   <ul class="grid" data-testid="ready-list">
     {#each offered as r (r.name)}
@@ -77,7 +78,7 @@
         <button type="button" class="pick" aria-expanded={openName === r.name} data-testid={`ready-${r.name}`} onclick={() => void (openName === r.name ? (openName = null) : show(r))}>
           <span class="strong">{r.title}</span>
           <span class="sm muted">{r.detail}</span>
-          {#if has(r.name)}<span class="sm strong added">Added</span>{/if}
+          {#if has(r.name)}<span class="sm strong added">{tr('Added')}</span>{/if}
         </button>
       </li>
     {/each}
@@ -86,81 +87,83 @@
   {#if open}
     <div class="card panel" bind:this={panel} data-testid="ready-panel">
       <div>
-        <h3 class="display d1" tabindex="-1">Connect {open.title}</h3>
-        <p class="sm muted">Made by {open.maker}. Galamay does not control it.</p>
+        <h3 class="display d1" tabindex="-1">{tr('Connect {title}', { title: open.title })}</h3>
+        <p class="sm muted">{tr('Made by {maker}. Galamay does not control it.', { maker: open.maker })}</p>
       </div>
 
       <ol class="steps">
         {#if open.kind === 'program' && open.launcher}
           <li data-testid="ready-launcher">
             {#if program === null}
-              <p>Looking for {open.launcher.from}, which starts it.</p>
+              <p>{tr('Looking for {from}, which starts it.', { from: open.launcher.from })}</p>
             {:else if program === ''}
               {@const command = installs(open.launcher)}
               {#if command}
-                <p>Install {open.launcher.from}, which starts it: open a terminal{onWindows() ? ' (press the Windows key, type "terminal", press Enter)' : ''} and run this.</p>
-                <p class="command"><code class="mono">{command}</code> <CopyButton text={command} what="Copy the command" /></p>
+                <p>{onWindows()
+                  ? tr('Install {from}, which starts it: open a terminal (press the Windows key, type "terminal", press Enter) and run this.', { from: open.launcher.from })
+                  : tr('Install {from}, which starts it: open a terminal and run this.', { from: open.launcher.from })}</p>
+                <p class="command"><code class="mono">{command}</code> <CopyButton text={command} what={tr('Copy the command')} /></p>
               {:else if 'text' in open.launcher.elsewhere}
-                <p>Install {open.launcher.from}, which starts it. {open.launcher.elsewhere.text}</p>
+                <p>{tr('Install {from}, which starts it. {text}', { from: open.launcher.from, text: open.launcher.elsewhere.text })}</p>
               {/if}
-              <p>Then quit Galamay from its icon near the clock and start it again, so that it sees {open.launcher.from}.</p>
-              <button type="button" class="btn btn-outline" data-testid="ready-look-again" disabled={app.busy.has('find-program')} onclick={() => void look(open)}>Look again</button>
+              <p>{tr('Then quit Galamay from its icon near the clock and start it again, so that it sees {from}.', { from: open.launcher.from })}</p>
+              <button type="button" class="btn btn-outline" data-testid="ready-look-again" disabled={app.busy.has('find-program')} onclick={() => void look(open)}>{tr('Look again')}</button>
             {:else}
-              <p>{open.launcher.from} is installed. Nothing to do here.</p>
+              <p>{tr('{from} is installed. Nothing to do here.', { from: open.launcher.from })}</p>
             {/if}
           </li>
         {/if}
         {#each open.steps as s (s.text)}
           <li>
             <p>{s.text}</p>
-            {#if s.command}<p class="command"><code class="mono">{s.command}</code> <CopyButton text={s.command} what="Copy the command" /></p>{/if}
+            {#if s.command}<p class="command"><code class="mono">{s.command}</code> <CopyButton text={s.command} what={tr('Copy the command')} /></p>{/if}
           </li>
         {/each}
         {#if !has(open.name) && open.kind === 'address' && open.token}
           <li>
             <label class="token">{open.token.label} <input type="password" bind:value={token} autocomplete="off" data-testid="ready-token" /></label>
-            <p class="sm muted">It is stored unprotected in Galamay's data folder, in mcp-servers.json.</p>
+            <p class="sm muted">{tr("It is stored unprotected in Galamay's data folder, in mcp-servers.json.")}</p>
           </li>
         {/if}
         <li>
           {#if has(open.name)}
             <div role="status" data-testid="ready-state" data-state={status?.state ?? 'unknown'}>
               {#if status?.state === 'ready'}
-                <p class="strong">Connected. Now ask for it in your chat, for example:</p>
-                <p class="command"><q>{open.ask}</q> <CopyButton text={open.ask} what="Copy the example" /></p>
+                <p class="strong">{tr('Connected. Now ask for it in your chat, for example:')}</p>
+                <p class="command"><q>{open.ask}</q> <CopyButton text={open.ask} what={tr('Copy the example')} /></p>
               {:else if status?.state === 'failed'}
-                <p class="strong">It did not connect.</p>
-                {#if status.error}<p class="sm"><SafeText value={status.error} max={400} /></p>{/if}
-                <p>Check the steps above, then try again.</p>
-                <button type="button" class="btn btn-ink" data-testid="ready-retry" disabled={app.busy.has(`server:${open.name}`)} onclick={() => void app.reconnectServer(open.name)}>Try again</button>
+                <p class="strong">{tr('It did not connect.')}</p>
+                {#if status.error}<p class="sm"><SafeText value={say(status.error)} max={400} /></p>{/if}
+                <p>{tr('Check the steps above, then try again.')}</p>
+                <button type="button" class="btn btn-ink" data-testid="ready-retry" disabled={app.busy.has(`server:${open.name}`)} onclick={() => void app.reconnectServer(open.name)}>{tr('Try again')}</button>
               {:else if status?.state === 'off' || status?.state === 'blocked'}
-                <p>It is added, but turned off. Turn it on in the list above.</p>
+                <p>{tr('It is added, but turned off. Turn it on in the list above.')}</p>
               {:else}
-                <p class="strong">Connecting.</p>
-                <p>The first time can take a few minutes, because its program is downloaded.</p>
+                <p class="strong">{tr('Connecting.')}</p>
+                <p>{tr('The first time can take a few minutes, because its program is downloaded.')}</p>
               {/if}
             </div>
           {:else if asking}
-            <Confirm question={`Connect ${open.title}?`} confirmLabel="Connect" {busy} testid="ready-confirm" onconfirm={() => void save(open)} oncancel={() => (asking = false)}>
+            <Confirm question={tr('Connect {title}?', { title: open.title })} confirmLabel={tr('Connect')} {busy} testid="ready-confirm" onconfirm={() => void save(open)} oncancel={() => (asking = false)}>
               {#if open.kind === 'program'}
                 <p>
-                  Galamay will start this program with your rights each time it runs.
-                  {open.launcher ? 'It downloads the server from the internet, and newer versions of it later.' : ''}
+                  {tr('Galamay will start this program with your rights each time it runs.')}
+                  {open.launcher ? tr('It downloads the server from the internet, and newer versions of it later.') : ''}
                 </p>
                 <p class="sm"><PathText value={program ?? ''} /> <code class="mono">{open.args.join(' ')}</code></p>
               {:else}
-                <p>What the AI writes in its calls is sent to this address{token.trim() ? ', with your token' : ''}:</p>
+                <p>{token.trim() ? tr('What the AI writes in its calls is sent to this address, with your token:') : tr('What the AI writes in its calls is sent to this address:')}</p>
                 <p class="sm"><code class="mono">{open.url}</code></p>
               {/if}
-              <p>Its tools are not limited to your folders, and what they do cannot be undone here. {open.note ?? ''}</p>
+              <p>{tr('Its tools are not limited to your folders, and what they do cannot be undone here.')} {open.note ?? ''}</p>
             </Confirm>
           {:else}
-            <button type="button" class="btn btn-ink" data-testid="ready-connect" disabled={busy || (open.kind === 'program' && !program)} onclick={() => connect(open)}>Connect {open.title}</button>
+            <button type="button" class="btn btn-ink" data-testid="ready-connect" disabled={busy || (open.kind === 'program' && !program)} onclick={() => connect(open)}>{tr('Connect {title}', { title: open.title })}</button>
             {#if open.note}<p class="sm muted">{open.note}</p>{/if}
           {/if}
         </li>
       </ol>
-      {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="ready-error" />{/if}
+      {#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} testid="ready-error" />{/if}
     </div>
   {/if}
 </section>

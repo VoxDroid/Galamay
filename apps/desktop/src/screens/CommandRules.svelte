@@ -7,6 +7,7 @@
   import Alert from '../lib/components/Alert.svelte';
   import SafeText from '../lib/components/SafeText.svelte';
   import { RULE_WORDS, ruleText } from '../lib/text.ts';
+  import { say, tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -57,8 +58,8 @@
             class="btn btn-outline"
             data-testid="rule-remove"
             disabled={busy}
-            aria-label={`Remove the rule ${ruleText(r)}`}
-            onclick={() => void remove(r.id)}>Remove</button
+            aria-label={tr('Remove the rule {rule}', { rule: ruleText(r) })}
+            onclick={() => void remove(r.id)}>{tr('Remove')}</button
           >
         </li>
       {/each}
@@ -66,26 +67,26 @@
   {/if}
 
   <form class="card form" novalidate onsubmit={add} data-testid="rule-form">
-    <h3 class="strong">Add a rule</h3>
-    <label>Program <input type="text" bind:value={program} data-testid="rule-program" autocomplete="off" disabled={!ready} /></label>
+    <h3 class="strong">{tr('Add a rule')}</h3>
+    <label>{tr('Program')} <input type="text" bind:value={program} data-testid="rule-program" autocomplete="off" disabled={!ready} /></label>
     <p class="sm muted" data-testid="rule-name-help">{RULE_WORDS.nameHelp()}</p>
     <fieldset class="scope">
-      <legend class="strong sm">Arguments it may have</legend>
-      <label><input type="radio" name="scope" value="exact" bind:group={scope} data-testid="rule-scope-exact" /> Exactly these</label>
-      <label><input type="radio" name="scope" value="prefix" bind:group={scope} data-testid="rule-scope-prefix" /> These first, then anything</label>
-      <label><input type="radio" name="scope" value="any" bind:group={scope} data-testid="rule-scope-any" /> Any arguments</label>
+      <legend class="strong sm">{tr('Arguments it may have')}</legend>
+      <label><input type="radio" name="scope" value="exact" bind:group={scope} data-testid="rule-scope-exact" /> {tr('Exactly these')}</label>
+      <label><input type="radio" name="scope" value="prefix" bind:group={scope} data-testid="rule-scope-prefix" /> {tr('These first, then anything')}</label>
+      <label><input type="radio" name="scope" value="any" bind:group={scope} data-testid="rule-scope-any" /> {tr('Any arguments')}</label>
     </fieldset>
     {#if scope === 'any'}
       <p class="sm strong" data-testid="rule-any-warning">{RULE_WORDS.anyWarning}</p>
     {:else}
-      <label>Arguments, one per line <textarea rows="3" bind:value={args} data-testid="rule-args"></textarea></label>
+      <label>{tr('Arguments, one per line')} <textarea rows="3" bind:value={args} data-testid="rule-args"></textarea></label>
     {/if}
     <p class="sm muted" data-testid="rule-code-help">{RULE_WORDS.codeHelp}</p>
     <div class="actions">
-      <button type="submit" class="btn btn-ink" data-testid="rule-add" disabled={busy || !ready || program.trim() === ''}>Add rule</button>
+      <button type="submit" class="btn btn-ink" data-testid="rule-add" disabled={busy || !ready || program.trim() === ''}>{tr('Add rule')}</button>
     </div>
   </form>
-  {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="rules-error" />{/if}
+  {#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} testid="rules-error" />{/if}
 </section>
 
 <style>

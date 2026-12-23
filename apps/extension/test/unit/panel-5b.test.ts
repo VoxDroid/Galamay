@@ -176,8 +176,8 @@ describe('undo of a task', () => {
 
   it('the confirmation uses the same words as the desktop app', () => {
     const src = readFileSync('src/ui/components/UndoTask.svelte', 'utf8');
-    expect(src).toContain('Undo all ${String(n)} changes this task made?');
-    expect(src).toContain('Undo ${String(n)} changes');
+    expect(src).toContain("'Undo all {n} changes this task made?'");
+    expect(src).toContain("'Undo {n} changes'");
     expect(src).toContain('An undo cannot itself be undone.');
   });
 });

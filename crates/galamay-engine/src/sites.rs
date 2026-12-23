@@ -37,13 +37,34 @@ pub const SITES: &[(&str, &str, usize)] = &[
     ("chatgpt", "ChatGPT", 8_000),
     ("claudeai", "claude.ai", 8_000),
     ("deepseek", "DeepSeek", 8_000),
+    ("duckai", "Duck.ai", 8_000),
     ("gemini", "Gemini", 8_000),
     ("grok", "Grok", 8_000),
     ("kimi", "Kimi", 8_000),
     ("mistral", "Mistral Le Chat", 8_000),
     ("openrouter", "OpenRouter", 8_000),
+    ("perplexity", "Perplexity", 8_000),
+    ("qwen", "Qwen", 8_000),
     ("t3chat", "T3 Chat", 8_000),
+    ("zai", "Z.ai", 8_000),
 ];
+
+/// What the instruction block says on one site only, because the AI there was
+/// seen to need it. Duck.ai (GPT-6 Luna, 2026-12-22): the AI wrote a sentence,
+/// then called the site's own web search with nothing to search for instead of
+/// writing the code block, three times of three; the reply ended there. Told only
+/// not to use that search for the tools, it searched the web for how they work,
+/// until the site's daily limit was used up.
+pub(crate) fn instruction_line(site: &str) -> Option<&'static str> {
+    match site {
+        "duckai" => Some(
+            "- These tools are not functions of this site: never use the site's own search or tool calls for them. \
+             Never search the web for Galamay or how its tools work, nothing is there: call galamay.help. \
+             When you use a tool, start your reply directly with the galamay code block.",
+        ),
+        _ => None,
+    }
+}
 
 /// The default size for a site: the table, else the full size.
 pub fn default_result_chars(site: &str) -> usize {
@@ -273,3 +294,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod rest_tests;

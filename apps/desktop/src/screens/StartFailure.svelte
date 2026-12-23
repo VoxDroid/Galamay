@@ -7,6 +7,7 @@
   import SafeText from '../lib/components/SafeText.svelte';
   import Alert from '../lib/components/Alert.svelte';
   import Glyph from '../lib/components/Glyph.svelte';
+  import { say, tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -14,11 +15,11 @@
   let error = $state<string | null>(null);
 
   const TITLES = {
-    ports: 'Galamay could not open its connection.',
-    in_use: 'Galamay is already running.',
-    data_folder: 'Galamay could not use its data folder.',
-    journal: 'Galamay could not open its journal.',
-    other: 'Galamay could not start.',
+    ports: tr('Galamay could not open its connection.'),
+    in_use: tr('Galamay is already running.'),
+    data_folder: tr('Galamay could not use its data folder.'),
+    journal: tr('Galamay could not open its journal.'),
+    other: tr('Galamay could not start.'),
   } as const;
 
   async function retry(): Promise<void> {
@@ -31,22 +32,21 @@
   <Mark size={48} />
   {#if failure}
     <h1 class="display d3" data-testid="failure-title">{TITLES[failure.kind]}</h1>
-    <p class="lg" data-testid="failure-message"><SafeText value={failure.message} max={1000} /></p>
+    <p class="lg" data-testid="failure-message"><SafeText value={say(failure.message)} max={1000} /></p>
     <p class="muted">
-      Nothing on your computer was changed. Until Galamay starts, the browser extension cannot connect and no chat can
-      use your files.
+      {tr('Nothing on your computer was changed. Until Galamay starts, the browser extension cannot connect and no chat can use your files.')}
     </p>
-    {#if error && error !== failure.message}<Alert kind="failed" text={error} ondismiss={() => (error = null)} />{/if}
+    {#if error && say(error) !== say(failure.message)}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} />{/if}
     <div class="actions">
-      <button type="button" class="btn btn-ink" data-testid="retry" disabled={app.busy.has('retry')} onclick={retry}>Try again</button>
-      <button type="button" class="btn btn-outline" disabled={app.busy.has('quit')} onclick={() => void app.quit()}>Quit Galamay</button>
+      <button type="button" class="btn btn-ink" data-testid="retry" disabled={app.busy.has('retry')} onclick={retry}>{tr('Try again')}</button>
+      <button type="button" class="btn btn-outline" disabled={app.busy.has('quit')} onclick={() => void app.quit()}>{tr('Quit Galamay')}</button>
     </div>
     <details class="more">
-      <summary class="sm strong"><span class="chev"><Glyph name="expand" size={16} /></span> Details for support</summary>
+      <summary class="sm strong"><span class="chev"><Glyph name="expand" size={16} /></span> {tr('Details for support')}</summary>
       <div class="well">
-        <p class="sm"><span class="muted">Data folder</span></p>
+        <p class="sm"><span class="muted">{tr('Data folder')}</span></p>
         <PathText value={app.dataDir} raw />
-        <p class="sm detail"><span class="muted">What the engine said</span></p>
+        <p class="sm detail"><span class="muted">{tr('What the engine said')}</span></p>
         <p class="mono sm untrusted"><SafeText value={failure.detail} max={2000} /></p>
       </div>
     </details>

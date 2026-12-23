@@ -24,6 +24,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { syncLanguages } from '../../../i18n/scripts/sync.ts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DESIGN = path.resolve(ROOT, '..', '..', 'design');
@@ -158,6 +159,8 @@ export function syncSources(): number {
     const name = `galamay-${String(size)}.png`;
     put(path.join(PUBLIC_DIR, 'icons', name), pngDrawingOnly(readFileSync(path.join(DESIGN, 'icon', 'out', name))));
   }
+  // The languages: the lookup beside the code, the texts as files the pages and the worker read.
+  for (const file of syncLanguages('extension', path.join(PUBLIC_DIR, 'locales'))) kept.add(file);
   prune(GEN, kept);
   return glyphs.size;
 }

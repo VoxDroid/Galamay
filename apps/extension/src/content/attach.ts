@@ -34,6 +34,8 @@ export interface AttachEnv {
   press?(el: HTMLElement): boolean;
   /** Where the site's own parts are looked for beyond the composer: the page shown now, else the document. */
   root?(): ParentNode;
+  /** The page went on to another chat: nothing more is put in, and only what names one of the files is taken out. */
+  gone?(): boolean;
 }
 
 export interface AttachTimes {
@@ -44,9 +46,11 @@ export interface AttachTimes {
   perMiBMs: number;
   /** How often the page is looked at. */
   pollMs: number;
+  /** How long a site may take to put the files into the message box of the chat that was opened meanwhile. */
+  followMs?: number;
 }
 
-export const ATTACH_TIMES: AttachTimes = { noEffectMs: 3000, perFileMs: 15_000, perMiBMs: 3000, pollMs: 100 };
+export const ATTACH_TIMES: AttachTimes = { noEffectMs: 3000, perFileMs: 15_000, perMiBMs: 3000, pollMs: 100, followMs: 5000 };
 
 export type AttachOutcome =
   | { ok: true; via: AttachWay; remove: () => Promise<void> }
@@ -93,8 +97,7 @@ function transfer(win: Window & typeof globalThis, files: readonly File[]): Data
     for (const f of files) dt.items.add(f);
     return dt;
   }
-  const list = Object.assign([...files], { item: (i: number) => files[i] ?? null });
-  return { files: list, types: ['Files'], items: list, getData: () => '', dropEffect: 'copy', effectAllowed: 'all' } as unknown as DataTransfer;
+  return { files, types: ['Files'], items: files } as unknown as DataTransfer;
 }
 
 function event(win: Window & typeof globalThis, kind: 'paste' | 'dragenter' | 'dragover' | 'drop', dt: DataTransfer): Event {
@@ -193,7 +196,9 @@ export async function attachGeneric(env: AttachEnv, files: readonly File[], time
   /** Takes out what a way added: the site's remove control on each new file element, and any typed text. */
   const removeAdded = async (scope: Element, before: Seen): Promise<void> => {
     const clicked = new Set<Element>();
-    const added = [...files.flatMap((f) => naming(scope, f)), ...previews(scope)];
+    const elsewhere = env.gone?.() === true;
+    // Image previews are looked at only when an image was attached: others there are not of this attempt.
+    const added = [...files.flatMap((f) => naming(scope, f)), ...(files.some(isImage) && !elsewhere ? previews(scope) : [])];
     for (const el of added) {
       let box: Element | null = el;
       for (let up = 0; up < 4 && box && box !== scope; up++, box = box.parentElement) {
@@ -211,10 +216,12 @@ export async function attachGeneric(env: AttachEnv, files: readonly File[], time
       }
     }
     if (clicked.size > 0) await sleep(times.pollMs * 3);
-    if (env.readComposer() !== before.text) await env.clearComposer();
+    if (!elsewhere && env.readComposer() !== before.text) await env.clearComposer();
   };
 
+  const gone = (): boolean => env.gone?.() === true;
   for (const way of ['input', 'paste', 'drop'] as const) {
+    if (gone()) break;
     const composer = env.composer();
     if (!composer) break;
     const scope = scopeOf(composer);
@@ -259,6 +266,19 @@ export async function attachGeneric(env: AttachEnv, files: readonly File[], time
     let result: 'taken' | 'refused' | 'typed' | 'none' = 'none';
     let said: string | null;
     for (;;) {
+      if (gone()) {
+        watch.disconnect();
+        toastWatch.disconnect();
+        const until = Date.now() + (times.followMs ?? 0);
+        const named = (): boolean => {
+          const box = env.composer();
+          return box !== null && files.some((f) => naming(scopeOf(box), f).length > 0);
+        };
+        while (!named() && Date.now() < until) await sleep(times.pollMs);
+        const now = env.composer();
+        if (now !== null) await removeAdded(scopeOf(now), before);
+        return { ok: false, tried, refusal: null };
+      }
       said = refusal(before);
       if (said !== null) {
         result = 'refused';
@@ -280,7 +300,12 @@ export async function attachGeneric(env: AttachEnv, files: readonly File[], time
     watch.disconnect();
     toastWatch.disconnect();
     if (result === 'taken') {
-      return { ok: true, via: way, remove: () => removeAdded(scope, before) };
+      const remove = (): Promise<void> => {
+        // The page may have drawn its message box again meanwhile.
+        const now = env.composer();
+        return removeAdded(now === null ? scope : scopeOf(now), before);
+      };
+      return { ok: true, via: way, remove };
     }
     await removeAdded(scope, before);
     if (input) {

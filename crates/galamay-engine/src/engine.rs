@@ -21,11 +21,15 @@ use crate::callstore::CallStore;
 use crate::chatctl::{ChatAccess, ChatControls, PendingPlan};
 use crate::config::{EngineConfig, FIRST_PORT, LAST_PORT};
 use crate::control::{Control, ControlCtx, ControlEndpoint, ControlSettings};
-use crate::core::{Api, ChatView, Core, CoreMsg, EngineStatus, LiveTask, PendingApproval};
+use crate::core::{
+    Api, Auto, AutoRequest, ChatView, Core, CoreMsg, EngineStatus, LiveTask, PendingApproval,
+    ProgramRequest, Unattended,
+};
 use crate::error::EngineError;
 use crate::events::EngineEvent;
 use crate::link;
 use crate::mcp::config::McpConfig;
+use crate::mcp::oauth::SignInPlan;
 use crate::mcp::{Mcp, ServerStatus};
 use crate::modestore::ModeStore;
 use crate::pairing::{PAIRING_CODE_TTL, Pairing};
@@ -33,9 +37,12 @@ use crate::probe::{ProbeAnswer, ProbeReport};
 use crate::procs::{OutputPage, ProcessInfo, ProcessSettings, Procs};
 use crate::rules::CommandRules;
 use crate::safety::SafetySettings;
+use crate::schedule::ScheduleDraft;
 use crate::shared::{KILL_UNPAIRED, Shared};
 use crate::sites::{SiteSettings, SiteSize};
 use crate::taskstore::{TaskStore, TaskSummary, summaries};
+use crate::toolserver::{ProgramInfo, ToolServer, ToolServerStatus};
+use crate::unattended::Store;
 use galamay_protocol::access::AccessLevel;
 
 /// The longest message a user may write about a process, in characters.
@@ -72,12 +79,15 @@ pub struct Engine {
     attach_settings: std::sync::Mutex<AttachmentSettings>,
     prompts: crate::prompts::Prompts,
     my_commands: crate::mycommands::MyCommands,
+    /// The user's hooks.
+    hooks: crate::hooks::Hooks,
     /// The user's roles.
     roles: crate::roles::Roles,
     safety_settings: Arc<std::sync::Mutex<SafetySettings>>,
     rules: CommandRules,
     control_settings: Arc<std::sync::Mutex<ControlSettings>>,
     control: Box<Control>,
+    tools: Box<ToolServer>,
     chats: ChatControls,
     site_settings: std::sync::Mutex<SiteSettings>,
 }
@@ -202,14 +212,18 @@ impl Engine {
         let (roles, roles_warning) = crate::roles::Roles::open(&crate::roles::ROLES, &dir);
         let (my_commands, commands_warning) =
             crate::mycommands::MyCommands::open(&crate::mycommands::COMMANDS, &dir);
+        let (hooks, hooks_warning) = crate::hooks::Hooks::open(&dir);
+        let hook_runner = Arc::new(crate::hooks::HookRunner::new(hooks.clone()));
+        node.set_call_hooks(hook_runner.clone());
         let safety_settings = SafetySettings::load(&dir);
         let control_settings = ControlSettings::load(&dir);
         let (rules, rules_warning) = CommandRules::open(&dir);
+        let (web_settings, web_warning) = crate::web::WebSettings::load(&dir);
         let instructions = instructions_for(
             &scopes,
             ai_home.as_deref(),
             &mcp.catalogue(),
-            crate::web::WebSettings::load(&dir).enabled,
+            web_settings.enabled,
             &extra_settings,
         );
         let workstyle = crate::workstyle::WorkStyle::open(&dir, ai_home.clone());
@@ -243,7 +257,7 @@ impl Engine {
             .with_ai_home(ai_home)
             .with_workstyle(workstyle),
         );
-        let web = crate::web::Web::new(crate::web::WebSettings::load(&dir), &cfg.app_version);
+        let web = crate::web::Web::new(web_settings, &cfg.app_version);
         let _ = shared.web.set(web.clone());
         node.set_web_policy(web.policy())?;
         let cfg_elevated = cfg.elevated;
@@ -259,6 +273,7 @@ impl Engine {
         // methods of this handle.
         let (chats, chats_warning) = ChatControls::open(&dir, Some(shared.clone()));
         let (site_settings, sites_warning) = SiteSettings::load(&dir);
+        let (unattended, unattended_warning) = Store::open(&dir);
 
         let core = tokio::spawn(
             Core::new(
@@ -281,7 +296,9 @@ impl Engine {
             .with_rules(rules.clone())
             .with_prompts(prompts.clone())
             .with_my_commands(my_commands.clone())
+            .with_hooks(hook_runner)
             .with_extras(crate::extras::ExtraState::new(cfg.extras.clone()))
+            .with_automatic(Auto::new(unattended))
             .run(),
         );
         // A change in the servers' tools: the node learns the new list, and
@@ -294,10 +311,12 @@ impl Engine {
                     while changed_rx.try_recv().is_ok() {}
                     let tools = mcp.external_tools();
                     let blocked = mcp.blocked_servers();
+                    let signed_out = mcp.signin_servers();
                     let n = node.clone();
                     let scopes = blocking(move || {
                         n.set_external_tools(tools)?;
                         n.set_blocked_servers(blocked)?;
+                        n.set_signin_servers(signed_out)?;
                         n.scopes()
                     })
                     .await;
@@ -353,12 +372,18 @@ impl Engine {
         ));
         // A file left by an earlier run names a server that is gone.
         control.remove_stale();
+        let tools = Box::new(ToolServer::new(
+            shared.clone(),
+            core_tx.clone(),
+            dir.clone(),
+        ));
         let mut control_warning = None;
         if control_settings.enabled {
             if let Err(e) = control.apply(true).await {
                 control_warning = Some(e.to_string());
             }
         }
+        let tools_warning = tools.start_if_enabled().await;
         let warnings: Vec<String> = warning
             .into_iter()
             .chain(task_warnings)
@@ -367,12 +392,16 @@ impl Engine {
             .chain(procs_warning)
             .chain(chats_warning)
             .chain(sites_warning)
+            .chain(unattended_warning)
             .chain(rules_warning)
             .chain(prompts_warning)
             .chain(commands_warning)
+            .chain(hooks_warning)
+            .chain(web_warning)
             .chain(roles_warning)
             .chain(mcp_warning)
             .chain(control_warning)
+            .chain(tools_warning)
             .collect();
         for message in &warnings {
             shared.emit(EngineEvent::Warning {
@@ -397,11 +426,13 @@ impl Engine {
             attach_settings: std::sync::Mutex::new(attach_settings),
             prompts,
             my_commands,
+            hooks,
             roles,
             safety_settings,
             rules,
             control_settings: control_settings_shared,
             control,
+            tools,
             chats,
             site_settings: std::sync::Mutex::new(site_settings),
         })
@@ -452,6 +483,91 @@ impl Engine {
     /// The engine's state: port, connection, pairing, open tasks.
     pub async fn status(&self) -> Result<EngineStatus, EngineError> {
         self.ask(|reply| Api::Status { reply }).await
+    }
+
+    // Scheduled messages and process updates (section 12). Only the desktop
+    // app calls these: they send text into a chat with nobody there, so
+    // nothing of the extension or the control server reaches them.
+
+    /// The scheduled messages and the chats with process updates.
+    pub async fn unattended(&self) -> Result<Unattended, EngineError> {
+        self.ask(|reply| Api::Auto(AutoRequest::Get { reply }))
+            .await
+    }
+
+    /// How many ticks have run: a test waits for the next one instead of
+    /// for a while, which is never long enough on a busy computer.
+    #[doc(hidden)]
+    pub async fn automatic_ticks(&self) -> Result<u64, EngineError> {
+        self.ask(|reply| Api::Auto(AutoRequest::Ticks { reply }))
+            .await
+    }
+
+    /// Makes or changes a scheduled message; returns its id.
+    pub async fn save_schedule(&self, draft: ScheduleDraft) -> Result<String, EngineError> {
+        self.ask(|reply| Api::Auto(AutoRequest::Save { draft, reply }))
+            .await?
+    }
+
+    /// Removes a scheduled message.
+    pub async fn remove_schedule(&self, id: &str) -> Result<(), EngineError> {
+        let id = id.to_owned();
+        self.ask(|reply| Api::Auto(AutoRequest::Remove { id, reply }))
+            .await?
+    }
+
+    /// Pauses a scheduled message, or lets it go on from now.
+    pub async fn pause_schedule(&self, id: &str, paused: bool) -> Result<(), EngineError> {
+        let id = id.to_owned();
+        self.ask(|reply| Api::Auto(AutoRequest::Pause { id, paused, reply }))
+            .await?
+    }
+
+    /// Sends a scheduled message now, under the same rules as at its time.
+    /// Returns once the page has said what became of it.
+    pub async fn run_schedule_now(&self, id: &str) -> Result<(), EngineError> {
+        let id = id.to_owned();
+        self.ask(|reply| Api::Auto(AutoRequest::RunNow { id, reply }))
+            .await?
+    }
+
+    /// Switches on or off telling the AI in `chat` of processes that ended
+    /// while the user is away.
+    pub async fn set_away_updates(&self, chat: &str, on: bool) -> Result<(), EngineError> {
+        let chat = chat.to_owned();
+        self.ask(|reply| Api::Auto(AutoRequest::SetAway { chat, on, reply }))
+            .await?
+    }
+
+    // A second chat given part of the work (section 13). Only the desktop
+    // app calls these.
+
+    /// Lets the AI in `chat` ask other chats, or no longer.
+    pub async fn set_may_ask(&self, chat: &str, on: bool) -> Result<(), EngineError> {
+        let chat = chat.to_owned();
+        self.ask(|reply| {
+            Api::Auto(AutoRequest::SetHelp {
+                chat,
+                takes: false,
+                on,
+                reply,
+            })
+        })
+        .await?
+    }
+
+    /// Lets `chat` take work from other chats, or no longer.
+    pub async fn set_takes_work(&self, chat: &str, on: bool) -> Result<(), EngineError> {
+        let chat = chat.to_owned();
+        self.ask(|reply| {
+            Api::Auto(AutoRequest::SetHelp {
+                chat,
+                takes: true,
+                on,
+                reply,
+            })
+        })
+        .await?
     }
 
     /// Every chat's task list (`todo.write`), with the chat's site and
@@ -689,11 +805,12 @@ impl Engine {
             .ok_or_else(|| {
                 EngineError::Refused("That process is not in the list any more.".into())
             })?;
-        let Some(tab) = p.tab else {
-            return Err(EngineError::Refused(
+        let not_open = || {
+            EngineError::Refused(
                 "The chat that started it is not open, so nothing was sent.".into(),
-            ));
+            )
         };
+        let tab = p.tab.ok_or_else(not_open)?;
         let stands = if p.running {
             "it is still running".to_owned()
         } else if let Some(code) = p.exit_code {
@@ -717,6 +834,10 @@ impl Engine {
         })
         .await?
         .map(|_| ())
+        .map_err(|e| match e {
+            EngineError::UnknownTab(_) => not_open(),
+            e => e,
+        })
     }
 
     /// Gives a command waiting in the foreground `secs` more seconds.
@@ -821,6 +942,45 @@ impl Engine {
         self.mcp.statuses()
     }
 
+    /// Finds out where a sign-in to a server goes, for the user to read
+    /// before the browser opens. Only the desktop app calls this and the
+    /// three below: nothing from the link, the AI, the control server or a
+    /// tool server can start a sign-in.
+    pub async fn prepare_sign_in(&self, name: &str) -> Result<SignInPlan, EngineError> {
+        self.mcp
+            .sign_in_plan(name)
+            .await
+            .map_err(EngineError::Refused)
+    }
+
+    /// Begins the prepared sign-in and returns the address the app opens in
+    /// the browser. A client ID and secret are only for a service that does
+    /// not register Galamay by itself. `accept_apart` is the user's yes to
+    /// the plan's `apart` hosts; without it such a sign-in is refused.
+    pub async fn start_sign_in(
+        &self,
+        name: &str,
+        client_id: Option<String>,
+        client_secret: Option<String>,
+        accept_apart: bool,
+    ) -> Result<String, EngineError> {
+        self.mcp
+            .sign_in_start(name, client_id, client_secret, accept_apart)
+            .await
+            .map_err(EngineError::Refused)
+    }
+
+    /// Stops waiting for the browser.
+    pub fn cancel_sign_in(&self, name: &str) {
+        self.mcp.sign_in_cancel(name);
+    }
+
+    /// Deletes a server's sign-in and asks the service to end it. The
+    /// sentence returned says what could not be done there.
+    pub async fn sign_out_server(&self, name: &str) -> Result<Option<String>, EngineError> {
+        self.mcp.sign_out(name).await.map_err(EngineError::Refused)
+    }
+
     /// Connects a server again.
     pub fn reconnect_mcp_server(&self, name: &str) -> Result<(), EngineError> {
         self.mcp.reconnect(name).map_err(EngineError::Refused)
@@ -849,6 +1009,15 @@ impl Engine {
             .await
             .map_err(|_| EngineError::Stopped)?;
         Ok(settings)
+    }
+
+    /// Tells the extension the language the app's window shows. It is not
+    /// kept: the app says it after every start.
+    pub async fn set_language(&self, language: Option<String>) -> Result<(), EngineError> {
+        self.core_tx
+            .send(CoreMsg::Api(Api::SetLanguage { language }))
+            .await
+            .map_err(|_| EngineError::Stopped)
     }
 
     /// The user's roles (section 7, "Roles"), in their order.
@@ -909,6 +1078,57 @@ impl Engine {
             .send(CoreMsg::Api(Api::MyCommandsChanged))
             .await
             .map_err(|_| EngineError::Stopped)
+    }
+
+    /// The user's hooks, in their order: the order they run in.
+    pub fn hooks(&self) -> Vec<crate::SavedHook> {
+        self.hooks.list()
+    }
+
+    /// The file of hooks that could not be read, if any. While there is one,
+    /// every call a hook may be for is refused; [`Engine::set_hooks`] with
+    /// any list ends that.
+    pub fn hooks_lost(&self) -> Option<String> {
+        self.hooks.lost()
+    }
+
+    /// Replaces the user's hooks. This is the only way to make, change,
+    /// switch on, order or remove one: no message from the extension, no
+    /// tool, no control tool and no tool server can. A hook that is new,
+    /// changed or switched on must name real tools and a program that
+    /// exists, given by its full path, that the AI cannot write to; its
+    /// folder must be a granted one. Each change is written to the settings
+    /// record first, and a change that lets more run is refused if that
+    /// fails.
+    pub async fn set_hooks(&self, list: Vec<crate::SavedHook>) -> Result<(), EngineError> {
+        let n = self.node.clone();
+        let scopes = blocking(move || n.scopes()).await??;
+        let refuse = |why: String| EngineError::Refused(format!("Nothing was saved: {why}."));
+        let old = self.hooks.list();
+        if let Some(why) = crate::hooks::save_problem(&old, &list, &scopes) {
+            return Err(refuse(why));
+        }
+        let (mut lines, mut loosens) = crate::hooks::changes(&old, &list);
+        // Going on without a lost list lets calls run again.
+        if self.hooks.lost().is_some() {
+            lines.insert(
+                0,
+                "The hooks were saved anew; the list that could not be read no longer stops calls."
+                    .into(),
+            );
+            loosens = true;
+        }
+        if let Err(e) = crate::settings_log::append(&self.dir, crate::taskstore::now_ms(), &lines) {
+            if loosens {
+                return Err(EngineError::Io(e));
+            }
+        }
+        let store = self.hooks.clone();
+        blocking(move || store.set(list)).await?.map_err(refuse)?;
+        for l in &lines {
+            self.shared.note("settings", None, None, l);
+        }
+        Ok(())
     }
 
     /// The user's saved prompts (section 6, "Prompt library"), in their
@@ -1317,6 +1537,49 @@ impl Engine {
         Ok(settings)
     }
 
+    /// The tool server: whether the user turned it on and where it is.
+    pub fn tool_server(&self) -> ToolServerStatus {
+        self.tools.status()
+    }
+
+    /// Turns the tool server on or off. This is the only way to: no message
+    /// from the extension, no control tool and no connected program can.
+    /// Turning it off disconnects every program. One that is on and cannot
+    /// start stays on, with the reason in [`ToolServerStatus::problem`].
+    pub async fn set_tool_server(&self, on: bool) -> Result<ToolServerStatus, EngineError> {
+        self.tools.set_enabled(on).await
+    }
+
+    /// Picks another port for a tool server whose kept port is taken.
+    pub async fn new_tool_server_port(&self) -> Result<ToolServerStatus, EngineError> {
+        self.tools.new_port().await
+    }
+
+    /// The tool server's token, for the user's Show and Copy. It is made at
+    /// the first use and kept.
+    pub async fn tool_server_token(&self) -> Result<String, EngineError> {
+        self.tools.token().await
+    }
+
+    /// Replaces the tool server's token; every connected program is cut off.
+    pub async fn new_tool_server_token(&self) -> Result<(), EngineError> {
+        self.tools.new_token().await
+    }
+
+    /// The programs connected to the tool server.
+    pub async fn connected_programs(&self) -> Result<Vec<ProgramInfo>, EngineError> {
+        self.ask(|reply| Api::Program(ProgramRequest::List { reply }))
+            .await
+    }
+
+    /// Disconnects one of them, named by its [`ProgramInfo::id`]: its task
+    /// is stopped. `false` when it was gone already.
+    pub async fn disconnect_program(&self, id: &str) -> Result<bool, EngineError> {
+        let id = id.to_owned();
+        self.ask(|reply| Api::Program(ProgramRequest::Disconnect { id, reply }))
+            .await
+    }
+
     /// Where the control server is and its token; `None` while it is off.
     pub fn control_endpoint(&self) -> Option<ControlEndpoint> {
         self.control.endpoint()
@@ -1589,6 +1852,8 @@ impl Engine {
     /// running call finish, starts no further call, and releases the node's
     /// data folder before returning.
     pub async fn stop(self) {
+        self.tools.stop().await;
+        drop(self.tools);
         self.control.stop().await;
         // It holds the node and the process table.
         drop(self.control);
@@ -1671,6 +1936,25 @@ fn web_changes(
             }
         ));
         loosens |= new.allow_local;
+    }
+    if old.search_source != new.search_source {
+        lines.push(format!(
+            "The source of web searches was set to {}.",
+            match new.search_source {
+                crate::web::SearchChoice::Duckduckgo => "the public results page",
+                crate::web::SearchChoice::Searxng => "a SearXNG instance",
+            }
+        ));
+    }
+    if old.searxng_url != new.searxng_url {
+        lines.push(if new.searxng_url.is_empty() {
+            "The SearXNG address for web searches was cleared.".to_owned()
+        } else {
+            format!(
+                "The SearXNG address for web searches was set to {}.",
+                new.searxng_url
+            )
+        });
     }
     for (what, before, after) in [
         ("reading", &old.read_hosts, &new.read_hosts),

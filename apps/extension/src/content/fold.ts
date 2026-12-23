@@ -37,6 +37,7 @@ import foldCss from './fold.css?inline';
 import { CHIP_GLYPHS } from '../generated/chip-glyphs.ts';
 import { INSTRUCTIONS_END, INSTRUCTIONS_START, RESULTS_END, RESULTS_START } from '../shared/internal.ts';
 import { toolWords } from '../shared/tool-words.ts';
+import { language, tr, trKey, trMark, trn } from '../generated/i18n/tr.ts';
 import type { ProviderSpec } from '../providers/spec.ts';
 import { markImage, type MarkUrls } from './mark.ts';
 
@@ -164,14 +165,22 @@ export function userWords(text: string): string | null {
   return rest.trim() === '' ? null : rest;
 }
 
-/** The states of a result in words, as the app's history says them. */
-const STATUS_WORDS: Readonly<Record<(typeof STATUSES)[number], string>> = {
-  ok: 'done',
-  error: 'failed',
-  denied: 'denied',
-  blocked: 'blocked',
-  skipped: 'skipped',
-  running: 'running',
+/** The states of a result in words, as the app's history says them: one, and counted. */
+const STATUS_WORDS: Readonly<Record<(typeof STATUSES)[number], () => string>> = {
+  ok: () => tr('done'),
+  error: () => tr('failed'),
+  denied: () => tr('denied'),
+  blocked: () => tr('blocked'),
+  skipped: () => tr('skipped'),
+  running: () => tr('running'),
+};
+const STATUS_COUNTS: Readonly<Record<(typeof STATUSES)[number], (n: number) => string>> = {
+  ok: (n) => trn(n, '{n} done', '{n} done'),
+  error: (n) => trn(n, '{n} failed', '{n} failed'),
+  denied: (n) => trn(n, '{n} denied', '{n} denied'),
+  blocked: (n) => trn(n, '{n} blocked', '{n} blocked'),
+  skipped: (n) => trn(n, '{n} skipped', '{n} skipped'),
+  running: (n) => trn(n, '{n} running', '{n} running'),
 };
 
 /** A tool in words; a name nobody knows stays as it is (its characters were checked). */
@@ -185,28 +194,28 @@ const named = (tool: string): string => toolWords(tool) ?? tool;
  * words are only "Galamay results".
  */
 export function resultsLabel(text: string | null): string {
-  if (text === null) return RESULTS_LABEL;
+  if (text === null) return trKey(RESULTS_LABEL);
   const found: Array<{ tool: string; status: (typeof STATUSES)[number] }> = [];
   for (const raw of text.split('\n')) {
     const m = HEADER.exec(raw.replace(/\r$/, ''));
     if (m) found.push({ tool: m[1] ?? '-', status: (m[2] ?? 'error') as (typeof STATUSES)[number] });
   }
-  if (found.length === 0) return RESULTS_LABEL;
-  const head = `Galamay: ${found.length} ${found.length === 1 ? 'result' : 'results'}`;
-  const each = `${head}, ${found.map((r) => (r.tool === '-' ? STATUS_WORDS[r.status] : `${named(r.tool)}: ${STATUS_WORDS[r.status]}`)).join(', ')}`;
+  if (found.length === 0) return trKey(RESULTS_LABEL);
+  const head = trn(found.length, 'Galamay: {n} result', 'Galamay: {n} results');
+  const each = `${head}, ${found.map((r) => (r.tool === '-' ? STATUS_WORDS[r.status]() : `${named(r.tool)}: ${STATUS_WORDS[r.status]()}`)).join(', ')}`;
   if (each.length <= LABEL_MAX) return each;
   const counts = STATUSES.map((s) => [s, found.filter((r) => r.status === s).length] as const).filter(([, n]) => n > 0);
-  return `${head}, ${counts.map(([s, n]) => `${n} ${STATUS_WORDS[s]}`).join(', ')}`;
+  return `${head}, ${counts.map(([s, n]) => STATUS_COUNTS[s](n)).join(', ')}`;
 }
 
-export const INSTRUCTIONS_LABEL = 'Galamay instructions';
-export const RESULTS_LABEL = 'Galamay results';
-export const REQUEST_LABEL = 'Galamay request';
+export const INSTRUCTIONS_LABEL = trMark('Galamay instructions');
+export const RESULTS_LABEL = trMark('Galamay results');
+export const REQUEST_LABEL = trMark('Galamay request');
 
 /** The chip's words, never empty: when there are none, the plain name of what it stands for. */
 export function chipWords(kind: 'results' | 'instructions' | 'request', words: string): string {
   if (words.trim() !== '') return words;
-  return kind === 'results' ? RESULTS_LABEL : kind === 'instructions' ? INSTRUCTIONS_LABEL : REQUEST_LABEL;
+  return trKey(kind === 'results' ? RESULTS_LABEL : kind === 'instructions' ? INSTRUCTIONS_LABEL : REQUEST_LABEL);
 }
 
 /** Most calls in one request (protocol section 4). */
@@ -253,11 +262,11 @@ export function parseRequest(code: string, language: string): string[] | null {
 /** The chip's words for a request: "Galamay request: List a folder", "Galamay request: 2 calls (Read a file, Write a file)", or only the count when that is long. */
 export function requestLabel(tools: readonly string[]): string {
   if (tools.length === 1) {
-    const one = `Galamay request: ${named(tools[0] ?? '')}`;
-    return one.length <= LABEL_MAX ? one : 'Galamay request: 1 call';
+    const one = tr('Galamay request: {tool}', { tool: named(tools[0] ?? '') });
+    return one.length <= LABEL_MAX ? one : tr('Galamay request: 1 call');
   }
-  const each = `Galamay request: ${tools.length} calls (${tools.map(named).join(', ')})`;
-  return each.length <= LABEL_MAX ? each : `Galamay request: ${tools.length} calls`;
+  const each = trn(tools.length, 'Galamay request: {n} call ({tools})', 'Galamay request: {n} calls ({tools})', { tools: tools.map(named).join(', ') });
+  return each.length <= LABEL_MAX ? each : trn(tools.length, 'Galamay request: {n} call', 'Galamay request: {n} calls');
 }
 
 export interface FoldReaders {
@@ -303,6 +312,8 @@ interface Folded {
   windowStart: number;
   host: HTMLElement;
   word: HTMLElement;
+  /** The chip's words in the language of the moment: asked again when the language changes. */
+  words: () => string;
   button: HTMLButtonElement;
   /** The user's words shown after the chip while the whole message is hidden (a site without line elements). */
   rest: HTMLElement | null;
@@ -415,8 +426,19 @@ export class Fold {
       return;
     }
     if (st.kind === 'results') {
-      st.word.textContent = chipWords('results', resultsLabel(text));
+      st.words = () => resultsLabel(text);
+      st.word.textContent = chipWords('results', st.words());
       this.label(st);
+    }
+  }
+
+  /** Writes every chip's words again: the language changed. What is open stays open. */
+  redraw(): void {
+    for (const f of this.live) {
+      f.word.textContent = chipWords(f.kind, f.words());
+      const box = f.word.parentElement;
+      if (box !== null) box.lang = language();
+      this.label(f);
     }
   }
 
@@ -502,7 +524,7 @@ export class Fold {
       return;
     }
     this.traceNote?.(`fold request n=${tools.length}`);
-    const f = this.make(el, box, 'request', null, requestLabel(tools));
+    const f = this.make(el, box, 'request', null, () => requestLabel(tools));
     f.code = read?.code ?? '';
     this.boxes.set(box, f);
     this.live.add(f);
@@ -553,7 +575,7 @@ export class Fold {
     if (cutKind !== null) {
       // The user's words are not in the page's text: they come from what was sent, or the chip stands alone.
       const rest = cutKind === 'instructions' && sent !== null ? userWords(sent) : null;
-      const words = cutKind === 'results' ? resultsLabel(sent) : INSTRUCTIONS_LABEL;
+      const words = (): string => (cutKind === 'results' ? resultsLabel(sent) : trKey(INSTRUCTIONS_LABEL));
       this.traceNote?.(`fold user kind=${cutKind} cut=true`);
       const f = this.make(el, body, cutKind, null, words, rest, true);
       this.states.set(el, f);
@@ -577,7 +599,9 @@ export class Fold {
       return;
     }
     this.traceNote?.(`fold user kind=${kind === 'results' ? 'results' : 'instructions'} cut=${cut}`);
-    const f = this.make(el, body, kind === 'results' ? 'results' : 'instructions', lines, kind === 'results' ? resultsLabel(this.sent.get(el) ?? this.withBreaks(el)) : INSTRUCTIONS_LABEL, rest, cut);
+    const read = kind === 'results' ? (this.sent.get(el) ?? this.withBreaks(el)) : null;
+    const words = (): string => (kind === 'results' ? resultsLabel(read) : trKey(INSTRUCTIONS_LABEL));
+    const f = this.make(el, body, kind === 'results' ? 'results' : 'instructions', lines, words, rest, cut);
     this.states.set(el, f);
     this.live.add(f);
     this.place(f);
@@ -600,7 +624,7 @@ export class Fold {
     return end < 0 ? null : lines.slice(0, end + 1);
   }
 
-  private make(el: Element, body: Element, kind: Folded['kind'], lines: Element[] | null, words: string, restText: string | null = null, cut = false): Folded {
+  private make(el: Element, body: Element, kind: Folded['kind'], lines: Element[] | null, words: () => string, restText: string | null = null, cut = false): Folded {
     const doc = this.doc;
     const host = doc.createElement(FOLD_TAG);
     const root = host.attachShadow({ mode: 'closed' });
@@ -616,10 +640,11 @@ export class Fold {
     }
     const chip = doc.createElement('span');
     chip.className = 'chip';
+    chip.lang = language();
     chip.setAttribute('data-palette', 'waiting');
     const word = doc.createElement('span');
     word.className = 'word';
-    word.textContent = chipWords(kind, words);
+    word.textContent = chipWords(kind, words());
     const button = doc.createElement('button');
     button.type = 'button';
     button.className = 'toggle';
@@ -627,7 +652,7 @@ export class Fold {
     root.append(chip);
     const rest = restText === null ? null : this.restEl(body, restText);
     if (rest !== null) root.append(rest);
-    const f: Folded = { kind, el, body, lines, open: false, placed: false, gaveUp: false, reapplied: 0, windowStart: 0, host, word, button, rest, cut };
+    const f: Folded = { kind, el, body, lines, open: false, placed: false, gaveUp: false, reapplied: 0, windowStart: 0, host, word, words, button, rest, cut };
     this.label(f);
     button.addEventListener('click', (e) => {
       e.preventDefault();
@@ -683,9 +708,10 @@ export class Fold {
 
   private label(f: Folded): void {
     if (f.rest !== null) f.rest.hidden = f.open;
-    f.button.textContent = f.open ? 'Hide' : 'Show';
+    f.button.textContent = f.open ? tr('Hide') : tr('Show');
     f.button.setAttribute('aria-expanded', f.open ? 'true' : 'false');
-    f.button.setAttribute('aria-label', `${f.open ? 'Hide' : 'Show'} ${f.word.textContent}`);
+    const words = f.word.textContent;
+    f.button.setAttribute('aria-label', f.open ? tr('Hide {words}', { words }) : tr('Show {words}', { words }));
   }
 
   /** Puts the attribute and the chip where they belong; counts it when the site had taken them away. */

@@ -303,3 +303,28 @@ mod tests {
         assert_ne!(dir_manifest(&b).unwrap(), m1);
     }
 }
+
+#[cfg(test)]
+mod last_tests {
+    use super::*;
+
+    #[test]
+    fn a_path_is_in_the_same_place_as_itself() {
+        let p = Path::new("a/b");
+        assert_eq!(rel_order(p, p), Ordering::Equal);
+    }
+
+    /// Windows reaches a name that ends in a dot only by a full path written
+    /// as `\\?\`; without it the entry cannot be looked at.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_with_an_entry_that_cannot_be_looked_at_gets_no_fingerprint() {
+        let d = tempfile::tempdir().unwrap();
+        let verbatim = fs::canonicalize(d.path()).unwrap();
+        fs::write(verbatim.join("ends in a dot."), "x").unwrap();
+        let plain = crate::git::plain(&verbatim);
+        assert!(dir_manifest(&plain).is_err());
+        fs::remove_file(verbatim.join("ends in a dot.")).unwrap();
+        assert!(dir_manifest(&plain).is_ok());
+    }
+}

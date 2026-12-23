@@ -444,4 +444,49 @@ mod tests {
         );
         assert!(release["dangerousInsecureTransportProtocol"].is_null());
     }
+
+    fn configured(updater: serde_json::Value) -> Config {
+        let mut c = Config::default();
+        c.plugins.0.insert("updater".into(), updater);
+        c
+    }
+
+    #[test]
+    fn only_a_configuration_with_a_key_can_look_for_updates() {
+        assert!(!set_up(&Config::default()));
+        for none in [
+            serde_json::json!({}),
+            serde_json::json!({"pubkey": ""}),
+            serde_json::json!({"pubkey": "  "}),
+            serde_json::json!({"pubkey": 5}),
+        ] {
+            assert!(!set_up(&configured(none.clone())), "{none}");
+        }
+        assert!(set_up(&configured(serde_json::json!({"pubkey": "k"}))));
+    }
+
+    #[test]
+    fn an_installer_is_only_taken_from_where_the_configuration_asks() {
+        let c = configured(serde_json::json!({"endpoints": ["https://a.example/latest.json"]}));
+        assert!(same_place(&c, "https://a.example/app.exe"));
+        assert!(!same_place(&c, "https://b.example/app.exe"));
+        // Nowhere to ask: nowhere is the same place.
+        for none in [
+            serde_json::json!({}),
+            serde_json::json!({"endpoints": []}),
+            serde_json::json!({"endpoints": [1]}),
+        ] {
+            assert!(
+                !same_place(&configured(none.clone()), "https://a.example/app.exe"),
+                "{none}"
+            );
+        }
+        assert!(!same_place(&Config::default(), "https://a.example/app.exe"));
+    }
+
+    #[test]
+    fn a_build_with_updates_has_not_looked_yet_and_one_without_says_so() {
+        assert_eq!(Updates::new(true).view(), UpdateView::NotLooked);
+        assert_eq!(Updates::new(false).view(), UpdateView::NotSetUp);
+    }
 }

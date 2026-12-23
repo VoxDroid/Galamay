@@ -8,14 +8,22 @@
  * Web accessible resources likewise exist only when there are providers:
  * PAGE_RESOURCES (the chip's font file and the two sizes of the Galamay
  * mark), for the provider origins only.
+ *
+ * Optional permissions, none demanded at install, are for "Attach a page":
+ * the list of tabs, the reader, and the sites of the tabs the user chooses.
+ * Each is asked for at the user's click and given back after
+ * (src/ui/lib/attach-page.ts).
  */
 import { LINK_PORTS } from './shared/protocol.ts';
 import { PAGE_RESOURCES, iconPath } from './shared/assets.ts';
+import { TAB_PERMISSIONS } from './shared/attach-page.ts';
 import type { ProviderSpec } from './providers/spec.ts';
 
 export const PATHS = Object.freeze({
   background: 'background.js',
   content: 'content.js',
+  /** The script for the page's own world, on the sites that need it (src/page/code.ts). */
+  pageCode: 'page-code.js',
   sidePanel: 'sidepanel/index.html',
   pairing: 'pair/index.html',
 });
@@ -40,6 +48,9 @@ export function extensionPagesCsp(): string {
   ].join('; ');
 }
 
+/** The sites the user may be asked for, one origin at a time, by "Attach a page". */
+export const PAGE_HOSTS = ['http://*/*', 'https://*/*'] as const;
+
 export function buildManifest(providers: readonly ProviderSpec[], version: string): Record<string, unknown> {
   const matches = [...new Set(providers.flatMap((p) => p.matches))];
   for (const m of matches) {
@@ -60,6 +71,9 @@ export function buildManifest(providers: readonly ProviderSpec[], version: strin
     side_panel: { default_path: PATHS.sidePanel },
     options_ui: { page: PATHS.pairing, open_in_tab: true },
     permissions: ['storage', 'sidePanel', 'alarms'],
+    optional_permissions: [...TAB_PERMISSIONS],
+    // Any web page can be one the user chooses; only its own origin is asked for.
+    optional_host_permissions: [...PAGE_HOSTS],
     content_security_policy: { extension_pages: extensionPagesCsp() },
     // No web page and no other extension may message this extension. The list
     // is empty on purpose. The browser's extensions page shows a line under
@@ -71,6 +85,10 @@ export function buildManifest(providers: readonly ProviderSpec[], version: strin
     manifest['content_scripts'] = [
       { matches, js: [PATHS.content], run_at: 'document_start', all_frames: false },
     ];
+    const inPage = [...new Set(providers.filter((p) => p.codeBlock?.redrawn?.fromPage === true).flatMap((p) => p.matches))];
+    if (inPage.length > 0) {
+      (manifest['content_scripts'] as unknown[]).push({ matches: inPage, js: [PATHS.pageCode], run_at: 'document_start', all_frames: false, world: 'MAIN' });
+    }
     // The chip's font, and nothing else, for the provider origins only. A
     // dynamic URL changes every browser session, so a page cannot use a
     // fixed address to find out that Galamay is installed.

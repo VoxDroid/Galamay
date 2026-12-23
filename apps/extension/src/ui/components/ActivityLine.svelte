@@ -1,5 +1,6 @@
 <script lang="ts">
   import { activityText, STILL_WORKING, ticks, type Activity } from '../../shared/activity.ts';
+  import { tr, trKey } from '../../generated/i18n/tr.ts';
 
   let {
     activity,
@@ -30,15 +31,15 @@
     <span data-testid="activity-text">{activityText(activity, now)}</span>
   </p>
   {#if activity.kind === 'running'}
-    <p class="sm muted" data-testid="activity-note">{STILL_WORKING}</p>
+    <p class="sm muted" data-testid="activity-note">{trKey(STILL_WORKING)}</p>
   {/if}
   {#if paused && (activity.sendNow === true || activity.canContinue === true)}
     <div class="actions">
       {#if activity.sendNow === true}
-        <button type="button" class="btn btn-outline" data-testid="send-now" onclick={sendNow}>Send now</button>
+        <button type="button" class="btn btn-outline" data-testid="send-now" onclick={sendNow}>{tr('Send now')}</button>
       {/if}
       {#if activity.canContinue === true}
-        <button type="button" class="btn btn-outline" data-testid="continue" onclick={resume}>Continue</button>
+        <button type="button" class="btn btn-outline" data-testid="continue" onclick={resume}>{tr('Continue')}</button>
       {/if}
     </div>
   {/if}

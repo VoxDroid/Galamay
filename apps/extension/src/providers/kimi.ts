@@ -47,7 +47,10 @@ export const kimiProvider: ProviderSpec = {
   newChatUrl: 'https://www.kimi.ai/',
   chatIdPattern: `^/(?:${LANG}/)?chat/(${UUID})(?:[/?#]|$)`,
   // 2026-12-15, seen live: the site's own page name, a long marketing line that starts "Kimi AI Official Site" and changes after that.
-  noTitlePattern: '^Kimi AI Official Site',
+  // 2026-12-22: it now starts "Kimi AI with" and the newest model's name, with a line after it.
+  noTitlePattern: '^Kimi AI (?:Official Site|with [^|]+ \\| )',
+  // 2026-12-23, seen live: "Upgrade your plan" in the middle of the start page's header; a chat has nothing there.
+  chipBelow: '.home-header-center .membership-upgrade',
   composer: {
     selector: '.chat-input .chat-input-editor[contenteditable="true"][data-lexical-editor="true"]',
     kind: 'contenteditable',
@@ -56,6 +59,8 @@ export const kimiProvider: ProviderSpec = {
   },
   // Generic: no recording shows an upload control.
   attach: 'generic',
+  // 2026-12-22, read live on the start page: the picker's label.
+  model: '.current-model .model-name',
   sendButton: `${CONTROL}:not(.disabled):not(.loading):not(.stop)`,
   stopButton: `${CONTROL}.stop`,
   messageList: '.chat-detail-main',

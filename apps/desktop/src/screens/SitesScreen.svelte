@@ -15,6 +15,7 @@
   import Alert from '../lib/components/Alert.svelte';
   import { CHAT_STATE_WORDS, SITES_WORDS, SITE_MODE_WORDS, TAB_HIDDEN_WORDS, whenMs } from '../lib/text.ts';
   import { onMount } from 'svelte';
+  import { say } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -42,7 +43,7 @@
   <h1 id="sites-title" class="display d2">{SITES_WORDS.title}</h1>
   <p class="lg explain">{SITES_WORDS.lead}</p>
 
-  {#if error}<Alert kind="failed" text={error} ondismiss={() => (error = null)} testid="sites-error" />{/if}
+  {#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} testid="sites-error" />{/if}
 
   {#if !connected || view === null || view.sites.length === 0}
     <div class="none" data-testid="sites-none">

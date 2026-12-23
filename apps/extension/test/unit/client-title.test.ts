@@ -163,15 +163,18 @@ describe('the site\'s own page names are no conversation title', () => {
 
   it('a real title that only holds such a name stays', () => {
     expect(titleOn(claudeAiProvider, 'Ideas for a new chat - Claude')).toBe('Ideas for a new chat');
+    expect(titleOn(claudeAiProvider, 'New session - Claude')).toBe('');
+    expect(titleOn(claudeAiProvider, 'New session plan - Claude')).toBe('New session plan');
     expect(titleOn(deepSeekProvider, 'Into the Unknown - DeepSeek')).toBe('Into the Unknown');
     expect(titleOn(mistralProvider, 'Vibe Work notes - Le Chat')).toBe('Vibe Work notes');
   });
 
   it('Kimi\'s page name is matched from its start, whatever its marketing tail says', () => {
-    expect(kimiProvider.noTitlePattern).toBe('^Kimi AI Official Site');
     expect(titleOn(kimiProvider, 'Kimi AI Official Site | A tail that is written today')).toBe('');
     expect(titleOn(kimiProvider, 'Kimi AI Official Site | Another tail, much longer than the first one and with - dashes | in it')).toBe('');
     expect(titleOn(kimiProvider, 'kimi ai official site')).toBe('');
+    expect(titleOn(kimiProvider, 'Kimi AI with K3.2 Flash | Cost-Efficient AI for Everyday Use')).toBe('');
+    expect(titleOn(kimiProvider, 'Kimi AI with a small budget - Kimi')).toBe('Kimi AI with a small budget');
     // A chat that is called something else, and a title that only mentions the name later, stay.
     expect(titleOn(kimiProvider, 'Plan the trip - Kimi')).toBe('Plan the trip');
     expect(titleOn(kimiProvider, 'Notes on Kimi AI Official Site')).toBe('Notes on Kimi AI Official Site');

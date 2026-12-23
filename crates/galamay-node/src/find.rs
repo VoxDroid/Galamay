@@ -10,8 +10,9 @@ use crate::paths::{display, entry_order, fold, is_within, sensitive_in_names};
 use crate::text::{cut_shown_end, quote, shown_os, thousands};
 use crate::tools::RESULT_BODY_CHARS;
 
-/// Most entries one walk looks at.
-pub(crate) const WALK_LIMIT: usize = 100_000;
+/// Most entries one walk looks at (fewer in this crate's own unit tests, so
+/// that a folder past it is made quickly).
+pub(crate) const WALK_LIMIT: usize = if cfg!(test) { 2_000 } else { 100_000 };
 /// Folders not looked inside unless the call asks for everything.
 const SKIPPED_FOLDERS: &[&str] = &[".git", "node_modules"];
 /// Most characters of one relative path in a result.
@@ -26,7 +27,8 @@ pub(crate) struct Walk<'a> {
     pub pattern: Option<&'a str>,
     /// How many levels down: 1 is the folder's own entries.
     pub depth: u64,
-    /// Whether to look inside `.git` and `node_modules` too.
+    /// Whether to look inside `.git`, `node_modules` and
+    /// `.galamay/worktrees` too.
     pub all: bool,
 }
 
@@ -52,7 +54,7 @@ pub(crate) struct WalkReport {
     pub stopped: bool,
     /// Folders that could not be read.
     pub unreadable: usize,
-    /// Folders not looked inside because of [`SKIPPED_FOLDERS`].
+    /// Folders not looked inside because of [`skipped_folder`].
     pub skipped: usize,
     /// Protected entries (section 7 item 4) and Galamay's data folder, left
     /// out entirely.
@@ -77,7 +79,7 @@ impl WalkReport {
         }
         if self.skipped > 0 {
             out.push(format!(
-                "Not looked inside {} folders named .git or node_modules (pass \"all\": true to include them).",
+                "Not looked inside {} folders named .git, node_modules or .galamay/worktrees (pass \"all\": true to include them).",
                 thousands(self.skipped as u64)
             ));
         }
@@ -89,6 +91,19 @@ impl WalkReport {
         }
         out
     }
+}
+
+/// Whether a walk leaves out what is inside `dir`, named `name`: a
+/// [`SKIPPED_FOLDERS`] name, or Galamay's git worktrees, which are copies of
+/// the repository around them. A walk that starts inside one is not affected.
+fn skipped_folder(dir: &Path, name: &str) -> bool {
+    let name = fold(name);
+    SKIPPED_FOLDERS.iter().any(|s| name == *s)
+        || (name == "worktrees"
+            && dir
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|p| fold(&p.to_string_lossy()) == ".galamay"))
 }
 
 /// Whether `name` matches `pattern`: `*` stands for any run of characters,
@@ -207,7 +222,7 @@ pub(crate) fn walk(
             break;
         }
         if is_dir && item.level < w.depth {
-            if !w.all && SKIPPED_FOLDERS.iter().any(|s| fold(&name) == *s) {
+            if !w.all && skipped_folder(&item.path, &name) {
                 report.skipped += 1;
                 continue;
             }
@@ -469,5 +484,35 @@ mod tests {
         assert!(!name_matches("a*b*c", "aXXbYY"));
         assert!(!name_matches("?", ""));
         assert!(!name_matches("*.rs", "main.rs.bak"));
+    }
+
+    #[test]
+    fn a_walk_that_stops_early_says_that_entries_may_be_missing() {
+        let d = tempfile::tempdir().unwrap();
+        let everything = Walk {
+            pattern: None,
+            depth: 2,
+            all: false,
+        };
+        let mut seen = 0;
+        let mut look = |_: &Found| {
+            seen += 1;
+            true
+        };
+        for i in 0..WALK_LIMIT {
+            std::fs::create_dir(d.path().join(format!("f{i}"))).unwrap();
+        }
+        let data = d.path().join("no-data-folder");
+        let whole = walk(d.path(), &data, &everything, &mut look);
+        assert!(!whole.stopped && whole.notes().is_empty());
+        std::fs::create_dir(d.path().join("f0/more")).unwrap();
+        let cut = walk(d.path(), &data, &everything, &mut look);
+        assert!(cut.stopped);
+        assert_eq!(seen, 2 * WALK_LIMIT);
+        let notes = cut.notes();
+        assert!(
+            notes[0].contains("stopped after 2,000 entries"),
+            "{notes:?}"
+        );
     }
 }

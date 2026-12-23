@@ -9,8 +9,9 @@
  * judges the state again. `document.visibilityState` is set by hand here.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ChatAdapter, PROBLEM_HOLD_MS, SHOWN_RECHECK_MS, type Reply } from '../../src/content/adapter.ts';
+import { ChatAdapter, PROBLEM_HOLD_MS, SHOWN_RECHECK_MS, type AdapterHooks, type Reply } from '../../src/content/adapter.ts';
 import { mockProvider } from '../../src/providers/mock.ts';
+import type { ProviderSpec } from '../../src/providers/spec.ts';
 import { answerFrom } from '../../src/shared/probe.ts';
 import { parseContentMessage } from '../../src/shared/internal.ts';
 import { pageNoteText } from '../../src/ui/lib/text.ts';
@@ -120,11 +121,11 @@ interface Run {
   states: string[];
 }
 
-function open(path = '/c/chat1'): Run {
+function open(hooks: AdapterHooks = {}, path = '/c/chat1', spec: ProviderSpec = mockProvider): Run {
   buildPage(path);
   const done: Reply[] = [];
   const states: string[] = [];
-  const a = new ChatAdapter(mockProvider, window, { onDone: (r) => done.push(r), onState: (s) => states.push(s) });
+  const a = new ChatAdapter(spec, window, { onDone: (r) => done.push(r), onState: (s) => states.push(s), ...hooks });
   adapter = a;
   a.start();
   return { a, done, states };
@@ -275,6 +276,53 @@ describe('a reply drawn while the tab was hidden', () => {
   });
 });
 
+describe('a site that draws a reply only while its tab is shown (Qwen)', () => {
+  const spec: ProviderSpec = { ...mockProvider, settleAfterDone: true, settleMs: 1500, drawsOnlyShown: true };
+  const PART = REPLY.slice(0, 11);
+
+  it.each([
+    ['the normal way', false],
+    ['by the recheck, with the expectation lost', true],
+  ] as const)('a reply that ended in the background half drawn waits for the tab and is read whole, once: %s', async (_name, lost) => {
+    const { a, done } = open({}, '/c/chat1', spec);
+    await sent(a);
+    const m = startReply();
+    stream(m, PART);
+    await tick(50);
+    setVisibility('hidden');
+    finishReply(m);
+    if (lost) {
+      const inner = a as unknown as { expect: unknown; current: unknown };
+      inner.expect = null;
+      inner.current = null;
+    }
+    await tick(60_000);
+    expect(done).toEqual([]);
+    setVisibility('visible');
+    // The site goes on drawing a moment after the tab is shown.
+    await tick(700);
+    expect(done).toEqual([]);
+    stream(m, REPLY);
+    await tick(20_000);
+    expect(done).toEqual([{ turn: 1, text: REPLY, complete: true }]);
+  });
+
+  it('a reply that ended a moment before the tab was hidden waits too, and a shown tab waits for nothing more', async () => {
+    const { a, done } = open({}, '/c/chat1', spec);
+    await sent(a);
+    const m = startReply();
+    stream(m, PART);
+    finishReply(m);
+    await tick(500);
+    setVisibility('hidden');
+    await tick(10_000);
+    expect(done).toEqual([]);
+    setVisibility('visible');
+    await tick(1600);
+    expect(done).toEqual([{ turn: 1, text: PART, complete: true }]);
+  });
+});
+
 describe('a part of the page not found, and a send not seen, in a background tab', () => {
   it('a missing message list is no problem while hidden, however long, and is held again when shown if it is still missing', async () => {
     const { a } = open();
@@ -318,9 +366,116 @@ describe('a part of the page not found, and a send not seen, in a background tab
   });
 });
 
+describe("Galamay's own message pressed in a background tab", () => {
+  /** Z.ai: a press in the background does nothing until the tab is shown; then the message goes out. */
+  function lazySite(): { clicks: () => number } {
+    let clicks = 0;
+    const pending: Array<() => void> = [];
+    $('#send').addEventListener(
+      'click',
+      (e) => {
+        clicks++;
+        if (visibility === 'visible') return;
+        e.stopImmediatePropagation();
+        pending.push(() => $('#send').click());
+      },
+      { capture: true },
+    );
+    document.addEventListener('visibilitychange', () => {
+      if (visibility === 'visible') for (const go of pending.splice(0)) setTimeout(go, 200);
+    });
+    return { clicks: () => clicks };
+  }
+
+  it('waits for the tab, is pressed once, and is seen sent when the tab is shown', async () => {
+    const parked: Array<[string, boolean]> = [];
+    const { a } = open({ onSendParked: (key, on) => parked.push([key, on]) });
+    const site = lazySite();
+    setVisibility('hidden');
+    let result: unknown = null;
+    void a.send(PROMPT, 'k1').then((r) => (result = r));
+    await tick(15_000);
+    expect(parked).toEqual([['k1', true]]);
+    await tick(20 * 60_000);
+    expect(result).toBeNull();
+    expect(site.clicks()).toBe(1);
+    expect(a.notes()).toEqual(['background']);
+    expect(a.state()).not.toBe('error');
+    setVisibility('visible');
+    await tick(1000);
+    expect(result).toEqual({ ok: true });
+    expect(parked).toEqual([
+      ['k1', true],
+      ['k1', false],
+    ]);
+    expect(document.querySelectorAll('[data-role="user"]')).toHaveLength(1);
+  });
+
+  it('waits also when the site draws the row at once but leaves it empty until the tab is shown (Qwen)', async () => {
+    const parked: Array<[string, boolean]> = [];
+    const { a } = open({ onSendParked: (key, on) => parked.push([key, on]) });
+    let row: Element | null = null;
+    let text = '';
+    $('#send').addEventListener(
+      'click',
+      (e) => {
+        if (visibility === 'visible') return;
+        e.stopImmediatePropagation();
+        const box = $('#composer') as HTMLTextAreaElement;
+        text = box.value;
+        box.value = '';
+        row = addUser('');
+      },
+      { capture: true },
+    );
+    setVisibility('hidden');
+    let result: unknown = null;
+    void a.send(PROMPT, 'k3').then((r) => (result = r));
+    await tick(10 * 60_000);
+    expect(row).not.toBeNull();
+    expect(result).toBeNull();
+    expect(parked).toEqual([['k3', true]]);
+    setVisibility('visible');
+    (row as unknown as Element).textContent = text;
+    await tick(1000);
+    expect(result).toEqual({ ok: true });
+    expect(document.querySelectorAll('[data-role="user"]')).toHaveLength(1);
+  });
+
+  it('is pressed again once the tab is shown when the site had ignored the press', async () => {
+    const { a } = open();
+    let ignore = true;
+    $('#send').addEventListener('click', (e) => (ignore ? e.stopImmediatePropagation() : undefined), { capture: true });
+    setVisibility('hidden');
+    let result: unknown = null;
+    void a.send(PROMPT, 'k1').then((r) => (result = r));
+    await tick(60_000);
+    expect(result).toBeNull();
+    ignore = false;
+    setVisibility('visible');
+    await tick(4000);
+    expect(result).toEqual({ ok: true });
+    expect(document.querySelectorAll('[data-role="user"]')).toHaveLength(1);
+  });
+
+  it('ends as not_sent when Galamay is switched off meanwhile', async () => {
+    const parked: boolean[] = [];
+    const { a } = open({ onSendParked: (_key, on) => parked.push(on) });
+    lazySite();
+    setVisibility('hidden');
+    let result: unknown = null;
+    void a.send(PROMPT, 'k1').then((r) => (result = r));
+    await tick(15_000);
+    a.setActive(false);
+    await tick(500);
+    expect(result).toEqual({ ok: false, error: 'not_sent' });
+    expect(parked).toEqual([true, false]);
+  });
+});
+
 describe('the words for the user', () => {
   it('the note reaches the side panel through the page notes, in plain words, and passes the checks of a page message', () => {
-    expect(pageNoteText('background', 'DeepSeek')).toBe("This chat's tab is in the background. Open it so the site goes on.");
+    expect(pageNoteText('background', 'DeepSeek')).toBe("This chat's page is not on screen: its tab is in the background, or another window covers the browser. Show it so the site goes on.");
     const m = parseContentMessage({ k: 'state', chatId: null, session: 'abcdefghijklmnopqrstuv', state: 'busy', notes: ['background'] });
     expect(m).toMatchObject({ k: 'state', notes: ['background'] });
   });

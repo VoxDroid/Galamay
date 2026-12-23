@@ -30,6 +30,8 @@ pub const TOOLS: &[&str] = &[
     "git.diff",
     "git.log",
     "git.commit",
+    "git.worktree_add",
+    "git.worktree_remove",
     "fs.zip",
     "fs.unzip",
     "notes.read",
@@ -55,9 +57,13 @@ pub const TOOLS: &[&str] = &[
     "skills.list",
     "skills.read",
     "web.fetch",
+    "web.search",
     "http.request",
     "plan.enter",
     "plan.submit",
+    "chat.list",
+    "chat.ask",
+    "chat.answer",
 ];
 
 /// Largest arguments of a call to a connected server's tool, as JSON.
@@ -644,6 +650,7 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
         "git.diff" => &["path", "staged", "commit", "offset"],
         "git.log" => &["path", "count", "offset"],
         "git.commit" => &["paths", "message"],
+        "git.worktree_add" | "git.worktree_remove" => &["path", "name"],
         "fs.zip" => &["paths", "to"],
         "fs.unzip" => &["path", "to"],
         "notes.read" => &["path"],
@@ -657,6 +664,9 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
         "todo.read" => &[],
         "plan.enter" => &[],
         "plan.submit" => &["text"],
+        "chat.list" => &[],
+        "chat.ask" => &["to", "text"],
+        "chat.answer" => &["id", "wait_secs"],
         "proc.run" => &[
             "program",
             "args",
@@ -1034,6 +1044,14 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
             count: a.opt_uint("count", 20, 1, 100)?,
             offset: a.opt_uint("offset", 0, 0, 1_000_000)?,
         }),
+        "git.worktree_add" => ToolCall::Git(GitCall::WorktreeAdd {
+            path: a.string("path")?.to_string(),
+            name: a.string("name")?.to_string(),
+        }),
+        "git.worktree_remove" => ToolCall::Git(GitCall::WorktreeRemove {
+            path: a.string("path")?.to_string(),
+            name: a.string("name")?.to_string(),
+        }),
         "git.commit" => {
             let message = a.string("message")?.replace("\r\n", "\n");
             if message.trim().is_empty() {
@@ -1085,9 +1103,11 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
             from: a.string("from")?.to_string(),
             to: a.string("to")?.to_string(),
         },
-        _ => ToolCall::Delete {
+        "fs.delete" => ToolCall::Delete {
             path: a.string("path")?.to_string(),
         },
+        // Never one of the tools above by accident.
+        _ => return Err(unknown_tool_reason(tool, TOOLS)),
     })
 }
 
@@ -1306,6 +1326,10 @@ pub enum GitCall {
     },
     /// `git.commit`.
     Commit { paths: Vec<String>, message: String },
+    /// `git.worktree_add`.
+    WorktreeAdd { path: String, name: String },
+    /// `git.worktree_remove`.
+    WorktreeRemove { path: String, name: String },
 }
 
 /// Longest message of `git.commit`, in characters.
@@ -1515,7 +1539,7 @@ fn run_args(a: &Args<'_>) -> Result<RunArgs, String> {
 }
 
 fn shell_call(a: &Args<'_>) -> Result<ShellCall, String> {
-    let command = a.text("command", SHELL_COMMAND_MAX)?;
+    let command = a.string("command")?.replace("\r\n", "\n");
     if command.trim().is_empty() {
         return Err("Argument `command` of proc.shell is empty.".into());
     }
@@ -1525,13 +1549,21 @@ fn shell_call(a: &Args<'_>) -> Result<ShellCall, String> {
                 .into(),
         );
     }
+    if command.chars().count() > SHELL_COMMAND_MAX
+        || command
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+    {
+        return Err(format!(
+            "Argument `command` of proc.shell must be 1 to {SHELL_COMMAND_MAX} characters, with no control characters but line breaks and tabs."
+        ));
+    }
     let terminal = a
         .opt_text("terminal", TERMINAL_NAME_MAX)?
         .unwrap_or_else(|| "main".into());
-    if terminal.is_empty()
-        || !terminal
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    if !terminal
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
     {
         return Err(
             "Argument `terminal` of proc.shell may hold only letters, digits, _ and -.".into(),
@@ -1811,6 +1843,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_tool_planned_elsewhere_is_never_read_as_another_one() {
+        for tool in ["chat.list", "chat.ask", "chat.answer"] {
+            let why = parse_call(tool, &json!({})).unwrap_err();
+            assert!(why.contains("no tool named"), "{why}");
+        }
+        let gone = parse_call("fs.delete", &json!({"path": "a"}));
+        assert!(matches!(gone, Ok(ToolCall::Delete { path }) if path == "a"));
+    }
+
+    #[test]
     fn near_names_suggest_the_closest_tools() {
         let names = [
             "fs.read",
@@ -1948,5 +1990,13 @@ mod tests {
         assert!(check_call_id(&"a".repeat(33)).is_err());
         assert!(check_call_id("a b").is_err());
         assert!(check_call_id("é").is_err());
+    }
+
+    #[test]
+    fn an_empty_revision_names_nothing() {
+        // The argument check refuses empty text first; this holds for any
+        // other caller too.
+        assert!(check_revision("").is_err());
+        assert!(check_revision("HEAD~2").is_ok());
     }
 }
