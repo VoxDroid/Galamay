@@ -5,7 +5,7 @@
 mod common;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use common::*;
 use galamay_node::{Node, NodeError, StepStatus};
@@ -219,7 +219,8 @@ fn the_undo_of_a_delete_cut_off_leaves_one_whole_item() {
 
 #[test]
 fn a_copy_or_new_file_cut_off_leaves_no_reservation_behind() {
-    let cases: [(&str, fn(&Case) -> Value); 2] = [
+    type Record = fn(&Case) -> Value;
+    let cases: [(&str, Record); 2] = [
         ("new file", |c| {
             json!({"op": "write_new", "path": c.p("new"), "hash": sha("made"),
                    "temp": c.p("temp")})
@@ -291,7 +292,7 @@ fn a_place_that_cannot_be_looked_at_is_not_taken_for_an_empty_one() {
 
 /// Opens `name` so that no one else can read, change or remove it.
 #[cfg(windows)]
-fn hold(p: &Path) -> fs::File {
+fn hold(p: &std::path::Path) -> fs::File {
     use std::os::windows::fs::OpenOptionsExt;
     // FILE_FLAG_BACKUP_SEMANTICS opens folders too.
     fs::OpenOptions::new()
