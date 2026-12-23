@@ -5,6 +5,7 @@ import { chatWords, sitesIn } from '../../src/lib/chat.ts';
 import { LANGUAGES } from '../../src/generated/i18n/languages.ts';
 import { loadLanguage } from '../../src/generated/i18n/load.ts';
 import { startLanguage } from '../../src/lib/language.ts';
+import { seen } from '../../src/lib/seen.ts';
 import { snapshot, row, started } from './helpers.ts';
 
 const refused = { code: 'engine_down', message: 'Galamay is not running.' };
@@ -86,5 +87,34 @@ describe('Every language that is offered', () => {
       expect(useLanguage.mock.calls[0]?.[1]).not.toBeNull();
     }
     await loadLanguage('en', () => Promise.reject(new Error('not read for English')));
+  });
+});
+
+describe('Whether the end of a list was on screen', () => {
+  it('counts only once it really shows, and as seen where that cannot be told', () => {
+    let tell: (entries: { isIntersecting: boolean }[]) => void = () => undefined;
+    const disconnect = vi.fn();
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(cb: typeof tell) {
+          tell = cb;
+        }
+        observe = vi.fn();
+        disconnect = disconnect;
+      },
+    );
+    const onSeen = vi.fn();
+    const watched = seen(document.body, onSeen);
+    tell([{ isIntersecting: false }]);
+    expect(onSeen).not.toHaveBeenCalled();
+    tell([{ isIntersecting: true }]);
+    expect(onSeen).toHaveBeenCalledTimes(1);
+    watched.destroy();
+    expect(disconnect).toHaveBeenCalledTimes(2);
+    vi.stubGlobal('IntersectionObserver', undefined);
+    seen(document.body, onSeen).destroy();
+    expect(onSeen).toHaveBeenCalledTimes(2);
+    vi.unstubAllGlobals();
   });
 });

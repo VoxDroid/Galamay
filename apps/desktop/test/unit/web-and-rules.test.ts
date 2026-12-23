@@ -45,6 +45,7 @@ describe('Words for the web tools', () => {
     expect(toolInfo('http.request').known).toBe(true);
     expect(webTarget('{"method":"GET","url":"https://Docs.Example.com/a?x=1"}')).toEqual({ host: 'docs.example.com', reads: true });
     expect(webTarget('{"method":"POST","url":"https://api.example.com/x"}')).toEqual({ host: 'api.example.com', reads: false });
+    for (const odd of ['null', '3', '"https://example.com"', '{"url":1}']) expect(webTarget(odd)).toBeNull();
     expect(webTarget('{"method":"HEAD","url":"https://api.example.com/x"}')?.reads).toBe(true);
     for (const bad of ['', 'not json', '[]', '{"url": 5}', '{"url": "not a url"}']) expect(webTarget(bad)).toBeNull();
   });

@@ -31,7 +31,7 @@ class FakeIntersectionObserver {
 Element.prototype.scrollTo = function scrollTo(): void {};
 Element.prototype.scrollIntoView = function scrollIntoView(): void {};
 
-Object.defineProperty(globalThis, 'IntersectionObserver', { value: FakeIntersectionObserver, writable: true });
+Object.defineProperty(globalThis, 'IntersectionObserver', { value: FakeIntersectionObserver, writable: true, configurable: true });
 
 // Nor does it measure, paint, or know the user's Windows settings.
 class NoResizeObserver {

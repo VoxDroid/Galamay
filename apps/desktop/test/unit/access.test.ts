@@ -281,6 +281,25 @@ describe('plans, in Approvals', () => {
     expect(backend.answerPlan).toHaveBeenLastCalledWith('chat1', 1, false, null);
   });
 
+  it('says why an answer did not arrive, keeps the note, and can be put away', async () => {
+    const { app, backend } = await started(snapshot({ pending_plans: [plan()] }));
+    const { target } = render(ApprovalsScreen, { app });
+    wait();
+    const note = byTestId<HTMLTextAreaElement>(target, 'plan-note');
+    note.value = 'Leave the tests alone.';
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+    backend.answerPlan.mockRejectedValueOnce({ code: 'engine_down', message: 'Galamay is not running.' });
+    click(byTestId(target, 'plan-reject'));
+    await settle();
+    const said = byTestId(target, 'plan-error');
+    expect(said.textContent).toContain('Galamay is not running.');
+    expect(byTestId<HTMLTextAreaElement>(target, 'plan-note').value).toBe('Leave the tests alone.');
+    click(said.querySelector('button') as HTMLButtonElement);
+    await settle();
+    expect(target.querySelector('[data-testid="plan-error"]')).toBeNull();
+    expect(target.querySelector('[data-testid="plan"]')).not.toBeNull();
+  });
+
   it('shows a plan full of markup and hidden characters as text only', async () => {
     const { app } = await started(snapshot({ pending_plans: [plan({ text: `${HOSTILE.html}\n${HOSTILE.script}\n${HOSTILE.rtl}` })] }));
     const { target } = render(ApprovalsScreen, { app });
