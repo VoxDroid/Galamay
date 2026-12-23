@@ -547,6 +547,7 @@ mod tests {
                 seq: u64::MAX,
                 text: String::new(),
                 attachments: Vec::new(),
+                chat: Some(rep('c', 64)),
             },
             M::Instructions {
                 tab: i64::MIN,
@@ -918,6 +919,7 @@ mod tests {
                 seq: u64::MAX,
                 text,
                 attachments,
+                chat: Some(rep('c', 64)),
             };
             assert!(frame(send).len() <= MAX_FRAME_BYTES);
             let send = M::SendText {
@@ -926,6 +928,7 @@ mod tests {
                 seq: 1,
                 text: format_error_message(rep(c, 100_000)),
                 attachments: Vec::new(),
+                chat: Some(rep('c', 64)),
             };
             assert!(frame(send).len() <= MAX_FRAME_BYTES);
             // Notes are cut.
@@ -1007,6 +1010,7 @@ mod tests {
             seq: 1,
             text: rep('a', MAX_FRAME_BYTES),
             attachments: Vec::new(),
+            chat: None,
         };
         let len = encode_checked(Envelope::new(worst_id(), m)).unwrap_err();
         assert!(len > MAX_FRAME_BYTES);

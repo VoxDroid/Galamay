@@ -2386,6 +2386,11 @@ pub enum EngineMessage {
         /// or sends nothing.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<Attachment>,
+        /// The conversation it belongs to, as `chat_ready` named it: nothing
+        /// is typed when the tab shows another one by then. Left out by
+        /// engines from before it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chat: Option<String>,
     },
     /// Create or update cards.
     Cards {
@@ -3563,6 +3568,7 @@ mod tests {
                 seq: 3,
                 text: "[galamay results]".into(),
                 attachments: Vec::new(),
+                chat: None,
             }
         );
         let again: Value = serde_json::from_str(&encode(&env).unwrap()).unwrap();

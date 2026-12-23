@@ -878,7 +878,7 @@ function onEngine(m: EngineMessage): void {
       return;
     }
     case 'send_text':
-      onSendText(m.id, m.tab, m.task, m.seq, m.text, m.attachments ?? []);
+      onSendText(m.id, m.tab, m.task, m.seq, m.text, m.attachments ?? [], m.chat);
       return;
     case 'probe':
       onProbe(m.id, m.tab, m.trace === true);
@@ -1045,7 +1045,7 @@ function settleSend(key: string, ok: boolean, error?: string): void {
 /** Holds Galamay's messages so each site gets the shortest time between them the user set. */
 const pacer = new Pacer((site) => pacingFor(site, state.settings.pacing[site]), Date.now, PACING_SPREAD);
 
-function onSendText(engineId: string, tab: number, task: string, seq: number, text: string, attachments: readonly Attachment[]): void {
+function onSendText(engineId: string, tab: number, task: string, seq: number, text: string, attachments: readonly Attachment[], named?: string): void {
   const gen = link.sessionGeneration;
   if (!text.startsWith(GALAMAY_MARKER)) {
     reply(engineId, false, 'missing_marker');
@@ -1085,7 +1085,8 @@ function onSendText(engineId: string, tab: number, task: string, seq: number, te
     return;
   }
   state.sendLog[key] = { tab, status: 'pending', ok: false, at: Date.now() };
-  const chat = state.tabs[String(tab)]?.chat;
+  // The app's own word for whose results these are; the tab may have gone on while they were on their way here.
+  const chat = named ?? state.tabs[String(tab)]?.chat;
   pruneSendLog(state);
   // The record must be stored before typing starts, so neither a worker restart nor a
   // browser restart can lose it. If it cannot be stored, nothing is typed.

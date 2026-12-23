@@ -64,6 +64,9 @@ pub const PAGE_LEFT_DURING_SEND: &str = "page_left_during_send";
 /// Delivery error: the site turned the text into an attachment, which the
 /// extension removed; nothing was sent. Final: never sent again (section 9).
 pub const PASTED_AS_ATTACHMENT: &str = "pasted_as_attachment";
+/// Delivery error: the tab went on to another conversation before the text
+/// was sent, so it was not (section 9). Final.
+pub const CHAT_CHANGED: &str = "chat_changed";
 /// Delivery error: the extension could not write its send record, so it
 /// typed nothing. Sent once more (section 9).
 pub const NOT_RECORDED: &str = "not_recorded";
@@ -709,6 +712,7 @@ const STEP_LIMIT_REASON: &str = "The task reached 40 steps. Send a message in th
 const FORMAT_LIMIT_REASON: &str = "The AI sent two replies in a row that Galamay could not read (malformed tool calls, or replies too large). Send a message in the chat to let it go on.";
 const PAGE_LEFT_REASON: &str = "The page reloaded or closed while Galamay was typing, so its message may or may not be in the chat. Check the chat, then send a message to let the task go on.";
 const ATTACHMENT_REASON: &str = "The chat site turned Galamay's message into an attached file instead of text, so Galamay removed it and nothing was sent; the AI has not seen it. Send a message in the chat to let the task go on.";
+const CHAT_CHANGED_REASON: &str = "The tab showed another chat before Galamay's message was sent, so nothing was sent; the AI has not seen it. Go back to the chat and send a message there to let the task go on.";
 const NOT_RECORDED_REASON: &str = "The Galamay extension could not record its message before typing it, so nothing was typed into the chat; the AI has not seen it. Send a message in the chat to let the task go on.";
 const NOT_INSERTED_REASON: &str = "Galamay could not put its message into the chat's message box as text, so nothing was sent; the AI has not seen it. Send a message in the chat to let the task go on.";
 /// The first line of results whose calls ran while the user sent a message.
@@ -1359,6 +1363,7 @@ impl Core {
             seq: send.seq,
             text: send.text.clone(),
             attachments: send.attachments.clone(),
+            chat: Some(task.chat.chat.clone()).filter(|c| !c.is_empty()),
         };
         let Some(id) = self.send(msg) else {
             return;
@@ -1424,13 +1429,14 @@ impl Core {
         let final_reason = match error {
             PAGE_LEFT_DURING_SEND => Some(PAGE_LEFT_REASON),
             PASTED_AS_ATTACHMENT => Some(ATTACHMENT_REASON),
+            CHAT_CHANGED => Some(CHAT_CHANGED_REASON),
             _ => None,
         };
         if let Some(reason) = final_reason {
-            // Nothing was sent when the site took the text as a file, so
-            // Continue can type it again; after a page left mid-send it may
-            // have been, so it is not kept.
-            if error == PASTED_AS_ATTACHMENT {
+            // Nothing was sent when the site took the text as a file, or when
+            // the chat changed first, so Continue can type it again; after a
+            // page left mid-send it may have been, so it is not kept.
+            if error != PAGE_LEFT_DURING_SEND {
                 task.held = Some((send.text.clone(), send.attachments.clone()));
             }
             self.drop_send(task_id);

@@ -1961,6 +1961,7 @@
  "The chat is not ready ({state}), so the mode was not changed.": "チャットの準備ができていないため（{state}）、モードは変更されていません。",
  "The chat site counts these messages like your own. Some sites do not allow automatic use, so know their rules before you save one.": "チャットサイトでは、これらのメッセージはあなた自身のメッセージと同じように数えられます。自動利用を認めていないサイトもあるため、保存する前に各サイトの規約を確認してください。",
  "The chat site turned Galamay's message into an attached file instead of text, so Galamay removed it and nothing was sent; the AI has not seen it. Send a message in the chat to let the task go on.": "チャットサイトがGalamayのメッセージをテキストではなく添付ファイルにしたため、Galamayはそれを削除し、何も送信されていません。AIはそれを見ていません。タスクを続けるには、チャットでメッセージを送ってください。",
+ "The tab showed another chat before Galamay's message was sent, so nothing was sent; the AI has not seen it. Go back to the chat and send a message there to let the task go on.": "Galamayのメッセージが送信される前にタブが別のチャットを表示したため、何も送信されていません。AIはそれを見ていません。タスクを続けるには、元のチャットに戻ってメッセージを送ってください。",
  "The chat site waits for you: a bot check, a question, a message limit or a sign-in. The chip says which.": "チャットサイトがあなたの操作を待っています：ボット確認、質問、メッセージの上限、またはサインインです。どれかはチップに表示されます。",
  "The chat sites Galamay works on": "Galamayが対応するチャットサイト",
  "The chat sites Galamay works on, and the chats open on them now. Galamay works in the browser where the extension is installed: open a site there, or press Open to start a new chat in your default browser.": "Galamayが対応するチャットサイトと、現在開いているチャットです。Galamayは拡張機能をインストールしたブラウザーで動作します。そのブラウザーでサイトを開くか、「開く」を押して既定のブラウザーで新しいチャットを始めてください。",

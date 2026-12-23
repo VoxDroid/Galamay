@@ -926,6 +926,7 @@
   {"key": "The system did not let Galamay add itself to the programs that start when you sign in."},
   {"key": "The system did not let Galamay remove itself from the programs that start when you sign in."},
   {"key": "The system refused: {reason}"},
+  {"key": "The tab showed another chat before Galamay's message was sent, so nothing was sent; the AI has not seen it. Go back to the chat and send a message there to let the task go on.", "chip": true},
   {"key": "The task ended.", "chip": true},
   {"key": "The task id `{id}` is not valid.", "english": true},
   {"key": "The task is paused; nothing runs until the user sends a message in the chat."},

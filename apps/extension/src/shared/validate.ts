@@ -579,6 +579,7 @@ function buildEngine(o: Obj): EngineMessage {
         seq: int(o, 'seq', p, 1),
         text: chars(o, 'text', p, 1, SEND_TEXT_CHARS),
         ...(has(o, 'attachments') ? { attachments: attachments(o, p) } : {}),
+        ...(has(o, 'chat') ? { chat: str(o, 'chat', p, 1, 64) } : {}),
       };
     case 'cards':
       return {

@@ -177,6 +177,23 @@ describe('a result for the chat', () => {
     expect(p.of('send_text')).toHaveLength(1);
   });
 
+  it('names the chat it belongs to: when the tab shows another one, it is not typed', async () => {
+    const p = await openChat(1, { chatId: 'abc' });
+    const chat = String(told('chat_ready').at(-1)?.['chat']);
+    const right = send(1, 1, { chat });
+    await pass(50);
+    expect(p.of('send_text')).toHaveLength(1);
+    delivered(p);
+    await pass(50);
+    expect(answerTo(right)).toMatchObject({ ok: true });
+    // The page went on while the app's message was on its way here.
+    p.say({ k: 'state', chatId: 'other', session: 'another-session-01', state: 'ready' });
+    const late = send(1, 2, { chat });
+    await pass(10_000);
+    expect(p.of('send_text')).toHaveLength(1);
+    expect(answerTo(late)).toMatchObject({ ok: false, error: 'chat_changed' });
+  });
+
   it('keeps the pace the user set for the site', async () => {
     const side = await openPanel();
     side.say({ k: 'pacing', provider: 'claudeai', ms: 10_000 });

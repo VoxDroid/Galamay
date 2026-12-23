@@ -665,6 +665,8 @@ export interface SendTextMsg extends Base<'send_text'> {
   text: string;
   /** Files to attach to the same message; every one is fetched with `get_attachment` first. */
   attachments?: Attachment[];
+  /** The conversation it belongs to, as `chat_ready` named it; an older app leaves it out. */
+  chat?: string;
 }
 export interface CardsMsg extends Base<'cards'> {
   tab: number;

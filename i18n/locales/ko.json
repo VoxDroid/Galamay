@@ -1961,6 +1961,7 @@
  "The chat is not ready ({state}), so the mode was not changed.": "채팅이 준비되지 않아({state}) 모드를 변경하지 않았습니다.",
  "The chat site counts these messages like your own. Some sites do not allow automatic use, so know their rules before you save one.": "채팅 사이트는 이 메시지를 사용자의 메시지처럼 계산합니다. 자동 사용을 허용하지 않는 사이트도 있으므로, 저장하기 전에 해당 사이트의 규칙을 확인하세요.",
  "The chat site turned Galamay's message into an attached file instead of text, so Galamay removed it and nothing was sent; the AI has not seen it. Send a message in the chat to let the task go on.": "채팅 사이트가 Galamay의 메시지를 텍스트 대신 첨부 파일로 바꿔서 Galamay가 제거했으며 아무것도 전송되지 않았습니다. AI는 보지 못했습니다. 작업을 계속하려면 채팅에 메시지를 보내세요.",
+ "The tab showed another chat before Galamay's message was sent, so nothing was sent; the AI has not seen it. Go back to the chat and send a message there to let the task go on.": "Galamay의 메시지가 전송되기 전에 탭이 다른 채팅을 표시하여 아무것도 전송되지 않았으며, AI는 보지 못했습니다. 작업을 계속하려면 원래 채팅으로 돌아가 메시지를 보내세요.",
  "The chat site waits for you: a bot check, a question, a message limit or a sign-in. The chip says which.": "채팅 사이트가 사용자를 기다립니다. 봇 확인, 질문, 메시지 한도 또는 로그인입니다. 어느 것인지는 상태 표시에 나타납니다.",
  "The chat sites Galamay works on": "Galamay가 작동하는 채팅 사이트",
  "The chat sites Galamay works on, and the chats open on them now. Galamay works in the browser where the extension is installed: open a site there, or press Open to start a new chat in your default browser.": "Galamay가 작동하는 채팅 사이트와 지금 열려 있는 채팅입니다. Galamay는 확장 프로그램이 설치된 브라우저에서 작동합니다. 그 브라우저에서 사이트를 열거나, 열기를 눌러 기본 브라우저에서 새 채팅을 시작하세요.",

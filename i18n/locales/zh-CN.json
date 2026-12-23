@@ -1961,6 +1961,7 @@
  "The chat is not ready ({state}), so the mode was not changed.": "对话尚未就绪（{state}），因此模式未更改。",
  "The chat site counts these messages like your own. Some sites do not allow automatic use, so know their rules before you save one.": "聊天网站会像对待你自己的消息一样对这些消息计数。有些网站不允许自动使用，保存之前请先了解其规则。",
  "The chat site turned Galamay's message into an attached file instead of text, so Galamay removed it and nothing was sent; the AI has not seen it. Send a message in the chat to let the task go on.": "聊天网站将 Galamay 的消息变成了附件而不是文本，因此 Galamay 将其移除，未发送任何内容；AI 没有看到它。请在对话中发送一条消息，让任务继续。",
+ "The tab showed another chat before Galamay's message was sent, so nothing was sent; the AI has not seen it. Go back to the chat and send a message there to let the task go on.": "在 Galamay 的消息发出之前，标签页显示了另一个对话，因此未发送任何内容；AI 没有看到它。请回到该对话并在那里发送一条消息，让任务继续。",
  "The chat site waits for you: a bot check, a question, a message limit or a sign-in. The chip says which.": "聊天网站在等你处理：机器人验证、某个提问、消息数量限制或登录。状态标签会说明是哪一种。",
  "The chat sites Galamay works on": "Galamay 支持的聊天网站",
  "The chat sites Galamay works on, and the chats open on them now. Galamay works in the browser where the extension is installed: open a site there, or press Open to start a new chat in your default browser.": "Galamay 支持的聊天网站，以及当前在这些网站上打开的对话。Galamay 在安装了扩展的浏览器中工作：请在其中打开某个网站，或点击“打开”在默认浏览器中开始新对话。",
