@@ -8,7 +8,9 @@
   // allowed or denied on this panel's own word. The buttons of a call stay
   // locked until the end of what it will change has been on screen and a
   // moment has passed (src/ui/lib/seen.ts), as in the desktop app, so the
-  // next request appearing under the pointer cannot be clicked through.
+  // next request appearing under the pointer cannot be clicked through. The
+  // same holds when a call leaves the list and the next one moves up
+  // (src/ui/lib/still.svelte.ts).
   import type { CallPreview, Remember } from '../../shared/protocol.ts';
   import { partsMissing, type ApprovalView } from '../../shared/internal.ts';
   import {
@@ -42,6 +44,7 @@
   import Pieces from './Pieces.svelte';
   import SafeText from './SafeText.svelte';
   import { ArmedCalls, seen } from '../lib/seen.ts';
+  import { Stillness } from '../lib/still.svelte.ts';
   import { say, tr, trKey, trn } from '../../generated/i18n/tr.ts';
 
   let {
@@ -99,10 +102,23 @@
   const armKey = (c: CallPreview): string => `${c.call_id} ${c.preview}`;
   const armed = (c: CallPreview): boolean => tick >= 0 && arm.isArmed(armKey(c));
   const allArmed = $derived(openCalls.every((c) => armed(c)));
+  // A call that was answered has no buttons any more, so what is below it moves then too.
+  const still = new Stillness(() => approval.calls.map((c) => `${armKey(c)} ${approval.sent[c.call_id] ?? ''}`));
+  const locked = $derived(!canAnswer || still.moved);
 
-  // Simple changes are shown as rows once there are a few. The request keeps the calls already answered, so this does not change under the pointer.
-  const brief = $derived(approval.calls.filter(isBrief));
-  const rows = $derived(brief.length >= BRIEF_FROM ? brief : []);
+  /** Every answer goes through here: a locked button answers nothing, however it was pressed. */
+  function answer(calls: CallPreview[], allow: boolean): void {
+    if (locked || !calls.every(armed)) return;
+    decide(calls, allow, allow ? chosen : 'once');
+  }
+
+  // Simple changes are shown as rows once there are a few, and stay so while the list gets shorter: nothing grows under the pointer.
+  let inRows = false;
+  const rows = $derived.by(() => {
+    const brief = approval.calls.filter(isBrief);
+    if (brief.length >= BRIEF_FROM) inRows = true;
+    return inRows ? brief : [];
+  });
   const sharedReason = $derived(commonReason(rows));
 
   /** The effect that names the folder whose contents are shown: the one deleted or moved. */
@@ -181,7 +197,7 @@
             {@const at = call.effects.find((e) => e.op === 'run')}
             <CommandView command={call.command} folder={at && 'path' in at ? at.path : null} />
           {:else if call.external}
-            <ExternalView external={call.external} question={call.tool === 'chat.ask'} />
+            <ExternalView external={call.external} tool={call.tool} />
           {:else}
           <div class="change">
             {#if !row}
@@ -249,25 +265,25 @@
                 <HoldButton
                   label={allowLabel(call)}
                   glyph={call.risk === 'delete' ? 'delete' : 'write'}
-                  disabled={!canAnswer || !armed(call)}
+                  disabled={locked || !armed(call)}
                   testid="allow-call"
-                  onconfirm={() => decide([call], true, chosen)}
+                  onconfirm={() => answer([call], true)}
                 />
               {:else}
                 <button
                   type="button"
                   class="btn btn-accent"
-                  disabled={!canAnswer || !armed(call)}
+                  disabled={locked || !armed(call)}
                   data-testid="allow-call"
-                  onclick={() => decide([call], true, chosen)}><Glyph name="approve" size={16} /> {allowLabel(call)}</button
+                  onclick={() => answer([call], true)}><Glyph name="approve" size={16} /> {allowLabel(call)}</button
                 >
               {/if}
               <button
                 type="button"
                 class="btn btn-outline"
-                disabled={!canAnswer || !armed(call)}
+                disabled={locked || !armed(call)}
                 data-testid="deny-call"
-                onclick={() => decide([call], false, 'once')}><Glyph name="deny" size={16} /> {tr('Deny')}</button
+                onclick={() => answer([call], false)}><Glyph name="deny" size={16} /> {tr('Deny')}</button
               >
               {#if canAnswer && !armed(call)}
                 <span class="muted sm" data-testid="locked-hint">{tr('Read what will change first.')}</span>
@@ -288,13 +304,13 @@
       {#if anyAppOnly}
         <p class="sm strong" data-testid="app-only-batch">{APP_ONLY_WORDS}</p>
       {:else if holdAll}
-        <HoldButton label={allLabel} holdLabel={holdAllLabel} glyph="approve" disabled={!canAnswer || !allArmed} testid="allow-all" onconfirm={() => decide(openCalls, true, chosen)} />
+        <HoldButton label={allLabel} holdLabel={holdAllLabel} glyph="approve" disabled={locked || !allArmed} testid="allow-all" onconfirm={() => answer(openCalls, true)} />
       {:else}
-        <button type="button" class="btn btn-accent" disabled={!canAnswer || !allArmed} data-testid="allow-all" onclick={() => decide(openCalls, true, chosen)}
+        <button type="button" class="btn btn-accent" disabled={locked || !allArmed} data-testid="allow-all" onclick={() => answer(openCalls, true)}
           ><Glyph name="approve" size={16} /> {allLabel}</button
         >
       {/if}
-      <button type="button" class="btn btn-outline" disabled={!canAnswer || !allArmed} data-testid="deny-all" onclick={() => decide(openCalls, false, 'once')}
+      <button type="button" class="btn btn-outline" disabled={locked || !allArmed} data-testid="deny-all" onclick={() => answer(openCalls, false)}
         ><Glyph name="deny" size={16} /> {denyLabel}</button
       >
       {#if canAnswer && !allArmed}

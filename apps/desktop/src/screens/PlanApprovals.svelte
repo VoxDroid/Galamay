@@ -10,6 +10,7 @@
   import SafeText from '../lib/components/SafeText.svelte';
   import Glyph from '../lib/components/Glyph.svelte';
   import Alert from '../lib/components/Alert.svelte';
+  import { Stillness } from '../lib/still.svelte.ts';
   import { say, tr } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
@@ -17,12 +18,16 @@
   const notes = $state<Record<string, string | undefined>>({});
   const errors = $state<Record<string, string | undefined>>({});
 
+  // A plan that has just appeared, or moved up, cannot be answered by a press meant for what was there before.
+  const still = new Stillness(() => app.pendingPlans.map((p) => `${p.chat.chat}:${String(p.seq)}`), true);
+
   function backTo(p: PendingPlan): string {
     const row = app.chatAccess.find((c) => c.chat.chat === p.chat.chat);
     return accessLabel(row?.access ?? app.defaultAccess);
   }
 
   async function answer(p: PendingPlan, approve: boolean): Promise<void> {
+    if (still.moved) return;
     const id = p.chat.chat;
     const note = approve ? null : (notes[id]?.trim() ?? '') || null;
     const r = await app.answerPlan(id, p.seq, approve, note);
@@ -35,7 +40,7 @@
   <h2 class="display d1">{ACCESS_WORDS.plansHeading}</h2>
   {#each app.pendingPlans as p (`${p.chat.chat}:${String(p.seq)}`)}
     {@const id = p.chat.chat}
-    {@const busy = app.busy.has(`plan:${id}`)}
+    {@const busy = still.moved || app.busy.has(`plan:${id}`)}
     <section class="plan" data-testid="plan" aria-label={tr('A plan waiting for your answer')}>
       <p class="sm from">
         <span class="muted">{tr('From the chat')}</span>

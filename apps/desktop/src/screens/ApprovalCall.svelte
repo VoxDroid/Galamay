@@ -38,6 +38,7 @@
     call,
     offer,
     row = null,
+    moved = false,
     onseen,
   }: {
     app: AppState;
@@ -46,6 +47,8 @@
     offer?: RuleOffers | undefined;
     /** Shown as one row among simple changes; the page says what they share, this reason included. */
     row?: { reason: string } | null;
+    /** The list has just moved: another request may have come under the pointer. */
+    moved?: boolean;
     onseen: () => void;
   } = $props();
 
@@ -110,7 +113,7 @@
   }
 
   const busy = $derived(app.busy.has(`decide:${task}`));
-  const locked = $derived(!armed || sent || busy);
+  const locked = $derived(!armed || moved || sent || busy);
   const allowLocked = $derived(locked || needsWindow);
 
   /**

@@ -84,7 +84,10 @@
   async function followActiveTab(): Promise<void> {
     if (fixedTab !== null) return;
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    activeTab = tab?.id ?? null;
+    const next = tab?.id ?? null;
+    // What was not done was about the tab left.
+    if (next !== activeTab) notice = null;
+    activeTab = next;
   }
 
   onMount(() => {

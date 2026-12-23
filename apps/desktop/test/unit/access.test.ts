@@ -1,12 +1,14 @@
 // Access level per chat, plan mode and the size of a result per site: what
 // the window shows, what it sends to the app, and that text from a chat is
 // only ever shown, never obeyed.
-import { describe, expect, it } from 'vitest';
+import { flushSync } from 'svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ApprovalsScreen from '../../src/screens/ApprovalsScreen.svelte';
 import SettingsScreen from '../../src/screens/SettingsScreen.svelte';
 import RolesBlock from '../../src/screens/RolesBlock.svelte';
 import StatusScreen from '../../src/screens/StatusScreen.svelte';
 import { ACCESS_LEVELS } from '../../src/lib/access.ts';
+import { ARM_DELAY_MS } from '../../src/lib/approval.ts';
 import type { ChatAccess, PendingPlan, SiteSize } from '../../src/lib/types.ts';
 import { HOSTILE, approval, byTestId, allByTestId, chatLabel, click, preview, render, settle, snapshot, started, status } from './helpers.ts';
 
@@ -218,12 +220,47 @@ describe('each chat, on Status', () => {
 });
 
 describe('plans, in Approvals', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** A plan that has just appeared holds its buttons back for a moment. */
+  function wait(): void {
+    vi.advanceTimersByTime(ARM_DELAY_MS);
+    flushSync();
+  }
+
+  it('cannot be answered by a press meant for what was there before, also when the next plan moves up', async () => {
+    const [one, two] = [plan(), plan({ chat: chatLabel({ chat: 'chat2' }) })];
+    const { app, backend } = await started(snapshot({ pending_plans: [one, two] }));
+    const { target } = render(ApprovalsScreen, { app });
+    const approve = (): HTMLButtonElement => allByTestId<HTMLButtonElement>(target, 'plan-approve')[0] as HTMLButtonElement;
+    expect(approve().disabled).toBe(true);
+    wait();
+    click(approve());
+    await settle();
+    app.pendingPlans = [two];
+    approve().click();
+    flushSync();
+    expect(approve().disabled).toBe(true);
+    expect(byTestId<HTMLButtonElement>(target, 'plan-reject').disabled).toBe(true);
+    expect(backend.answerPlan).toHaveBeenCalledTimes(1);
+    wait();
+    click(approve());
+    await settle();
+    expect(backend.answerPlan).toHaveBeenLastCalledWith('chat2', 1, true, null);
+  });
+
   it('shows the plan as plain text and sends Approve', async () => {
     const { app, backend } = await started(snapshot({ pending_plans: [plan()], chat_access: [chat({ access: 'read_write', own: true, plan: true })] }));
     const { target } = render(ApprovalsScreen, { app });
     expect(byTestId(target, 'plan-text').textContent).toContain('Change the date format.');
     expect(target.querySelector('[data-testid="no-approvals"]')).toBeNull();
     expect(byTestId(target, 'plan-effect').textContent).toContain('goes back to Read and write');
+    wait();
     click(byTestId(target, 'plan-approve'));
     await settle();
     expect(backend.answerPlan).toHaveBeenCalledWith('chat1', 1, true, null);
@@ -232,6 +269,7 @@ describe('plans, in Approvals', () => {
   it('sends Reject with the note, trimmed, and nothing when the note is empty', async () => {
     const { app, backend } = await started(snapshot({ pending_plans: [plan()] }));
     const { target } = render(ApprovalsScreen, { app });
+    wait();
     const note = byTestId<HTMLTextAreaElement>(target, 'plan-note');
     note.value = '  Leave the tests alone.  ';
     note.dispatchEvent(new Event('input', { bubbles: true }));

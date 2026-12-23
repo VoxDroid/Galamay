@@ -1,5 +1,6 @@
 <script lang="ts">
-  // A call of a connected server's tool (protocol section 3, `external`):
+  // A call of one of Galamay's own tools for the clipboard, the screen and
+  // other chats, or of a connected server's tool (protocol section 3, `external`):
   // what it is and what Galamay cannot do about it, then the server, the
   // tool and the arguments Galamay will send, in full (wrapped, never cut by
   // the panel, hidden characters shown as marked escapes). What the server
@@ -10,8 +11,17 @@
   import { tr } from '../../generated/i18n/tr.ts';
   import Tr from '../../generated/i18n/Tr.svelte';
 
-  /** `question`: Galamay's own `chat.ask`, a text for another chat, not a tool of a server. */
-  let { external, question = false }: { external: ExternalPreview; question?: boolean } = $props();
+  let { external, tool = '' }: { external: ExternalPreview; tool?: string } = $props();
+
+  /** Galamay's own `chat.ask`: a text for another chat, not a tool of a server. */
+  const question = $derived(tool === 'chat.ask');
+  /** Galamay's own tools for the clipboard and the screen, said as the app says them. */
+  const OWN_WORDS: Readonly<Record<string, string>> = {
+    'clipboard.read': tr('The AI asks to read your clipboard.'),
+    'clipboard.write': tr('The AI asks to put text on your clipboard.'),
+    'screen.capture': tr('The AI asks for a picture of your screen.'),
+  };
+  const own = $derived(OWN_WORDS[tool]);
 
   const hint = $derived(
     external.read_only
@@ -33,6 +43,13 @@
         <dd><RawText value={external.arguments} testid="external-arguments" /></dd>
       </div>
     </dl>
+  {:else if own !== undefined}
+    <p class="sm warn" data-testid="external-warning">{own}</p>
+    {#if tool === 'clipboard.write'}
+      <p class="sm muted">{tr('This replaces what is on the clipboard now. The text below is exactly what will be put there.')}</p>
+      <RawText value={external.arguments} testid="external-arguments" />
+      {#if !external.complete}<p class="sm strong" data-testid="external-incomplete">{tr('Not all of it is shown.')}</p>{/if}
+    {/if}
   {:else}
   <p class="strong" data-testid="external-head">
     <Tr text={'Use a tool from {server}.'}>

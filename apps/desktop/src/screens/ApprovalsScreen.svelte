@@ -19,6 +19,7 @@
   import { ARM_DELAY_MS, BRIEF_FROM, REMEMBER_TEXT, canRememberForTask, commonReason, fingerprint, isBrief, needsHold } from '../lib/approval.ts';
   import { FROM_PROGRAM, allowAllLabel, nativePathsIn } from '../lib/text.ts';
   import Tr from '../generated/i18n/Tr.svelte';
+  import { Stillness } from '../lib/still.svelte.ts';
   import { say, tr, trn } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
@@ -33,6 +34,9 @@
   function keysOf(p: PendingApproval): string[] {
     return p.calls.map((c) => fingerprint(p.task, c));
   }
+
+  /** Everything on this screen that takes room, from the top: when one of them goes, the ones below it move up. */
+  const still = new Stillness(() => [...app.pendingPlans.map((p) => `${p.chat.chat}:${String(p.seq)}`), ...app.approvals.flatMap(keysOf)]);
 
   /** The batch key changes whenever the set of calls changes. */
   function batchKey(p: PendingApproval): string {
@@ -57,7 +61,7 @@
   });
 
   async function answerAll(p: PendingApproval, allow: boolean): Promise<void> {
-    if (!armedBatches.has(batchKey(p))) return;
+    if (still.moved || !armedBatches.has(batchKey(p))) return;
     const remember = allow && batchRemember[p.task] === true && canRememberForTask(p.calls) ? 'task' : 'once';
     const r = await app.decide(p.task, p.calls, allow, remember);
     // A changed request is reported by the app with the new request.
@@ -144,12 +148,12 @@
         <div class="calls" class:rows={rows.length > 0}>
           {#each p.calls as c, i (fingerprint(p.task, c))}
             {@const key = fingerprint(p.task, c)}
-            <ApprovalCall {app} task={p.task} call={c} offer={p.offers?.[i]} row={rows.includes(c) ? { reason } : null} onseen={() => seenKeys.add(key)} />
+            <ApprovalCall {app} task={p.task} call={c} offer={p.offers?.[i]} row={rows.includes(c) ? { reason } : null} moved={still.moved} onseen={() => seenKeys.add(key)} />
           {/each}
         </div>
 
         {#if p.calls.length > 1}
-          {@const armed = armedBatches.has(bk) && !app.busy.has(`decide:${p.task}`)}
+          {@const armed = armedBatches.has(bk) && !still.moved && !app.busy.has(`decide:${p.task}`)}
           <div class="batch" data-testid="batch">
             <p class="strong">{trn(p.calls.length, 'All {n} change for this request at once', 'All {n} changes for this request at once')}</p>
             {#if batchErrors[p.task]}

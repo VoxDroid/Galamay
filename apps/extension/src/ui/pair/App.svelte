@@ -41,13 +41,19 @@
     for (const done of settled.splice(0)) done();
   }
 
+  const isPaired = (s: Snapshot | null): boolean => s !== null && s.link.kind !== 'not_paired' && s.link.kind !== 'old_pairing';
+
   const valid = $derived(/^\d{6}$/.test(code));
   const keptAfterCut = $derived(!busy && snapshot?.link.kind === 'connected' && snapshot.link.keptAfterCut === true);
 
   onMount(() => {
     bg = connectBackground(
       (m: BgToPanel) => {
-        if (m.k === 'snapshot') snapshot = m.snapshot;
+        if (m.k === 'snapshot') {
+          // Forgotten here or by the app: "paired" is no longer true.
+          if (result?.ok === true && isPaired(snapshot) && !isPaired(m.snapshot)) result = null;
+          snapshot = m.snapshot;
+        }
         else if (m.k === 'pair_result' && m.req === req) {
           result = m.result;
           if (m.result.ok) code = '';
@@ -146,7 +152,7 @@
     {/if}
   </section>
 
-  {#if snapshot && snapshot.link.kind !== 'not_paired' && snapshot.link.kind !== 'old_pairing'}
+  {#if isPaired(snapshot)}
     <section class="forget">
       <hr class="hair" />
       <p class="sm muted">{tr('Forgetting the pairing disconnects this browser from the app. You can pair again later.')}</p>

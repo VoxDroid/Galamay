@@ -407,7 +407,9 @@ describe('Approvals', () => {
     expect(target.textContent).toContain('2 changes ask for your answer.');
     expect(byTestId(target, 'allow-all').textContent.trim()).toBe('Allow all 2 changes');
     expect(byTestId(target, 'withdrawn').textContent).toContain('answered in the browser');
-    // The cards left keep their state: unlocked, and the box still ticked.
+    // The cards left keep their state, the ticked box too, and unlock again once the list has held still.
+    expect(isDisabled(byTestId(target.querySelector('[data-call="c3"]') as HTMLElement, 'allow'))).toBe(true);
+    readAndWait();
     expect(box('c3').checked).toBe(true);
     expect(isDisabled(byTestId(target.querySelector('[data-call="c3"]') as HTMLElement, 'allow'))).toBe(false);
 
@@ -417,6 +419,7 @@ describe('Approvals', () => {
     expect(target.textContent).toContain('1 change asks for your answer.');
     expect(target.querySelector('[data-testid="allow-all"]')).toBeNull();
     expect(box('c3').checked).toBe(true);
+    readAndWait();
     click(byTestId(target, 'allow'));
     await settle();
     expect(backend.decide).toHaveBeenCalledTimes(1);

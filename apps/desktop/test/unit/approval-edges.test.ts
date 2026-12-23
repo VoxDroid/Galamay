@@ -406,7 +406,7 @@ describe('Answering a whole request at once', () => {
     }
   });
 
-  it('sends what was on screen when a newer request came in at that moment, never the unread one', async () => {
+  it('sends nothing when a newer request came in at that moment', async () => {
     const { app, backend, target } = await setup([approval(T, two())]);
     readAndWait();
     const all = button(target, 'allow-all');
@@ -416,10 +416,42 @@ describe('Answering a whole request at once', () => {
     app.approvals = newer;
     press(all);
     await settle();
-    // The old tokens go out, so the engine can refuse an answer that is out of date.
-    expect(backend.decide).toHaveBeenCalledTimes(1);
-    expect(backend.decide.mock.calls[0]?.[0].calls).toEqual(two());
+    expect(backend.decide).not.toHaveBeenCalled();
     expect(button(target, 'allow-all').disabled).toBe(true);
+  });
+
+  it('does not take the second press of a double click for the request that moved up into its place', async () => {
+    const T2 = 't00000000000000b2';
+    const later = approval(T2, [write('d1', 'later.txt')]);
+    const { app, backend, target } = await setup([approval(T, two()), later]);
+    readAndWait();
+    const first = (id: string): HTMLButtonElement => button(target, id);
+    click(first('allow'));
+    await arrive(app, backend, [approval(T, [write('c2', 'b.txt')]), later]);
+    for (const id of ['allow', 'deny']) {
+      expect(allByTestId<HTMLButtonElement>(target, id).map((b) => b.disabled)).toEqual([true, true]);
+      press(first(id));
+    }
+    vi.advanceTimersByTime(ARM_DELAY_MS - 1);
+    // Another one goes before the list held still: the wait starts again.
+    await arrive(app, backend, [later]);
+    vi.advanceTimersByTime(ARM_DELAY_MS - 1);
+    flushSync();
+    press(first('allow'));
+    expect(backend.decide).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    flushSync();
+    click(first('allow'));
+    await settle();
+    expect(backend.decide.mock.calls.map(([d]) => d.calls.map((c) => c.call_id))).toEqual([['c1'], ['d1']]);
+  });
+
+  it('keeps the buttons unlocked when a request only comes in below', async () => {
+    const { app, backend, target } = await setup([approval(T, two())]);
+    readAndWait();
+    await arrive(app, backend, [approval(T, two()), approval('t00000000000000b2', [write('d1', 'later.txt')])]);
+    expect(allByTestId<HTMLButtonElement>(target, 'allow').map((b) => b.disabled)).toEqual([false, false, true]);
+    expect(button(target, 'allow-all').disabled).toBe(false);
   });
 
   it('says why the app refused it, until that is closed', async () => {

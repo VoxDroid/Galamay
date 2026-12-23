@@ -57,7 +57,8 @@
       <button type="button" class="btn btn-outline" data-testid="stop" onclick={stop}><Glyph name="stop" size={16} /> {tr('Stop')}</button>
     {/if}
     {#if undoable}
-      <UndoTask {task} {connected} {undo} />
+      <!-- An open question belongs to the task it was asked about: another task starts without one. -->
+      {#key task.task}<UndoTask {task} {connected} {undo} />{/key}
     {/if}
   </header>
   {#if checking && !task.approval}
