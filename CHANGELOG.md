@@ -253,6 +253,9 @@ forgets the settings it does not know.
   default such as `${x:-rm -r y}`, in the list PowerShell's `Start-Process`
   passes on, or by a variable that changes which programs run, however it is
   set. They are now found.
+- On Windows, commands, processes and tool servers kept running when Galamay
+  crashed or was ended from the Task Manager. They now end with it, except
+  processes you set to be left running.
 
 ## [0.3.0] - 2026-12-17
 

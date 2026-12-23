@@ -842,7 +842,7 @@ fn text_of(kept: &Kept) -> String {
 /// environment commands get, and is ended with everything it started when it
 /// ends, at its time limit or when one of `stops` is set.
 async fn run_one(h: &SavedHook, input: Vec<u8>, grants: &[Granted], stops: &Stops) -> Ran {
-    use process_wrap::tokio::{KillOnDrop, TokioCommandWrap};
+    use process_wrap::tokio::{CommandWrap, KillOnDrop};
 
     if let Some(why) = program_problem(h, grants) {
         return Ran::not_run(why);
@@ -854,7 +854,7 @@ async fn run_one(h: &SavedHook, input: Vec<u8>, grants: &[Granted], stops: &Stop
         };
     }
     let started = Instant::now();
-    let mut cmd = TokioCommandWrap::with_new(&h.program, |c| {
+    let mut cmd = CommandWrap::with_new(&h.program, |c| {
         c.args(&h.args);
         if let Some(d) = home_of(h) {
             c.current_dir(d);

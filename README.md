@@ -258,7 +258,7 @@ the file tools.
 
 ### Prerequisites
 
-- **Rust**, edition 2024. The workspace declares `rust-version` 1.85, and the
+- **Rust**, edition 2024. The workspace declares `rust-version` 1.88, and the
   desktop crate 1.92 (Tauri 2.13 needs it), so building the whole workspace
   takes Rust 1.92 or later.
 - **Node.js and pnpm.** The repository pins no version of either. The lockfile
