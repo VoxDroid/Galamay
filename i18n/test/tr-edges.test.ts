@@ -64,6 +64,13 @@ describe('a translation that is short of something', () => {
   });
 });
 
+describe('a sentence of the engine whose value holds a word of the sentence', () => {
+  it('is cut where the count stands', () => {
+    german({ 'Copied {from}, {n} files, to {to}': '{n} Dateien von {from} nach {to} kopiert' });
+    expect(say('Copied a, b, 3 files, to c')).toBe('3 Dateien von a, b nach c kopiert');
+  });
+});
+
 describe('a sentence of the engine that is not certain stays English', () => {
   it('when its middle words are missing or share letters with its end', () => {
     german({ 'Copy {a} to {b} in {c}': 'Kopiere {a} nach {b} in {c}', 'A{a} -- {b}- end': 'B{a} {b}' });
