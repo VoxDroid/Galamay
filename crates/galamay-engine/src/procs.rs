@@ -3971,3 +3971,6 @@ mod tests {
         assert!(cut.ends_with("proc.read reads the rest."));
     }
 }
+
+#[cfg(test)]
+mod rest_tests;

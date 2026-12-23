@@ -342,3 +342,6 @@ mod tests {
         assert!(warning.is_none() && s.data.told);
     }
 }
+
+#[cfg(test)]
+mod rest_tests;

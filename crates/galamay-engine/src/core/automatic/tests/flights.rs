@@ -693,3 +693,36 @@ async fn a_message_that_cannot_be_queued_counts_nothing() {
     assert!(r.core.auto.store.data.unconfirmed.is_empty());
     assert_eq!(r.core.alone(1), None);
 }
+
+/// A schedule removed while its message is on its way stays removed,
+/// whatever the page says.
+#[tokio::test]
+async fn a_schedule_removed_while_its_message_is_out_stays_removed() {
+    for error in [None, Some(CHAT_BUSY)] {
+        let mut r = Rig::ready();
+        let id = save(&mut r, draft("a")).unwrap();
+        r.clock.advance(Duration::from_secs(3_601));
+        r.core.tick_schedules();
+        let say = said(&mut r).unwrap();
+        let (reply, mut removed) = oneshot::channel();
+        r.core.on_auto(Request::Remove {
+            id: id.clone(),
+            reply,
+        });
+        removed.try_recv().unwrap().unwrap();
+        page(&mut r, &say, error);
+        assert!(r.core.schedule(&id).is_none());
+        assert!(r.core.auto.flights.is_empty());
+    }
+}
+
+/// An end that was noticed is let go once the user switches updates off.
+#[tokio::test]
+async fn an_end_is_not_kept_after_updates_are_switched_off() {
+    let mut r = away();
+    ended(&mut r, 1, "chat1");
+    set_away(&mut r, "chat1", false).unwrap();
+    r.core.tick_ended();
+    assert!(r.core.auto.ends.is_empty());
+    assert_eq!(said(&mut r), None);
+}

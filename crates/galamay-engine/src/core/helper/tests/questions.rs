@@ -607,3 +607,64 @@ async fn a_question_still_to_be_answered_is_not_forgotten() {
     page(&mut r, &say, None);
     assert!(refusal(&mut answer).contains("but it ended"));
 }
+
+/// A chat that already has a question on its way is listed as busy.
+#[tokio::test]
+async fn a_chat_that_was_just_asked_is_listed_as_busy() {
+    let mut r = two();
+    let (_task, _answer, _say) = asked(&mut r);
+    let listed = list(&mut r, "chat1").unwrap();
+    assert!(listed.ends_with("busy"), "{listed}");
+}
+
+/// The chat was asked a question, and the record of who works alone is gone
+/// (a damaged file after a restart): what it does next is still judged as led
+/// by outside text.
+#[tokio::test]
+async fn a_chat_that_was_asked_stays_tainted_without_the_record_of_it() {
+    let mut r = two();
+    let (_task, _answer, say) = asked(&mut r);
+    page(&mut r, &say, None);
+    r.core.auto.store.data.alone.clear();
+    r.grant();
+    r.core
+        .set_mode(ApprovalMode::Auto, ModeSource::App, None)
+        .unwrap();
+    std::fs::write(r.root.path().join("old.txt"), "x\n").unwrap();
+    let path = crate::core::tests::rig::fwd(r.root.path());
+    let delete = json!([{"id": "d1", "tool": "fs.delete",
+        "args": {"path": format!("{path}/old.txt")}}]);
+    let block = format!("```galamay\n{}\n```", json!({ "calls": delete }));
+    r.frame(
+        json!({"type": "assistant_done", "tab": 2, "chat": "chat2", "turn": 9,
+        "text": block, "complete": true}),
+    );
+    let approval = loop {
+        let job = r.next_job().await;
+        r.core.on_job(job);
+        if let Some(a) = r.sent_of("approval").pop() {
+            break a;
+        }
+    };
+    assert_eq!(approval["calls"][0]["call_id"], "d1");
+    assert!(r.root.path().join("old.txt").exists());
+}
+
+/// A question that waits for its turn keeps the chat listed as busy, though
+/// the page is free again.
+#[tokio::test]
+async fn a_chat_with_a_question_still_waiting_is_listed_as_busy() {
+    let mut r = two();
+    r.frame(
+        json!({"type": "chat_ready", "tab": 2, "provider": "chatgpt", "chat": "chat2",
+        "state": "busy"}),
+    );
+    let task = r.core.new_task(1).unwrap();
+    let _answer = ask(&mut r, &task, "x");
+    r.frame(
+        json!({"type": "chat_ready", "tab": 2, "provider": "chatgpt", "chat": "chat2",
+        "state": "ready"}),
+    );
+    let listed = list(&mut r, "chat1").unwrap();
+    assert!(listed.ends_with("busy"), "{listed}");
+}

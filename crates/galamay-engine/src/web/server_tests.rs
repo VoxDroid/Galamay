@@ -1281,3 +1281,175 @@ async fn an_answer_that_is_no_page_says_what_it_is_instead() {
     assert!(out.text.contains("ab[0mc"), "{:?}", out.text);
     assert!(!out.text.contains('\x1b') && !out.text.contains('\x00'));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn odd_answers_are_described_without_making_up_a_type_or_a_size() {
+    let (port, seen) = serve(Arc::new(|request, _| {
+        let path = request.split(' ').nth(1).unwrap_or("");
+        match path {
+            // No length and no type.
+            "/unknown" => {
+                b"HTTP/1.1 200 OK\r\nContent-Type: ;x=1\r\nConnection: close\r\n\r\nxy".to_vec()
+            }
+            "/film" => b"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nConnection: close\r\n\r\nxy"
+                .to_vec(),
+            "/blank" => reply(
+                "404 Not Found",
+                &[("Content-Type", "text/html")],
+                b"<p> </p>",
+            ),
+            "/binary" => reply("410 Gone", &[("Content-Type", "image/png")], b"\x89PNG"),
+            "/bytes" => reply("200 OK", &[], b"plain enough"),
+            "/big" => reply("200 OK", &[], &vec![b'a'; MAX_BODY + 1]),
+            "/away" => reply(
+                "302 Found",
+                &[("Location", "https://elsewhere.example/x")],
+                b"",
+            ),
+            _ => html(&format!("<p>page {path}</p>")),
+        }
+    }))
+    .await;
+    let (web, _) = web_with(settings(true), &[]);
+    let at = |path: &str| format!("http://127.0.0.1:{port}{path}");
+    let ask = |method: &str, path: &str| json!({"method": method, "url": at(path)});
+
+    let out = call(&web, "web.fetch", fetch(&at("/film"))).await;
+    assert!(
+        out.text.contains("of type video/mp4, of unknown size"),
+        "{}",
+        out.text
+    );
+    let out = call(&web, "web.fetch", fetch(&at("/unknown"))).await;
+    assert!(out.ok && out.text.contains(", text. "), "{}", out.text);
+    let out = call(&web, "web.fetch", fetch(&at("/blank"))).await;
+    assert_eq!(
+        out.text,
+        format!("HTTP 404 Not Found from {}.", at("/blank"))
+    );
+    let out = call(&web, "web.fetch", fetch(&at("/binary"))).await;
+    assert_eq!(out.text, format!("HTTP 410 Gone from {}.", at("/binary")));
+    let out = call(&web, "http.request", ask("GET", "/big")).await;
+    assert!(out.text.contains("or more characters"), "{}", out.text);
+    let out = call(&web, "http.request", ask("GET", "/bytes")).await;
+    assert!(out.text.ends_with("plain enough"), "{}", out.text);
+    let out = call(&web, "http.request", ask("GET", "/away")).await;
+    assert!(
+        out.text.contains("call http.request with that address"),
+        "{}",
+        out.text
+    );
+
+    // Only the last pages are kept: an older one is asked for again, and so
+    // is one that was never read from its start.
+    for n in 0..=super::KEEP_PAGES {
+        call(&web, "web.fetch", fetch(&at(&format!("/p{n}")))).await;
+    }
+    let before = seen.connections.load(Ordering::SeqCst);
+    let again = |n: usize| json!({"url": at(&format!("/p{n}")), "offset": 1});
+    call(&web, "web.fetch", again(super::KEEP_PAGES)).await;
+    assert_eq!(seen.connections.load(Ordering::SeqCst), before);
+    call(&web, "web.fetch", again(0)).await;
+    assert_eq!(seen.connections.load(Ordering::SeqCst), before + 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_version_the_request_names_the_program_alone() {
+    let (port, seen) = serve(Arc::new(|_, _| html("<p>x</p>"))).await;
+    let web = Web::with_resolver(settings(true), " ", Arc::new(Arc::new(Table::default())));
+    assert_eq!(format!("{web:?}"), "Web");
+    call(
+        &web,
+        "web.fetch",
+        fetch(&format!("http://127.0.0.1:{port}/")),
+    )
+    .await;
+    let asked = seen.requests.lock().unwrap()[0].to_ascii_lowercase();
+    assert!(asked.contains("user-agent: galamay\r\n"), "{asked}");
+}
+
+fn hop(status: u16, kind: Option<&str>, body: &str) -> super::Hop {
+    let mut headers = hyper::HeaderMap::new();
+    if let Some(k) = kind {
+        headers.insert(hyper::header::CONTENT_TYPE, k.parse().unwrap());
+    }
+    super::Hop {
+        status,
+        headers,
+        body: body.as_bytes().to_vec(),
+        more: false,
+    }
+}
+
+#[test]
+fn a_search_service_that_fails_is_said_to_have_failed() {
+    use galamay_node::web::{SearchSource, parse_search};
+    let call = parse_search(&json!({"query": "x"})).unwrap();
+    let url = url::Url::parse("https://search.example/search").unwrap();
+    let ours = SearchSource::Searxng(url.clone());
+    let present = |source: &SearchSource, hop: super::Hop| {
+        let out = super::search::present(source, &url, &call, &hop);
+        assert!(!out.ok, "{}", out.text);
+        assert!(
+            out.text.starts_with("The search was not done: "),
+            "{}",
+            out.text
+        );
+        out.text
+    };
+    let said = present(&ours, hop(500, None, ""));
+    assert!(!said.contains("format=json"), "{said}");
+    assert!(said.contains("No results were made up."), "{said}");
+    let said = present(&ours, hop(403, None, ""));
+    assert!(said.contains("format=json"), "{said}");
+    let said = present(&ours, hop(304, None, ""));
+    assert!(said.contains("HTTP 304 with no results"), "{said}");
+    let said = present(
+        &SearchSource::Duckduckgo,
+        hop(200, Some("application/pdf"), "x"),
+    );
+    assert!(said.contains("a page of type application/pdf"), "{said}");
+    // A page that names no type is read as a results page.
+    let said = present(
+        &SearchSource::Duckduckgo,
+        hop(200, None, "Please prove you are a human"),
+    );
+    assert!(!said.contains("of type"), "{said}");
+}
+
+#[test]
+fn result_pages_with_odd_markup_give_each_result_once() {
+    use super::search::{Parsed, from_duckduckgo, from_searxng, unwrap_link};
+    let page = url::Url::parse("https://stand-in.example/html/").unwrap();
+    assert_eq!(unwrap_link("http://[", &page), None);
+    assert_eq!(unwrap_link("https://duckduckgo.com/settings", &page), None);
+    assert_eq!(
+        unwrap_link("/about", &page).unwrap().as_str(),
+        "https://stand-in.example/about"
+    );
+    let html = "<div class=result><a class=result__a href=https://one.example/>One</a>\
+                <div class=result__snippet>first <div>inner</div> words</div>\
+                <div class=result__snippet>second</div></div></a>\
+                <div class=result><a class=result__a href=https://one.example/>Again</a></div>";
+    let Parsed::Hits(hits) = from_duckduckgo(html, &page) else {
+        panic!("no hits")
+    };
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0].title, "One");
+    assert_eq!(hits[0].text, "first inner words");
+    assert_eq!(
+        from_duckduckgo("<p>No results found for that</p>", &page),
+        Parsed::NoResults(0)
+    );
+    assert_eq!(
+        from_duckduckgo("<p>complete the CAPTCHA</p>", &page),
+        Parsed::BotCheck
+    );
+    let many: Vec<Value> = (0..205)
+        .map(|n| json!({"url": format!("https://e.example/{n}"), "title": "t"}))
+        .collect();
+    let Ok(Parsed::Hits(hits)) = from_searxng(&json!({ "results": many }).to_string()) else {
+        panic!("no hits")
+    };
+    assert_eq!(hits.len(), 200);
+}

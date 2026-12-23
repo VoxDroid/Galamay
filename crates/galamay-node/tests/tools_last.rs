@@ -559,3 +559,32 @@ fn a_shell_command_may_have_several_lines() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn a_tool_named_after_another_group_is_answered_with_the_one_meant() {
+    let e = Env::new();
+    let said = reason(&e, "filesystem.read", json!({}));
+    assert!(said.contains("fs.read"), "{said}");
+    let said = reason(&e, "fs.read", json!({"path": null}));
+    assert!(said.contains("path"), "{said}");
+    let said = reason(&e, "proc.run", json!({"program": "x", "args": [null]}));
+    assert!(said.contains("Item 1 of `args`"), "{said}");
+    for tool in [
+        "todo.read",
+        "plan.enter",
+        "chat.list",
+        "chat.ask",
+        "chat.answer",
+    ] {
+        let said = reason(&e, tool, json!({"odd": 1}));
+        assert!(said.contains("odd"), "{tool}: {said}");
+    }
+    for command in [
+        "a\u{0}b".to_string(),
+        "x".repeat(200_000),
+        "a\u{7}".to_string(),
+    ] {
+        let said = reason(&e, "proc.shell", json!({"command": command}));
+        assert!(said.contains("proc.shell"), "{said}");
+    }
+}

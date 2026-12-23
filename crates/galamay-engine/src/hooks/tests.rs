@@ -861,3 +861,123 @@ fn outside_the_engine_no_guard_runs_and_so_the_call_is_refused() {
         BeforeAnswer::default()
     );
 }
+
+#[test]
+fn a_pattern_has_a_length_and_a_hook_a_plain_name_and_a_tool() {
+    assert!(!valid_pattern(""));
+    assert!(!valid_pattern(&"a".repeat(MAX_PATTERN + 1)));
+    let good = hook("ok-name_1", &shell());
+    assert_eq!(check(std::slice::from_ref(&good)), Ok(()));
+    let mut capital = good.clone();
+    capital.name = "Guard".into();
+    assert!(check(&[capital]).unwrap_err().contains("name is 1 to"));
+    let mut none = good;
+    none.tools.clear();
+    assert!(check(&[none]).unwrap_err().contains("tools to be for"));
+}
+
+#[test]
+fn a_relative_path_and_an_argument_that_leads_to_the_ai_are_refused_when_run() {
+    let relative = hook("guard", "guard.cmd");
+    assert_eq!(
+        program_problem(&relative, &[]).as_deref(),
+        Some("its program is not given by its full path")
+    );
+    let own = tempfile::tempdir().unwrap();
+    let ai = tempfile::tempdir_in(own.path()).unwrap();
+    let program = own.path().join("guard");
+    fs::write(&program, "x").unwrap();
+    fs::write(ai.path().join("rules"), "x").unwrap();
+    let grants = granted(&[scope(ai.path(), Access::ReadWrite)]);
+    let mut h = hook("guard", &program.to_string_lossy());
+    let inside = format!("{}/rules", ai.path().file_name().unwrap().to_string_lossy());
+    for arg in [inside.clone(), format!("--rules={inside}")] {
+        h.args = vec![arg];
+        let why = program_problem(&h, &grants).unwrap();
+        assert!(why.contains("a path in its arguments"), "{why}");
+    }
+    // A word that names nothing there is just a word.
+    h.args = vec!["--quiet".into(), "nothing".into()];
+    assert_eq!(program_problem(&h, &grants), None);
+}
+
+#[tokio::test]
+async fn a_hook_stopped_before_it_starts_is_not_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let mark = dir.path().join("ran");
+    let h = script(
+        dir.path(),
+        "mark",
+        &format!("echo x> \"{}\"", mark.display()),
+        &format!("echo x > '{}'", mark.display()),
+    );
+    let stop = Arc::new(AtomicBool::new(true));
+    let ran = run_one(&h, Vec::new(), &[], &Stops(vec![stop])).await;
+    assert_eq!(ran.ended, Ended::Stopped);
+    assert!(!mark.exists());
+    let (note, own) = after_note(&h, &ran).unwrap();
+    assert_eq!(note, "From your hook mark: it was stopped with the call.");
+    assert!(!own);
+    let (note, _) = after_note(&h, &Ran::not_run("gone".into())).unwrap();
+    assert!(note.contains("could not run"), "{note}");
+    read_capped(None::<tokio::io::Empty>, Kept::default()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_hooks_run_only_for_calls_that_ran_and_not_once_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let mark = dir.path().join("ran");
+    let mut h = script(
+        dir.path(),
+        "tell",
+        &format!("echo x> \"{}\"", mark.display()),
+        &format!("echo x > '{}'", mark.display()),
+    );
+    h.when = HookWhen::After;
+    let (store, _) = Hooks::open(tempfile::tempdir().unwrap().keep().as_path());
+    store.set(vec![h]).unwrap();
+    let runner = Arc::new(HookRunner::new(store));
+    let data = tempfile::tempdir().unwrap();
+    let node = Arc::new(Node::open(data.path()).unwrap().0);
+    let request = Request::new("c", "fs.write", json!({"path": "/work/a"}));
+    let out = Outcome {
+        call_id: "c".into(),
+        tool: "fs.write".into(),
+        status: Status::Ok,
+        body: "written".into(),
+        step: None,
+        skipped_after: None,
+    };
+    // No batch: nothing is known of the call, and nothing is run.
+    assert_eq!(runner.halted("t", &request), None);
+    runner.ran("t", &request, &CallPlace::default());
+    let after = |runner: Arc<HookRunner>, node: Arc<Node>, out: Outcome| {
+        tokio::task::spawn_blocking(move || runner.after(&node, "t", out))
+    };
+    let same = after(runner.clone(), node.clone(), out.clone())
+        .await
+        .unwrap();
+    assert_eq!(same.body, "written");
+    // A batch whose call was not run.
+    runner.begin("t", batch(Some(Vec::new())));
+    let same = after(runner.clone(), node.clone(), out.clone())
+        .await
+        .unwrap();
+    assert_eq!(same.body, "written");
+    // Stopped after the call ran: the hook is not started.
+    let stopped = batch(Some(Vec::new()));
+    stopped.stop.store(true, Ordering::SeqCst);
+    runner.begin("t", stopped);
+    runner.ran("t", &request, &CallPlace::default());
+    let same = after(runner.clone(), node.clone(), out.clone())
+        .await
+        .unwrap();
+    assert_eq!(same.body, "written");
+    assert!(!mark.exists());
+    // Not stopped: it runs, and a silent success adds nothing.
+    runner.begin("t", batch(Some(Vec::new())));
+    runner.ran("t", &request, &CallPlace::default());
+    let same = after(runner.clone(), node, out).await.unwrap();
+    assert_eq!(same.body, "written");
+    assert!(mark.exists());
+}

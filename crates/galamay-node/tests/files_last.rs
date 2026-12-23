@@ -1,0 +1,247 @@
+//! `fs.read` and `fs.attach` when the file cannot be read, when a PDF takes
+//! too long, and when the journal cannot note that the task has read a file.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use std::fs;
+
+use common::*;
+use galamay_node::{Node, Status};
+use rusqlite::Connection;
+use serde_json::json;
+
+/// A PDF object `num`.
+fn define(data: &mut Vec<u8>, num: u32, body: &str) {
+    data.extend_from_slice(format!("{num} 0 obj\n{body}\nendobj\n").as_bytes());
+}
+
+/// A PDF of very many pages that share a large list of resources, so that
+/// reading it is stopped by the time limit. Only the first page shows `text`.
+fn slow_pdf(text: &str) -> Vec<u8> {
+    let pages = 4_000;
+    let kids: String = (0..pages).map(|i| format!("{} 0 R ", i + 10)).collect();
+    let mut data = b"%PDF-1.5\n".to_vec();
+    define(&mut data, 1, "<< /Type /Catalog /Pages 2 0 R >>");
+    define(&mut data, 2, &format!("<< /Kids [{kids}] >>"));
+    define(
+        &mut data,
+        3,
+        &format!(
+            "<< /Font << /F1 5 0 R >> /Pad [{}] >>",
+            "0 ".repeat(199_000)
+        ),
+    );
+    let show = format!("BT /F1 12 Tf ({text}) Tj ET");
+    define(
+        &mut data,
+        5,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    );
+    define(
+        &mut data,
+        4,
+        &format!("<< /Length {} >>\nstream\n{show}\nendstream", show.len()),
+    );
+    // Much to read through on every other page, and no text in it.
+    let busy = "q Q ".repeat(100_000);
+    define(
+        &mut data,
+        6,
+        &format!("<< /Length {} >>\nstream\n{busy}\nendstream", busy.len()),
+    );
+    for i in 0..pages {
+        let contents = if i == 0 {
+            "/Contents 4 0 R"
+        } else {
+            "/Contents 6 0 R"
+        };
+        define(
+            &mut data,
+            i + 10,
+            &format!("<< /Type /Page /Resources 3 0 R {contents} >>"),
+        );
+    }
+    data.extend_from_slice(b"trailer\n<< /Root 1 0 R >>\n");
+    data
+}
+
+#[test]
+fn a_file_another_program_holds_locked_is_reported_as_unreadable() {
+    let e = Env::new();
+    fs::write(e.sp("held.bin"), [1u8; 100]).unwrap();
+    let held = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(e.sp("held.bin"))
+        .unwrap();
+    held.lock().unwrap();
+    for tool in ["fs.attach", "fs.read"] {
+        let o = e.run1("t", tool, json!({"path": e.p("held.bin")}));
+        if cfg!(windows) {
+            assert_eq!(o.status, Status::Error, "{tool}: {}", o.body);
+            assert!(o.body.contains("Could not read"), "{tool}: {}", o.body);
+            assert!(e.node.take_files("c1").is_empty(), "{tool}");
+        }
+    }
+}
+
+/// Nothing is attached of a file another program does not let be opened.
+#[cfg(windows)]
+#[test]
+fn a_file_that_cannot_be_opened_is_not_attached() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let e = Env::new();
+    fs::write(e.sp("held.txt"), "x").unwrap();
+    let _held = fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(e.sp("held.txt"))
+        .unwrap();
+    let o = e.run1("t", "fs.attach", json!({"path": e.p("held.txt")}));
+    assert_eq!(o.status, Status::Error, "{}", o.body);
+    assert!(o.body.contains("Could not read"), "{}", o.body);
+    assert!(e.node.take_files("c1").is_empty());
+}
+
+#[test]
+fn a_pdf_that_takes_too_long_to_index_is_given_up() {
+    let e = Env::new();
+    let mut data = b"%PDF-1.5\n".to_vec();
+    data.extend_from_slice("%trailer<<\n".repeat(60_000).as_bytes());
+    fs::write(e.sp("slow.pdf"), data).unwrap();
+    let o = e.run1("t", "fs.read", json!({"path": e.p("slow.pdf")}));
+    assert_eq!(o.status, Status::Error, "{}", o.body);
+    assert!(o.body.contains("takes too long"), "{}", o.body);
+}
+
+#[test]
+fn a_pdf_stopped_by_the_time_limit_says_so_with_and_without_text() {
+    let e = Env::new();
+    fs::write(e.sp("blank.pdf"), slow_pdf("")).unwrap();
+    let body = e
+        .ok1("t", "fs.read", json!({"path": e.p("blank.pdf")}))
+        .body;
+    assert!(
+        body.contains("No text was found in the pages read so far"),
+        "{body}"
+    );
+    assert!(
+        body.contains("Reading stopped early: reading took too long"),
+        "{body}"
+    );
+
+    fs::write(e.sp("first.pdf"), slow_pdf("hello")).unwrap();
+    let body = e
+        .ok1("t", "fs.read", json!({"path": e.p("first.pdf")}))
+        .body;
+    assert!(body.contains("hello"), "{body}");
+    assert!(
+        body.contains("Reading stopped early: reading took too long"),
+        "{body}"
+    );
+    // What the limit cut off is not offered as more to read.
+    assert!(!body.contains("More remains"), "{body}");
+}
+
+/// Nothing a task read is handed on when the journal cannot note that the
+/// task has read it.
+#[test]
+fn a_read_that_cannot_be_noted_returns_nothing_of_the_file() {
+    let e = Env::new();
+    let png = [
+        &b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"[..],
+        &[0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0],
+        &[0x90, 0x77, 0x53, 0xde],
+        &b"\x00\x00\x00\x00IEND\xae\x42\x60\x82"[..],
+    ]
+    .concat();
+    let blank = b"%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Kids [3 0 R] >>\nendobj\n3 0 obj\n<< /Type /Page >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n";
+    fs::write(e.sp("dot.png"), png).unwrap();
+    fs::write(e.sp("blank.pdf"), blank).unwrap();
+    fs::write(e.sp("note.txt"), "secret words").unwrap();
+    let text = b"%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Kids [3 0 R] >>\nendobj\n3 0 obj\n<< /Type /Page /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 30 >>\nstream\nBT /F1 12 Tf (secret) Tj ET\nendstream\nendobj\n5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n";
+    fs::write(e.sp("text.pdf"), text).unwrap();
+    let read = e.ok1("first", "fs.read", json!({"path": e.p("text.pdf")}));
+    assert!(read.body.contains("secret"), "{}", read.body);
+    let body = e.ok1("first", "fs.read", json!({"path": e.p("blank.pdf")}));
+    assert!(body.body.contains("no text"), "{}", body.body);
+
+    let Env {
+        node,
+        data,
+        scope,
+        outside,
+        home,
+        opts,
+        tmp,
+        far_tmp,
+    } = e;
+    drop(node);
+    Connection::open(data.join("journal.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE INSERT ON tasks
+             BEGIN SELECT RAISE(ABORT,'the disk is full'); END;",
+        )
+        .unwrap();
+    let (node, _) = Node::open_with(&data, opts.clone()).unwrap();
+    let e = Env {
+        node,
+        data,
+        scope,
+        outside,
+        home,
+        opts,
+        tmp,
+        far_tmp,
+    };
+    for (tool, name) in [
+        ("fs.read", "dot.png"),
+        ("fs.read", "blank.pdf"),
+        ("fs.read", "text.pdf"),
+        ("fs.attach", "note.txt"),
+    ] {
+        let o = e.run1("t", tool, json!({"path": e.p(name)}));
+        assert_eq!(o.status, Status::Error, "{tool} {name}: {}", o.body);
+        assert!(!o.body.contains("secret"), "{}", o.body);
+        assert!(e.node.take_files("c1").is_empty(), "{tool} {name}");
+    }
+}
+
+/// A PDF of which a page is packed in a way that cannot be read says so.
+#[test]
+fn a_pdf_read_in_part_says_that_text_may_be_missing() {
+    let e = Env::new();
+    let mut data = b"%PDF-1.5\n".to_vec();
+    define(&mut data, 1, "<< /Type /Catalog /Pages 2 0 R >>");
+    define(&mut data, 2, "<< /Kids [3 0 R 6 0 R] >>");
+    define(
+        &mut data,
+        3,
+        "<< /Type /Page /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+    );
+    let show = "BT /F1 12 Tf (first page) Tj ET";
+    define(
+        &mut data,
+        4,
+        &format!("<< /Length {} >>\nstream\n{show}\nendstream", show.len()),
+    );
+    define(
+        &mut data,
+        5,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    );
+    define(&mut data, 6, "<< /Type /Page /Contents 7 0 R >>");
+    define(
+        &mut data,
+        7,
+        "<< /Length 4 /Filter /NoSuchDecode >>\nstream\nabcd\nendstream",
+    );
+    data.extend_from_slice(b"trailer\n<< /Root 1 0 R >>\n");
+    fs::write(e.sp("part.pdf"), data).unwrap();
+    let body = e.ok1("t", "fs.read", json!({"path": e.p("part.pdf")})).body;
+    assert!(body.contains("first page"), "{body}");
+    assert!(body.contains("Text may be missing"), "{body}");
+    assert!(!body.contains("the end of the text"), "{body}");
+}

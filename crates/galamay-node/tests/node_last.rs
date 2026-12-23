@@ -834,16 +834,21 @@ fn removing_a_grant_warns_only_of_what_it_would_open() {
     assert!(e.node.remove_scope(&e.o("only")).unwrap());
 
     // A renamed read and write grant holds nothing back.
-    let e = granted(&[("old", Access::ReadWrite)]);
-    fs::rename(e.outside.join("old"), e.outside.join("new")).unwrap();
-    fs::create_dir(e.outside.join("old")).unwrap();
+    let e = granted(&[("p", Access::ReadWrite), ("p/old", Access::ReadWrite)]);
+    fs::rename(e.outside.join("p/old"), e.outside.join("p/new")).unwrap();
+    fs::create_dir(e.outside.join("p/old")).unwrap();
     let refusal = e
         .node
-        .add_scope(&e.o("old"), Access::Read)
+        .add_scope(&e.o("p/old"), Access::Read)
         .unwrap_err()
         .to_string();
-    assert!(refusal.contains("Remove that grant first"), "{refusal}");
+    assert!(refusal.contains("it is now at"), "{refusal}");
     assert!(!refusal.contains("writable"), "{refusal}");
+
+    // Nor is there anything to warn of when its folder is gone.
+    let e = granted(&[("gone", Access::ReadWrite)]);
+    fs::remove_dir(e.outside.join("gone")).unwrap();
+    assert_eq!(e.node.scope_removal_notice(&e.o("gone")).unwrap(), None);
 }
 
 #[test]
@@ -880,4 +885,26 @@ fn a_grant_renamed_to_a_name_that_is_no_text_keeps_its_old_name() {
         listed.iter().any(|s| s.path.ends_with("/inner")),
         "{listed:?}"
     );
+}
+
+#[test]
+fn a_new_name_seen_by_a_look_at_a_folder_is_stored_by_the_list() {
+    let e = grant_refusing("UPDATE OF path");
+    fs::rename(e.outside.join("g"), e.sp("h")).unwrap();
+    e.node.resolve_folder(&e.p("h")).unwrap();
+    fails(e.node.scopes(), "the disk is full");
+}
+
+#[cfg(windows)]
+#[test]
+fn commands_are_not_switched_on_for_a_folder_that_cannot_be_told_apart() {
+    let e = Env::new();
+    let gone = e.sp("gone");
+    fs::create_dir(&gone).unwrap();
+    dir_link(&e.sp("way"), &gone);
+    fs::remove_dir(&gone).unwrap();
+    for path in [e.p("way"), e.p("missing")] {
+        assert!(e.node.set_commands(&path, true).is_err(), "{path}");
+        assert!(!e.node.commands_on().unwrap());
+    }
 }

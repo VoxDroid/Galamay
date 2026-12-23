@@ -2622,3 +2622,36 @@ async fn history_shows_the_newest_step_also_when_it_belongs_to_the_oldest_task()
     let path = h["entries"][0]["paths"][0].as_str().unwrap().to_owned();
     assert!(path.ends_with("latest.txt"), "{h}");
 }
+
+#[tokio::test]
+async fn status_counts_what_runs_and_events_takes_only_a_place_to_start() {
+    let env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let dir = env.dir();
+    env.engine().set_commands(&dir, true).await.unwrap();
+    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+    let ctl = start(&env, false).await;
+    let mut env = env;
+    let mut c = env.ready(1).await;
+    let count = if cfg!(windows) { "-n" } else { "-c" };
+    let st = c
+        .step(
+            1,
+            1,
+            json!([{"id": "c1", "tool": "proc.run", "args": {"program": "ping",
+                "args": [count, "30", "127.0.0.1"], "cwd": dir, "background": true,
+                "wait_secs": 0}}]),
+        )
+        .await;
+    assert!(st["text"].as_str().unwrap().contains("p1"), "{st}");
+
+    let status = ctl.tool("galamay_status", json!({})).await.unwrap();
+    assert_eq!(status["running_processes"], 1, "{status}");
+    env.engine().stop_process("p1").await.unwrap();
+
+    for bad in [json!({"after": -1}), json!({"after": "1"})] {
+        let e = ctl.tool("galamay_events", bad).await.unwrap_err();
+        assert!(e.contains("after"), "{e}");
+    }
+    env.stop().await;
+}

@@ -52,6 +52,18 @@ fn at(slot: &Slot, c: Checkpoint, act: impl FnOnce() + Send + 'static) {
 /// From here on the journal refuses every write that `when` holds for. The
 /// node keeps its database to itself, so it is closed for this.
 fn journal_refuses(e: Env, when: &str) -> Env {
+    journal_edited(
+        e,
+        &format!(
+            "CREATE TRIGGER refuse BEFORE UPDATE ON journal WHEN {when}
+             BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;"
+        ),
+    )
+}
+
+/// Runs `sql` on the journal. The node keeps its database to itself, so it is
+/// closed for this.
+fn journal_edited(e: Env, sql: &str) -> Env {
     let Env {
         node,
         data,
@@ -64,11 +76,7 @@ fn journal_refuses(e: Env, when: &str) -> Env {
     } = e;
     drop(node);
     let db = Connection::open(data.join("journal.db")).unwrap();
-    db.execute_batch(&format!(
-        "CREATE TRIGGER refuse BEFORE UPDATE ON journal WHEN {when}
-         BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;"
-    ))
-    .unwrap();
+    db.execute_batch(sql).unwrap();
     drop(db);
     let (node, _) = Node::open_with(&data, opts.clone()).unwrap();
     Env {
@@ -478,4 +486,89 @@ fn a_search_of_very_many_files_stops_and_says_so() {
     }
     let o = e.ok1("t", "fs.search", json!({"path": e.p(""), "text": "needle"}));
     assert!(o.body.contains("20,000"), "{}", o.body);
+}
+
+/// The journal is read with care: a time it cannot mean and a name no saved
+/// version can have.
+#[test]
+fn a_damaged_step_is_undone_as_far_as_it_can_be() {
+    for (damage, restored) in [
+        ("'$.old_mtime_ns', -5", true),
+        ("'$.old_blob', 'zz'", false),
+    ] {
+        let e = Env::new();
+        fs::write(e.sp("f.txt"), "old").unwrap();
+        let write = json!({"path": e.p("f.txt"), "content": "new", "overwrite": true});
+        e.ok1("t", "fs.write", write);
+        let e = journal_edited(
+            e,
+            &format!("UPDATE journal SET data = json_set(data, {damage})"),
+        );
+        let report = e.node.undo("t", None).unwrap();
+        assert_eq!(report.failed.is_empty(), restored, "{:?}", report.failed);
+        let now = fs::read_to_string(e.sp("f.txt")).unwrap();
+        assert_eq!(now, if restored { "old" } else { "new" });
+    }
+}
+
+#[test]
+fn a_match_at_the_start_of_a_long_line_is_shown_from_the_start() {
+    let e = Env::new();
+    fs::write(e.sp("long.txt"), format!("needle{}", "a".repeat(5_000))).unwrap();
+    let o = e.ok1("t", "fs.search", json!({"path": e.p(""), "text": "needle"}));
+    assert!(
+        o.body.contains(":needleaaa") || o.body.contains(" needleaaa"),
+        "{}",
+        o.body
+    );
+    assert!(o.body.contains('…'), "{}", o.body);
+}
+
+/// A folder that Windows lets one look at but not list.
+#[cfg(windows)]
+#[test]
+fn a_folder_that_may_not_be_listed_is_not_shown_as_empty() {
+    let e = Env::new();
+    fs::create_dir(e.sp("closed")).unwrap();
+    fs::write(e.sp("closed/f"), "x").unwrap();
+    let acl = |args: &[&str]| {
+        std::process::Command::new("icacls")
+            .arg(e.sp("closed"))
+            .args(args)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    if !acl(&["/deny", "*S-1-1-0:(RD)"]) {
+        skip("icacls could not set the rule");
+        return;
+    }
+    let o = e.run1("t", "fs.list", json!({"path": e.p("closed")}));
+    // Put the right back before anything can fail.
+    acl(&["/remove:d", "*S-1-1-0"]);
+    assert_eq!(o.status, Status::Error, "{}", o.body);
+    assert!(o.body.starts_with("Could not list "), "{}", o.body);
+}
+
+/// A name the system does not take is refused before anything is made: no
+/// entry and no temporary file is left.
+#[test]
+fn a_name_that_is_too_long_fails_and_leaves_nothing() {
+    let e = Env::new();
+    std::fs::write(e.sp("f"), "x").unwrap();
+    let long = "n".repeat(300);
+    for (tool, args) in [
+        ("fs.mkdir", json!({"path": e.p(&long)})),
+        ("fs.write", json!({"path": e.p(&long), "content": "c"})),
+        ("fs.copy", json!({"from": e.p("f"), "to": e.p(&long)})),
+        ("fs.move", json!({"from": e.p("f"), "to": e.p(&long)})),
+    ] {
+        let o = e.run1("t", tool, args);
+        assert_eq!(o.status, Status::Blocked, "{tool}: {}", o.body);
+        assert!(o.body.contains("could not check"), "{tool}: {}", o.body);
+        let names: Vec<_> = std::fs::read_dir(e.sp(""))
+            .unwrap()
+            .map(|x| x.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["f"], "{tool}: {}", o.body);
+    }
 }

@@ -503,3 +503,53 @@ fn the_steps_after_one_the_journal_could_not_take_are_not_undone() {
     let why = &r.failed.iter().find(|f| f.step == first).unwrap().reason;
     assert!(why.contains("could not record an earlier undo"), "{why}");
 }
+
+/// Once the journal takes writes again, the undone step is written down and
+/// the next change is made.
+#[test]
+fn an_undo_that_could_not_be_written_down_is_written_down_later() {
+    let (e, _) = env();
+    let args = json!({"path": e.p("n"), "content": "new"});
+    let step = step_of(&e, "fs.write", args.clone());
+    // Refused while no grant has commands on.
+    let e = journal_refuses(
+        e,
+        "NEW.status = 'undone' AND NOT EXISTS(SELECT 1 FROM grants WHERE commands = 1)",
+    );
+    e.node.undo("t", Some(step)).unwrap();
+    assert_eq!(status(&e, step), StepStatus::Undoing);
+    e.node.set_commands(&e.p(""), true).unwrap();
+    e.ok1("t", "fs.write", args);
+    assert_eq!(status(&e, step), StepStatus::Undone);
+}
+
+#[test]
+fn a_step_that_has_not_ended_and_a_folder_worked_in_are_not_undone() {
+    let (e, _) = env();
+    let extract = extracted(&e);
+    fs::write(e.sp("out/in/mine.txt"), "mine").unwrap();
+    refused(&e, extract, "changed, added or removed");
+    assert!(e.sp("out/in/mine.txt").exists());
+
+    // A command whose start was never reported.
+    e.node.set_commands(&e.p(""), true).unwrap();
+    e.node.set_elevated(false).unwrap();
+    let program = if cfg!(windows) { "cmd" } else { "sh" };
+    let run = req(
+        "r",
+        "proc.run",
+        json!({"program": program, "args": [], "cwd": e.p("")}),
+    );
+    let (o, _) = e.node.execute_run_by_user("t", &run).unwrap();
+    refused(&e, o.step.unwrap(), "not finished");
+}
+
+/// With nothing to compare the folder with, it is not removed.
+#[test]
+fn an_extracted_folder_with_no_fingerprint_in_the_journal_is_kept() {
+    let (e, _) = env();
+    let step = extracted(&e);
+    let e = damage(e, step, "fingerprint", Value::Null);
+    refused(&e, step, "changed, added or removed");
+    assert!(e.sp("out/in/a.txt").exists());
+}

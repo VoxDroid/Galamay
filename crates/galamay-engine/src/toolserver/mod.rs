@@ -831,3 +831,6 @@ mod tests {
         assert_eq!(Kept::load(dir.path()).port, None);
     }
 }
+
+#[cfg(test)]
+mod rest_tests;
