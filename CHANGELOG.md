@@ -66,8 +66,8 @@ forgets the settings it does not know.
   Galamay sends nothing of its own on that page, and the chip says "file
   waiting". Text only, not masked; tried on one real site.
 - Four more chat sites: Z.ai, Perplexity, Qwen and Duck.ai. A first task (list,
-  write, read back) went through on each real site; the long test has not been
-  run on them.
+  write, read back) went through on each real site. The long test ran on them,
+  on all but Qwen only until the site's own limit for free use.
 - On Qwen, which draws code again in an editor, the code is kept from before
   that or read from the page's own data. A reply with a code block that could
   not be read whole is not passed on, and the side panel says so.
