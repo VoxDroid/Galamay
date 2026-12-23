@@ -248,6 +248,11 @@ forgets the settings it does not know.
 - While the file of chat access levels was damaged, the AI turning plan mode
   on wrote a new file that gave new chats full access. What the AI does no
   longer writes over a damaged file.
+- Commands could hide from the check for dangerous ones: behind a quote, a `\` or
+  a line break that a shell reads in another way, in a here-document, in a
+  default such as `${x:-rm -r y}`, in the list PowerShell's `Start-Process`
+  passes on, or by a variable that changes which programs run, however it is
+  set. They are now found.
 
 ## [0.3.0] - 2026-12-17
 

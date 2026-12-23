@@ -150,8 +150,12 @@ struct Cmd {
     member: bool,
     /// It starts with a quoted text, which is a value (PowerShell).
     value: bool,
+    /// It is what `@( ... )` holds (PowerShell).
+    list: bool,
     /// The text of the substitutions among its own words.
     subs: Vec<String>,
+    /// The files read by a `<` before its first word (`<a cat`).
+    input: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -184,6 +188,19 @@ struct Scanner {
     next_pipe: bool,
     /// Blocks open in a cmd line: `if x ( ... )`.
     blocks: usize,
+    /// The next word follows a `<` that stands before the command.
+    input: bool,
+    /// How deep this text stands in arithmetic inside arithmetic.
+    nested: u8,
+    /// The here-documents whose text starts on the next line.
+    documents: Vec<Document>,
+}
+
+/// A here-document announced by `<<END`.
+struct Document {
+    end: String,
+    /// `<<-`: tabs before its lines do not count.
+    tabs: bool,
 }
 
 impl Scanner {
@@ -199,7 +216,26 @@ impl Scanner {
             dynamic: false,
             next_pipe: false,
             blocks: 0,
+            input: false,
+            nested: 0,
+            documents: Vec::new(),
         }
+    }
+
+    /// Reads past a `\` at the end of a line, which joins the next one to it.
+    fn joins(&mut self) {
+        while self.d == Dialect::Posix && self.peek(0) == Some('\\') && self.peek(1) == Some('\n') {
+            self.i += 2;
+        }
+    }
+
+    /// After a `$`: whether another follows. The two are the number of the
+    /// process, and what comes next starts nothing.
+    fn process_number(&mut self) -> bool {
+        self.joins();
+        let is = self.d == Dialect::Posix && self.peek(0) == Some('$');
+        self.i += usize::from(is);
+        is
     }
 
     fn peek(&self, k: usize) -> Option<char> {
@@ -208,10 +244,13 @@ impl Scanner {
 
     fn end_word(&mut self) {
         if self.in_word {
-            if self.cmd.words.is_empty() && self.dynamic {
-                self.cmd.first_dynamic = true;
+            let word = std::mem::take(&mut self.word);
+            if std::mem::take(&mut self.input) {
+                self.cmd.input.push(word);
+            } else {
+                self.cmd.first_dynamic |= self.cmd.words.is_empty() && self.dynamic;
+                self.cmd.words.push(word);
             }
-            self.cmd.words.push(std::mem::take(&mut self.word));
         }
         self.in_word = false;
         self.dynamic = false;
@@ -219,6 +258,9 @@ impl Scanner {
 
     fn end_cmd(&mut self, sep: Sep) {
         self.end_word();
+        self.input = false;
+        let input = std::mem::take(&mut self.cmd.input);
+        self.cmd.words.extend(input);
         if !self.cmd.words.is_empty() || self.cmd.writes_file {
             let mut done = std::mem::take(&mut self.cmd);
             done.pipe_in = self.next_pipe;
@@ -245,6 +287,14 @@ impl Scanner {
         let mut quote: Option<char> = None;
         while let Some(ch) = self.peek(0) {
             self.i += 1;
+            if ch == '\\' && quote != Some('\'') && self.d == Dialect::Posix {
+                text.push(ch);
+                if let Some(n) = self.peek(0) {
+                    self.i += 1;
+                    text.push(n);
+                }
+                continue;
+            }
             match quote {
                 Some(q) => {
                     if ch == q {
@@ -292,6 +342,11 @@ impl Scanner {
                 return;
             }
             if q == '"' {
+                if ch == '$' && self.process_number() {
+                    self.word.push_str("$$");
+                    self.dynamic = true;
+                    continue;
+                }
                 match ch {
                     // Only these are escaped inside double quotes; elsewhere the backslash stays.
                     '\\' if posix
@@ -324,7 +379,7 @@ impl Scanner {
                     }
                     '$' if posix || ps => self.dynamic = true,
                     '`' if posix => {
-                        self.sub_backtick();
+                        self.sub_backtick(true);
                         self.dynamic = true;
                         continue;
                     }
@@ -345,14 +400,19 @@ impl Scanner {
     /// Records the substitutions inside text that runs nothing itself:
     /// arithmetic, and `${name:-default}`. Quotes hide nothing here.
     fn subs_inside(&mut self, text: &str) {
+        if self.nested > 20 {
+            self.out.unsure = true;
+            return;
+        }
         let mut inner = Scanner::new(text, self.d);
+        inner.nested = self.nested + 1;
         while let Some(ch) = inner.peek(0) {
             inner.i += 1;
-            if ch == '$' && inner.peek(0) == Some('(') {
+            if ch == '$' && !inner.process_number() && inner.peek(0) == Some('(') {
                 inner.i += 1;
                 inner.sub_paren();
             } else if ch == '`' && self.d == Dialect::Posix {
-                inner.sub_backtick();
+                inner.sub_backtick(false);
             }
         }
         self.out.unsure |= inner.out.unsure;
@@ -363,13 +423,16 @@ impl Scanner {
 
     /// After `$(`: records the substitution, or what is inside `$(( ... ))`.
     fn sub_paren(&mut self) {
+        self.joins();
         if self.peek(0) == Some('(') && self.d == Dialect::Posix {
             let start = self.i;
             self.i += 1;
             let (text, closed) = self.balanced();
             if closed && self.peek(0) == Some(')') {
                 // Arithmetic, which runs only what is substituted in it.
+                // Shells differ in what a quote in it hides.
                 self.i += 1;
+                self.out.unsure |= text.contains(['\'', '"', '\\']);
                 self.subs_inside(&text);
                 return;
             }
@@ -384,8 +447,9 @@ impl Scanner {
     }
 
     /// After `${`: a variable, with what is substituted in its default.
-    /// Between double quotes a `'` there is only a character. The first `}`
-    /// ends it, whatever stands before it, but for another `${` inside.
+    /// Between double quotes a `'` in a default is only a character, and one in
+    /// a pattern (`${x#'}'}`) is a quote. The first `}` ends the variable,
+    /// whatever stands before it, but for another `${` inside.
     fn variable(&mut self, in_double: bool) {
         let mut depth = 1usize;
         let mut quote: Option<char> = None;
@@ -394,6 +458,10 @@ impl Scanner {
         while let Some(ch) = self.peek(0) {
             self.i += 1;
             if ch == '\\' && quote != Some('\'') && self.d == Dialect::Posix {
+                if self.peek(0) == Some('\n') {
+                    self.i += 1;
+                    continue;
+                }
                 text.push(ch);
                 if let Some(n) = self.peek(0) {
                     self.i += 1;
@@ -402,7 +470,8 @@ impl Scanner {
                 unclear = true;
                 continue;
             }
-            let opens = ch == '"' || ch == '\'' && !in_double;
+            let opens =
+                ch == '"' || ch == '\'' && !(in_double && depth == 1 && takes_default(&text));
             match (quote, ch) {
                 (Some(q), _) if ch == q => quote = None,
                 (Some(_), _) => {}
@@ -412,6 +481,9 @@ impl Scanner {
                 }
                 // `$${`: the first two are the number of the process.
                 (None, '{') if (text.len() - text.trim_end_matches('$').len()) % 2 == 1 => {
+                    // `${x${y}`: where such a name ends differs, too.
+                    let inner = text.rsplit("${").next().unwrap_or("");
+                    unclear |= !inner.contains(|c: char| c != '$' && !is_name(c));
                     depth += 1;
                 }
                 (None, '}') => depth -= 1,
@@ -423,12 +495,20 @@ impl Scanner {
             text.push(ch);
         }
         self.subs_inside(&text);
-        if unclear || depth > 0 {
-            // Shells differ in what a quote or a `\` does here, so the variable may
-            // end sooner and the rest be commands.
-            self.out.unsure = true;
-            self.sub(text);
+        if self.cmd.words.is_empty() && self.word.is_empty() {
+            // `${x:-rm y}` where a command is due runs that default.
+            if let Some((name, default)) = text.split_once(['-', '=', '+']) {
+                if takes_default(&text[..=name.len()]) {
+                    self.sub(default.to_string());
+                }
+            }
         }
+        // Shells differ in what a quote or a `\` does here, so the variable may
+        // end sooner and the rest be commands. `${PATH:=x}` also sets it.
+        let set = text
+            .split_once('=')
+            .map(|(name, _)| name.trim_end_matches(':'));
+        self.out.unsure |= unclear || depth > 0 || set.is_some_and(steers_programs);
     }
 
     /// After `$'`: text in which a backslash writes any character.
@@ -455,6 +535,8 @@ impl Scanner {
                     continue;
                 }
                 _ => {
+                    // A shell without this kind of quote ends the text here.
+                    self.out.unsure |= n == '\'';
                     self.word.push(n);
                     continue;
                 }
@@ -474,7 +556,9 @@ impl Scanner {
         self.out.unsure = true;
     }
 
-    fn sub_backtick(&mut self) {
+    /// After a backtick. A `\` in it stands for itself, but before a `$`, a
+    /// backtick or another `\`, and between double quotes before a `"`.
+    fn sub_backtick(&mut self, in_double: bool) {
         let mut text = String::new();
         loop {
             let Some(ch) = self.peek(0) else {
@@ -485,7 +569,11 @@ impl Scanner {
             match ch {
                 '`' => break,
                 '\\' => {
-                    if let Some(n) = self.peek(0) {
+                    let n = self.peek(0);
+                    if !matches!(n, Some('$' | '`' | '\\')) && !(in_double && n == Some('"')) {
+                        text.push(ch);
+                    }
+                    if let Some(n) = n {
                         self.i += 1;
                         text.push(n);
                     }
@@ -546,7 +634,7 @@ impl Scanner {
                 self.sub_paren();
                 target.push(ch);
             } else if ch == '`' && quote != Some('\'') && self.d == Dialect::Posix {
-                self.sub_backtick();
+                self.sub_backtick(quote.is_some());
                 target.push(ch);
             } else {
                 target.push(ch);
@@ -585,7 +673,10 @@ impl Scanner {
                 // A shell takes it as a part of the word.
                 '\r' if d == Dialect::Posix && self.peek(0) != Some('\n') => self.push(ch),
                 '\r' => {}
-                '\n' => self.end_cmd(Sep::Seq),
+                '\n' => {
+                    self.end_cmd(Sep::Seq);
+                    self.read_documents();
+                }
                 '\'' if d != Dialect::Cmd => self.quoted('\''),
                 '"' => self.quoted('"'),
                 '\\' if d == Dialect::Posix => match self.peek(0) {
@@ -613,14 +704,23 @@ impl Scanner {
                     None => {}
                 },
                 '`' if d == Dialect::Posix => {
-                    self.sub_backtick();
+                    self.sub_backtick(false);
                     self.dynamic = true;
                     self.in_word = true;
                 }
                 '$' if d != Dialect::Cmd => {
                     self.in_word = true;
                     self.dynamic = true;
+                    if self.process_number() {
+                        self.word.push_str("$$");
+                        continue;
+                    }
                     match self.peek(0) {
+                        // `$[ ... ]`, the old way to write arithmetic.
+                        Some('[') if d == Dialect::Posix => {
+                            self.out.unsure = true;
+                            self.word.push('$');
+                        }
                         Some('(') => {
                             self.i += 1;
                             self.sub_paren();
@@ -689,13 +789,15 @@ impl Scanner {
                     }
                 }
                 '(' if d == Dialect::Ps => {
-                    if self.word == "@" {
+                    let list = self.word == "@";
+                    if list {
                         // `@( ... )`: a list of what the commands give.
                         self.word.clear();
                         self.in_word = false;
                     }
                     self.method();
                     self.end_cmd(Sep::Seq);
+                    self.cmd.list = list;
                 }
                 ')' if d == Dialect::Ps => {
                     self.end_cmd(Sep::Seq);
@@ -727,18 +829,92 @@ impl Scanner {
                         }
                     }
                 }
-                '<' => {
-                    if self.peek(0) == Some('<') {
-                        // A here-document: its lines are read as commands.
-                        self.i += 1;
-                    }
+                '<' if d == Dialect::Posix && self.peek(0) == Some('<') => {
+                    self.i += 1;
                     self.end_word();
+                    if self.peek(0) == Some('<') {
+                        // `<<< text`: the text is read as an argument.
+                        self.i += 1;
+                        self.input = self.cmd.words.is_empty();
+                    } else {
+                        self.document();
+                    }
+                }
+                '<' => {
+                    self.end_word();
+                    self.input = self.cmd.words.is_empty();
                 }
                 _ => self.push(ch),
             }
         }
         self.end_cmd(Sep::Seq);
         self.out
+    }
+
+    /// After `<<`: the word that ends the here-document.
+    fn document(&mut self) {
+        let tabs = self.peek(0) == Some('-');
+        self.i += usize::from(tabs);
+        while matches!(self.peek(0), Some(' ' | '\t')) {
+            self.i += 1;
+        }
+        let mut end = String::new();
+        let mut quote: Option<char> = None;
+        while let Some(ch) = self.peek(0) {
+            let stops = matches!(
+                ch,
+                ' ' | '\t' | '\n' | ';' | '&' | '|' | '<' | '>' | '(' | ')'
+            );
+            if quote.is_none() && stops {
+                break;
+            }
+            self.i += 1;
+            if quote == Some(ch) {
+                quote = None;
+            } else if quote.is_none() && matches!(ch, '\'' | '"') {
+                quote = Some(ch);
+            } else if ch == '\\' && quote.is_none() {
+                end.extend(self.peek(0).filter(|n| *n != '\n'));
+                self.i += 1;
+            } else {
+                end.push(ch);
+            }
+        }
+        // `((x<<2))` is no here-document, and shells differ about odd words
+        // and about lines that end as on Windows.
+        self.out.unsure |= quote.is_some()
+            || self.peek(0) == Some(')')
+            || end.starts_with(|c: char| c.is_ascii_digit())
+            || end.contains(['$', '`', '\\', '\r', '\n']);
+        self.documents.push(Document { end, tabs });
+    }
+
+    /// At the start of a line: the here-documents announced on the one before.
+    /// Their text is read as commands, for the program may be a shell, and on
+    /// its own, for a quote in it hides nothing after it.
+    fn read_documents(&mut self) {
+        for doc in std::mem::take(&mut self.documents) {
+            let mut text = String::new();
+            while self.i < self.c.len() {
+                let line: String = self.c[self.i..]
+                    .iter()
+                    .take_while(|c| **c != '\n')
+                    .collect();
+                self.i += line.chars().count() + 1;
+                let bare = if doc.tabs {
+                    line.trim_start_matches('\t')
+                } else {
+                    line.as_str()
+                };
+                if bare == doc.end {
+                    break;
+                }
+                self.out.unsure |= bare.trim_end_matches('\r') == doc.end;
+                text.push_str(&line);
+                text.push('\n');
+            }
+            self.out.subs.push(text);
+        }
     }
 
     /// `(` in a cmd line. It opens a block at the start of a command and
@@ -791,6 +967,51 @@ fn scan(text: &str, d: Dialect) -> Scan {
     Scanner::new(text, d).run()
 }
 
+/// Whether the name of a variable may hold `c`.
+fn is_name(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// Whether a variable read up to here (`x:-`) takes what follows as its
+/// default, and not as a pattern or an offset.
+fn takes_default(text: &str) -> bool {
+    let text = text.strip_prefix('!').unwrap_or(text);
+    let after = text.trim_start_matches(is_name);
+    let after = after.strip_prefix(':').unwrap_or(after);
+    after.len() < text.len() && after.starts_with(['-', '=', '?', '+'])
+}
+
+/// The worst that a line can do whose quotes could not be followed: every
+/// piece of it is read as a command, as if no quote hid it. Only what is
+/// dangerous counts, for a quoted text is read as commands here too.
+fn unhidden(text: &str, depth: u8) -> Acc {
+    let mut acc = Acc::safe();
+    // A quote may belong to a word (`'rm' -rf x`) or hold a line (`-c 'rm x'`).
+    for holds_a_line in [false, true] {
+        let mut bare = String::with_capacity(text.len());
+        for ch in text.chars() {
+            match ch {
+                '\'' | '"' => {
+                    if holds_a_line && bare.ends_with(char::is_whitespace) {
+                        bare.push(';');
+                    }
+                }
+                '\\' | '$' | '#' => {}
+                '`' => bare.push(';'),
+                '{' | '}' => bare.extend([' ', ch, ' ']),
+                _ => bare.push(ch),
+            }
+        }
+        if bare != text {
+            let one = script(&bare, Dialect::Posix, depth + 1);
+            if one.class == Dangerous {
+                acc.merge(one);
+            }
+        }
+    }
+    acc
+}
+
 // ---------------------------------------------------------------------------
 // Classifying a script
 
@@ -820,6 +1041,9 @@ fn script(text: &str, d: Dialect, depth: u8) -> Acc {
     let mut acc = Acc::safe();
     if sc.unsure {
         acc.raise(Caution, UNREAD);
+        if d == Dialect::Posix {
+            acc.merge(unhidden(text, depth));
+        }
     }
     for sub in &sc.subs {
         // What a substitution produces runs as part of the line.
@@ -836,6 +1060,7 @@ fn script(text: &str, d: Dialect, depth: u8) -> Acc {
         acc.raise(Caution, SHOWS_ENV);
     }
     let mut in_secret_place = false;
+    let mut subs_download: Option<bool> = None;
     let first_download = sc
         .cmds
         .iter()
@@ -869,7 +1094,8 @@ fn script(text: &str, d: Dialect, depth: u8) -> Acc {
                 acc.raise(Caution, "it runs code that Galamay cannot read");
             }
         } else if cmd.first_dynamic && !ps_var {
-            let named = sc.subs.iter().any(|s| script_downloads(s, d));
+            let named = *subs_download
+                .get_or_insert_with(|| sc.subs.iter().any(|s| script_downloads(s, d)));
             if named || cmd.pipe_in && downloaded {
                 acc.raise(Dangerous, "it runs text that it downloads");
             } else {
@@ -878,8 +1104,31 @@ fn script(text: &str, d: Dialect, depth: u8) -> Acc {
                     "the program is named by a variable or a substitution",
                 );
             }
+            // It may stand for nothing: `$SUDO rm -r x`.
+            for (k, word) in cmd.words.iter().enumerate() {
+                let mut line = cmd.words[k..].to_vec();
+                if let Some((_, name)) = word.rsplit_once('/') {
+                    // `$BIN/rm`
+                    line[0] = name.to_string();
+                }
+                let one = simple(&line, d, depth);
+                if one.class == Dangerous {
+                    acc.merge(one);
+                }
+                if !word.is_empty() && !word.starts_with('$') {
+                    break;
+                }
+            }
         } else {
             acc.merge(simple(&cmd.words, d, depth));
+        }
+        if d == Dialect::Ps && cmd.list && i > 0 {
+            // `Start-Process cmd -ArgumentList @('/c','rd /s x')`
+            let whole = [sc.cmds[i - 1].words.as_slice(), &cmd.words].concat();
+            let one = simple(&whole, d, depth);
+            if one.class == Dangerous {
+                acc.merge(one);
+            }
         }
         if cmd.writes_file {
             acc.raise(Caution, "it writes to a file");
@@ -1225,7 +1474,12 @@ const STEERS: &str = "it sets a variable that can change what a program runs";
 /// Whether an assignment in front of a command, which the command then sees,
 /// sets anything but a variable known to change only how text looks.
 fn steers_command(w: &str) -> bool {
-    let name = w.split('=').next().unwrap_or("").to_ascii_uppercase();
+    // `PATH[0]=x` sets `PATH`.
+    let name = w
+        .split(['=', '['])
+        .next()
+        .unwrap_or("")
+        .to_ascii_uppercase();
     let name = name.trim_end_matches('+');
     !(name.starts_with("LC_")
         || matches!(
@@ -1257,7 +1511,11 @@ fn steers_command(w: &str) -> bool {
 /// Whether an assignment sets a variable that programs or the system take
 /// code, options or another program from.
 fn steers_programs(w: &str) -> bool {
-    let name = w.split('=').next().unwrap_or("").to_ascii_uppercase();
+    let name = w
+        .split(['=', '['])
+        .next()
+        .unwrap_or("")
+        .to_ascii_uppercase();
     let name = name.trim_end_matches('+');
     [
         "LD_", "DYLD_", "GIT_", "PYTHON", "PERL5", "RUBY", "NODE_", "LESS", "BASH_", "NPM_",
@@ -1340,7 +1598,12 @@ fn simple(words: &[String], d: Dialect, depth: u8) -> Acc {
             continue;
         }
         if matches!(lc.as_str(), "for" | "case" | "select") && d == Dialect::Posix {
-            return Acc::safe();
+            // `for PATH in /tmp/x`: the variable is set.
+            return if lc != "case" && w.get(1).is_some_and(|x| steers_programs(x)) {
+                Acc::of(Caution, STEERS)
+            } else {
+                Acc::safe()
+            };
         }
         break;
     }
@@ -1457,6 +1720,19 @@ fn simple(words: &[String], d: Dialect, depth: u8) -> Acc {
         let mut acc = Acc::safe();
         for word in words.iter().filter(|x| works_out || is_assignment(x)) {
             acc.merge(subscripts(word, depth));
+        }
+        // `printf -v PATH x`, `read PATH`: they set a variable.
+        let sets = match name.as_str() {
+            "printf" => w[1..]
+                .iter()
+                .skip_while(|x| !x.starts_with("-v"))
+                .take(2)
+                .any(|x| steers_programs(x.strip_prefix("-v").unwrap_or(x))),
+            "read" | "mapfile" | "readarray" => w[1..].iter().any(|x| steers_programs(x)),
+            _ => false,
+        };
+        if sets {
+            acc.raise(Caution, STEERS);
         }
         if acc.class != Safe {
             acc.merge(by_name(&name, &w[1..], d, depth));
@@ -2015,29 +2291,7 @@ fn ps_cmdlet(name: &str, a: &Args, depth: u8) -> Option<Acc> {
             if a.contains("runas") {
                 return Some(Acc::of(Dangerous, "it asks for administrator rights"));
             }
-            // `Start-Process cmd -ArgumentList '/c ...'`: the program and the
-            // text of its arguments, read as one command.
-            let words: Vec<String> =
-                a.lc.iter()
-                    .filter(|x| {
-                        ![
-                            "-filepath",
-                            "-argumentlist",
-                            "-args",
-                            "-wait",
-                            "-nonewwindow",
-                            "-passthru",
-                        ]
-                        .iter()
-                        .any(|p| p.starts_with(x.as_str()))
-                    })
-                    .flat_map(|x| x.split_whitespace().map(str::to_owned))
-                    .collect();
-            let mut acc = simple(&words, Dialect::Posix, depth + 1);
-            // Other options (`-WindowStyle Hidden`) may stand before it.
-            acc.merge(started_anywhere(&words, depth));
-            acc.raise(Caution, "it starts or stops programs or services");
-            acc
+            started_process(&a.lc, depth)
         }
         "stop-process" | "kill" | "spps" | "stop-service" | "restart-service" | "start-service"
         | "set-service" | "suspend-service" | "invoke-command" | "icm" | "new-object"
@@ -2400,10 +2654,17 @@ fn runs_another(name: &str, raw: &[String], depth: u8) -> Option<Acc> {
                         "localcommand",
                         "knownhostscommand",
                         "pkcs11provider",
+                        "securitykeyprovider",
+                        "xauthlocation",
                     ]
                     .iter()
                     .any(|o| a.contains(o))
                 })
+                || if name == "ssh" {
+                    short(&['I'])
+                } else {
+                    short(&['D'])
+                }
         }
         "rsync" => short(&['e']) || long(&["--rsh", "--rsync-path"]),
         "zip" => raw.iter().any(|a| a.starts_with("-TT")) || long(&["--unzip-command"]),
@@ -2902,8 +3163,12 @@ fn program(name: &str, a: &Args, raw: &[String], d: Dialect, depth: u8) -> Acc {
             let mut acc = Acc::safe();
             while i < rest.len() {
                 let t = &rest[i];
-                if is_assignment(t) && steers_command(t) {
+                if t.contains('=') && !t.starts_with('-') && steers_command(t) {
                     acc.raise(Caution, STEERS);
+                    if let Some((_, body)) = t.split_once("%%=") {
+                        // `BASH_FUNC_ls%%=() { rm x; }`: bash takes it as a function.
+                        acc.merge(script(body, Dialect::Posix, depth + 1));
+                    }
                 }
                 if holds_short(t, 'S') || is_long(t, "--split-string") {
                     // One argument that env splits into a command itself.
@@ -4686,11 +4951,77 @@ fn on_each_found(words: &[String], depth: u8) -> Acc {
     acc
 }
 
+/// PowerShell's `Start-Process`: the program and the text of its arguments,
+/// read as one command (`Start-Process cmd -ArgumentList '/c ...'`).
+fn started_process(words: &[String], depth: u8) -> Acc {
+    // A parameter may be cut short as long as it is clear.
+    let is = |x: &str, names: &[&str]| {
+        x.len() > 1 && x.starts_with('-') && names.iter().any(|n| n.starts_with(x))
+    };
+    let mut program = None;
+    // With every word, and without the options and their values: a word that
+    // looks like an option may be an argument of the program.
+    let mut every: Vec<&str> = Vec::new();
+    let mut without: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let x = words[i].as_str();
+        i += 1;
+        if is(x, &["-filepath"]) && i < words.len() {
+            program = Some(words[i].as_str());
+            i += 1;
+        } else if is(
+            x,
+            &[
+                "-argumentlist",
+                "-args",
+                "-wait",
+                "-nonewwindow",
+                "-passthru",
+            ],
+        ) {
+        } else if is(
+            x,
+            &[
+                "-windowstyle",
+                "-workingdirectory",
+                "-verb",
+                "-redirectstandardinput",
+                "-redirectstandardoutput",
+                "-redirectstandarderror",
+                "-credential",
+                "-environment",
+                "-erroraction",
+            ],
+        ) {
+            every.push(x);
+            every.extend(words.get(i).map(String::as_str));
+            i += 1;
+        } else {
+            every.push(x);
+            without.push(x);
+        }
+    }
+    let mut acc = Acc::of(Caution, "it starts or stops programs or services");
+    for rest in [every, without] {
+        let line: Vec<String> = program
+            .into_iter()
+            .chain(rest)
+            .flat_map(|x| x.split_whitespace().map(str::to_owned))
+            .collect();
+        acc.merge(simple(&line, Dialect::Posix, depth + 1));
+    }
+    acc
+}
+
 /// The command in a setting such as ssh's `ProxyCommand=rm -rf x`, which may
 /// have a blank for its `=`; any other text as it is.
 fn named_command(text: &str) -> &str {
-    match text.split_once(['=', ' ']) {
-        Some((name, command)) if name.to_lowercase().ends_with("command") => command,
+    let between = |c: char| c == '=' || c.is_whitespace();
+    match text.split_once(between) {
+        Some((name, command)) if name.to_lowercase().ends_with("command") => {
+            command.trim_start_matches(between)
+        }
         _ => text,
     }
 }
@@ -4717,7 +5048,10 @@ fn started_anywhere(raw: &[String], depth: u8) -> Acc {
     for i in words.take(8) {
         let mut one = simple(&raw[i..], Dialect::Posix, depth + 1);
         if raw[i].contains(char::is_whitespace) {
-            one.merge(script(named_command(&raw[i]), Dialect::Posix, depth + 1));
+            // `command=1 rm x` may as well be a setting before a command.
+            for text in [raw[i].as_str(), named_command(&raw[i])] {
+                one.merge(script(text, Dialect::Posix, depth + 1));
+            }
         }
         if one.class == Dangerous {
             acc.merge(one);
@@ -6330,7 +6664,7 @@ mod tests {
             (
                 "cmd",
                 &["/c", "%SystemRoot%\\System32\\cmd.exe /c del /s x"],
-                Caution,
+                Dangerous,
             ),
             ("powershell", &["-Command", "Get-Date; Get-Location"], Safe),
             ("powershell", &["-Command", "Get-Date; mkdir x"], Caution),
