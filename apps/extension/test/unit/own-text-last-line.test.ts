@@ -21,6 +21,14 @@ describe('whether the page shows the last line that was sent', () => {
     expect(endsAlike('rules\n43', 'rules\n42')).toBe(false);
   });
 
+  it('a link drawn as its words, a picture drawn as no text', () => {
+    expect(endsAlike('rules\nRead the notes', 'rules\nRead [the notes](https://example.com/a_(b)/c "Notes")')).toBe(true);
+    expect(endsAlike('rules\nRead the notes', 'rules\nRead the notes\n\n![a chart](chart.png)')).toBe(true);
+    expect(endsAlike('rules\nRead the paper', 'rules\nRead [the notes](https://example.com)')).toBe(false);
+    // Nothing but a picture says nothing about the end of the page.
+    expect(endsAlike('rules', '![a chart](chart.png)')).toBe(false);
+  });
+
   it('a text without a word ends any page', () => {
     expect(endsAlike('rules', '...')).toBe(true);
   });

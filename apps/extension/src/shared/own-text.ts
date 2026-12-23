@@ -50,6 +50,16 @@ const LAST_LINE_ROOM = 24;
  * very short line must be the very end.
  */
 export function endsAlike(pageText: string, sentText: string): boolean {
+  if (endsWithLast(pageText, sentText)) return true;
+  // A site that draws the message as markdown shows a link as its words, and a picture as no text.
+  const drawn = sentText.replace(LINK, (_all, picture: string, words: string) => (picture === '' ? words : ''));
+  return drawn !== sentText && lettersKey(drawn) !== '' && endsWithLast(pageText, drawn);
+}
+
+/** A markdown link or picture: `[words](address "title")`. */
+const LINK = /(!?)\[([^[\]\n]*)\]\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)/g;
+
+function endsWithLast(pageText: string, sentText: string): boolean {
   const letters = (s: string): string => lettersKey(s).replace(/\p{N}/gu, '');
   const lines = sentText.split(/\r\n|\r|\n/);
   // A last line of digits only is compared as it is.

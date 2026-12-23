@@ -354,6 +354,22 @@ describe('files handed over when the chat changes', () => {
     expect($('#files').textContent).toBe('holiday.jpg');
   });
 
+  it('a page the user attaches goes in where Galamay is not in use, in a chat with an address too', async () => {
+    const { a } = make({ attach: { via: ['paste'], added: '.file', remove: '.file button', verified: true } }, {}, '/c/chat1');
+    a.setActive(false);
+    box().value = 'have a look at this';
+    let got = 0;
+    box().addEventListener('paste', () => {
+      got++;
+      $('#banners').append(el('div', { class: 'file', text: 'a.txt' }));
+    });
+    const done = a.attachForUser([new File(['x'], 'a.txt')]);
+    await tick(10_000);
+    expect(await done).toBeNull();
+    expect(got).toBe(1);
+    expect(box().value).toBe('have a look at this');
+  });
+
   it('a page the user attaches: said in words, and nothing of the other chat is touched', async () => {
     const { a } = make({ attach: { via: ['paste'], added: '.file', remove: '.file button', verified: true } }, {}, '/c/chat1');
     const attached = a.attachForUser([file()]);
@@ -449,6 +465,32 @@ describe('what is no proof that it is the same chat', () => {
     expect(seen.chats).toEqual([[null, 'old', false]]);
   });
 
+  it('a message still waiting in the box, although the other chat holds one with the same words', async () => {
+    const { a, seen } = await working();
+    sendButton().disabled = true;
+    const said = a.say('continue', a.conv());
+    await tick(200);
+    open('old', 'a question from last week', 'continue');
+    sendButton().disabled = false;
+    await tick(ID_JUDGEMENT_MS + 1000);
+    expect(await said).toEqual({ ok: false, error: 'chat_changed' });
+    expect(seen.chats).toEqual([[null, 'old', false]]);
+    expect(box().value).toBe('');
+  });
+
+  it('nor results still waiting there, which the other chat got once too', async () => {
+    const { a, seen } = await working();
+    sendButton().disabled = true;
+    const again = '[galamay results]\nthe second ones';
+    const sent = a.send(again);
+    await tick(200);
+    open('old', 'a question from last week', again);
+    sendButton().disabled = false;
+    await tick(ID_JUDGEMENT_MS + 1000);
+    expect(await sent).toEqual({ ok: false, error: 'chat_changed' });
+    expect(seen.chats).toEqual([[null, 'old', false]]);
+  });
+
   it('an earlier chat that began with the same instructions and another question', async () => {
     const { a, seen } = make({}, { trusted: true });
     a.holdInstructions(LONG);
@@ -459,6 +501,15 @@ describe('what is no proof that it is the same chat', () => {
     await tick(ID_JUDGEMENT_MS + 500);
     expect(seen.chats).toEqual([[null, 'old', false]]);
     expect(seen.delivered).toEqual([]);
+  });
+
+  it('while a first message that ends with a link counts, which the site shows as its words', async () => {
+    openPage((text) => addUser(text.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')));
+    const { a, seen } = make({}, { trusted: true });
+    a.holdInstructions(LONG);
+    userEnter('Read [the notes](https://example.com/a/long/address) first');
+    await tick(500);
+    expect(seen.users).toEqual(['Read [the notes](https://example.com/a/long/address) first']);
   });
 
   it('while the same one drawn another way still counts', async () => {
@@ -488,6 +539,19 @@ describe('two chats opened one after the other', () => {
     expect(a.gate.pending('two')).toBe(BLOCK);
     expect(seen.delivered).toEqual([]);
   });
+
+  it('nor is one that was left for a new chat before it was known which it was', async () => {
+    const { a, seen } = make({}, { trusted: true });
+    a.holdInstructions(BLOCK);
+    userEnter('list my files');
+    await tick(500);
+    open('one');
+    await tick(200);
+    history.replaceState(null, '', '/');
+    await tick(500);
+    expect(a.gate.pending('one')).toBe(BLOCK);
+    expect(seen.delivered).toEqual([]);
+  });
 });
 
 describe('where Galamay is not in use', () => {
@@ -512,6 +576,16 @@ describe('where Galamay is not in use', () => {
     expect(await said).toEqual({ ok: false, error: 'chat_changed' });
     expect(box().value).toBe('');
     expect($('#messages').children).toHaveLength(0);
+  });
+
+  it('a prompt the user picks goes in with what they had typed, in a chat with an address too', async () => {
+    const { a } = make({}, {}, '/c/chat1');
+    a.setActive(false);
+    box().value = 'my long draft';
+    const done = a.insertPrompt({ name: 'fix', text: 'Fix this: {input}' });
+    await tick(500);
+    expect(await done).toBe(true);
+    expect(box().value).toBe('Fix this: my long draft');
   });
 
   it('a new chat gets it, and its address with it', async () => {

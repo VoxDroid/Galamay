@@ -1156,6 +1156,7 @@ export class ChatAdapter {
     // Galamay's own text waiting there is not the user's.
     if (this.ownText(typed) !== null) return false;
     this.typing++;
+    this.sayChat = this.chatId();
     try {
       return (await this.writeComposer(composer, fillPrompt(prompt, typed))) === 'ok';
     } finally {
@@ -1185,6 +1186,7 @@ export class ChatAdapter {
     const hold = this.startHold();
     try {
       const session = this.sessionToken;
+      this.sayChat = this.chatId();
       const failed = await this.attachFiles(composer, files, session);
       // Told in words: this answer is shown to the user.
       if (failed !== null && !this.stays(session)) return ATTACH_WORDS.page;
@@ -2290,7 +2292,7 @@ export class ChatAdapter {
     }
   }
 
-  /** The chat shown when a `say` began on a page that is let go: nothing tells there that the chat changed, so the address is compared. */
+  /** The chat shown when Galamay began to type or attach something on a page that is let go: nothing tells there that the chat changed, so the address is compared. */
   private sayChat: string | null = null;
 
   /** Whether the page has gone on to another conversation than `session`, looked at now. A new chat that gets its id is the same one. */
@@ -3513,6 +3515,7 @@ export class ChatAdapter {
     this.expect = null;
     this.current = null;
     // A real change of conversation: nothing sent here is looked for any more, and no judgement is open.
+    if (this.judging !== null) this.takeBack(this.judging);
     this.endJudging();
     this.lastSent = null;
     this.recheckSeen = null;
@@ -3664,8 +3667,10 @@ export class ChatAdapter {
    */
   private claim(el: Element, text: string, late = false): boolean {
     const cut = this.isCut(el);
+    // While an id is judged, a row that reads like a text still waiting in the message box is history of the chat shown.
+    const out = (o: { readonly waits?: boolean }, sent: string): boolean => this.judging === null || this.isOut(o, sent);
     const drawn = this.ownDrawn(text, cut);
-    if (drawn !== null) {
+    if (drawn !== null && out(drawn.own, drawn.own.text)) {
       const { own, match } = drawn;
       this.unwatchLate(el);
       this.seenSent(el);
@@ -3685,9 +3690,10 @@ export class ChatAdapter {
     }
     this.pruneIntents(Date.now());
     let match: 'exact' | 'alike' = 'exact';
-    let intent = this.intents.find((i) => this.sentBy(i, text, cut) === 'exact');
+    const intents = this.intents.filter((i) => out(i, i.sent));
+    let intent = intents.find((i) => this.sentBy(i, text, cut) === 'exact');
     if (intent === undefined) {
-      intent = this.intents.find((i) => this.sentBy(i, text, cut) === 'alike');
+      intent = intents.find((i) => this.sentBy(i, text, cut) === 'alike');
       match = 'alike';
     }
     if (intent === undefined) {
