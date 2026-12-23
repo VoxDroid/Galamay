@@ -86,10 +86,14 @@ fn started(
     setup: impl FnOnce(&Disk) -> (Value, Option<Value>),
 ) -> (tempfile::TempDir, Disk, StepStatus, String) {
     let (tmp, data) = closed_journal();
-    let disk = Disk {
+    let mut disk = Disk {
         dir: tmp.path().join("files"),
     };
     fs::create_dir(&disk.dir).unwrap();
+    if !cfg!(windows) {
+        // A row holds the real path; on macOS the temporary folder has two.
+        disk.dir = fs::canonicalize(&disk.dir).unwrap();
+    }
     let (record, progress) = setup(&disk);
     let progress = progress.map(|p| p.to_string());
     insert(&data, status, &record.to_string(), progress.as_deref());

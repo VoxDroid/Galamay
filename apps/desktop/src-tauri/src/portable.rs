@@ -68,10 +68,14 @@ mod tests {
             assert_eq!(webview_folder(), None);
             return;
         }
+        // On macOS the temporary folder has two names.
+        let real = |p: PathBuf| std::fs::canonicalize(p).unwrap();
         let exe = std::env::current_exe().unwrap();
-        let dir = exe.parent().unwrap();
-        assert_eq!(folder().as_deref(), Some(dir));
-        assert_eq!(webview_folder(), Some(dir.join(WEBVIEW)));
+        let dir = real(exe.parent().unwrap().to_path_buf());
+        assert_eq!(folder().map(real), Some(dir.clone()));
+        let browser = webview_folder().unwrap();
+        assert!(browser.ends_with(WEBVIEW));
+        assert_eq!(real(browser.parent().unwrap().to_path_buf()), dir);
     }
 
     #[test]

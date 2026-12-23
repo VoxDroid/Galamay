@@ -536,7 +536,17 @@ fn a_folder_of_more_than_a_hundred_thousand_entries_is_not_walked_to_its_end() {
         "fs.replace",
         json!({"path": e.o("outer/a"), "old": "x", "new": "y"}),
     );
-    for (call, says) in [(delete, "too many to check"), (replace, "changes nothing")] {
+    // Also when no file is one to look into.
+    let none = req(
+        "n",
+        "fs.replace",
+        json!({"path": e.o("outer/a"), "old": "x", "new": "y", "pattern": "*.none"}),
+    );
+    for (call, says) in [
+        (delete, "too many to check"),
+        (replace, "changes nothing"),
+        (none, "holds more than 100,000 entries"),
+    ] {
         let p = e.plan("t", &[call]);
         assert_eq!(p[0].verdict, galamay_node::Verdict::Blocked);
         assert!(p[0].reason.contains(says), "{}", p[0].reason);
@@ -673,7 +683,7 @@ fn a_program_that_is_another_one_than_shown_is_not_started() {
         "{}",
         shown[0].reason
     );
-    fs::remove_dir(&way).unwrap();
+    remove_dir_link(&way);
     dir_link(&way, &e.outside.join("two"));
     let (o, start) = e
         .node
@@ -733,4 +743,141 @@ fn hooks_are_told_the_program_that_input_is_typed_into() {
         .unwrap_or_else(|| panic!("{}", o.body));
     assert_eq!(run.args, ["-i"]);
     assert!(told[0].paths.contains(&run.cwd), "{:?}", told[0]);
+}
+
+#[test]
+fn a_list_of_remembered_tools_that_cannot_be_read_stops_planning_and_running() {
+    let e = with_journal(
+        Env::new(),
+        "INSERT INTO remembered(task, tool) VALUES('t', X'00')",
+    );
+    let why = "journal";
+    let call = req("s", "fs.stat", json!({"path": e.p("")}));
+    fails(e.node.plan("t", std::slice::from_ref(&call)), why);
+    let run = command(&e);
+    fails(e.node.execute_run_by_user("t", &run), why);
+}
+
+/// Removing a grant inside a renamed one finds the new name, which has to be
+/// stored too.
+#[test]
+fn a_new_name_seen_while_another_grant_is_removed_must_be_stored() {
+    let e = granted(&[("g", Access::ReadWrite), ("g/in", Access::Read)]);
+    let e = with_journal(e, &refuse("grants", "UPDATE OF path", ""));
+    fs::rename(e.outside.join("g"), e.outside.join("h")).unwrap();
+    fails(e.node.remove_scope_report(&e.o("h/in")), "the disk is full");
+}
+
+/// A granted folder is a folder whose name is text: its short name, which
+/// is, does not get round that.
+#[cfg(windows)]
+#[test]
+fn a_folder_whose_name_is_no_text_is_not_granted_by_its_short_name() {
+    use std::os::windows::ffi::OsStringExt;
+    let e = Env::new();
+    let odd = std::ffi::OsString::from_wide(&[0x6f, 0x64, 0x64, 0x20, 0xd800]);
+    fs::create_dir(e.outside.join(odd)).unwrap();
+    if !e.outside.join("ODD~1").is_dir() {
+        skip("this volume gives no short names");
+        return;
+    }
+    fails(
+        e.node.add_scope(&e.o("ODD~1"), Access::Read),
+        "not valid Unicode",
+    );
+    assert_eq!(e.node.scopes().unwrap().len(), 1);
+}
+
+#[test]
+fn commands_left_running_are_listed_after_a_restart_and_a_damaged_row_is_an_error() {
+    let e = Env::new();
+    let (run, _) = two_open_steps(&e);
+    let left = RunEnd {
+        left_running: true,
+        ..ended("left")
+    };
+    e.node.run_started("t", run, 7, None, false).unwrap();
+    e.node.run_ended("t", run, left).unwrap();
+    let (e, _) = e.reopen();
+    let open = e.node.open_runs(3600).unwrap();
+    assert_eq!(open.len(), 1);
+    assert!(open[0].state.contains("left running"), "{}", open[0].state);
+
+    let e = with_journal(e, "UPDATE journal SET data = '{}'");
+    fails(e.node.open_runs(3600), "journal");
+}
+
+#[test]
+fn a_task_that_cannot_be_marked_as_tainted_is_an_error() {
+    let e = Env::new();
+    e.node.set_tainted("t").unwrap();
+    let e = with_journal(e, &refuse("tasks", "UPDATE", ""));
+    fails(e.node.set_tainted("t"), "the disk is full");
+}
+
+#[test]
+fn only_folders_that_have_notes_give_any() {
+    let e = granted(&[("a", Access::ReadWrite), ("b", Access::ReadWrite)]);
+    let note = json!({"path": e.o("a"), "content": "mind the gap"});
+    e.ok1("t", "notes.write", note);
+    let notes = e.node.folder_notes();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].1.contains("mind the gap"));
+}
+
+#[test]
+fn removing_a_grant_warns_only_of_what_it_would_open() {
+    // The folder is gone and nothing else may be changed.
+    let e = granted(&[("only", Access::Read)]);
+    fs::remove_dir(e.outside.join("only")).unwrap();
+    assert_eq!(e.node.scope_removal_notice(&e.o("only")).unwrap(), None);
+    assert!(e.node.remove_scope(&e.o("only")).unwrap());
+
+    // A renamed read and write grant holds nothing back.
+    let e = granted(&[("old", Access::ReadWrite)]);
+    fs::rename(e.outside.join("old"), e.outside.join("new")).unwrap();
+    fs::create_dir(e.outside.join("old")).unwrap();
+    let refusal = e
+        .node
+        .add_scope(&e.o("old"), Access::Read)
+        .unwrap_err()
+        .to_string();
+    assert!(refusal.contains("Remove that grant first"), "{refusal}");
+    assert!(!refusal.contains("writable"), "{refusal}");
+}
+
+#[test]
+fn an_older_grant_of_a_folder_that_is_gone_stays_listed() {
+    let e = Env::new();
+    let gone = e.outside.join("gone").to_string_lossy().into_owned();
+    let e = with_journal(
+        e,
+        &format!(
+            "INSERT INTO grants(ident, path, access, added_at)
+             VALUES(NULL, '{gone}', 'read', 1);"
+        ),
+    );
+    assert_eq!(e.node.scopes().unwrap().len(), 2);
+}
+
+/// A granted folder renamed to a name that is no text cannot be listed under
+/// it: the old name stays, and nothing fails.
+#[cfg(windows)]
+#[test]
+fn a_grant_renamed_to_a_name_that_is_no_text_keeps_its_old_name() {
+    use std::os::windows::ffi::OsStringExt;
+    let e = Env::new();
+    fs::create_dir(e.sp("inner")).unwrap();
+    e.node.add_scope(&e.p("inner"), Access::Read).unwrap();
+    let odd = std::ffi::OsString::from_wide(&[0x6f, 0x64, 0x64, 0x20, 0xd800]);
+    fs::rename(e.sp("inner"), e.sp("").join(odd)).unwrap();
+    // Windows names it in eight and three characters too.
+    let call = req("s", "fs.list", json!({"path": e.p("ODD~1")}));
+    e.plan("t", &[call.clone(), call]);
+    e.node.scope_removal_notice(&e.p("inner")).unwrap();
+    let listed = e.node.scopes().unwrap();
+    assert!(
+        listed.iter().any(|s| s.path.ends_with("/inner")),
+        "{listed:?}"
+    );
 }

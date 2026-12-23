@@ -91,8 +91,13 @@ impl Env {
         }
     }
 
+    /// The granted folder, by the name the list of folders has it.
     pub fn dir(&self) -> String {
-        fwd(self.root.path())
+        if cfg!(windows) {
+            return fwd(self.root.path());
+        }
+        // On macOS the temporary folder has two names.
+        fwd(&std::fs::canonicalize(self.root.path()).unwrap())
     }
 
     pub fn at(&self, rel: &str) -> String {

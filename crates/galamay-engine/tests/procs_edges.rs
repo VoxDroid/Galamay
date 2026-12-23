@@ -87,8 +87,14 @@ fn alive(pid: u32) -> bool {
             .output()
             .unwrap();
         String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
-    } else {
+    } else if cfg!(target_os = "linux") {
         std::path::Path::new(&format!("/proc/{pid}")).exists()
+    } else {
+        let out = std::process::Command::new("ps")
+            .args(["-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        out.status.success()
     }
 }
 
@@ -541,6 +547,7 @@ async fn a_process_restarted_after_the_logs_were_cleared_is_logged_again() {
 
 /// What the test below starts as a second Galamay: it starts a command and
 /// then ends at once, as a crash or an end task does.
+#[cfg(windows)]
 #[test]
 fn a_galamay_that_ends_at_once() {
     if std::env::var_os("GALAMAY_TEST_CRASH").is_none() {
@@ -557,6 +564,8 @@ fn a_galamay_that_ends_at_once() {
     });
 }
 
+/// Only on Windows, where the system ends them (docs/protocol.md, section 6).
+#[cfg(windows)]
 #[test]
 fn a_crash_of_galamay_ends_its_commands() {
     use std::io::BufRead as _;

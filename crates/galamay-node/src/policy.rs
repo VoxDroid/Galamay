@@ -3477,7 +3477,6 @@ mod stamp_tests {
         assert!(why.contains("now it is a link"), "{why}");
         // A link that still leads to the same place is unchanged.
         assert_eq!(check(&at, Stamp::of(&at)), Ok(()));
-        fs::remove_dir(&at).unwrap();
     }
 
     #[cfg(windows)]
