@@ -389,6 +389,9 @@ engine's 47615 to 47624 and the mock chat's 47690 (the extension's tests also
 use 47691). Run one suite at a time, with those ports free; a running Galamay
 app on one of them gets in the way.
 
+How much of the program the tests go through, and what they leave out, is in
+[docs/testing.md](docs/testing.md).
+
 </details>
 
 <p align="center"><img src="docs/images/divider-left.png" alt="" width="100%" /></p>
