@@ -6,6 +6,8 @@ All notable changes to Galamay. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-23
+
 **Before you update.** The four new chat sites need the browser's permission, so
 Chrome, Edge or Brave may switch the updated extension off until you allow it on
 the extensions page. Going back to 0.3.0 afterwards is not supported: with a tool

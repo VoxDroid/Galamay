@@ -1458,7 +1458,7 @@ dependencies = [
 
 [[package]]
 name = "galamay-desktop"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "futures-util",
  "galamay-engine",
@@ -1482,7 +1482,7 @@ dependencies = [
 
 [[package]]
 name = "galamay-engine"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -1516,7 +1516,7 @@ dependencies = [
 
 [[package]]
 name = "galamay-node"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "file-id",
  "flate2",
@@ -1538,7 +1538,7 @@ dependencies = [
 
 [[package]]
 name = "galamay-protocol"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "curve25519-dalek",
  "hmac",
