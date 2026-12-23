@@ -3686,9 +3686,7 @@ export class ChatAdapter {
       const turn = this.nextTurn(el);
       this.trace.add(`user_claimed how=${late ? 'late' : 'send'} turn=${turn} match=${match}`);
       this.noteMatch(match);
-      this.noteSent(own.text, turn);
-      this.startExpecting(turn, el, 'send', own.text);
-      this.hooks.onExpect?.(turn);
+      if (this.awaitReply(turn, el, 'send', own.text)) this.hooks.onExpect?.(turn);
       return true;
     }
     this.pruneIntents(Date.now());
@@ -3733,12 +3731,32 @@ export class ChatAdapter {
     const turn = this.nextTurn(el);
     this.trace.add(`user_claimed how=${late ? 'late' : intent.via} turn=${turn} match=${match}`);
     this.noteMatch(match);
-    this.noteSent(intent.sent, turn);
-    this.startExpecting(turn, el, intent.via, intent.sent);
+    const awaited = this.awaitReply(turn, el, intent.via, intent.sent);
     // What the user typed, as typed: the page may draw it otherwise (and the block with it).
     this.trace.add(`user_reported turn=${turn}`);
     if (intent.own === true) this.hooks.onUserMessage?.(intent.text, turn, true);
     else this.hooks.onUserMessage?.(intent.text, turn);
+    // The reply awaited is still that of the newer message.
+    if (!awaited && this.expect !== null) this.hooks.onExpect?.(this.expect.turn);
+    return true;
+  }
+
+  /**
+   * Takes the reply to `el` as the one to come. False when a newer message,
+   * further down, already awaits its own: the page filled in the row of `el` late.
+   */
+  private awaitReply(turn: number, el: Element, by: 'send' | 'say' | 'enter', sent: string): boolean {
+    // It was sent before an id that is still judged arrived (one sent since waits, see `claim`), and it is on the
+    // page: this is the same chat. That may take a newer message, which waited for the judgement.
+    if (this.judging !== null) this.judgedSame(this.judging, 'message_claimed');
+    const ask = this.expect?.ask ?? null;
+    const newer = ask === null ? null : this.findAgain(ask, this.spec.userMessage, this.textKey(this.userTextOf(ask.el)));
+    if (newer !== null && (el.compareDocumentPosition(newer) & 4) !== 0) {
+      this.trace.add(`user_overtaken turn=${turn}`);
+      return false;
+    }
+    this.noteSent(sent, turn);
+    this.startExpecting(turn, el, by, sent);
     return true;
   }
 
@@ -3750,14 +3768,12 @@ export class ChatAdapter {
   /**
    * A message was taken as a send (ours or the user's): remembered as the last
    * one, for the recheck, by the text that was sent for it (not by how the page
-   * shows it). It was sent before an id that is still judged arrived (one sent
-   * since waits, see `claim`), and it is on the page: this is the same chat.
+   * shows it).
    */
   private noteSent(sent: string, turn: number): void {
     const key = this.textKey(sent);
     this.lastSent = { key, text: sent, turn, at: Date.now(), reported: false };
     this.recheckSeen = null;
-    if (this.judging !== null) this.judgedSame(this.judging, 'message_claimed');
   }
 
   /** The reply for `turn` was dealt with (reported, or found to be history or reported before): the recheck has nothing to look for. */
