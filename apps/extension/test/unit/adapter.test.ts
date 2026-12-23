@@ -1629,3 +1629,87 @@ describe('say: a message sent as the user', () => {
     expect(r.users).toEqual([]);
   });
 });
+
+// Seen live on Qwen on 2026-12-23, on a computer at full load: the row came 150 s after the press, together with the finished reply.
+describe('a message the page draws minutes after the press', () => {
+  /** The user presses Enter; the site empties the box and draws nothing yet. */
+  async function pressed(text: string, chat = '/c/chat1', block: string | null = null): Promise<Recorder> {
+    history.replaceState(null, '', chat);
+    const { a, r } = makeAdapter(mockProvider, { trusted: true });
+    adapter = a;
+    if (block !== null) a.holdInstructions(block);
+    page.enterSends = false;
+    killSend();
+    userEnter(text);
+    await flush();
+    await vi.advanceTimersByTimeAsync(0);
+    composerEl().value = '';
+    await vi.advanceTimersByTimeAsync(150_000);
+    return r;
+  }
+  const lateReply = async (user: string, reply: string): Promise<void> => {
+    addUser(user);
+    const m = startReply();
+    stream(m, reply);
+    finish(m);
+    await flush();
+    await vi.advanceTimersByTimeAsync(20_000);
+    await flush();
+  };
+
+  it('is still the user\'s message, and the reply drawn with it is read', async () => {
+    const r = await pressed('list my files');
+    await lateReply('list my files', 'Here they are.');
+    expect(r.users).toEqual([['list my files', 1]]);
+    expect(r.done.map((d) => d.text)).toEqual(['Here they are.']);
+  });
+
+  it('is known in a new chat that got its address meanwhile, by the instruction block it carries', async () => {
+    const r = await pressed('list my files', '/', BLOCK);
+    history.replaceState(null, '', '/c/fresh');
+    await lateReply(`${BLOCK}\n\nlist my files`, 'Here they are.');
+    expect(r.users).toEqual([['list my files', 1]]);
+    expect(r.delivered).toEqual(['fresh']);
+    expect(r.done.map((d) => d.text)).toEqual(['Here they are.']);
+  });
+
+  it('is history when the new chat may be another one: the same words, without the block', async () => {
+    const r = await pressed('yes', '/');
+    history.replaceState(null, '', '/c/older');
+    await lateReply('yes', 'An answer from last week.');
+    expect(r.users).toEqual([]);
+    expect(r.done).toEqual([]);
+  });
+
+  it('is history when it reads otherwise, is not the last message, or the chat is another one', async () => {
+    const r = await pressed('list my files');
+    addUser('list my files');
+    addUser('and then?');
+    await flush();
+    await lateReply('list my files now', 'No.');
+    expect(r.users).toEqual([]);
+    adapter?.dispose();
+    const other = await pressed('open the door');
+    history.replaceState(null, '', '/c/chat2');
+    await lateReply('open the door', 'No.');
+    expect(other.users).toEqual([]);
+    expect(other.done).toEqual([]);
+  });
+
+  it('is forgotten after ten minutes, is taken once, and holds nothing else up', async () => {
+    const r = await pressed('list my files');
+    await lateReply('list my files', 'Once.');
+    await lateReply('list my files', 'Twice.');
+    expect(r.users).toEqual([['list my files', 1]]);
+    adapter?.dispose();
+    const old = await pressed('open the door');
+    // The app may write into the chat meanwhile: the press is no longer on its way.
+    let said: unknown = null;
+    void adapter?.say('from the app').then((x) => (said = x));
+    await flush();
+    await vi.advanceTimersByTimeAsync(11 * 60_000);
+    expect(said).not.toEqual({ ok: false, error: 'chat_busy' });
+    await lateReply('open the door', 'No.');
+    expect(old.users).toEqual([]);
+  });
+});

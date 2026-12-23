@@ -163,6 +163,79 @@ describe('a say the site took while the tab is in the background', () => {
     expect(run.trace().filter((x) => x.startsWith('send pressed')).length).toBe(1);
   });
 
+  // Seen live on Qwen on 2026-12-23: the press came while the page was still loading and did nothing, then the tab went to the background.
+  const ignored = async (): Promise<{ run: Run; page: ReturnType<typeof lateRowPage> }> => {
+    const run = begin();
+    setVisibility('hidden');
+    box().addEventListener('input', () => $(ROUND).classList.toggle('ds-button--disabled', box().value.trim() === ''));
+    let result: unknown = null;
+    void run.a.say('List my files').then((r) => (result = r));
+    await flush();
+    await tick(14_000);
+    expect(result).toEqual({ ok: false, error: TAKEN_TAB_HIDDEN });
+    expect(box().value).not.toBe('');
+    // From here on the page takes a press.
+    return { run, page: lateRowPage({ idAtOnce: true }) };
+  };
+  const presses = (run: Run): number => run.trace().filter((x) => x.startsWith('send pressed')).length;
+
+  it('a press the page did not take is made again once the tab is shown, and the message goes out once', async () => {
+    const { run, page } = await ignored();
+    setVisibility('visible');
+    await flush();
+    await tick(5000);
+    expect(box().value).toBe('');
+    page.drawRow();
+    await flush();
+    await tick(20_000);
+    expect(presses(run)).toBe(2);
+    expect(run.users).toEqual([['List my files', 1]]);
+  });
+
+  it('is not pressed again while the tab stays hidden, nor when the user changed the text', async () => {
+    const { run, page } = await ignored();
+    await tick(60_000);
+    expect(presses(run)).toBe(1);
+    box().value += ' and folders';
+    setVisibility('visible');
+    await flush();
+    await tick(20_000);
+    expect(presses(run)).toBe(1);
+    expect(page.text()).toBe('');
+    expect(box().value).toContain(' and folders');
+  });
+
+  it('is not pressed in another chat, nor once Galamay is switched off', async () => {
+    const other = await ignored();
+    history.replaceState(null, '', `/a/chat/s/${UUID}`);
+    setVisibility('visible');
+    await flush();
+    await tick(20_000);
+    expect(other.page.text()).toBe('');
+    other.run.a.dispose();
+    const off = await ignored();
+    off.run.a.setActive(false);
+    setVisibility('visible');
+    await flush();
+    await tick(20_000);
+    expect(off.page.text()).toBe('');
+  });
+
+  it('waits for the next time when the tab is hidden again first', async () => {
+    const { run, page } = await ignored();
+    setVisibility('visible');
+    await flush();
+    await tick(200);
+    setVisibility('hidden');
+    await tick(10 * 60_000);
+    expect(presses(run)).toBe(1);
+    setVisibility('visible');
+    await flush();
+    await tick(5000);
+    expect(presses(run)).toBe(2);
+    expect(page.text()).not.toBe('');
+  });
+
   it('such a message is still known as the one sent when the tab is shown an hour later', async () => {
     const run = begin();
     setVisibility('hidden');

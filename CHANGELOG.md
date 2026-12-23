@@ -104,6 +104,12 @@ forgets the settings it does not know.
   missing send button.
 - When a chat site waits because its page is not on screen, Galamay also names
   the other cause: another window that covers the browser.
+- A message sent for a connected program into a chat page that was still
+  loading, and then went to the background, goes out once the page is shown.
+  Before, its text stayed in the message box.
+- On a slow computer a chat site may show your message minutes after you sent
+  it. Galamay now still knows it as yours and reads the reply. Before, it
+  waited 15 seconds, and the AI's request was left lying there without a word.
 - A chat page opened while the app was closed is known to the app once it is
   started. Before, a tab that had shown another chat site stayed unknown until
   its chat changed.

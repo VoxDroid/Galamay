@@ -124,6 +124,8 @@ export type SendResult = { ok: true } | { ok: false; error: string };
 
 /** How long a trusted send action (Enter or a click on send) counts as the reason for a new user message. */
 const USER_INTENT_MS = 15_000;
+/** After that, a slow page may still draw the message: how long it is then known, by a stricter rule (see `latePress`). */
+const LATE_PRESS_MS = 10 * 60_000;
 /** How long text Galamay typed but could not see sent is still recognised as its own when it goes out later. */
 const OWN_KEEP_MS = 30 * 60_000;
 /** A press of the send button the page did not act on is repeated after this long, up to `SEND_PRESSES` presses. */
@@ -461,6 +463,10 @@ export class ChatAdapter {
   /** Whether the last attach handed its files to the page at all. */
   private handedOver = false;
   private sendWatch: SendWatch | null = null;
+  /** Sends no longer on their way, whose message was never drawn (see `latePress`). They hold nothing up. */
+  private latePressed: Intent[] = [];
+  /** A `say` pressed in a background tab that the site did not take there: looked at once the tab is shown (`finishHeldSay`). */
+  private heldSay: { readonly text: string; readonly intent: Intent | null; readonly sent: () => boolean; readonly on: boolean; readonly conv: Conv } | null = null;
   /** The click of the moment is Galamay's own. */
   private pressing = false;
   /** Texts of `say` sends that ended as not sent: should one go out later, it is not the user's writing. */
@@ -862,6 +868,7 @@ export class ChatAdapter {
     // The quiet time counts from now where the site drew nothing meanwhile (see `undrawn`).
     if (this.spec.drawsOnlyShown === true) this.clearSettle();
     for (const i of this.intents) if (i.keepUntil === Number.POSITIVE_INFINITY) i.keepUntil = Date.now() + SEND_TAKEN_KEEP_MS;
+    void this.finishHeldSay();
     if (!this.attached) return;
     if (this.expect !== null) this.armStall();
     // Now, not at the timer: a reading from before (while hidden) that is the same now counts as the first of the two.
@@ -1032,6 +1039,7 @@ export class ChatAdapter {
     this.lastSent = null;
     this.stalled = false;
     this.intents = [];
+    this.latePressed = [];
     this.late = [];
     // The state without the reply awaited, so the app does not hold a message for a page that is off.
     const off = this.state();
@@ -2616,7 +2624,26 @@ export class ChatAdapter {
   };
 
   private pruneIntents(now: number): void {
-    this.intents = this.intents.filter((i) => now - i.at <= USER_INTENT_MS || (i.keepUntil !== undefined && now < i.keepUntil)).slice(-20);
+    const onTheirWay = this.intents.filter((i) => now - i.at <= USER_INTENT_MS || (i.keepUntil !== undefined && now < i.keepUntil)).slice(-20);
+    if (onTheirWay.length < this.intents.length) this.latePressed.push(...this.intents.filter((i) => !onTheirWay.includes(i)));
+    this.latePressed = this.latePressed.filter((i) => now - Math.max(i.at, i.keepUntil ?? 0) <= LATE_PRESS_MS).slice(-20);
+    this.intents = onTheirWay;
+  }
+
+  /**
+   * The send `text` belongs to although it is no longer on its way: a page on
+   * a slow computer drew the message minutes after the press (seen on Qwen:
+   * 150 s), together with the reply. Taken only for the last message of the
+   * page, reading exactly as sent, in the chat it was pressed in; a chat that
+   * had no id then may since be another one, so there only a message that
+   * carries Galamay's own instruction block counts.
+   */
+  private latePress(el: Element, text: string, cut: boolean): Intent | undefined {
+    if (this.all(this.spec.userMessage).at(-1) !== el) return undefined;
+    const chat = this.chatId();
+    const found = this.latePressed.find((i) => (i.block !== null || (i.chatId !== null && i.chatId === chat)) && this.sentBy(i, text, cut) === 'exact');
+    if (found !== undefined) this.latePressed = this.latePressed.filter((i) => i !== found);
+    return found;
   }
 
   /**
@@ -2788,6 +2815,8 @@ export class ChatAdapter {
       if (!drawn && this.isHidden()) {
         // It may be drawn as late as the tab is shown: known until a while after that (`onVisibility`) as this message.
         if (intent !== null) intent.keepUntil = Number.POSITIVE_INFINITY;
+        // Exactly this text still in the box: the site may not have taken the press (a page still loading, seen on Qwen).
+        if (this.composerHolds(typed)) this.heldSay = { text: typed, intent, sent, on: this.on, conv: this.conv() };
         return { ok: false, error: TAKEN_TAB_HIDDEN };
       }
       this.keepUnsentSay(text);
@@ -2833,6 +2862,35 @@ export class ChatAdapter {
     this.press(btn);
     const press = { text: typed, get sent(): boolean { return sent(); } };
     return (await this.pressUntilSent(press)) ? { ok: true } : notSent();
+  }
+
+  /**
+   * The tab is shown again after a `say` that ended as `taken_tab_hidden` with
+   * its text still in the message box: the site gets a moment to send it by
+   * itself (Z.ai does), then the button is pressed again, as for Galamay's own
+   * messages (`sentWhenShown`). Only while the box holds exactly that text, in
+   * the same chat, and Galamay is on or off as it was: text that went out
+   * empties the box, so nothing is sent twice, and a text the user changed is
+   * theirs. Nothing is typed.
+   */
+  private async finishHeldSay(): Promise<void> {
+    const held = this.heldSay;
+    this.heldSay = null;
+    if (held === null || !this.started || this.typing > 0) return;
+    if (held.sent() || held.on !== this.on || !this.shows(held.conv) || !this.composerHolds(held.text)) return;
+    this.typing++;
+    this.trace.add('say looked at again, tab shown');
+    try {
+      const done = await this.pressLoop({ text: held.text, get sent(): boolean { return held.sent(); } });
+      // Hidden again before it went out: the next time it is shown.
+      if (!done && this.isHidden() && this.composerHolds(held.text)) {
+        if (held.intent !== null) held.intent.keepUntil = Number.POSITIVE_INFINITY;
+        this.heldSay = held;
+      }
+    } finally {
+      this.typing--;
+      this.maybeHalt();
+    }
   }
 
   /**
@@ -3212,6 +3270,7 @@ export class ChatAdapter {
     this.stalled = false;
     this.newChatMsg = null;
     this.intents = [];
+    this.latePressed = [];
     this.late = [];
     this.clearStall();
     this.clearSettle();
@@ -3388,6 +3447,10 @@ export class ChatAdapter {
     if (intent === undefined) {
       intent = this.intents.find((i) => this.sentBy(i, text, cut) === 'alike');
       match = 'alike';
+    }
+    if (intent === undefined) {
+      intent = this.latePress(el, text, cut);
+      match = 'exact';
     }
     if (intent === undefined) return false;
     this.unwatchLate(el);
