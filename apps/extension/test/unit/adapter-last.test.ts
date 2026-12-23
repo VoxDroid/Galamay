@@ -430,6 +430,19 @@ describe('another chat opened while something is on its way into the message box
     expect(box().value).toBe('their draft');
   });
 
+  it('while a draft is put back into a message box the site keeps: what the user typed is not lost', async () => {
+    const { a } = make();
+    box().value = 'my draft';
+    box().addEventListener('input', () => {
+      if (box().value.startsWith('Fix this')) box().value = 'Fix';
+      else if (box().value === 'my draft') otherChat('something else');
+    });
+    const done = a.insertPrompt({ name: 'fix', text: 'Fix this: {input}' });
+    await tick(5000);
+    expect(await done).toBe(false);
+    expect(box().value).toBe('my draft');
+  });
+
   it('while a rich message box is emptied after the last way: to be tried again', async () => {
     const { a } = make({ composer: { selector: '#composer', kind: 'contenteditable', insert: [{ via: 'execCommand' }] } });
     const ed = el('div', { id: 'composer', attrs: { contenteditable: 'true' } });

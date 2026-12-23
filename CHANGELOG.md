@@ -124,6 +124,8 @@ forgets the settings it does not know.
 - Scheduled messages: the form no longer starts on a connected program, which
   cannot be chosen, and no other message can be opened while one is being saved.
 - Home: the arm appears at once when a look with it is chosen, without a restart.
+- What you had typed is no longer lost when you change the chat just as Galamay
+  puts it back after a saved prompt that did not fit.
 - Two messages sent quickly one after the other: when the page filled in the
   first one late, the answer to the second was never seen and the task waited.
 - A saved prompt picked just after you opened another chat could empty the text

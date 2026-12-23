@@ -2093,7 +2093,8 @@ export class ChatAdapter {
       const there = this.composerHolds(text);
       if (moved || (this.judging !== null && !there)) {
         if (note) this.trace.add(`send typed via=${way.via} ok=moved`);
-        if (there) await this.clearComposer();
+        // Galamay's own text goes; a draft of the user's that is put back is never thrown away.
+        if (there && note) await this.clearComposer();
         return 'moved';
       }
       if (this.attachmentShown()) {
