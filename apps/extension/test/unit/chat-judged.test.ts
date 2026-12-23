@@ -283,6 +283,27 @@ describe('typed when the chat changes', () => {
   });
 });
 
+describe('a prompt the user picks', () => {
+  const prompt = { name: 'fix', text: 'Fix this: {input}' };
+
+  it('leaves the draft in the box when another chat has just been opened, or may have been', async () => {
+    const { a } = await working();
+    box().value = 'my long draft';
+    open('old');
+    // The page has not been looked at since.
+    expect(await a.insertPrompt(prompt)).toBe(false);
+    await tick(200);
+    expect(await a.insertPrompt(prompt)).toBe(false);
+    expect(box().value).toBe('my long draft');
+    open('old', 'a question from last week');
+    await tick(ID_JUDGEMENT_MS + 1000);
+    const done = a.insertPrompt(prompt);
+    await tick(500);
+    expect(await done).toBe(true);
+    expect(box().value).toBe('Fix this: my long draft');
+  });
+});
+
 describe('files handed over when the chat changes', () => {
   const file = (): File => new File(['x'], 'report.txt', { type: 'text/plain' });
   /** The site's place for files, with one of the user's own in it. */

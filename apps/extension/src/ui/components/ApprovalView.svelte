@@ -102,16 +102,6 @@
   const armKey = (c: CallPreview): string => `${c.call_id} ${c.preview}`;
   const armed = (c: CallPreview): boolean => tick >= 0 && arm.isArmed(armKey(c));
   const allArmed = $derived(openCalls.every((c) => armed(c)));
-  // A call that was answered has no buttons any more, so what is below it moves then too.
-  const still = new Stillness(() => approval.calls.map((c) => `${armKey(c)} ${approval.sent[c.call_id] ?? ''}`));
-  const locked = $derived(!canAnswer || still.moved);
-
-  /** Every answer goes through here: a locked button answers nothing, however it was pressed. */
-  function answer(calls: CallPreview[], allow: boolean): void {
-    if (locked || !calls.every(armed)) return;
-    decide(calls, allow, allow ? chosen : 'once');
-  }
-
   // Simple changes are shown as rows once there are a few, and stay so while the list gets shorter: nothing grows under the pointer.
   let inRows = false;
   const rows = $derived.by(() => {
@@ -119,6 +109,19 @@
     if (brief.length >= BRIEF_FROM) inRows = true;
     return inRows ? brief : [];
   });
+
+  // The lines above the calls count too, and how each call is drawn: one that was answered has no buttons any more, and one shown as a row is short.
+  const still = new Stillness(() => [
+    JSON.stringify([connected, checking, missing > 0, rememberable, rows.length > 0]),
+    ...approval.calls.map((c) => `${armKey(c)} ${approval.sent[c.call_id] ?? ''} ${String(rows.includes(c))}`),
+  ]);
+  const locked = $derived(!canAnswer || still.moved);
+
+  /** Every answer goes through here: a locked button answers nothing, however it was pressed. */
+  function answer(calls: CallPreview[], allow: boolean): void {
+    if (!still.holds() || locked || !calls.every(armed)) return;
+    decide(calls, allow, allow ? chosen : 'once');
+  }
   const sharedReason = $derived(commonReason(rows));
 
   /** The effect that names the folder whose contents are shown: the one deleted or moved. */
@@ -127,7 +130,7 @@
   }
 </script>
 
-<section class="approval" class:checking data-testid="approval" data-checking={checking} aria-label={tr('Waiting for your answer')} aria-busy={checking}>
+<section use:still.watch class="approval" class:checking data-testid="approval" data-checking={checking} aria-label={tr('Waiting for your answer')} aria-busy={checking}>
   <p class="sm muted">
     {trn(approval.calls.length, '{n} change asks for your answer. Read what each one will change first.', '{n} changes ask for your answer. Read what each one will change first.')}
   </p>

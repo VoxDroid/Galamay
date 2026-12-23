@@ -173,6 +173,38 @@ describe('A press that lands before the screen locked', () => {
   });
 });
 
+describe('A list that moves while "always allow" is being saved', () => {
+  const T0 = 't00000000000000a0';
+
+  it('the command it was pressed for is still allowed', async () => {
+    const call = commandCall();
+    const { app, backend, target } = await setup([offered(call)]);
+    readAndWait();
+    let saved: () => void = () => undefined;
+    const rule = await backend.allowCommandAlways(T, 'r1', call.preview, false);
+    backend.allowCommandAlways.mockClear();
+    backend.allowCommandAlways.mockImplementationOnce(() => new Promise((r) => (saved = () => r(rule))));
+    press(button(target, 'always-exact'));
+    await arrive(app, backend, [approval(T0, [preview({ call_id: 'n1' })]), offered(call)]);
+    saved();
+    await settle();
+    expect(backend.decide.mock.calls.map(([d]) => [d.task, d.allow])).toEqual([[T, true]]);
+  });
+
+  it('the page it was pressed for is still allowed', async () => {
+    const call = webCall();
+    const { app, backend, target } = await setup([approval(T, [call])], (b) => b.webSettings.mockResolvedValue(listable));
+    readAndWait();
+    let saved: () => void = () => undefined;
+    backend.setWebSettings.mockImplementationOnce((s) => new Promise((r) => (saved = () => r(s))));
+    press(button(target, 'allow-host'));
+    await arrive(app, backend, [approval(T0, [preview({ call_id: 'n1' })]), approval(T, [call])]);
+    saved();
+    await settle();
+    expect(backend.decide.mock.calls.map(([d]) => [d.task, d.allow])).toEqual([[T, true]]);
+  });
+});
+
 describe('An answer the app refuses', () => {
   it('is said on the card, which can be closed and answered again', async () => {
     const p = preview();
@@ -444,6 +476,33 @@ describe('Answering a whole request at once', () => {
     click(first('allow'));
     await settle();
     expect(backend.decide.mock.calls.map(([d]) => d.calls.map((c) => c.call_id))).toEqual([['c1'], ['d1']]);
+  });
+
+  it('locks when something above the requests comes or goes, or only pushes them', async () => {
+    const { app, backend, target } = await setup([approval(T, two())]);
+    readAndWait();
+    const states = (): boolean[] => ['allow', 'deny', 'allow-all', 'deny-all'].map((id) => button(target, id).disabled);
+    expect(states()).not.toContain(true);
+    for (const text of ['A request is gone.', null]) {
+      app.withdrawn = text;
+      press(button(target, 'allow'));
+      flushSync();
+      expect(states()).not.toContain(false);
+      vi.advanceTimersByTime(ARM_DELAY_MS);
+      flushSync();
+      expect(states()).not.toContain(true);
+    }
+    // Something the list does not know of, such as a note that was closed.
+    const top = vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockReturnValue(60);
+    try {
+      press(button(target, 'deny-all'));
+      flushSync();
+      expect(states()).not.toContain(false);
+      await settle();
+      expect(backend.decide).not.toHaveBeenCalled();
+    } finally {
+      top.mockRestore();
+    }
   });
 
   it('keeps the buttons unlocked when a request only comes in below', async () => {

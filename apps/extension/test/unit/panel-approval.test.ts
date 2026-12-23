@@ -170,6 +170,9 @@ describe('a request that has just appeared', () => {
     expect(words('deny-all')).toContain('Deny the 2 shown so far');
     show(b, [request([call('a'), call('b'), call('c')])]);
     expect(one('approval-parts')).toBeNull();
+    // The line about the parts is gone, so every button moved up.
+    expect(locked('allow-call')).toEqual([true, true, true]);
+    wait(ARM_DELAY_MS);
     expect(locked('allow-call')).toEqual([false, false, true]);
     click('allow-all');
     expect(decisions(b)).toEqual([]);
@@ -280,6 +283,105 @@ describe('a call answered while others wait', () => {
     expect(all('approval-summary')).toHaveLength(0);
     show(b, [request([folder('b'), folder('c')])]);
     expect(all('approval-summary')).toHaveLength(0);
+  });
+});
+
+describe('whatever moves the buttons locks them for a moment', () => {
+  const folder = (id: string): CallPreview => call(id, { tool: 'fs.mkdir', effects: [{ op: 'mkdir', path: `/home/u/${id}` }] });
+  /** Tells the panel that something on the page changed its size. */
+  let resized: Array<() => void> = [];
+  let stopped = 0;
+  /** How far the page above the request pushes everything down. */
+  let push = 0;
+
+  beforeEach(() => {
+    resized = [];
+    stopped = 0;
+    push = 0;
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(tell: () => void) {
+          resized.push(tell);
+        }
+        observe(): void {
+          return;
+        }
+        disconnect(): void {
+          stopped++;
+        }
+      },
+    );
+    vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(() => push);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+  const sizeChange = (): void => {
+    for (const tell of resized) tell();
+    flushSync();
+  };
+
+  it('a change that comes in and turns the others into rows', async () => {
+    const b = await panel([request([folder('a'), folder('b')])]);
+    read();
+    expect(locked('allow-call')).toEqual([false, false]);
+    show(b, [request([folder('a'), folder('b'), folder('c')])]);
+    click('allow-call', 1);
+    expect(locked('allow-call')).toEqual([true, true, true]);
+    expect(decisions(b)).toEqual([]);
+  });
+
+  it('the line about a connection that comes back', async () => {
+    const b = await panel([request([call('a')])]);
+    read();
+    show(b, [waiting([call('a')], { session: 'before' })]);
+    wait(ARM_DELAY_MS);
+    show(b, [request([call('a')])]);
+    click('allow-call');
+    expect(decisions(b)).toEqual([]);
+    wait(ARM_DELAY_MS);
+    click('allow-call');
+    expect(decisions(b)).toEqual([answer([call('a')], true)]);
+  });
+
+  it('a notice above the request, whether the page has been drawn again or not', async () => {
+    const b = await panel([request([call('a')])]);
+    read();
+    push = 60;
+    click('allow-call');
+    expect(decisions(b)).toEqual([]);
+    expect(locked('allow-call')).toEqual([true]);
+    wait(ARM_DELAY_MS);
+    push = 0;
+    sizeChange();
+    expect(locked('allow-call')).toEqual([true]);
+    wait(ARM_DELAY_MS);
+    click('allow-call');
+    expect(decisions(b)).toEqual([answer([call('a')], true)]);
+  });
+
+  it('but not a shift of a hair, and not a change of size that moves none of them', async () => {
+    const b = await panel([request([call('a')])]);
+    read();
+    push = 3;
+    sizeChange();
+    expect(locked('allow-call')).toEqual([false]);
+    show(b, []);
+    expect(stopped).toBeGreaterThan(0);
+  });
+
+  it('what comes back at once locks again, and what only comes in below does not make it longer', async () => {
+    const b = await panel([request([call('a'), call('b')])]);
+    read();
+    show(b, [request([call('b')])]);
+    wait(100);
+    show(b, [request([call('a'), call('b')])]);
+    expect(locked('allow-call')).toEqual([true, true]);
+    wait(ARM_DELAY_MS - 100);
+    show(b, [request([call('a'), call('b'), call('c')])]);
+    wait(100);
+    expect(locked('allow-call')).toEqual([false, false, true]);
   });
 });
 
@@ -451,6 +553,7 @@ describe('what is sent is what is shown', () => {
     click('allow-call');
     expect(decisions(b)).toEqual([]);
     show(b, [request([call('a')])]);
+    wait(ARM_DELAY_MS);
     click('allow-call');
     expect(decisions(b)).toEqual([answer([call('a')], true)]);
   });

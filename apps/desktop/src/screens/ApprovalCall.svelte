@@ -30,6 +30,7 @@
   } from '../lib/approval.ts';
   import { OP_WORDS, RULE_WORDS, allowLabel, folderContentsLine, kindOfChange, nativePathsIn, toolInfo } from '../lib/text.ts';
   import { seen } from '../lib/seen.ts';
+  import type { Stillness } from '../lib/still.svelte.ts';
   import { say, tr, trn } from '../generated/i18n/tr.ts';
 
   let {
@@ -38,7 +39,7 @@
     call,
     offer,
     row = null,
-    moved = false,
+    still,
     onseen,
   }: {
     app: AppState;
@@ -47,8 +48,8 @@
     offer?: RuleOffers | undefined;
     /** Shown as one row among simple changes; the page says what they share, this reason included. */
     row?: { reason: string } | null;
-    /** The list has just moved: another request may have come under the pointer. */
-    moved?: boolean;
+    /** Whether the list has just moved: another request may have come under the pointer. */
+    still: Stillness;
     onseen: () => void;
   } = $props();
 
@@ -113,7 +114,8 @@
   }
 
   const busy = $derived(app.busy.has(`decide:${task}`));
-  const locked = $derived(!armed || moved || sent || busy);
+  const held = $derived(!armed || sent || busy);
+  const locked = $derived(held || still.moved);
   const allowLocked = $derived(locked || needsWindow);
 
   /**
@@ -121,29 +123,35 @@
    * call once. If the rule cannot be made, nothing is decided.
    */
   async function always(anyArgs: boolean): Promise<void> {
-    if (locked) return;
+    if (!still.holds() || locked) return;
     const r = await app.allowAlways(task, call, anyArgs);
     if (!r.ok) {
       if (r.error.code !== 'busy' && r.error.code !== 'changed') error = r.error.message;
       return;
     }
-    await answer(true);
+    await send(true);
   }
 
   /** Allows this call and lists its host for Auto mode, in the list the call needs. Only this window can change the lists. */
   async function allowHost(): Promise<void> {
-    if (locked || !web || !app.webSettings) return;
+    if (!still.holds() || locked || !web || !app.webSettings) return;
     const key = web.reads ? 'read_hosts' : 'write_hosts';
     const r = await app.setWebSettings({ [key]: [...app.webSettings[key], web.host] });
     if (!r.ok) {
       error = r.error.message;
       return;
     }
-    await answer(true);
+    await send(true);
   }
 
   async function answer(allow: boolean): Promise<void> {
-    if (locked || (allow && needsWindow)) return;
+    if (!still.holds() || locked) return;
+    await send(allow);
+  }
+
+  /** The answer itself: also the last step of "Always allow", whose press was aimed at this call whatever moved since. */
+  async function send(allow: boolean): Promise<void> {
+    if (held || (allow && needsWindow)) return;
     const r = await app.decide(task, [call], allow, allow && remember ? 'task' : 'once');
     if (r.ok) {
       sent = true;

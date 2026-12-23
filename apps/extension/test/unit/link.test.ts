@@ -2661,6 +2661,63 @@ describe('unpairing while something else runs', () => {
     expect(t.net.sockets).toHaveLength(0);
   });
 
+  it('forgotten again while a new pairing waits for the first forgetting: none is made', async () => {
+    const t = setup();
+    t.net.engine(47615, { code: PAIR_CODE });
+    vi.spyOn(t.pairing, 'clear').mockRejectedValueOnce(new Error('disk full'));
+    await t.link.unpair();
+    const clear = t.pairing.clear.bind(t.pairing);
+    let second: Promise<void> | null = null;
+    vi.spyOn(t.pairing, 'clear').mockImplementationOnce(async () => {
+      second = t.link.unpair();
+      await clear();
+    });
+    const r = t.link.pair(PAIR_CODE);
+    await settle();
+    expect(second).not.toBeNull();
+    await expect(r).resolves.toMatchObject({ ok: false, reason: 'error' });
+    expect(t.net.sockets).toHaveLength(0);
+    expect(t.pairing.stored.kind).toBe('none');
+  });
+
+  it('forgotten while the last port is asked, or what is left is read: no failed pairing, and no search', async () => {
+    for (const at of ['port', 'store'] as const) {
+      const t = setup();
+      t.net.engine(47624, at === 'port' ? { kind: 'hang' } : { code: '999999' });
+      if (at === 'store') {
+        const load = t.pairing.load.bind(t.pairing);
+        vi.spyOn(t.pairing, 'load').mockImplementation(async () => {
+          const stored = await load();
+          if (t.link.status.kind === 'pairing_failed') void t.link.unpair();
+          return stored;
+        });
+      }
+      const r = t.link.pair(PAIR_CODE);
+      await settle();
+      if (at === 'port') await t.link.unpair();
+      await advance(40_000, 1000);
+      await expect(r, at).resolves.toMatchObject({ ok: false });
+      expect(t.link.status.kind, at).toBe('not_paired');
+      t.link.dispose();
+    }
+  });
+
+  it('a message that waits does not start a search in the moment before a pairing asks the ports', async () => {
+    const t = setup();
+    t.net.engine(47615, { code: PAIR_CODE });
+    const drop = t.pairing.load.bind(t.pairing);
+    let asked = 0;
+    vi.spyOn(t.pairing, 'load').mockImplementation(async () => {
+      if (asked++ === 0) void t.link.ensureConnected();
+      return drop();
+    });
+    const r = t.link.pair(PAIR_CODE);
+    await settle();
+    await expect(r).resolves.toEqual({ ok: true });
+    expect(asked).toBeGreaterThan(0);
+    t.link.dispose();
+  });
+
   it('and no new pairing is made beside it, which would be forgotten with it', async () => {
     const t = setup();
     t.net.engine(47615, { code: PAIR_CODE });

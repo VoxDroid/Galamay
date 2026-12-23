@@ -13,12 +13,13 @@
   import { Stillness } from '../lib/still.svelte.ts';
   import { say, tr } from '../generated/i18n/tr.ts';
 
-  let { app }: { app: AppState } = $props();
+  /** `list`: whether something on the screen has just moved. */
+  let { app, list }: { app: AppState; list: Stillness } = $props();
 
   const notes = $state<Record<string, string | undefined>>({});
   const errors = $state<Record<string, string | undefined>>({});
 
-  // A plan that has just appeared, or moved up, cannot be answered by a press meant for what was there before.
+  // A plan that has just appeared cannot be answered by a press meant for what was there before.
   const still = new Stillness(() => app.pendingPlans.map((p) => `${p.chat.chat}:${String(p.seq)}`), true);
 
   function backTo(p: PendingPlan): string {
@@ -27,7 +28,7 @@
   }
 
   async function answer(p: PendingPlan, approve: boolean): Promise<void> {
-    if (still.moved) return;
+    if (still.moved || !list.holds()) return;
     const id = p.chat.chat;
     const note = approve ? null : (notes[id]?.trim() ?? '') || null;
     const r = await app.answerPlan(id, p.seq, approve, note);
@@ -40,7 +41,7 @@
   <h2 class="display d1">{ACCESS_WORDS.plansHeading}</h2>
   {#each app.pendingPlans as p (`${p.chat.chat}:${String(p.seq)}`)}
     {@const id = p.chat.chat}
-    {@const busy = still.moved || app.busy.has(`plan:${id}`)}
+    {@const busy = still.moved || list.moved || app.busy.has(`plan:${id}`)}
     <section class="plan" data-testid="plan" aria-label={tr('A plan waiting for your answer')}>
       <p class="sm from">
         <span class="muted">{tr('From the chat')}</span>

@@ -523,7 +523,8 @@ export class LinkClient {
   async ensureConnected(): Promise<void> {
     if (this.stopped) return;
     if (this.running) return this.running;
-    if (this.isReady) return;
+    // A pairing is about to look at the ports: a search now would end it.
+    if (this.isReady || this.pairs > 0) return;
     if (this.retryTimer !== null) return; // a retry is already scheduled
     if (this.toForget && !(await this.clearPairing())) return;
     const unpairs = this.unpairs;
@@ -567,6 +568,18 @@ export class LinkClient {
     if (!/^\d{6}$/.test(code)) {
       return { ok: false, reason: 'bad_code', message: en(trMark('The code has six digits.')) };
     }
+    this.pairs++;
+    try {
+      return await this.pairWith(code);
+    } finally {
+      this.pairs--;
+    }
+  }
+
+  /** Pairings begun and not ended. */
+  private pairs = 0;
+
+  private async pairWith(code: string): Promise<PairResult> {
     this.clearRetry();
     const unpairs = this.unpairs;
     // The user waits: a search for the app this browser was paired with ends now.
@@ -579,7 +592,8 @@ export class LinkClient {
     await this.dropAllUnconfirmed('a new pairing started');
     let result: PairResult = { ok: false, reason: 'error', message: en(trMark('Pairing did not finish.')) };
     // The user forgot the pairing meanwhile, or the store still holds one it could not forget: none is made.
-    if (this.unpairs !== unpairs || (this.toForget && !(await this.clearPairing()))) {
+    const forgotten = !this.toForget || (await this.clearPairing());
+    if (!forgotten || this.unpairs !== unpairs) {
       this.setStatus({ kind: 'not_paired' });
       return result;
     }
@@ -675,9 +689,9 @@ export class LinkClient {
 
   // ---------------------------------------------------------------------
 
-  /** Whether a scan runs, a session is open, or the client was stopped; read fresh after an await. */
+  /** Whether a scan runs, a pairing was begun, a session is open, or the client was stopped; read fresh after an await. */
   private busy(): boolean {
-    return this.running !== null || this.isReady || this.stopped;
+    return this.running !== null || this.pairs > 0 || this.isReady || this.stopped;
   }
 
   /** Whether the client was stopped; read fresh after an await. */
@@ -1073,7 +1087,9 @@ export class LinkClient {
   private async pairingFailed(f: Failure, onPair?: (r: PairResult) => void): Promise<void> {
     this.setStatus({ kind: 'pairing_failed', ...f });
     onPair?.({ ok: false, ...f });
+    const unpairs = this.unpairs;
     const keys = await this.keysLeft();
+    if (this.unpairs !== unpairs) return;
     this.onlyUnconfirmed = keys !== null && keys.key === null;
     if (keys !== null && !this.busyElsewhere()) this.scheduleRetry(foundFrom(new Set()));
   }
@@ -1177,17 +1193,18 @@ export class LinkClient {
       if (out.noKey) answeredNoKey = true;
       this.dropSocket(1000, 'not the paired engine');
     }
+    if (ended()) return;
     if (mode.kind === 'pair') {
       await this.pairingFailed(pairFailure(notes), onPair);
       return;
     }
-    if (ended()) return;
     // Section 2, "Pending pairing": a whole round in which an engine answered and none proved with
     // any key means the engine that made the unconfirmed keys is up and did not keep them. (A key
     // that was proved with was settled on the spot.) A round with no answer at all settles nothing.
     if (full && answeredNoKey && mode.keys.unconfirmed.length > 0 && (await this.dropAllUnconfirmed('a whole round found no engine holding them'))) {
       if (ended()) return;
       const left = await this.keysLeft(mode.keys);
+      if (ended()) return;
       this.onlyUnconfirmed = left !== null && left.key === null;
       if (left === null) {
         // A first pairing that was never confirmed: this browser is not paired.

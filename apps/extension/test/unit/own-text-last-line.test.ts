@@ -27,6 +27,8 @@ describe('whether the page shows the last line that was sent', () => {
     expect(endsAlike('rules\nRead the paper', 'rules\nRead [the notes](https://example.com)')).toBe(false);
     // Nothing but a picture says nothing about the end of the page.
     expect(endsAlike('rules', '![a chart](chart.png)')).toBe(false);
+    const block = '[galamay instructions]\nrules\n[/galamay instructions]';
+    expect(endsAlike(`${block}\nanother question`, `${block}\n\n![a chart](chart.png)`)).toBe(false);
   });
 
   it('a text without a word ends any page', () => {

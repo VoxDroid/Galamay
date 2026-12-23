@@ -36,7 +36,7 @@
   }
 
   /** Everything on this screen that takes room, from the top: when one of them goes, the ones below it move up. */
-  const still = new Stillness(() => [...app.pendingPlans.map((p) => `${p.chat.chat}:${String(p.seq)}`), ...app.approvals.flatMap(keysOf)]);
+  const still = new Stillness(() => [String(app.withdrawn !== null), ...app.pendingPlans.map((p) => `${p.chat.chat}:${String(p.seq)}`), ...app.approvals.flatMap((p) => [String(rowsOf(p).length > 0), ...keysOf(p)])]);
 
   /** The batch key changes whenever the set of calls changes. */
   function batchKey(p: PendingApproval): string {
@@ -61,7 +61,7 @@
   });
 
   async function answerAll(p: PendingApproval, allow: boolean): Promise<void> {
-    if (still.moved || !armedBatches.has(batchKey(p))) return;
+    if (!still.holds() || !armedBatches.has(batchKey(p))) return;
     const remember = allow && batchRemember[p.task] === true && canRememberForTask(p.calls) ? 'task' : 'once';
     const r = await app.decide(p.task, p.calls, allow, remember);
     // A changed request is reported by the app with the new request.
@@ -84,7 +84,7 @@
   }
 </script>
 
-<section aria-labelledby="approvals-title" class="screen">
+<section use:still.watch aria-labelledby="approvals-title" class="screen">
   <h1 id="approvals-title" class="display d2">{tr('Approvals')}</h1>
   <ModeLine {app} />
 
@@ -92,7 +92,7 @@
     <Alert text={app.withdrawn} kind="note" ondismiss={() => (app.withdrawn = null)} testid="withdrawn" />
   {/if}
 
-  <PlanApprovals {app} />
+  <PlanApprovals {app} list={still} />
 
   {#if app.approvals.length === 0 && app.pendingPlans.length === 0}
     <div class="empty" data-testid="no-approvals">
@@ -148,7 +148,7 @@
         <div class="calls" class:rows={rows.length > 0}>
           {#each p.calls as c, i (fingerprint(p.task, c))}
             {@const key = fingerprint(p.task, c)}
-            <ApprovalCall {app} task={p.task} call={c} offer={p.offers?.[i]} row={rows.includes(c) ? { reason } : null} moved={still.moved} onseen={() => seenKeys.add(key)} />
+            <ApprovalCall {app} task={p.task} call={c} offer={p.offers?.[i]} row={rows.includes(c) ? { reason } : null} {still} onseen={() => seenKeys.add(key)} />
           {/each}
         </div>
 

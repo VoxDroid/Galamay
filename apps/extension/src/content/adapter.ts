@@ -1150,6 +1150,9 @@ export class ChatAdapter {
    */
   async insertPrompt(prompt: SavedPrompt): Promise<boolean> {
     if (!this.started || this.typing > 0 || !this.onRoute()) return false;
+    // Looked at first: once another chat shows, or may show, what is in the box is not touched.
+    this.evaluate();
+    if (this.judging !== null) return false;
     const composer = this.one(this.spec.composer.selector);
     if (!composer) return false;
     const typed = this.readComposer(composer);

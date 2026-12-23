@@ -150,6 +150,10 @@ describe('a request that cannot be answered', () => {
     live.checking = false;
     flushSync();
     expect(one('approval-checking')).toBeNull();
+    // The line above is gone and the button moved up: not for a press already on its way.
+    expect(locked('allow-call')).toEqual([true]);
+    vi.advanceTimersByTime(ARM_DELAY_MS);
+    flushSync();
     expect(locked('allow-call')).toEqual([false]);
   });
 });

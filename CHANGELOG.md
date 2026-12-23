@@ -99,13 +99,16 @@ forgets the settings it does not know.
 
 - A double click on Allow could also allow the next request, which moves up into
   the place of the one just answered. When a request leaves the list, in the app
-  or in the side panel, the buttons of the others now stay locked for a moment.
-  A plan that has just appeared cannot be approved by such a press either.
+  or in the side panel, or anything else moves the buttons, they now stay locked
+  for a moment. A plan that has just appeared cannot be approved by such a press
+  either.
 - In the side panel, "Undo this task" asked in one tab could undo the task of
   another tab when you changed the tab before you confirmed. The question now
   goes with the task it was asked for, and so does "Not done" of another tab.
 - Forgetting the pairing while the browser was pairing again left it paired. Now
   the pairing ends, also when the browser's storage fails at that moment.
+- A saved prompt picked just after you opened another chat could empty the text
+  you had begun there.
 - After a short speed limit of the site, "Attach a page" was refused in that tab
   and a notice said that a message of the page could not be read.
 - A tool request that comes first in a list item runs; before, nothing happened.

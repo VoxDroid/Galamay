@@ -53,7 +53,8 @@ export function endsAlike(pageText: string, sentText: string): boolean {
   if (endsWithLast(pageText, sentText)) return true;
   // A site that draws the message as markdown shows a link as its words, and a picture as no text.
   const drawn = sentText.replace(LINK, (_all, picture: string, words: string) => (picture === '' ? words : ''));
-  return drawn !== sentText && lettersKey(drawn) !== '' && endsWithLast(pageText, drawn);
+  // Nothing but a picture behind the instructions: their own end proves nothing.
+  return drawn !== sentText && lettersKey(drawn) !== '' && !/\[\/galamay [a-z]+\]\s*$/i.test(drawn) && endsWithLast(pageText, drawn);
 }
 
 /** A markdown link or picture: `[words](address "title")`. */
