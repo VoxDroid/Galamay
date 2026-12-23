@@ -577,6 +577,8 @@ struct Doc<'a> {
     maps: Room,
     stm_cache: HashMap<u32, Rc<Vec<u8>>>,
     fonts: HashMap<u32, Rc<Font>>,
+    /// The forms seen, and whether each may show text.
+    forms: HashMap<u32, bool>,
 }
 
 /// What the trailers of a file say. Only this is kept: many trailers may name
@@ -620,6 +622,7 @@ impl<'a> Doc<'a> {
             maps: Room::of(MAPS_MAX),
             stm_cache: HashMap::new(),
             fonts: HashMap::new(),
+            forms: HashMap::new(),
         };
         let mut object_streams = Vec::new();
         let mut trailer = Trailer::default();
@@ -1541,14 +1544,30 @@ impl Reader<'_, '_> {
         if !matches!(dget(&fd, "Subtype"), Some(Obj::Name(s)) if s == "Form") {
             return;
         }
-        if depth >= FORM_DEPTH || self.forms >= FORMS_MAX {
+        let over = depth >= FORM_DEPTH || self.forms >= FORMS_MAX;
+        let known = self.doc.forms.get(&n).copied();
+        if known == Some(false) {
+            return;
+        }
+        if over && known == Some(true) {
+            self.doc.partial = true;
+            return;
+        }
+        let Some(data) = self.doc.decode(&fd, span) else {
+            return;
+        };
+        // Charts draw each mark with a form that holds no text: those do not
+        // count, however many there are.
+        let may_show = find(&data, 0, b"BT").is_some() || find(&data, 0, b"Do").is_some();
+        self.doc.forms.insert(n, may_show);
+        if !may_show {
+            return;
+        }
+        if over {
             self.doc.partial = true;
             return;
         }
         self.forms += 1;
-        let Some(data) = self.doc.decode(&fd, span) else {
-            return;
-        };
         let res = match dget(&fd, "Resources").cloned() {
             Some(r) => self.doc.dict_of(&r).unwrap_or_default(),
             None => resources.clone(),
@@ -2516,6 +2535,46 @@ mod feature_tests {
             (FORMS_MAX, true)
         );
         assert!(!with("Image", FORMS_MAX + 1).partial);
+    }
+
+    #[test]
+    fn marks_drawn_by_forms_without_text_are_no_missing_text() {
+        // A chart: its marks, one of them two forms deep, then a label.
+        let draws = |marks: &str, inner: &[u8]| {
+            let content = format!("{marks}/L Do ");
+            let data = pdf(
+                &[
+                    o("<< /Type /Catalog /Pages 2 0 R >>"),
+                    o("<< /Type /Pages /Kids [3 0 R] >>"),
+                    o(
+                        "<< /Type /Page /Contents 4 0 R /Resources << /XObject << /M 5 0 R /N 6 0 R /L 9 0 R >> /Font << /F1 10 0 R >> >> >>",
+                    ),
+                    stream("", content.as_bytes()),
+                    stream("/Subtype /Form", b"0 0 1 1 re f"),
+                    stream(
+                        "/Subtype /Form /Resources << /XObject << /N 7 0 R >> >>",
+                        b"/N Do",
+                    ),
+                    stream(
+                        "/Subtype /Form /Resources << /XObject << /N 8 0 R >> >>",
+                        b"/N Do",
+                    ),
+                    stream("/Subtype /Form", inner),
+                    stream("/Subtype /Form", SHOW),
+                    o("<< /Type /Font /Subtype /Type1 /Encoding /WinAnsiEncoding >>"),
+                ],
+                "",
+            );
+            extract(&data, usize::MAX).unwrap()
+        };
+        let r = draws(
+            &format!("{}/N Do ", "/M Do ".repeat(5_000)),
+            b"0 0 1 1 re f",
+        );
+        assert!(!r.partial && r.text.contains("packed"), "{}", r.text);
+        // Text that deep is not read, and that is said.
+        let r = draws("/N Do /N Do ", SHOW);
+        assert!(r.partial && r.text.contains("packed"), "{}", r.text);
     }
 
     #[test]

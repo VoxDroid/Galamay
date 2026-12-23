@@ -196,6 +196,14 @@ impl Inner {
                 });
                 continue;
             }
+            if let Err(e) = self.record_reversed() {
+                report.failed.push(UndoFailure {
+                    step: row.step,
+                    path: row.record.paths().first().map(|p| display(Path::new(p))).unwrap_or_default(),
+                    reason: format!("Galamay could not record an earlier undo in its journal, so it did not undo this step. {e}"),
+                });
+                continue;
+            }
             match self.undo_row(&row) {
                 // Reversed. When that cannot be recorded the row stays as
                 // one being undone, and the next start settles it.

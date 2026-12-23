@@ -349,12 +349,55 @@ fn ps(text: &str) -> CommandClass {
 }
 
 #[test]
+fn what_a_text_of_several_lines_says_is_not_taken_for_a_command() {
+    for (text, class) in [
+        (
+            "git commit -m @'\nFix\n\nrm -r of the build folder was wrong\n'@",
+            Caution,
+        ),
+        (
+            "git commit -m @'\nTidy\n\nformat all files; kill dead code\n'@",
+            Caution,
+        ),
+        (
+            "git commit -m @\"\nPool\n\nshutdown is now graceful\n\"@",
+            Caution,
+        ),
+        (
+            "git commit -m @'\nDocs: it's 5\"\n\ndiskpart is never run.\n'@",
+            Caution,
+        ),
+        ("Write-Output @'\nrm -rf x\n'@", Safe),
+        ("Write-Output @'\nrm -rf x\n'@; Get-Date", Safe),
+    ] {
+        assert_eq!(ps(text), class, "{text:?}");
+    }
+}
+
+#[test]
 fn a_powershell_text_over_several_lines_hides_nothing_after_it() {
     for text in [
         "echo --% \"\nRemove-Item -Recurse -Force C:\\nope\necho \"",
         "echo @'\n'\n'@\nRemove-Item -Recurse -Force C:\\nope\necho '",
         "echo @'\n'\n'@; Remove-Item -Recurse -Force C:\\nope; echo '",
         "echo @\"\n\"\n\"@\nRemove-Item -Recurse -Force C:\\nope\necho \"",
+        "echo 'a'${c}#; Remove-Item -Recurse -Force C:\\nope",
+        "echo 'a'$b#; Remove-Item -Recurse -Force C:\\nope",
+        "echo \"a\"$b#; Remove-Item -Recurse -Force C:\\nope",
+        "echo 'a'$(1)#; Remove-Item -Recurse -Force C:\\nope",
+        "echo -n`; Remove-Item -Recurse -Force C:\\nope",
+        "Write-Host -NoNewline`; Remove-Item -Recurse -Force C:\\nope",
+        "$x = . Remove-Item -Recurse -Force C:\\nope",
+        ". Remove-Item -Recurse -Force C:\\nope",
+        ".'Remove-Item' -Recurse -Force C:\\nope",
+        "$x = \u{a0}Remove-Item -Recurse -Force C:\\nope",
+        "\u{a0}Remove-Item -Recurse -Force C:\\nope",
+        "$x =\u{2003}Remove-Item -Recurse -Force C:\\nope",
+        "echo $?$${; Remove-Item -Recurse -Force C:\\nope}",
+        "echo $^$${; Remove-Item -Recurse -Force C:\\nope}",
+        "echo '@'\"a\"; Remove-Item -Recurse -Force C:\\nope",
+        "$x=@'\n' \"\n'@; Remove-Item -Recurse -Force C:\\nope; echo \"",
+        "echo $(@'\n)\"\n'@; Remove-Item -Recurse -Force C:\\nope; echo \")",
         "echo @'  \nit's\n'@\nRemove-Item -Recurse -Force C:\\nope",
         "echo @\"\n$(Remove-Item -Recurse -Force C:\\nope)\n\"@",
         "echo $( @'\n'\n)\n'@; Remove-Item -Recurse -Force C:\\nope )",

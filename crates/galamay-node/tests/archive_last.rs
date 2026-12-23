@@ -232,7 +232,9 @@ fn two_sources_of_one_name_make_no_archive() {
     for sources in [
         ["one/same/x.txt", "two/same/x.txt"],
         ["one/same", "two/same"],
+        ["one/same", "three/SAME"],
     ] {
+        fs::create_dir_all(e.sp("three/SAME")).unwrap();
         let o = zip_to(&e, &sources, "out.zip");
         refused(&e, &o, "have the same name");
         for source in sources {

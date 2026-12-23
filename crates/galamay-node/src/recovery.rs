@@ -457,13 +457,7 @@ impl Inner {
         const CHANGED: &str =
             "Undo was interrupted, and the file has changed since, so it was kept as it is.";
         // The file, which is not as it was before the step.
-        let kept = |p: &Path, hash: &str| {
-            done(if !exists(p) || hash_is(p, hash) {
-                KEPT
-            } else {
-                CHANGED
-            })
-        };
+        let kept = |p: &Path, hash: &str| done(if hash_is(p, hash) { KEPT } else { CHANGED });
         match &row.record {
             OpRecord::Run { .. } => done("A command is never undone."),
             OpRecord::External { .. } => done("A server call is never undone."),

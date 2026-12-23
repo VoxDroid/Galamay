@@ -180,6 +180,7 @@ impl Inner {
             items.push(it);
             Ok(())
         };
+        // As extracting compares them.
         let mut names: HashMap<String, String> = HashMap::new();
         for src in sources {
             let shown = display(src);
@@ -190,9 +191,9 @@ impl Inner {
                 .and_then(|n| n.to_str())
                 .ok_or_else(|| Fail::new(format!("{shown} has a name an archive cannot hold.")))?
                 .to_string();
-            if let Some(other) = names.insert(base.clone(), shown.clone()) {
+            if let Some(other) = names.insert(base.to_lowercase(), shown.clone()) {
                 return Err(Fail::new(format!(
-                    "{other} and {shown} have the same name, and an archive cannot hold both. Nothing was changed."
+                    "{other} and {shown} have the same name (upper and lower case count as one), and an archive cannot hold both. Nothing was changed."
                 )));
             }
             if meta.file_type().is_symlink() {

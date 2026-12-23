@@ -468,3 +468,38 @@ fn a_file_changed_after_an_undo_was_cut_off_is_not_said_to_be_as_it_was() {
     assert_eq!(std::fs::read_to_string(&path.0).unwrap(), "three");
     assert_eq!(std::fs::read_to_string(&path.1).unwrap(), "four");
 }
+
+#[test]
+fn a_replaced_file_that_is_gone_is_not_said_to_be_undoable() {
+    let (e, _) = env();
+    std::fs::write(e.sp("f"), "one").unwrap();
+    let args = json!({"path": e.p("f"), "content": "two", "overwrite": true});
+    let step = step_of(&e, "fs.write", args);
+    let path = e.sp("f");
+    let e = closed(e, |db| {
+        db.execute("UPDATE journal SET status = 'undoing'", [])
+            .unwrap();
+        std::fs::rename(&path, path.with_extension("away")).unwrap();
+    });
+    let rows = e.node.journal("t").unwrap();
+    let row = rows.iter().find(|r| r.step == step).unwrap();
+    let note = row.note.as_deref().unwrap_or_default();
+    assert!(!note.contains("can be undone again"), "{note}");
+}
+
+#[test]
+fn the_steps_after_one_the_journal_could_not_take_are_not_undone() {
+    let (e, _) = env();
+    let first = step_of(&e, "fs.write", json!({"path": e.p("n"), "content": "one"}));
+    let args = json!({"path": e.p("n"), "content": "two", "overwrite": true});
+    let second = step_of(&e, "fs.write", args);
+    let e = journal_refuses(e, "NEW.status = 'undone'");
+    let r = e.node.undo("t", None).unwrap();
+    assert_eq!(r.restored, 0);
+    assert_eq!(status(&e, second), StepStatus::Undoing);
+    // The first step's file is as the second one found it.
+    assert_eq!(status(&e, first), StepStatus::Done);
+    assert_eq!(std::fs::read_to_string(e.sp("n")).unwrap(), "one");
+    let why = &r.failed.iter().find(|f| f.step == first).unwrap().reason;
+    assert!(why.contains("could not record an earlier undo"), "{why}");
+}
