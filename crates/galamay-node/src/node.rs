@@ -2103,7 +2103,7 @@ impl Inner {
     }
 }
 
-/// Why an `fs.edit` or an `fs.write` with `append` is blocked when an
+/// Why an `fs.edit`, an `fs.restore` or an `fs.write` with `append` is blocked when an
 /// earlier call of the same batch changes its file: its approval shows the
 /// change against the file as it is before the batch, so it must come in a
 /// later batch, against the file as it then is.
@@ -2113,6 +2113,7 @@ fn builds_on(
     changed: &HashSet<PathBuf>,
 ) -> Option<String> {
     let builds = r.tool == "fs.edit"
+        || r.tool == "fs.restore"
         || r.tool == "fs.replace"
         || r.tool == "fs.patch"
         || r.tool == "notebook.edit"

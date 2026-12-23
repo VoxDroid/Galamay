@@ -974,11 +974,13 @@ fn sensitive_in(names: &[String]) -> Option<String> {
                     || n == "firefox"
                     || n == "chromium"))
             || (prev2 == "application support" && prev == "google" && n.starts_with("chrome"))
-            || (prev == ".config"
+            || ((prev == ".config"
+                || (prev == "config" && names[..i].iter().any(|n| n == ".var")))
                 && (n.starts_with("google-chrome")
                     || n == "chromium"
                     || n.starts_with("microsoft-edge")
                     || n == "bravesoftware"))
+            || (prev2 == "chromium" && prev == "common" && n == "chromium")
             || n == ".mozilla"
             || (prev == "mozilla" && n == "firefox");
         if browser {
@@ -1716,5 +1718,211 @@ mod full_name_tests {
         // A home folder that only starts alike is left alone.
         let other = format!("Read {}2/x.", display_full(&dir));
         assert_eq!(home_as_tilde(&other, &short_dir), other);
+    }
+}
+
+#[cfg(test)]
+mod edge_tests {
+    use super::*;
+
+    fn sensitive(path: &str) -> bool {
+        sensitive_reason(Path::new(path)).is_some()
+    }
+
+    #[test]
+    fn a_user_data_folder_is_a_profile_only_under_a_browser() {
+        for p in [
+            "/u/Local/Google/Chrome SxS/User Data/x",
+            "/u/Local/Chromium/User Data",
+            "/u/Local/Microsoft/Edge Beta/User Data",
+            "/Users/u/Library/Application Support/Chromium/Default",
+            "/Users/u/Library/Application Support/BraveSoftware/x",
+            "/Users/u/Library/Application Support/Google/Chrome Canary",
+            "/home/u/.config/microsoft-edge-dev/Default",
+            "/home/u/.config/BraveSoftware/Brave-Browser",
+            "/home/u/.config/mozilla/firefox/x.default",
+        ] {
+            assert!(sensitive(p), "{p}");
+        }
+        for p in [
+            "/u/Projects/game/User Data/save.bin",
+            "User Data",
+            "/u/Library/Application Support/Google/Drive",
+            "/u/Library/Application Support/Editor/Chrome",
+            "/u/Library/Google/Chrome/x",
+            "/home/u/.config/editor/settings.json",
+            "/home/u/.config/google/x",
+            "/u/firefox/notes.txt",
+            "/u/BraveSoftware/x",
+        ] {
+            assert!(!sensitive(p), "{p}");
+        }
+    }
+
+    #[test]
+    fn a_browser_profile_of_a_packaged_browser_is_protected_too() {
+        for p in [
+            "/home/u/snap/chromium/common/chromium/Default/Login Data",
+            "/home/u/.var/app/org.chromium.Chromium/config/chromium/Default",
+            "/home/u/.var/app/com.google.Chrome/config/google-chrome/Default",
+        ] {
+            assert!(sensitive(p), "{p}");
+        }
+    }
+
+    #[test]
+    fn a_path_is_never_inside_a_folder_of_another_drive_or_of_no_drive() {
+        #[cfg(windows)]
+        {
+            let root = Path::new(r"C:\data");
+            assert!(!is_within(Path::new(r"data\a.txt"), root));
+            assert!(!is_within(Path::new(r"\data\a.txt"), root));
+            // Two devices are two places, whatever follows.
+            let dev = Path::new(r"\\.\DeviceOne\data");
+            assert!(!is_within(Path::new(r"\\.\DeviceTwo\data\a"), dev));
+            assert!(is_within(Path::new(r"\\.\DEVICEONE\data\a"), dev));
+            let vol = Path::new(r"\\?\VolumeOne\data");
+            assert!(!is_within(Path::new(r"\\?\VolumeTwo\data\a"), vol));
+            assert!(is_within(Path::new(r"\\?\volumeone\data\a"), vol));
+            assert_eq!(volume_of(Path::new(r"data\a.txt")), None);
+            // An administrative share is not the drive it shows.
+            assert!(!is_within(Path::new(r"\\?\UNC\localhost\C$\data\a"), root));
+        }
+        #[cfg(not(windows))]
+        assert!(!is_within(Path::new("data/a"), Path::new("/data")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_path_for_talking_to_the_system_has_no_trailing_slash() {
+        assert_eq!(display_raw(Path::new(r"\\?\UNC\srv\share\")), "//srv/share");
+        assert_eq!(display_raw(Path::new(r"\\?\C:\data\")), "C:/data");
+        assert_eq!(display_raw(Path::new(r"\\?\C:\")), "C:/");
+        assert_eq!(
+            display_full(Path::new(r"\\?\UNC\srv\share\")),
+            "//srv/share"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_home_folder_that_is_not_valid_unicode_cannot_be_written_as_tilde() {
+        use std::os::windows::ffi::OsStringExt;
+        let mut wide: Vec<u16> = r"C:\Users\x".encode_utf16().collect();
+        wide.push(0xD800);
+        let home = PathBuf::from(std::ffi::OsString::from_wide(&wide));
+        let e = parse("~/a.txt", Some(&home)).unwrap_err();
+        assert!(e.contains("not valid Unicode"), "{e}");
+        assert!(e.contains("full path"), "{e}");
+        // A full path does not need the home folder at all.
+        assert!(parse("C:/x/a.txt", Some(&home)).is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn odd_prefixes_are_refused_and_never_read_as_a_drive() {
+        for (p, why) in [
+            (r"\\?\C:data", "not a valid path"),
+            (r"\\?\", "special Windows form"),
+            (r"\\?\UNC", "special Windows form"),
+            (r"\\?\UNC\srv", "not a valid network path"),
+            ("///\u{e9}", "not a valid network path"),
+            ("//./", "device path"),
+            ("//.", "device path"),
+            ("//?/", "special Windows form"),
+            ("//??/C:/x", "device path"),
+            ("//../share/x", "not a valid network path"),
+            ("//srv/../x", "not a valid network path"),
+            ("//srv/./x", "not a valid network path"),
+            ("//./share/x", "device path"),
+            ("//srv/?/x", "not a valid network path"),
+            ("//se|rver/share/x", "does not allow"),
+            ("//srv/sh*re/x", "does not allow"),
+            ("//srv/CON/x", "reserved"),
+            ("//srv./share/x", "ends with a dot"),
+            (r"\\?\UNC\srv\share \x", "ends with a dot or a space"),
+            ("1:/x", "not a full path"),
+            ("\u{e9}:/x", "not a full path"),
+        ] {
+            let e = parse(p, None).unwrap_err();
+            assert!(e.contains(why), "{p:?}: {e}");
+        }
+    }
+
+    #[test]
+    fn a_folder_whose_identity_cannot_be_read_is_not_granted() {
+        let d = tempfile::tempdir().unwrap();
+        test_hook::fail_under(Some(d.path().to_path_buf()));
+        let refused = stable_identity(d.path());
+        let same = same_entry(d.path(), d.path());
+        let inside = inside_by_identity(d.path(), d.path());
+        test_hook::fail_under(None);
+        let e = refused.unwrap_err();
+        assert!(e.contains("cannot grant"), "{e}");
+        assert!(e.contains("could not be read"), "{e}");
+        // Unknown is never read as "the same" or as "not inside".
+        assert!(!same);
+        assert!(inside.is_err());
+    }
+
+    #[test]
+    fn a_folder_that_vanished_is_not_granted_for_want_of_its_drive_type() {
+        let d = tempfile::tempdir().unwrap();
+        let gone = d.path().join("gone").join("deeper");
+        // Either the volume of the nearest folder is found, or the grant is
+        // refused with the reason; a vanished folder is never a FAT verdict.
+        if let Err(e) = check_grantable_volume(&gone) {
+            assert!(e.contains("could not tell what kind of drive"), "{e}");
+            assert!(!e.contains("FAT or exFAT drive (most"), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_filesystem_named_umsdos_keeps_no_identity() {
+        assert_eq!(fs_kind(" umsdos "), FsKind::Fat);
+        assert_eq!(fs_kind("iso9660"), FsKind::Fine);
+    }
+
+    #[test]
+    fn walking_the_folders_of_a_path_skips_files_and_names_that_do_not_exist() {
+        let d = tempfile::tempdir().unwrap();
+        let top = fs::canonicalize(d.path()).unwrap();
+        fs::create_dir(top.join("a")).unwrap();
+        fs::write(top.join("a").join("f.txt"), "x").unwrap();
+        let path = top.join("a").join("f.txt").join("under").join("more");
+        let mut seen = Vec::new();
+        walk_folders(&path, |p, _| {
+            seen.push(p.to_path_buf());
+            false
+        })
+        .unwrap();
+        assert_eq!(seen.first(), Some(&top.join("a")));
+        assert!(seen.contains(&top));
+        assert!(inside_by_identity(&path, &top).unwrap());
+        assert!(!inside_by_identity(&top, &top.join("a")).unwrap());
+        // A folder that is not there cannot be compared against.
+        assert!(inside_by_identity(&path, &top.join("nothing")).is_err());
+        // A relative path ends without looking at an empty name.
+        let mut relative = 0;
+        walk_folders(Path::new("no-such-name-here/x"), |_, _| {
+            relative += 1;
+            false
+        })
+        .unwrap();
+        assert_eq!(relative, 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_parent_that_cannot_be_checked_is_an_error_and_not_skipped() {
+        let d = tempfile::tempdir().unwrap();
+        // A name the system refuses to look up, which is not "does not exist".
+        let bad = d.path().join("a<b").join("x");
+        let got = walk_folders(&bad, |_, _| false);
+        match got {
+            Err(e) => assert!(!is_missing(&e), "{e}"),
+            Ok(()) => panic!("an unreadable part was skipped"),
+        }
+        assert!(inside_by_identity(&bad, d.path()).is_err());
     }
 }

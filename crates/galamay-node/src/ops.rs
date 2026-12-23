@@ -9,8 +9,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use crate::db::{NewRow, OpRecord, Progress};
 use crate::durable::{
     self, copy_file_verified, copy_tree_verified, place_dir_no_clobber, place_file_no_clobber,
-    remove_file_forced, remove_temp, remove_tree_checked, rename_retry, sync_dir, sync_parent,
-    temp_in, write_new,
+    remove_temp, rename_retry, sync_dir, sync_parent, temp_in, write_new,
 };
 use crate::find;
 use crate::hash::{self, hash_bytes, hash_file};
@@ -198,7 +197,12 @@ impl Search {
             return;
         }
         self.files += 1;
+        if text.is_empty() {
+            return;
+        }
         let rel = find::rel_line(rel);
+        // Nothing follows the last line break.
+        let text = text.strip_suffix('\n').unwrap_or(text);
         for (i, line) in text.split('\n').enumerate() {
             let line = line.strip_suffix('\r').unwrap_or(line);
             if let Some(d) = definitions {
@@ -242,6 +246,19 @@ impl Search {
             }
             self.total += 1;
         }
+    }
+}
+
+/// How [`Inner::relocate`] names what it had to leave behind.
+const BOTH_PLACES: &str = "at both places";
+
+/// What follows the reason of a failed move: nothing changed, unless part of
+/// the copy is still there.
+fn unchanged(reason: &str) -> &'static str {
+    if reason.contains(BOTH_PLACES) {
+        ""
+    } else {
+        " Nothing was changed."
     }
 }
 
@@ -577,7 +594,7 @@ impl Inner {
                 arguments,
                 note,
             } => self.op_extra(task, r, summary, tool, arguments, note),
-            Action::Sqlite(s) => self.op_sqlite(&s).map(|b| (b, None)),
+            Action::Sqlite(s) => self.op_sqlite(task, &s).map(|b| (b, None)),
             Action::ToolsList { server, offset } => Ok((self.tools_list(&server, offset), None)),
             Action::Help { topic } => Ok((
                 galamay_protocol::help::help_text_with(topic.as_deref(), &self.extras),
@@ -708,11 +725,6 @@ impl Inner {
         }
         let mut f = File::open(path).map_err(fail_io)?;
         let size = f.metadata().map(|m| m.len()).unwrap_or(meta.len());
-        if offset > size {
-            return Err(Fail::new(format!(
-                "Offset {offset} is past the end of {shown}, which has {size} bytes. Offsets go from 0 to {size}."
-            )));
-        }
         // What the file is comes from its first bytes, not its name.
         match self.sniff_file(&mut f).map_err(fail_io)? {
             Some(Sniffed::Image(kind)) => {
@@ -722,6 +734,12 @@ impl Inner {
                 return self.op_read_pdf(task, path, f, offset, max_bytes, size);
             }
             _ => {}
+        }
+        // An offset in a PDF is one in its text, which may be longer.
+        if offset > size {
+            return Err(Fail::new(format!(
+                "Offset {offset} is past the end of {shown}, which has {size} bytes. Offsets go from 0 to {size}."
+            )));
         }
         let lead_len = offset.min(3);
         f.seek(SeekFrom::Start(offset - lead_len))
@@ -1788,7 +1806,7 @@ impl Inner {
                         id,
                         step,
                         &rec,
-                        format!("Could not move {fs_} to {ts}: {msg}. Nothing was changed."),
+                        format!("Could not move {fs_} to {ts}: {msg}.{}", unchanged(&msg)),
                     ));
                 }
             }
@@ -1854,7 +1872,7 @@ impl Inner {
                     id,
                     step,
                     &rec,
-                    format!("Could not delete {shown}: {msg}. Nothing was changed."),
+                    format!("Could not delete {shown}: {msg}.{}", unchanged(&msg)),
                 ));
             }
         };
@@ -1919,14 +1937,17 @@ impl Inner {
         // Copy and verify. If the original is edited while it is being
         // copied, the copy is thrown away and made again, a few times at most.
         let mut attempt = 0;
-        let temp = loop {
+        let (temp, made) = loop {
             let temp = temp_in(parent);
             self.db
                 .update(
                     id,
                     status,
                     rec,
-                    Some(&Progress::Copying { temp: s(&temp) }),
+                    Some(&Progress::Copying {
+                        temp: s(&temp),
+                        back: false,
+                    }),
                     None,
                 )
                 .map_err(|e| format!("Galamay could not record progress in its journal ({e})"))?;
@@ -1934,10 +1955,11 @@ impl Inner {
             let copied = if is_dir {
                 copy_tree_verified(src, &temp, &chunk)
             } else {
-                copy_file_verified(src, &temp, true, &chunk).map(|_| ())
+                copy_file_verified(src, &temp, true, &chunk)
+                    .map(|h| durable::Made::from([(PathBuf::new(), Some(h))]))
             };
             match copied {
-                Ok(()) => break temp,
+                Ok(made) => break (temp, made),
                 Err(e) => {
                     remove_temp(&temp);
                     if durable::is_changed(&e) && attempt < COPY_ATTEMPTS - 1 {
@@ -1992,49 +2014,58 @@ impl Inner {
         {
             // The copy is complete and identical; take it back so the journal
             // and the disk agree.
-            if is_dir {
-                let _ = durable::remove_tree(dst);
-            } else {
-                let _ = remove_file_forced(dst);
-            }
+            let _ = durable::take_away(dst, &made);
             return Err(reset(format!(
                 "Galamay could not record progress in its journal ({e})"
             )));
         }
         self.cp(Checkpoint::Copied);
         // Remove the original, each file only if it still matches its copy.
-        let kept = if is_dir {
-            remove_tree_checked(src, Some(dst)).unwrap_or_else(|_| vec![src.to_path_buf()])
-        } else if hash_file(src)
-            .ok()
-            .is_some_and(|a| hash_file(dst).ok() == Some(a))
-            && remove_file_forced(src).is_ok()
-        {
-            Vec::new()
-        } else {
-            vec![src.to_path_buf()]
-        };
+        let kept = durable::remove_same(src, dst).unwrap_or_else(|_| vec![src.to_path_buf()]);
         sync_parent(src);
         if kept.is_empty() {
             return Ok(None);
         }
-        // Something changed or could not be removed: put back what was
-        // removed and take the copy away, so the original is as it was.
-        match durable::restore_from_copy(src, dst, is_dir) {
-            Ok(()) => {
-                sync_parent(dst);
-                reset_progress();
-                Err(format!(
-                    "{} changed or could not be removed from the old place, so everything was put back as it was",
-                    display(&kept[0])
-                ))
-            }
-            Err(e) => Ok(Some(format!(
+        // Someone already works at the new place: the move stands, and what
+        // could not be removed is named.
+        if !durable::untouched(dst, &made) {
+            return Ok(Some(crate::recovery::left_there(src, dst, &kept)));
+        }
+        // Put back what was removed and take the copy away, so the original
+        // is as it was.
+        if let Err(e) = durable::restore_from_copy(src, dst, is_dir, &made) {
+            return Ok(Some(format!(
                 "The copy is complete, but {} could not be removed from the old place, and putting the rest back failed ({}). The item is now partly at both places.",
                 display(&kept[0]),
                 io_text(&e)
-            ))),
+            )));
         }
+        // From here on the original is the whole one, also for a next start.
+        let back = Progress::Copying {
+            temp: s(&temp),
+            back: true,
+        };
+        let marked = self.db.update(id, status, rec, Some(&back), None).is_ok();
+        self.cp(Checkpoint::TakingBack);
+        let mut why = format!(
+            "{} changed or could not be removed from the old place, so everything was put back as it was",
+            display(&kept[0])
+        );
+        let whole = || Some(dst.to_path_buf());
+        let left = if marked {
+            durable::take_away(dst, &made).unwrap_or_else(|_| whole())
+        } else {
+            whole()
+        };
+        if let Some(p) = left {
+            why.push_str(&format!(
+                ". {} is {BOTH_PLACES} now: it changed at the new one or could not be removed there",
+                display(&p)
+            ));
+        }
+        sync_parent(dst);
+        reset_progress();
+        Err(why)
     }
 
     // ---- blob store ----------------------------------------------------------

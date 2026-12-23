@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use crate::db::{OpRecord, Progress, Row};
 use crate::durable::{
-    is_placeholder, place_file_no_clobber, remove_file_forced, remove_placeholder, remove_temp,
-    remove_tree_checked, restore_from_copy,
+    is_placeholder, place_dir_no_clobber, place_file_no_clobber, remove_file_forced,
+    remove_placeholder, remove_same, remove_temp, same_at,
 };
 use crate::error::NodeError;
 use crate::hash::{fingerprint, hash_file};
@@ -31,8 +31,13 @@ fn is_empty_dir(p: &Path) -> bool {
 enum Reloc {
     /// The item is at the target (any leftovers are described).
     Completed(Option<String>),
-    /// The item is still at the source.
-    NotDone,
+    /// The item is still at the source; the path names what is left of a copy.
+    NotDone(Option<String>),
+    /// This place cannot be reached now, so nothing is known: a later start
+    /// looks again.
+    Unreachable(String),
+    /// Only what was left at the source is there.
+    CopyGone,
     /// Neither place has it.
     Lost,
 }
@@ -71,36 +76,81 @@ fn identical(a: &Path, b: &Path, is_dir: bool) -> bool {
     }
 }
 
-/// Finishes a relocation after a complete, verified copy: removes what is
-/// left of the source, each file only if it is identical to its copy. If
-/// something differs or cannot be removed, the move is taken back instead:
-/// what was removed is copied back and the copy is removed, so the item is
-/// whole at its old place (section 8).
-fn finish_source(src: &Path, dst: &Path, is_dir: bool) -> Reloc {
-    if !exists(src) {
-        return Reloc::Completed(None);
-    }
-    let kept = if is_dir {
-        remove_tree_checked(src, Some(dst)).unwrap_or_else(|_| vec![src.to_path_buf()])
-    } else if identical(src, dst, false) && remove_file_forced(src).is_ok() {
-        Vec::new()
+/// The copy a relocation had finished is gone, and with it what had already
+/// been removed from the source.
+const COPY_GONE: &str = "Interrupted while the item was removed from its old place. Its copy at the other place is gone, so only what is left at the old place could be kept.";
+
+/// Says what of `src` was left there though its copy at `dst` stands: `kept`
+/// as [`remove_same`] returns it, what is in a folder before the folder.
+pub(crate) fn left_there(src: &Path, dst: &Path, kept: &[PathBuf]) -> String {
+    let first = kept.first().map_or(src, PathBuf::as_path);
+    let others = kept.iter().any(|p| !first.starts_with(p));
+    let rel = first.strip_prefix(src).unwrap_or(first);
+    let same = fs::symlink_metadata(first).is_ok_and(|m| same_at(dst, rel, first, &m));
+    let why = if same || (first.is_file() && fs::File::open(first).is_err()) {
+        "it could not be read or removed"
     } else {
-        vec![src.to_path_buf()]
+        "it is not the same at the new one"
     };
-    if kept.is_empty() {
-        return Reloc::Completed(None);
-    }
-    match restore_from_copy(src, dst, is_dir) {
-        Ok(()) => Reloc::NotDone,
-        Err(e) => Reloc::Completed(Some(format!(
-            "{} could not be removed from the old place and putting the rest back failed ({}); the item is partly at both places.",
-            crate::paths::display(&kept[0]),
-            crate::text::io_text(&e)
-        ))),
+    let first = crate::paths::display(first);
+    if others {
+        format!("{first} and others were left at the old place, too: {why}.")
+    } else {
+        format!("{first} was left at the old place, too: {why}.")
     }
 }
 
-fn reloc_recover(src: &Path, dst: &Path, is_dir: bool, progress: Option<&Progress>) -> Reloc {
+/// Finishes a relocation after a complete, verified copy: removes what is
+/// left of the source, each thing only if the same is at the copy. Anything
+/// may have been written, replaced or linked at either place since, so
+/// nothing is ever copied back and nothing removed from the copy (section 8).
+/// Returns what stays at the source, in words.
+fn finish_source(src: &Path, dst: &Path) -> Option<String> {
+    let shown = crate::paths::display;
+    // Through a link both places may be one, and each file its own copy.
+    for p in [src, dst] {
+        if let Err(why) = crate::undo::location(p) {
+            return Some(format!(
+                "{} was left at the old place, too, because of {}: {why}.",
+                shown(src),
+                shown(p)
+            ));
+        }
+    }
+    let id = |p: &Path| crate::paths::identity(p).ok();
+    if id(src).is_none_or(|a| id(dst) == Some(a)) {
+        return Some(format!(
+            "{} was left where it is: both places are the same.",
+            shown(src)
+        ));
+    }
+    let kept = remove_same(src, dst).unwrap_or_else(|_| vec![src.to_path_buf()]);
+    (!kept.is_empty()).then(|| left_there(src, dst, &kept))
+}
+
+/// Whether something may be at `p` that cannot be seen now, as on a drive
+/// that is not connected: its folder is not there either. Galamay's own
+/// trash is always there.
+fn is_away(p: &Path, trash: &Path) -> bool {
+    match fs::symlink_metadata(p) {
+        Ok(_) => false,
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => true,
+        Err(_) => !p.starts_with(trash) && p.parent().is_none_or(|d| fs::metadata(d).is_err()),
+    }
+}
+
+fn reloc_recover(
+    src: &Path,
+    dst: &Path,
+    is_dir: bool,
+    progress: Option<&Progress>,
+    trash: &Path,
+) -> Reloc {
+    if matches!(progress, Some(Progress::Copying { .. } | Progress::Copied))
+        && let Some(p) = [src, dst].into_iter().find(|p| is_away(p, trash))
+    {
+        return Reloc::Unreachable(crate::paths::display(p));
+    }
     let drop_reservation = || {
         if is_dir {
             if is_empty_dir(dst) {
@@ -111,37 +161,50 @@ fn reloc_recover(src: &Path, dst: &Path, is_dir: bool, progress: Option<&Progres
         }
     };
     match progress {
-        Some(Progress::Copying { temp }) => {
+        Some(Progress::Copying { back: true, .. }) => match (exists(src), exists(dst)) {
+            (true, false) => Reloc::NotDone(None),
+            (true, true) => {
+                Reloc::NotDone(finish_source(dst, src).map(|_| crate::paths::display(dst)))
+            }
+            // The whole one is gone, and the copy was being removed.
+            (false, _) => Reloc::Lost,
+        },
+        Some(Progress::Copying { temp, .. }) => {
             remove_temp(Path::new(temp));
             match (exists(src), exists(dst)) {
                 (true, true) => {
                     if identical(src, dst, is_dir)
                         && !(is_dir && is_empty_dir(dst) && !is_empty_dir(src))
                     {
-                        finish_source(src, dst, is_dir)
+                        Reloc::Completed(finish_source(src, dst))
                     } else {
                         drop_reservation();
-                        Reloc::NotDone
+                        Reloc::NotDone(None)
                     }
                 }
                 (false, true) => Reloc::Completed(None),
-                (true, false) => Reloc::NotDone,
+                (true, false) => Reloc::NotDone(None),
                 (false, false) => Reloc::Lost,
             }
         }
         Some(Progress::Copied) => match (exists(src), exists(dst)) {
-            (_, true) => finish_source(src, dst, is_dir),
-            (true, false) => Reloc::NotDone,
+            // A link at the target is not the copy.
+            (true, true) if !fs::symlink_metadata(dst).is_ok_and(|m| m.is_symlink()) => {
+                Reloc::Completed(finish_source(src, dst))
+            }
+            (false, true) => Reloc::Completed(None),
+            (true, _) if is_dir => Reloc::CopyGone,
+            (true, _) => Reloc::NotDone(None),
             (false, false) => Reloc::Lost,
         },
         // A rename: atomic, so the item is in one place. A reservation left
         // at the target (an empty file or folder) is removed.
         _ => match (exists(src), exists(dst)) {
             (false, true) => Reloc::Completed(None),
-            (true, false) => Reloc::NotDone,
+            (true, false) => Reloc::NotDone(None),
             (true, true) => {
                 drop_reservation();
-                Reloc::NotDone
+                Reloc::NotDone(None)
             }
             (false, false) => Reloc::Lost,
         },
@@ -163,12 +226,18 @@ impl Inner {
         let mut report = RecoveryReport::default();
         for row in self.db.rows_with_status(StepStatus::Pending)? {
             let (status, rec, note) = self.recover_pending(&row);
-            self.db.update(row.id, status, &rec, None, Some(&note))?;
+            // A step that stays open keeps its progress for the next start.
+            let progress = row.progress.as_ref().filter(|_| status == row.status);
+            self.db
+                .update(row.id, status, &rec, progress, Some(&note))?;
             report.steps.push(entry(&row, status, note));
         }
         for row in self.db.rows_with_status(StepStatus::Undoing)? {
             let (status, rec, note) = self.recover_undoing(&row);
-            self.db.update(row.id, status, &rec, None, Some(&note))?;
+            // A step that stays open keeps its progress for the next start.
+            let progress = row.progress.as_ref().filter(|_| status == row.status);
+            self.db
+                .update(row.id, status, &rec, progress, Some(&note))?;
             report.steps.push(entry(&row, status, note));
         }
         Ok(report)
@@ -316,12 +385,12 @@ impl Inner {
                     if on_disk_name_is(t) {
                         Reloc::Completed(None)
                     } else if exists(f) {
-                        Reloc::NotDone
+                        Reloc::NotDone(None)
                     } else {
                         Reloc::Lost
                     }
                 } else {
-                    reloc_recover(f, t, *is_dir, row.progress.as_ref())
+                    reloc_recover(f, t, *is_dir, row.progress.as_ref(), &self.trash)
                 };
                 match outcome {
                     Reloc::Completed(extra) => {
@@ -338,10 +407,15 @@ impl Inner {
                         );
                         (StepStatus::Done, rec, note)
                     }
-                    Reloc::NotDone => failed(
+                    Reloc::NotDone(extra) => failed(
                         rec,
-                        "Interrupted before the move. Everything is still at the original place.",
+                        &with_extra(
+                            "Interrupted before the move. Everything is still at the original place.",
+                            extra.map(|p| part_left(&p)),
+                        ),
                     ),
+                    Reloc::CopyGone => failed(rec, COPY_GONE),
+                    Reloc::Unreachable(p) => (row.status, rec, away(&p)),
                     Reloc::Lost => failed(rec, LOST),
                 }
             }
@@ -353,7 +427,7 @@ impl Inner {
                 ..
             } => {
                 let (p, t) = (Path::new(path), Path::new(trash));
-                match reloc_recover(p, t, *is_dir, row.progress.as_ref()) {
+                match reloc_recover(p, t, *is_dir, row.progress.as_ref(), &self.trash) {
                     Reloc::Completed(extra) => {
                         let rec = OpRecord::Delete {
                             path: path.clone(),
@@ -368,13 +442,18 @@ impl Inner {
                         );
                         (StepStatus::Done, rec, note)
                     }
-                    Reloc::NotDone => {
+                    Reloc::CopyGone => failed(rec, COPY_GONE),
+                    Reloc::Unreachable(p) => (row.status, rec, away(&p)),
+                    Reloc::NotDone(extra) => {
                         if let Some(bin) = t.parent() {
                             let _ = fs::remove_dir(bin);
                         }
                         failed(
                             rec,
-                            "Interrupted before the item was moved to the trash. It is still at its place.",
+                            &with_extra(
+                                "Interrupted before the item was moved to the trash. It is still at its place.",
+                                extra.map(|p| part_left(&p)),
+                            ),
                         )
                     }
                     Reloc::Lost => failed(rec, LOST),
@@ -397,13 +476,26 @@ impl Inner {
             OpRecord::GitCommit { .. } => done("A commit is never undone by Galamay."),
             OpRecord::GitWorktree { .. } => done("A git worktree is never undone by Galamay."),
             OpRecord::Note { .. } => done("A note is never undone."),
-            OpRecord::Extract { path, .. } => match &row.progress {
-                Some(Progress::Aside { aside, .. }) if exists(Path::new(aside)) => {
-                    if exists(Path::new(path)) {
-                        done(KEPT)
-                    } else {
-                        let _ = crate::durable::remove_tree(Path::new(aside));
+            OpRecord::Extract {
+                path, fingerprint, ..
+            } => match &row.progress {
+                Some(Progress::Aside {
+                    aside, removing, ..
+                }) if exists(Path::new(aside)) => {
+                    let a = Path::new(aside);
+                    let same = fingerprint.is_some()
+                        && crate::hash::fingerprint(a, true).ok() == *fingerprint;
+                    if *removing || same {
+                        let _ = crate::durable::remove_tree(a);
                         undone(FINISHED)
+                    } else if place_dir_no_clobber(a, Path::new(path)).is_ok() {
+                        done(
+                            "Undo was interrupted; the folder no longer holds just what Galamay extracted, so it was kept.",
+                        )
+                    } else {
+                        done(
+                            "Undo was interrupted; the folder was set aside and could not be put back. Look for a folder starting with .galamay-tmp- next to it.",
+                        )
                     }
                 }
                 _ if exists(Path::new(path)) => done(KEPT),
@@ -457,7 +549,7 @@ impl Inner {
             } => {
                 let p = Path::new(path);
                 let (aside, temp) = match &row.progress {
-                    Some(Progress::Aside { aside, temp }) => {
+                    Some(Progress::Aside { aside, temp, .. }) => {
                         (Some(PathBuf::from(aside)), temp.as_ref().map(PathBuf::from))
                     }
                     _ => (None, None),
@@ -507,16 +599,21 @@ impl Inner {
                     if on_disk_name_is(f) {
                         Reloc::Completed(None)
                     } else {
-                        Reloc::NotDone
+                        Reloc::NotDone(None)
                     }
                 } else {
-                    reloc_recover(t, f, *is_dir, row.progress.as_ref())
+                    reloc_recover(t, f, *is_dir, row.progress.as_ref(), &self.trash)
                 };
                 match outcome {
                     Reloc::Completed(extra) => {
                         (StepStatus::Undone, rec.clone(), with_extra(FINISHED, extra))
                     }
-                    Reloc::NotDone => done(KEPT),
+                    Reloc::NotDone(None) => done(KEPT),
+                    Reloc::NotDone(Some(p)) => done(&format!(
+                        "Undo was interrupted and taken back, but a part of what it had put back was left: {p}. Move that away, then the step can be undone again."
+                    )),
+                    Reloc::CopyGone => done(COPY_GONE),
+                    Reloc::Unreachable(p) => (row.status, rec.clone(), away(&p)),
                     Reloc::Lost => done(LOST),
                 }
             }
@@ -527,19 +624,34 @@ impl Inner {
                 ..
             } => {
                 let (p, t) = (Path::new(path), Path::new(trash));
-                match reloc_recover(t, p, *is_dir, row.progress.as_ref()) {
+                match reloc_recover(t, p, *is_dir, row.progress.as_ref(), &self.trash) {
                     Reloc::Completed(extra) => {
                         if let Some(bin) = t.parent() {
                             let _ = fs::remove_dir(bin);
                         }
                         (StepStatus::Undone, rec.clone(), with_extra(FINISHED, extra))
                     }
-                    Reloc::NotDone => done(KEPT),
+                    Reloc::NotDone(None) => done(KEPT),
+                    Reloc::NotDone(Some(p)) => done(&format!(
+                        "Undo was interrupted and taken back, but a part of what it had put back was left: {p}. Move that away, then the step can be undone again."
+                    )),
+                    Reloc::CopyGone => done(COPY_GONE),
+                    Reloc::Unreachable(p) => (row.status, rec.clone(), away(&p)),
                     Reloc::Lost => done(LOST),
                 }
             }
         }
     }
+}
+
+fn part_left(p: &str) -> String {
+    format!("Part of the copy was left at the new place, too: {p}.")
+}
+
+fn away(p: &str) -> String {
+    format!(
+        "{p} cannot be reached now, so this step stays open. Galamay looks at it again at its next start."
+    )
 }
 
 fn with_extra(base: &str, extra: Option<String>) -> String {

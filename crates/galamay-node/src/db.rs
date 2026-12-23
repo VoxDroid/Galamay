@@ -210,11 +210,23 @@ pub(crate) enum Progress {
     /// A move by rename is about to happen (atomic: done or not).
     Rename,
     /// A copy to another volume is under way into `temp`.
-    Copying { temp: String },
+    Copying {
+        temp: String,
+        /// The move is being taken back: the source is whole again and the
+        /// copy at the target is being removed.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        back: bool,
+    },
     /// The copy is complete and verified; the source is being removed.
     Copied,
     /// Undo moved the file aside to `aside`; `temp` is a restore in progress.
-    Aside { aside: String, temp: Option<String> },
+    Aside {
+        aside: String,
+        temp: Option<String>,
+        /// It was checked there, found unchanged and is being removed.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        removing: bool,
+    },
 }
 
 /// A journal row about to be written as `pending`.
@@ -872,5 +884,79 @@ mod tests {
             assert_eq!(AllowedBy::from_db(&by.to_db()), Some(by));
         }
         assert_eq!(AllowedBy::from_db("someone new"), None);
+    }
+
+    #[test]
+    fn an_object_that_only_looks_like_a_worktree_note_is_read_as_what_it_is() {
+        let data = r#"{"op":"mkdir","path":"p","created":[],"x":{"worktree":{}}}"#;
+        assert!(matches!(
+            OpRecord::read(data).unwrap(),
+            OpRecord::Mkdir { .. }
+        ));
+    }
+
+    #[test]
+    fn only_commands_that_never_ended_are_open() {
+        let d = tempfile::tempdir().unwrap();
+        let mut db = Db::open(&d.path().join("j.db"), "j").unwrap();
+        let ended = |left_running: bool| crate::types::RunEnd {
+            state: "s".into(),
+            exit_code: None,
+            ran_ms: 1,
+            stopped_by: None,
+            left_running,
+        };
+        let mut open = Vec::new();
+        for end in [None, Some(ended(true)), Some(ended(false))] {
+            let record = OpRecord::Run {
+                program: "p".into(),
+                args: Vec::new(),
+                line: "p".into(),
+                cwd: "c".into(),
+                background: true,
+                pid: None,
+                log: None,
+                detached: false,
+                end: end.clone(),
+                class: None,
+            };
+            let (id, _) = db
+                .insert_pending(NewRow {
+                    task: "t",
+                    call_id: "c",
+                    tool: "proc.run",
+                    summary: "s",
+                    record: &record,
+                    progress: None,
+                    allowed_by: None,
+                    chat: None,
+                })
+                .unwrap();
+            db.update(id, StepStatus::Done, &record, None, None)
+                .unwrap();
+            if end.is_none_or(|e| e.left_running) {
+                open.push(id);
+            }
+        }
+        let got: Vec<i64> = db.open_run_rows().unwrap().iter().map(|r| r.id).collect();
+        assert_eq!(got, open);
+        // A row that is gone cannot be updated as if it were there.
+        let note = OpRecord::Note { text: "n".into() };
+        let why = db
+            .update(999, StepStatus::Done, &note, None, None)
+            .unwrap_err();
+        assert!(why.to_string().contains("999"), "{why}");
+    }
+
+    #[test]
+    fn a_grant_given_its_own_identity_again_stays() {
+        let d = tempfile::tempdir().unwrap();
+        let db = Db::open(&d.path().join("j.db"), "j").unwrap();
+        db.grant_scope("a", "C:/a", Access::Read).unwrap();
+        let key = db.scopes().unwrap()[0].key;
+        db.set_scope_ident(key, "a").unwrap();
+        assert_eq!(db.scopes().unwrap().len(), 1);
+        db.set_scope_ident(key, "b").unwrap();
+        assert_eq!(db.scopes().unwrap()[0].ident.as_deref(), Some("b"));
     }
 }

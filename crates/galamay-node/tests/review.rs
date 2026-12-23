@@ -245,7 +245,7 @@ fn review_cross_volume_move_drops_mark_of_the_web_and_hidden_flag() {
 // Finding 5: a cross-volume delete (or move) of a folder in which one file
 // is held open by another program copies everything, removes what it can,
 // and records the step as done. The folder now exists at both places, and
-// undo refuses to put the trash copy back because "something new is at the
+// undo refuses to put the trash copy back because "something is at the
 // original place". The other files of the folder are only in the trash.
 // ---------------------------------------------------------------------------
 

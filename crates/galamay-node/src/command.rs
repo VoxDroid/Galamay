@@ -39,10 +39,14 @@ fn batch_safe(c: char) -> bool {
         )
 }
 
-/// Characters that make the Rust runtime quote an argument to a batch file.
-const BATCH_SPECIAL: &[char] = &[
-    '\t', ' ', '&', '(', ')', '[', ']', '{', '}', '^', '=', ';', '!', '\'', '+', ',', '`', '~',
-];
+/// Whether the Rust runtime quotes this argument to a batch file.
+fn batch_quoted(arg: &str) -> bool {
+    arg.is_empty()
+        || arg.ends_with('\\')
+        || arg
+            .chars()
+            .any(|c| c.is_ascii() && !c.is_ascii_alphanumeric() && !"#$*+-./:?@\\_".contains(c))
+}
 
 /// One argument as the Microsoft C runtime splits command lines, quoted
 /// when it holds a space or tab or is empty (the rules the Rust runtime
@@ -123,8 +127,7 @@ fn windows_line(program: &Path, args: &[String]) -> String {
         out.push('"');
         for a in args {
             out.push(' ');
-            let quote = a.is_empty() || a.contains(BATCH_SPECIAL);
-            push_arg(&mut out, a, quote);
+            push_arg(&mut out, a, batch_quoted(a));
         }
         out.push('"');
     } else {

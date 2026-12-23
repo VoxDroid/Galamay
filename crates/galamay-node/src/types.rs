@@ -739,6 +739,9 @@ pub enum Checkpoint {
     /// A copy to another volume is complete and recorded; the source is about
     /// to be removed.
     Copied,
+    /// A move is being taken back: the source is whole again; the copy is
+    /// about to be removed.
+    TakingBack,
     /// The change is made; the row is about to be set to `done`.
     Applied,
     /// An undo is recorded as started; nothing has changed yet.
@@ -884,4 +887,69 @@ pub struct OpenRun {
     pub state: String,
     /// When it started, in seconds since 1970.
     pub started_at: i64,
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    #[test]
+    fn every_kind_and_status_keeps_its_protocol_name() {
+        let kinds = [
+            (Kind::Read, "read", 0),
+            (Kind::Write, "write", 1),
+            (Kind::Overwrite, "overwrite", 2),
+            (Kind::Delete, "delete", 2),
+            (Kind::Run, "run", 3),
+            (Kind::External, "external", 3),
+        ];
+        for (kind, name, rank) in kinds {
+            assert_eq!((kind.as_str(), kind.rank()), (name, rank));
+        }
+        for (status, name) in [
+            (Status::Ok, "ok"),
+            (Status::Error, "error"),
+            (Status::Denied, "denied"),
+            (Status::Blocked, "blocked"),
+            (Status::Skipped, "skipped"),
+            (Status::Running, "running"),
+        ] {
+            assert_eq!(status.as_str(), name);
+        }
+    }
+
+    #[test]
+    fn who_allowed_a_step_is_read_back_and_a_rule_without_text_is_not_guessed() {
+        for by in [
+            AllowedBy::User,
+            AllowedBy::UserForTask,
+            AllowedBy::Remembered,
+            AllowedBy::Mode { mode: "ask".into() },
+            AllowedBy::Rule {
+                rule: "r1".into(),
+                text: "a: b".into(),
+            },
+        ] {
+            assert_eq!(AllowedBy::from_db(&by.to_db()), Some(by));
+        }
+        assert_eq!(AllowedBy::from_db("rule:r1"), None);
+        assert_eq!(AllowedBy::from_db("someone else"), None);
+    }
+
+    #[test]
+    fn a_report_names_each_interrupted_task_once_in_order() {
+        let step = |task: &str| RecoveredStep {
+            task: task.into(),
+            step: 1,
+            tool: "fs.write".into(),
+            summary: String::new(),
+            status: StepStatus::Done,
+            note: String::new(),
+        };
+        let report = RecoveryReport {
+            steps: vec![step("b"), step("a"), step("b")],
+        };
+        assert_eq!(report.tasks(), ["a", "b"]);
+        assert!(!report.is_empty());
+    }
 }

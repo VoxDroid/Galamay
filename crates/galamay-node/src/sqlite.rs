@@ -478,7 +478,7 @@ pub(crate) fn query(
         return Ok(out);
     }
     if lines.is_empty() {
-        let mut out = if offset > 0 && skipped < offset {
+        let mut out = if offset > 0 {
             format!(
                 "{shown}: offset {offset} is past the end: the query returns {} rows.",
                 thousands(skipped)
@@ -972,5 +972,279 @@ mod tests {
         let out = q(data.path(), &p, "PRAGMA table_info(users)").unwrap();
         assert!(out.contains("name"), "{out}");
         assert!(q(data.path(), &p, "PRAGMA user_version").is_ok());
+    }
+}
+
+#[cfg(test)]
+mod answer_tests {
+    use super::*;
+
+    fn database(dir: &Path, wal: bool, sql: &str) -> (PathBuf, Option<Connection>) {
+        let p = dir.join("t.db");
+        let c = Connection::open(&p).unwrap();
+        if wal {
+            c.pragma_update(None, "journal_mode", "WAL").unwrap();
+        }
+        c.execute_batch(sql).unwrap();
+        (p, wal.then_some(c))
+    }
+
+    fn ask(data: &Path, p: &Path, sql: &str, offset: u64) -> Result<String, String> {
+        query(data, p, sql, offset, 50, QueryLimits::default())
+    }
+
+    #[test]
+    fn what_is_no_database_file_is_said() {
+        let d = tempfile::tempdir().unwrap();
+        for (path, words) in [
+            (d.path().to_path_buf(), "is not a file"),
+            (d.path().join("missing.db"), "Could not read"),
+        ] {
+            let e = ask(d.path(), &path, "SELECT 1", 0).unwrap_err();
+            assert!(e.contains(words), "{e}");
+        }
+    }
+
+    #[test]
+    fn an_answer_without_rows_says_why_and_how_the_file_was_read() {
+        let d = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let (p, _open) = database(
+            d.path(),
+            true,
+            "CREATE TABLE t(a, b); INSERT INTO t VALUES (1.5, 2)",
+        );
+        for (sql, offset, words) in [
+            (
+                "SELECT a FROM t WHERE a > 9",
+                0,
+                "returned no rows. Columns: a.",
+            ),
+            (
+                "SELECT a FROM t",
+                7,
+                "past the end: the query returns 1 rows",
+            ),
+            ("SELECT a, b FROM t", 0, "1| 1.5 | 2"),
+        ] {
+            let out = ask(data.path(), &p, sql, offset).unwrap();
+            assert!(out.contains(words), "{sql}: {out}");
+            assert!(out.contains("WAL mode"), "{sql}: {out}");
+        }
+        // Without the note of a copy, nothing is added.
+        let plain = tempfile::tempdir().unwrap();
+        let (p, _) = database(plain.path(), false, "CREATE TABLE t(a)");
+        for sql in ["SELECT a FROM t", "SELECT a FROM t WHERE 0"] {
+            let out = ask(data.path(), &p, sql, 0).unwrap();
+            assert!(!out.contains("WAL"), "{out}");
+        }
+    }
+
+    #[test]
+    fn every_kind_of_change_is_named_when_it_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let (p, _) = database(d.path(), false, "CREATE TABLE t(a)");
+        for (sql, words) in [
+            ("DETACH DATABASE o", "DETACH"),
+            ("SAVEPOINT s", "a transaction"),
+            ("RELEASE s", "a transaction"),
+            ("ANALYZE", "is not allowed"),
+            (
+                "CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END",
+                "is not allowed",
+            ),
+            (
+                "SELECT missing FROM t",
+                "SQLite said: no such column: missing",
+            ),
+            ("SELECT zeroblob(1) FROM t WHERE", "SQLite said"),
+        ] {
+            let e = ask(d.path(), &p, sql, 0).unwrap_err();
+            assert!(e.contains(words), "{sql}: {e}");
+        }
+    }
+
+    #[test]
+    fn an_error_in_the_middle_of_the_rows_is_given() {
+        let d = tempfile::tempdir().unwrap();
+        let (p, _) = database(
+            d.path(),
+            false,
+            "CREATE TABLE t(a); INSERT INTO t VALUES (1), ('x')",
+        );
+        let e = ask(d.path(), &p, "SELECT json(a) FROM t", 0).unwrap_err();
+        assert!(e.contains("SQLite said"), "{e}");
+    }
+
+    #[test]
+    fn the_schema_shows_columns_without_a_type_and_indexes_on_expressions() {
+        let d = tempfile::tempdir().unwrap();
+        let (p, _) = database(
+            d.path(),
+            false,
+            "CREATE TABLE t(a, b INTEGER NOT NULL); CREATE UNIQUE INDEX i ON t(abs(a), b);",
+        );
+        let out = schema(d.path(), &p, None, QueryLimits::default()).unwrap();
+        for words in [
+            "a (no type)",
+            "b INTEGER not null",
+            "index i (unique) on ((expression), b)",
+        ] {
+            assert!(out.contains(words), "{words}: {out}");
+        }
+        let e = schema(d.path(), &p, Some("nope"), QueryLimits::default()).unwrap_err();
+        assert!(e.contains("no table or view named nope"), "{e}");
+    }
+
+    #[test]
+    fn a_long_schema_is_cut_and_says_how_to_ask_for_one_table() {
+        let d = tempfile::tempdir().unwrap();
+        let sql: String = (0..600)
+            .map(|i| format!("CREATE TABLE table_with_a_long_name_number_{i:04}(column_a TEXT, column_b TEXT);"))
+            .collect();
+        let (p, _) = database(d.path(), false, &sql);
+        let out = schema(d.path(), &p, None, QueryLimits::default()).unwrap();
+        assert!(out.contains("600 tables and 0 views"), "{}", &out[..200]);
+        assert!(
+            out.contains("The list is cut here"),
+            "{}",
+            &out[out.len() - 200..]
+        );
+        assert!(out.chars().count() <= crate::tools::RESULT_BODY_CHARS);
+    }
+
+    #[test]
+    fn a_database_too_large_to_copy_is_refused_before_it_is_copied() {
+        let d = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let (p, open) = database(d.path(), true, "CREATE TABLE t(a)");
+        drop(open);
+        let f = fs::OpenOptions::new().write(true).open(&p).unwrap();
+        f.set_len(COPY_MAX_BYTES + 1).unwrap();
+        drop(f);
+        let e = ask(data.path(), &p, "SELECT 1", 0).unwrap_err();
+        assert!(e.contains("more than the"), "{e}");
+        let kept = fs::read_dir(data.path().join(SNAPSHOT_FOLDER)).unwrap();
+        assert_eq!(kept.count(), 0);
+    }
+
+    #[test]
+    fn a_data_folder_that_takes_no_copy_is_said() {
+        let d = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let (p, _open) = database(d.path(), true, "CREATE TABLE t(a)");
+        fs::write(data.path().join(SNAPSHOT_FOLDER), "in the way").unwrap();
+        let e = ask(data.path(), &p, "SELECT 1", 0).unwrap_err();
+        assert!(e.contains("could not make a folder"), "{e}");
+    }
+
+    fn set_old(dir: &Path) {
+        let mut o = fs::OpenOptions::new();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // A folder is opened for writing its times only with this flag.
+            o.write(true).custom_flags(0x0200_0000);
+        }
+        #[cfg(not(windows))]
+        o.read(true);
+        let when = SystemTime::now() - SNAPSHOT_MAX_AGE - Duration::from_secs(60);
+        o.open(dir).unwrap().set_modified(when).unwrap();
+    }
+
+    #[test]
+    fn a_copy_left_by_an_earlier_run_is_removed_once_it_is_old() {
+        let d = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let (p, _open) = database(d.path(), true, "CREATE TABLE t(a)");
+        let root = data.path().join(SNAPSHOT_FOLDER);
+        for name in ["old", "fresh"] {
+            fs::create_dir_all(root.join(name)).unwrap();
+            fs::write(root.join(name).join("db.sqlite"), "left behind").unwrap();
+        }
+        set_old(&root.join("old"));
+        ask(data.path(), &p, "SELECT 1", 0).unwrap();
+        assert!(!root.join("old").exists());
+        assert!(root.join("fresh").exists());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1, "its own copy went");
+    }
+
+    #[test]
+    fn a_wal_database_that_was_closed_is_read_without_a_wal_file() {
+        let d = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let (p, open) = database(
+            d.path(),
+            true,
+            "CREATE TABLE t(a); INSERT INTO t VALUES (7)",
+        );
+        drop(open);
+        assert!(!d.path().join("t.db-wal").exists());
+        let out = ask(data.path(), &p, "SELECT a FROM t", 0).unwrap();
+        assert!(out.contains("1| 7") && out.contains("WAL mode"), "{out}");
+    }
+
+    #[test]
+    fn a_statement_that_cannot_start_and_a_pragma_that_is_not_listed_are_said() {
+        let d = tempfile::tempdir().unwrap();
+        let (p, _) = database(d.path(), false, "CREATE TABLE t(a)");
+        let e = ask(d.path(), &p, "SELECT ?1", 0).unwrap_err();
+        assert!(e.starts_with("SQLite said: "), "{e}");
+        let e = ask(d.path(), &p, "PRAGMA optimize", 0).unwrap_err();
+        assert!(e.contains("is not allowed"), "{e}");
+        // A statement that is only a comment is nothing SQLite can run.
+        let e = ask(d.path(), &p, "-- nothing", 0).unwrap_err();
+        assert!(e.starts_with("SQLite said: "), "{e}");
+    }
+
+    #[test]
+    fn an_offset_at_the_number_of_rows_does_not_claim_the_query_returned_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let (p, _) = database(
+            d.path(),
+            false,
+            "CREATE TABLE t(a); INSERT INTO t VALUES (1), (2)",
+        );
+        let out = ask(d.path(), &p, "SELECT a FROM t", 2).unwrap();
+        assert!(!out.contains("returned no rows"), "{out}");
+    }
+
+    #[test]
+    fn a_damaged_database_is_reported_in_sqlites_words() {
+        let d = tempfile::tempdir().unwrap();
+        let (p, _) = database(d.path(), false, "CREATE TABLE t(a)");
+        let mut raw = fs::read(&p).unwrap();
+        // The header stays; the page that lists the tables does not.
+        raw[100..].fill(0xA5);
+        fs::write(&p, raw).unwrap();
+        let e = schema(d.path(), &p, None, QueryLimits::default()).unwrap_err();
+        assert!(e.starts_with("SQLite said: "), "{e}");
+        let e = ask(d.path(), &p, "SELECT a FROM t", 0).unwrap_err();
+        assert!(e.starts_with("SQLite said: "), "{e}");
+        let missing = d.path().join("missing.db");
+        let e = schema(d.path(), &missing, None, QueryLimits::default()).unwrap_err();
+        assert!(e.contains("Could not read"), "{e}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_database_or_wal_file_held_by_another_program_is_said() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let (p, open) = database(d.path(), true, "CREATE TABLE t(a)");
+        drop(open);
+        let wal = d.path().join("t.db-wal");
+        fs::write(&wal, "not empty").unwrap();
+        let mut hold = fs::OpenOptions::new();
+        hold.read(true).share_mode(0);
+        let held = hold.open(&wal).unwrap();
+        let e = ask(data.path(), &p, "SELECT 1", 0).unwrap_err();
+        assert!(e.contains("Could not copy the -wal file"), "{e}");
+        drop(held);
+        let _held = hold.open(&p).unwrap();
+        let e = ask(data.path(), &p, "SELECT 1", 0).unwrap_err();
+        assert!(e.starts_with("Could not read "), "{e}");
+        assert!(e.contains("in use by another program"), "{e}");
     }
 }

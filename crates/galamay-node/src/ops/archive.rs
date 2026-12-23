@@ -217,7 +217,8 @@ impl Inner {
             let mut found: Vec<(PathBuf, bool)> = Vec::new();
             let w = find::Walk {
                 pattern: None,
-                depth: crate::tools::FIND_DEPTH_MAX,
+                // Whatever is in it: an archive must not lack anything unsaid.
+                depth: u64::MAX,
                 all: true,
             };
             let report = find::walk(src, &self.data_dir, &w, |f| {
@@ -228,6 +229,19 @@ impl Inner {
                 }
                 found.len() <= ARCHIVE_ENTRIES_MAX
             });
+            if report.unreadable > 0 {
+                return Err(Fail::new(format!(
+                    "{} folder{} in {} could not be read, so the archive would lack {}. Nothing was changed.",
+                    report.unreadable,
+                    if report.unreadable == 1 { "" } else { "s" },
+                    display(src),
+                    if report.unreadable == 1 {
+                        "what it holds"
+                    } else {
+                        "what they hold"
+                    },
+                )));
+            }
             skipped += report.protected as u64;
             found.sort();
             for (p, is_dir) in found {

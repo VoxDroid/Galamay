@@ -3322,6 +3322,11 @@ pub(crate) fn effect_paths(a: &Action) -> Vec<PathBuf> {
             v.extend(other.clone());
             v
         }
+        Action::Git(GitAction::Commit { top, rels, .. }) => {
+            let mut v = vec![top.clone()];
+            v.extend(rels.iter().map(|r| top.join(r)));
+            v
+        }
         Action::Git(g) => vec![g.shown_path()],
         Action::Rewrite { files } => files.iter().map(|(p, _)| p.clone()).collect(),
         Action::Changes { ops, .. } => ops.iter().map(|o| o.path().to_path_buf()).collect(),
@@ -3434,5 +3439,128 @@ mod auto_run_tests {
         ] {
             assert_eq!(at(p), None, "{p}");
         }
+    }
+}
+
+#[cfg(test)]
+mod stamp_tests {
+    use super::{Stamp, auto_run_place, check_stamps, contents_words};
+    use crate::types::FolderContents;
+    use std::collections::HashSet;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    fn check(p: &Path, then: Stamp) -> Result<(), String> {
+        check_stamps(&[(p.to_path_buf(), then)], &HashSet::new())
+    }
+
+    #[test]
+    fn a_folder_replaced_by_a_link_is_named_as_one() {
+        let d = tempfile::tempdir().unwrap();
+        let at = d.path().join("a");
+        fs::create_dir(&at).unwrap();
+        fs::create_dir(d.path().join("b")).unwrap();
+        let then = Stamp::of(&at);
+        fs::remove_dir(&at).unwrap();
+        // Nothing under the source folder may start a program, so this needs
+        // a system that lets an ordinary process make a directory link.
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_dir(d.path().join("b"), &at).is_ok();
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(d.path().join("b"), &at).is_ok();
+        if !linked {
+            println!("SKIPPED: this account may not make directory links");
+            return;
+        }
+        assert!(matches!(Stamp::of(&at), Stamp::Link { .. }));
+        let why = check(&at, then).unwrap_err();
+        assert!(why.contains("now it is a link"), "{why}");
+        // A link that still leads to the same place is unchanged.
+        assert_eq!(check(&at, Stamp::of(&at)), Ok(()));
+        fs::remove_dir(&at).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn what_cannot_be_looked_at_never_counts_as_unchanged() {
+        // A name the system refuses, which is not the same as not there.
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a<b");
+        assert_eq!(Stamp::of(&p), Stamp::Unreadable);
+        for then in [Stamp::Unreadable, Stamp::Absent] {
+            let why = check(&p, then).unwrap_err();
+            assert!(why.contains("could not look at"), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_folder_too_large_to_stamp_never_counts_as_unchanged() {
+        let d = tempfile::tempdir().unwrap();
+        let written: HashSet<PathBuf> = HashSet::from([d.path().to_path_buf()]);
+        let stamped = [(d.path().to_path_buf(), Stamp::FolderUnchecked)];
+        for batch in [&HashSet::new(), &written] {
+            let why = check_stamps(&stamped, batch).unwrap_err();
+            assert!(why.contains("could not read completely"), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_new_time_is_accepted_only_for_what_this_batch_wrote() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.txt");
+        fs::write(&p, "one").unwrap();
+        let then = Stamp::of(&p);
+        fs::write(&p, "longer than before").unwrap();
+        let why = check(&p, then.clone()).unwrap_err();
+        assert!(why.contains("a file of"), "{why}");
+        let written = HashSet::from([p.clone()]);
+        assert_eq!(check_stamps(&[(p.clone(), then.clone())], &written), Ok(()));
+        // Written by the batch or not, a file that became a folder is not it.
+        fs::remove_file(&p).unwrap();
+        fs::create_dir(&p).unwrap();
+        assert!(check_stamps(&[(p, then)], &written).is_err());
+    }
+
+    #[test]
+    fn what_a_name_was_is_said_in_words_for_every_kind_of_entry() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.txt");
+        fs::write(&p, "one").unwrap();
+        let link = Stamp::Link {
+            to: None,
+            file: None,
+        };
+        for (then, words) in [
+            (link, "it was a link, and now it is a file of 3 bytes"),
+            (Stamp::Other, "it was neither a file nor a folder"),
+            (Stamp::Absent, "it was not there"),
+        ] {
+            let why = check(&p, then).unwrap_err();
+            assert!(why.contains(words), "{why}");
+        }
+    }
+
+    #[test]
+    fn counts_that_are_not_complete_say_at_least() {
+        let mut c = FolderContents {
+            files: 0,
+            folders: 0,
+            bytes: 0,
+            sample: Vec::new(),
+            more: 0,
+            complete: false,
+        };
+        assert!(contents_words(&c).starts_with("Files inside: at least 0"));
+        c.complete = true;
+        assert_eq!(contents_words(&c), "It is empty");
+    }
+
+    #[test]
+    fn a_path_that_goes_up_is_judged_by_its_names_alone() {
+        let at = |p: &str| auto_run_place(Path::new(p));
+        assert_eq!(at("../notes.txt"), None);
+        assert_eq!(at("x/../run.ps1"), Some("run.ps1".into()));
+        assert_eq!(at(".."), None);
+        assert_eq!(at("."), None);
     }
 }

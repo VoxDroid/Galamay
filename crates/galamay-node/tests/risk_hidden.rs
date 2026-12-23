@@ -323,6 +323,13 @@ fn a_backslash_inside_a_substitution_ends_nothing_early() {
             r#"echo "`rm -rf \"y\"`""#,
         ],
     );
+    lines(SH, Dangerous, &["echo \"`echo \\a; rm -rf y`\""]);
+    // PowerShell has no such sign: a `\` is a part of a path.
+    lines(
+        PS,
+        Dangerous,
+        &[r"echo $(Get-Item a\); Remove-Item -Recurse -Force y"],
+    );
     // A default in the middle of a word is a part of a name, and an open
     // substitution runs nothing.
     lines(SH, Caution, &[r"a${x:-rm -rf y}", r"echo $(echo a\"]);

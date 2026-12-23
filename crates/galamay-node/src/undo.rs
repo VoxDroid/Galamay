@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use crate::db::{OpRecord, Progress, Row};
 use crate::durable::{
-    copy_file_verified, place_file_no_clobber, remove_file_forced, remove_temp, rename_retry,
-    sync_parent, temp_in,
+    copy_file_verified, place_dir_no_clobber, place_file_no_clobber, remove_file_forced,
+    remove_temp, rename_retry, sync_parent, temp_in,
 };
 use crate::error::NodeError;
 use crate::hash::{fingerprint, hash_file};
@@ -68,6 +68,26 @@ pub(crate) fn location(p: &Path) -> Result<bool, String> {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(format!("Galamay could not check it ({})", io_text(&e))),
+    }
+}
+
+/// Puts back at `p` what an undo had set aside, and says where it is when
+/// something else has taken its place.
+fn put_back(aside: &Path, p: &Path, is_dir: bool, why: String) -> Refusal {
+    let back = if is_dir {
+        place_dir_no_clobber(aside, p)
+    } else {
+        place_file_no_clobber(aside, p)
+    };
+    match back {
+        Ok(()) => refuse(p, why),
+        Err(_) => refuse(
+            p,
+            format!(
+                "{why}; it could not be put back in its place and is now {}",
+                display(aside)
+            ),
+        ),
     }
 }
 
@@ -159,7 +179,24 @@ impl Inner {
                 continue;
             }
             match self.undo_row(&row) {
-                Ok(()) => report.restored += 1,
+                Ok(None) => report.restored += 1,
+                Ok(Some(note)) => {
+                    // Back at its place, and not gone from the other.
+                    report.restored += 1;
+                    let _ =
+                        self.db
+                            .update(row.id, StepStatus::Undone, &row.record, None, Some(&note));
+                    report.failed.push(UndoFailure {
+                        step: row.step,
+                        path: row
+                            .record
+                            .paths()
+                            .first()
+                            .map(|p| display(Path::new(p)))
+                            .unwrap_or_default(),
+                        reason: note,
+                    });
+                }
                 Err((path, reason)) => {
                     let _ = self.db.update(
                         row.id,
@@ -199,8 +236,9 @@ impl Inner {
             })
     }
 
-    fn undo_row(&mut self, row: &Row) -> Result<(), Refusal> {
-        match &row.record {
+    /// Reverses one step. A note says what of it is left at the other place.
+    fn undo_row(&mut self, row: &Row) -> Result<Option<String>, Refusal> {
+        let done = match &row.record {
             OpRecord::Run { cwd, .. } => Err(refuse(Path::new(cwd), "a command cannot be undone")),
             OpRecord::External { server, .. } => Err(refuse(
                 Path::new(server),
@@ -240,28 +278,33 @@ impl Inner {
                 is_dir,
                 case_rename,
                 fingerprint,
-            } => self.undo_move(
-                row,
-                Path::new(from),
-                Path::new(to),
-                *is_dir,
-                *case_rename,
-                fingerprint.as_deref(),
-            ),
+            } => {
+                return self.undo_move(
+                    row,
+                    Path::new(from),
+                    Path::new(to),
+                    *is_dir,
+                    *case_rename,
+                    fingerprint.as_deref(),
+                );
+            }
             OpRecord::Delete {
                 path,
                 trash,
                 is_dir,
                 fingerprint,
                 ..
-            } => self.undo_delete(
-                row,
-                Path::new(path),
-                Path::new(trash),
-                *is_dir,
-                fingerprint.as_deref(),
-            ),
-        }
+            } => {
+                return self.undo_delete(
+                    row,
+                    Path::new(path),
+                    Path::new(trash),
+                    *is_dir,
+                    fingerprint.as_deref(),
+                );
+            }
+        };
+        done.map(|()| None)
     }
 
     fn undo_mkdir(&mut self, row: &Row, created: &[String]) -> Result<(), Refusal> {
@@ -316,6 +359,7 @@ impl Inner {
             Some(&Progress::Aside {
                 aside: aside.to_string_lossy().into_owned(),
                 temp: None,
+                removing: false,
             }),
         )?;
         self.cp(Checkpoint::UndoPending);
@@ -326,11 +370,16 @@ impl Inner {
             ));
         }
         if !same(&aside) {
-            let _ = fs::rename(&aside, p);
-            return Err(refuse(
-                p,
-                "it changed while Galamay was undoing, so it was kept",
-            ));
+            let why = "it changed while Galamay was undoing, so it was kept";
+            return Err(put_back(&aside, p, true, why.into()));
+        }
+        let removing = Progress::Aside {
+            aside: aside.to_string_lossy().into_owned(),
+            temp: None,
+            removing: true,
+        };
+        if let Err((_, why)) = self.mark(row, StepStatus::Undoing, Some(&removing)) {
+            return Err(put_back(&aside, p, true, why));
         }
         let _ = crate::durable::remove_tree(&aside);
         sync_parent(p);
@@ -365,6 +414,7 @@ impl Inner {
             Some(&Progress::Aside {
                 aside: aside.to_string_lossy().into_owned(),
                 temp: None,
+                removing: false,
             }),
         )?;
         self.cp(Checkpoint::UndoPending);
@@ -377,18 +427,12 @@ impl Inner {
             ));
         }
         if hash_file(&aside).ok().as_deref() != Some(h) {
-            let _ = place_file_no_clobber(&aside, p);
-            return Err(refuse(
-                p,
-                "it changed while being undone, so your version was kept",
-            ));
+            let why = "it changed while being undone, so your version was kept";
+            return Err(put_back(&aside, p, false, why.into()));
         }
         if let Err(e) = remove_file_forced(&aside) {
-            let _ = place_file_no_clobber(&aside, p);
-            return Err(refuse(
-                p,
-                format!("it could not be removed ({})", io_text(&e)),
-            ));
+            let why = format!("it could not be removed ({})", io_text(&e));
+            return Err(put_back(&aside, p, false, why));
         }
         sync_parent(p);
         self.cp(Checkpoint::UndoApplied);
@@ -430,6 +474,7 @@ impl Inner {
             Some(&Progress::Aside {
                 aside: aside.to_string_lossy().into_owned(),
                 temp: Some(temp.to_string_lossy().into_owned()),
+                removing: false,
             }),
         )?;
         self.cp(Checkpoint::UndoPending);
@@ -441,8 +486,7 @@ impl Inner {
         }
         let put_back = |why: String| {
             remove_temp(&temp);
-            let _ = place_file_no_clobber(&aside, p);
-            refuse(p, why)
+            put_back(&aside, p, false, why)
         };
         if hash_file(&aside).ok().as_deref() != Some(new_hash) {
             return Err(put_back(
@@ -478,7 +522,7 @@ impl Inner {
         is_dir: bool,
         case_rename: bool,
         fp: Option<&str>,
-    ) -> Result<(), Refusal> {
+    ) -> Result<Option<String>, Refusal> {
         if !location(to).map_err(|e| refuse(to, e))? {
             return Err(refuse(to, "it is no longer where Galamay moved it"));
         }
@@ -494,6 +538,7 @@ impl Inner {
                 "it was changed after Galamay moved it, so it was left where it is",
             ));
         }
+        let mut left = None;
         if case_rename {
             self.mark(row, StepStatus::Undoing, Some(&Progress::Rename))?;
             self.cp(Checkpoint::UndoPending);
@@ -510,21 +555,20 @@ impl Inner {
                 Ok(true) => {
                     return Err(refuse(
                         from,
-                        "something new is at the original place, so Galamay did not move it back",
+                        "something is at the original place, so Galamay did not move it back",
                     ));
                 }
                 Err(e) => return Err(refuse(from, e)),
             }
             self.mark(row, StepStatus::Undoing, Some(&Progress::Rename))?;
             self.cp(Checkpoint::UndoPending);
-            if let Err(msg) =
-                self.relocate(row.id, StepStatus::Undoing, &row.record, to, from, is_dir)
-            {
-                return Err(refuse(to, format!("it could not be moved back ({msg})")));
-            }
+            left = self
+                .relocate(row.id, StepStatus::Undoing, &row.record, to, from, is_dir)
+                .map_err(|msg| refuse(to, format!("it could not be moved back ({msg})")))?;
         }
         self.cp(Checkpoint::UndoApplied);
-        self.mark(row, StepStatus::Undone, None)
+        self.mark(row, StepStatus::Undone, None)?;
+        Ok(left)
     }
 
     fn undo_delete(
@@ -534,7 +578,7 @@ impl Inner {
         trash: &Path,
         is_dir: bool,
         fp: Option<&str>,
-    ) -> Result<(), Refusal> {
+    ) -> Result<Option<String>, Refusal> {
         let Some(fp) = fp else {
             return Err(refuse(
                 path,
@@ -552,28 +596,29 @@ impl Inner {
             Ok(true) => {
                 return Err(refuse(
                     path,
-                    "something new is at the original place, so the deleted item stays in Galamay's trash",
+                    "something is at the original place, so the deleted item stays in Galamay's trash",
                 ));
             }
             Err(e) => return Err(refuse(path, e)),
         }
         self.mark(row, StepStatus::Undoing, Some(&Progress::Rename))?;
         self.cp(Checkpoint::UndoPending);
-        if let Err(msg) = self.relocate(
-            row.id,
-            StepStatus::Undoing,
-            &row.record,
-            trash,
-            path,
-            is_dir,
-        ) {
-            return Err(refuse(path, format!("it could not be put back ({msg})")));
-        }
+        let left = self
+            .relocate(
+                row.id,
+                StepStatus::Undoing,
+                &row.record,
+                trash,
+                path,
+                is_dir,
+            )
+            .map_err(|msg| refuse(path, format!("it could not be put back ({msg})")))?;
         if let Some(bin) = trash.parent() {
             let _ = fs::remove_dir(bin);
         }
         self.cp(Checkpoint::UndoApplied);
-        self.mark(row, StepStatus::Undone, None)
+        self.mark(row, StepStatus::Undone, None)?;
+        Ok(left)
     }
 }
 

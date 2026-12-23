@@ -1131,14 +1131,14 @@ fn parse_cmap(data: &[u8], map: &mut HashMap<u32, String>) -> usize {
                                     u[n - 2] = (v >> 8) as u8;
                                     u[n - 1] = (v & 0xFF) as u8;
                                 }
-                                map.insert(lo + i, utf16(&u));
+                                map.insert(lo.saturating_add(i), utf16(&u));
                             }
                         }
                         Some(Obj::Arr(items)) => {
                             for (i, it) in items.iter().enumerate().take(65_536) {
                                 if let Obj::Str(dst) = it {
                                     if map.len() < MAP_MAX {
-                                        map.insert(lo + i as u32, utf16(dst));
+                                        map.insert(lo.saturating_add(i as u32), utf16(dst));
                                     }
                                 }
                             }
@@ -1290,7 +1290,7 @@ impl Reader<'_, '_> {
                 continue;
             };
             ops += 1;
-            if ops % 512 == 0 && self.doc.late() {
+            if ops.is_multiple_of(512) && self.doc.late() {
                 return;
             }
             if self.out.len() >= PAGE_TEXT_MAX {
@@ -1469,7 +1469,14 @@ pub(crate) fn extract(data: &[u8], need: usize) -> Result<PdfText, PdfError> {
         forms: 0,
     };
     for (i, (num, inherited)) in pages.iter().enumerate() {
-        if result.text.len() >= need.min(TEXT_MAX) {
+        // Pages of pictures alone never fill a page of the answer: text may
+        // follow them, or it is a scan.
+        let enough = if result.any_text {
+            need.min(TEXT_MAX)
+        } else {
+            TEXT_MAX
+        };
+        if result.text.len() >= enough {
             result.done = false;
             if result.text.len() >= TEXT_MAX {
                 result.stopped = Some("Galamay reads at most 4 MiB of text from one PDF");
@@ -1716,5 +1723,460 @@ mod tests {
         let r = extract(s.as_bytes(), usize::MAX).unwrap();
         assert!(!r.any_text);
         assert!(r.unreadable);
+    }
+}
+
+#[cfg(test)]
+mod feature_tests {
+    use super::*;
+    use std::io::Write as _;
+
+    /// A PDF of the given objects, numbered from 1, with object 1 the
+    /// catalog. `trailer` is what the trailer holds besides `/Root`.
+    fn pdf(objects: &[Vec<u8>], trailer: &str) -> Vec<u8> {
+        let mut out = b"%PDF-1.5\n".to_vec();
+        for (i, body) in objects.iter().enumerate() {
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        out.extend_from_slice(format!("trailer\n<< /Root 1 0 R {trailer} >>\n").as_bytes());
+        out
+    }
+
+    fn o(body: &str) -> Vec<u8> {
+        body.as_bytes().to_vec()
+    }
+
+    fn stream(dict: &str, data: &[u8]) -> Vec<u8> {
+        let mut v = format!("<< /Length {} {dict} >>\nstream\n", data.len()).into_bytes();
+        v.extend_from_slice(data);
+        v.extend_from_slice(b"\nendstream");
+        v
+    }
+
+    /// One page with `content` (object 4), the font F1 described by `font`
+    /// (object 5) and more objects from number 6.
+    fn page(content: Vec<u8>, font: &str, resources: &str, more: Vec<Vec<u8>>) -> Vec<u8> {
+        let mut all = vec![
+            o("<< /Type /Catalog /Pages 2 0 R >>"),
+            o("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            o(&format!(
+                "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> {resources} >> >>"
+            )),
+            content,
+            o(font),
+        ];
+        all.extend(more);
+        pdf(&all, "")
+    }
+
+    const PLAIN: &str = "<< /Type /Font /Subtype /Type1 /Encoding /WinAnsiEncoding >>";
+
+    fn text_of(content: &str) -> String {
+        read(&page(stream("", content.as_bytes()), PLAIN, "", vec![]))
+    }
+
+    /// The text of the only page, without its heading.
+    fn read(data: &[u8]) -> String {
+        let r = extract(data, usize::MAX).unwrap();
+        r.text
+            .strip_prefix("--- page 1 ---\n")
+            .unwrap()
+            .trim_end()
+            .to_string()
+    }
+
+    #[test]
+    fn the_operators_that_place_text_give_words_and_lines() {
+        for (content, text) in [
+            (
+                "BT /F1 9 Tf (one) Tj 30 0 Td (two) Tj 0 -12 Td (three) Tj ET",
+                "one two\nthree",
+            ),
+            ("BT /F1 9 Tf (a) Tj 0 -9 TD (b) Tj T* (c) Tj ET", "a\nb\nc"),
+            ("BT /F1 9 Tf (a) Tj (b) ' 1 2 (c) \" ET", "a\nb\nc"),
+            (
+                "BT /F1 9 Tf [(Hel) -20 (lo) -300 (there) /x] TJ ET",
+                "Hello there",
+            ),
+            (
+                "BT /F1 9 Tf 1 0 0 1 10 700 Tm (a) Tj 1 0 0 1 40 700 Tm (b) Tj 1 0 0 1 10 600 Tm (c) Tj ET",
+                "a b\nc",
+            ),
+            // Nothing to show: no font chosen yet, or a wrong operand.
+            (
+                "BT (lost) Tj 9 Tf 7 Tj (no) TJ 1 Tm /F9 9 Tf (gone) Tj ET",
+                "",
+            ),
+            (
+                "BT /F1 9 Tf % a comment (hidden) Tj\n(shown) Tj ET",
+                "shown",
+            ),
+            (
+                "BT /F1 9 Tf (a) Tj ET BI /W 1 ID \x01EIx\x02 EI BT /F1 9 Tf (b) Tj ET",
+                "a\nb",
+            ),
+            ("BT /F1 9 Tf (a) Tj ET BI /W 1 ID \x01\x02 (b) Tj", "a"),
+            ("BT /F1 9 Tf (a) Tj ET BI /W 1 (b) Tj", "a"),
+        ] {
+            let got = text_of(content);
+            let got = if got == "(no text on this page)" {
+                String::new()
+            } else {
+                got
+            };
+            assert_eq!(got, text, "{content:?}");
+        }
+    }
+
+    #[test]
+    fn the_ways_of_writing_a_string_are_read() {
+        for (literal, text) in [
+            (r"(a\(b\)c\\d)", r"a(b)c\d"),
+            (r"(o (nested) p)", "o (nested) p"),
+            (r"(\101\102\7x)", "ABx"),
+            // The font has no character for a control code.
+            (r"(tab\there)", "tabhere"),
+            (r"(a\nb)", "ab"),
+            (r"(a\r\b\fb\q)", "abq"),
+            ("(one\\\ntwo\\\r\nthree\\\rfour)", "onetwothreefour"),
+            ("<48 69 2>", "Hi "),
+            ("<4a4B>", "JK"),
+        ] {
+            let got = text_of(&format!("BT /F1 9 Tf {literal} Tj ET"));
+            assert_eq!(got, text.trim_end(), "{literal:?}");
+        }
+    }
+
+    #[test]
+    fn damaged_content_ends_without_a_panic() {
+        for content in [
+            "BT /F1 9 Tf (open",
+            "BT /F1 9 Tf (a\\",
+            "BT /F1 9 Tf <41",
+            "BT /F1 9 Tf [ (a) ",
+            "<< /a << /b [ } { >> ) > x",
+            "BT /F1 9 Tf (x) Tj ] >> ET",
+        ] {
+            extract(
+                &page(stream("", content.as_bytes()), PLAIN, "", vec![]),
+                usize::MAX,
+            )
+            .unwrap();
+        }
+        // Nested far too deep, and too many values in one object.
+        let deep = "[".repeat(100);
+        let many = "0 ".repeat(VALUES_MAX + 1);
+        for content in [deep, format!("[{many}]")] {
+            extract(
+                &page(stream("", content.as_bytes()), PLAIN, "", vec![]),
+                usize::MAX,
+            )
+            .unwrap();
+        }
+    }
+
+    const SHOW: &[u8] = b"BT /F1 9 Tf (packed) Tj ET";
+
+    fn zlib(data: &[u8]) -> Vec<u8> {
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        z.write_all(data).unwrap();
+        z.finish().unwrap()
+    }
+
+    fn hex_of(data: &[u8]) -> Vec<u8> {
+        let mut v: Vec<u8> = data
+            .iter()
+            .flat_map(|b| format!("{b:02x}\n").into_bytes())
+            .collect();
+        v.push(b'>');
+        v
+    }
+
+    fn base85(data: &[u8]) -> Vec<u8> {
+        let mut out = b"<~".to_vec();
+        for chunk in data.chunks(4) {
+            let mut four = [0u8; 4];
+            four[..chunk.len()].copy_from_slice(chunk);
+            let mut v = u32::from_be_bytes(four);
+            let mut five = [0u8; 5];
+            for slot in five.iter_mut().rev() {
+                *slot = (v % 85) as u8 + b'!';
+                v /= 85;
+            }
+            out.extend_from_slice(&five[..chunk.len() + 1]);
+            out.push(b' ');
+        }
+        out.extend_from_slice(b"~>");
+        out
+    }
+
+    fn filtered(filter: &str, data: &[u8]) -> String {
+        let r = extract(
+            &page(stream(filter, data), PLAIN, "", vec![o("/FlateDecode")]),
+            usize::MAX,
+        )
+        .unwrap();
+        r.text
+    }
+
+    #[test]
+    fn packed_content_is_unpacked_by_its_filters() {
+        let mut runs = vec![(SHOW.len() - 1) as u8];
+        runs.extend_from_slice(SHOW);
+        runs.extend_from_slice(&[255, b' ', 128]);
+        // A raw deflate stream behind two bytes that are no zlib header.
+        let mut raw = zlib(SHOW);
+        raw[0] = 0;
+        raw.truncate(raw.len() - 4);
+        for (filter, data) in [
+            ("/Filter /FlateDecode", zlib(SHOW)),
+            ("/Filter /Fl", raw),
+            ("/Filter 6 0 R", zlib(SHOW)),
+            ("/Filter [6 0 R 3]", zlib(SHOW)),
+            ("/Filter /ASCIIHexDecode", hex_of(SHOW)),
+            ("/Filter [/AHx /Fl]", hex_of(&zlib(SHOW))),
+            ("/Filter /ASCII85Decode", base85(SHOW)),
+            ("/Filter [/A85]", base85(SHOW)),
+            ("/Filter /RunLengthDecode", runs.clone()),
+            ("/Filter /RL /DecodeParms << /Predictor 1 >>", runs),
+            ("/Filter null /DP [null]", SHOW.to_vec()),
+        ] {
+            let text = filtered(filter, &data);
+            assert!(text.contains("packed"), "{filter}: {text}");
+        }
+        for (filter, data) in [
+            ("/Filter /DCTDecode", SHOW.to_vec()),
+            ("/Filter 4", SHOW.to_vec()),
+            ("/Filter /Fl /DecodeParms << /Predictor 12 >>", zlib(SHOW)),
+            ("/Filter /Fl", b"not packed at all".to_vec()),
+        ] {
+            let text = filtered(filter, &data);
+            assert!(text.contains("(no text on this page)"), "{filter}: {text}");
+        }
+        // Four zero bytes written as one letter, and a run cut short.
+        assert_eq!(ascii85(b"z!!"), [0, 0, 0, 0, 0]);
+        assert_eq!(run_length(&[5, b'a', b'b']), b"ab");
+        assert_eq!(run_length(&[200]), b"");
+        assert_eq!(ascii_hex(b"6 1x6>"), b"a`");
+    }
+
+    #[test]
+    fn the_names_of_an_encodings_differences_give_their_characters() {
+        let font = "<< /Type /Font /Subtype /Type1 /Encoding << /Differences [65 /eacute /uni20AC /u1F600 /B /quoteright /nothing /uniXYZW 7 -5 /space 300 /a (x)] >> >>";
+        let data = page(
+            stream("", b"BT /F1 9 Tf (ABCDEFGH) Tj ET"),
+            font,
+            "",
+            vec![],
+        );
+        let r = extract(&data, usize::MAX).unwrap();
+        assert!(r.text.contains("\u{20AC}\u{1F600}B\u{2019}H"), "{}", r.text);
+        assert!(r.unreadable, "a code with no character is said");
+    }
+
+    fn mapped(cmap: &str, shown: &str, subtype: &str) -> PdfText {
+        let font = format!("<< /Type /Font /Subtype /{subtype} /ToUnicode 6 0 R >>");
+        let data = page(
+            stream("", format!("BT /F1 9 Tf {shown} Tj ET").as_bytes()),
+            &font,
+            "",
+            vec![stream("", cmap.as_bytes())],
+        );
+        extract(&data, usize::MAX).unwrap()
+    }
+
+    #[test]
+    fn a_character_map_gives_single_codes_and_ranges() {
+        let cmap = "1 begincodespacerange <0000> <ffff> endcodespacerange \
+            1 beginbfchar <0001> <0058> endbfchar \
+            2 beginbfrange <0010> <0012> <0061> <0020> <0021> [<0059> <005A> 4] endbfrange";
+        let r = mapped(cmap, "<000100100011001200200021 0999>", "Type0");
+        assert!(r.text.contains("XabcYZ"), "{}", r.text);
+        // One-byte codes: the font is read byte by byte.
+        let cmap = "1 begincodespacerange <00> <ff> endcodespacerange \
+            1 beginbfchar <41> <00510052> endbfchar 1 beginbfrange <42> <42> <0> endbfrange";
+        let r = mapped(cmap, "(AB)", "Type0");
+        assert!(r.text.contains("QR"), "{}", r.text);
+        // A map that is cut off or wrong ends where it is wrong.
+        for cmap in [
+            "1 begincodespacerange <00> 3 endcodespacerange",
+            "1 beginbfchar <41> 3 endbfchar",
+            "1 beginbfrange <41> 3 endbfrange",
+            "1 beginbfrange <41> <42> 3 endbfrange",
+        ] {
+            let r = mapped(cmap, "(AB)", "Type1");
+            assert!(r.text.contains("AB"), "{cmap}: {}", r.text);
+        }
+    }
+
+    #[test]
+    fn a_character_map_at_the_top_of_the_codes_does_not_panic() {
+        let cmap = "1 beginbfrange <FFFFFFFF> <FFFFFFFF> [<0041> <0042>] endbfrange";
+        mapped(cmap, "(A)", "Type1");
+    }
+
+    #[test]
+    fn a_form_drawn_on_a_page_is_read_with_it() {
+        let form = |text: &str, extra: &str| {
+            stream(
+                &format!("/Subtype /Form {extra}"),
+                format!("BT /F1 9 Tf ({text}) Tj ET /In Do").as_bytes(),
+            )
+        };
+        let data = page(
+            stream(
+                "",
+                b"BT /F1 9 Tf (page) Tj ET /Fm Do /Image Do /Missing Do /Bad Do /Broken Do 4 Do",
+            ),
+            PLAIN,
+            "/XObject 6 0 R",
+            vec![
+                o("<< /Fm 7 0 R /In 9 0 R /Image 8 0 R /Bad 99 0 R /Broken 10 0 R >>"),
+                form("first", ""),
+                stream("/Subtype /Image", b"xx"),
+                // Its own resources name no further form.
+                form("inner", "/Resources << /Font << /F1 5 0 R >> >>"),
+                stream("/Subtype /Form /Filter /DCTDecode", b"xx"),
+            ],
+        );
+        assert_eq!(read(&data), "page\nfirst\ninner");
+        // Without forms in the resources nothing more is drawn.
+        for resources in ["", "/XObject 3"] {
+            let data = page(
+                stream("", b"BT /F1 9 Tf (page) Tj ET /Fm Do"),
+                PLAIN,
+                resources,
+                vec![],
+            );
+            assert_eq!(read(&data), "page");
+        }
+    }
+
+    #[test]
+    fn objects_packed_in_a_stream_are_found_through_a_cross_reference_stream() {
+        let bodies = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Contents 4 0 R /Resources << /Font << /F1 << /Type /Font >> >> >> >>",
+        ];
+        let mut head = String::new();
+        let mut body = String::new();
+        for (i, b) in bodies.iter().enumerate() {
+            head.push_str(&format!("{} {} ", i + 1, body.len()));
+            body.push_str(b);
+            body.push(' ');
+        }
+        let packed = format!("{head}{body}");
+        let mut out = b"%PDF-1.5\n4 0 obj\n".to_vec();
+        out.extend(stream("", SHOW));
+        out.extend_from_slice(b"\nendobj\n10 0 obj\n");
+        out.extend(stream(
+            &format!("/Type /ObjStm /N 3 /First {} /Filter /Fl", head.len()),
+            &zlib(packed.as_bytes()),
+        ));
+        out.extend_from_slice(b"\nendobj\n11 0 obj\n");
+        out.extend(stream("/Type /XRef /Root 1 0 R", b"x"));
+        out.extend_from_slice(b"\nendobj\n");
+        // Streams that claim to hold objects and do not say how.
+        for (n, dict) in [
+            (12, "/Type /ObjStm"),
+            (13, "/Type /ObjStm /N 3"),
+            (14, "/Type /ObjStm /N 3 /First 4 /Filter /DCTDecode"),
+            (15, "/Type /ObjStm /N 3 /First 999999"),
+        ] {
+            out.extend_from_slice(format!("{n} 0 obj\n").as_bytes());
+            out.extend(stream(dict, b"1 0 2 "));
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        assert_eq!(read(&out), "packed");
+    }
+
+    #[test]
+    fn pages_are_found_with_a_broken_page_tree_or_none() {
+        let content = stream("", SHOW);
+        let resources = "/Resources << /Font << /F1 5 0 R >> >>";
+        // No catalog at all: every object that says it is a page.
+        let data = pdf(
+            &[
+                o("<< /Nothing true >>"),
+                o(&format!("<< /Type /Page /Contents 3 0 R {resources} >>")),
+                content.clone(),
+                o("<< /Type /Page /Contents 7 0 R >>"),
+                o(PLAIN),
+            ],
+            "",
+        );
+        let r = extract(&data, usize::MAX).unwrap();
+        assert_eq!(r.pages, 2);
+        assert!(r.text.contains("packed"), "{}", r.text);
+        // Kids that are no references, missing, or seen before are passed
+        // over; a content list may be an array of its own.
+        let data = pdf(
+            &[
+                o("<< /Type /Catalog /Pages 2 0 R >>"),
+                o("<< /Type /Pages /Kids [3 0 R 3 0 R 99 0 R (x)] >>"),
+                o(&format!("<< /Type /Page /Contents 6 0 R {resources} >>")),
+                content,
+                o(PLAIN),
+                o("[4 0 R 99 0 R 7]"),
+            ],
+            "",
+        );
+        let r = extract(&data, usize::MAX).unwrap();
+        assert_eq!(r.pages, 1);
+        assert!(r.text.contains("packed"), "{}", r.text);
+        // A reference that only leads to itself ends.
+        let data = pdf(
+            &[
+                o("<< /Type /Catalog /Pages 2 0 R >>"),
+                o("<< /Kids 3 0 R >>"),
+                o("3 0 R"),
+            ],
+            "",
+        );
+        assert_eq!(extract(&data, usize::MAX).unwrap().pages, 1);
+        assert_eq!(
+            extract(&pdf(&[o("<< >>")], ""), usize::MAX).unwrap_err(),
+            PdfError::NoPages
+        );
+    }
+
+    #[test]
+    fn numbers_that_look_like_references_and_headers_are_told_apart() {
+        // Digits before `obj` that are no object header, and huge numbers.
+        let mut data = b"%PDF-1.5\nobj x obj 0 obj 1x 0 obj 9999999999 0 obj 1 obj ".to_vec();
+        data.extend(page(
+            stream("/N 1.5 /M -2 /K 4294967295 0 R /J .5", SHOW),
+            PLAIN,
+            "",
+            vec![],
+        ));
+        assert_eq!(read(&data), "packed");
+    }
+
+    #[test]
+    fn a_page_with_more_text_than_a_page_may_hold_is_cut() {
+        let line = "x".repeat(1_000);
+        let content = format!("BT /F1 9 Tf {}ET", format!("({line}) Tj ").repeat(1_200));
+        let r = extract(
+            &page(stream("", content.as_bytes()), PLAIN, "", vec![]),
+            usize::MAX,
+        )
+        .unwrap();
+        assert!(r.text.len() < PAGE_TEXT_MAX + 2_000, "{}", r.text.len());
+        assert!(r.done);
+    }
+
+    #[test]
+    fn a_long_pdf_is_read_as_far_as_was_asked() {
+        let pages: Vec<String> = (0..40).map(|i| format!("page text {i}")).collect();
+        let refs: Vec<&str> = pages.iter().map(String::as_str).collect();
+        let data = super::tests::make(&refs);
+        let r = extract(&data, 10).unwrap();
+        assert!(!r.done && r.stopped.is_none());
+        assert_eq!(r.pages, 40);
+        assert!(!r.text.contains("page text 39"));
     }
 }

@@ -701,4 +701,68 @@ mod tests {
         let e = io::Error::other("Something odd");
         assert_eq!(io_text(&e), "something odd");
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn every_code_of_the_system_has_its_own_words() {
+        for (code, words) in [
+            (32, "it is in use by another program"),
+            (33, "part of it is locked by another program"),
+            (112, "the disk is full"),
+            (206, "the name or path is too long"),
+            (1920, "it is a link that cannot be followed"),
+            (1921, "it is a link that cannot be followed"),
+        ] {
+            assert_eq!(io_text(&io::Error::from_raw_os_error(code)), words);
+        }
+        // Any other code is put in the system's own words, never as a dump.
+        let other = io_text(&io::Error::from_raw_os_error(1117));
+        assert!(other.contains("os error 1117"), "{other}");
+    }
+
+    #[test]
+    fn every_kind_of_error_has_words_and_none_is_empty() {
+        for (kind, words) in [
+            (io::ErrorKind::PermissionDenied, "permission was denied"),
+            (
+                io::ErrorKind::AlreadyExists,
+                "something with that name already exists",
+            ),
+            (
+                io::ErrorKind::InvalidInput,
+                "the operating system rejected the request",
+            ),
+            (
+                io::ErrorKind::InvalidData,
+                "the operating system rejected the request",
+            ),
+            (io::ErrorKind::UnexpectedEof, "the file ended unexpectedly"),
+            (io::ErrorKind::OutOfMemory, "there was not enough memory"),
+        ] {
+            assert_eq!(io_text(&io::Error::from(kind)), words);
+        }
+        assert_eq!(io_text(&io::Error::other("")), "an unknown error happened");
+        assert_eq!(lower_first(""), "");
+    }
+
+    #[test]
+    fn a_time_before_1970_is_still_a_date() {
+        let t = UNIX_EPOCH - std::time::Duration::from_secs(1);
+        assert_eq!(utc(Some(t)), "1969-12-31T23:59:59Z");
+        assert_eq!(nanos(t), None);
+        assert_eq!(utc(None), "unknown");
+    }
+
+    #[test]
+    fn what_only_looks_like_the_start_of_an_escape_is_cut_as_plain_text() {
+        assert_eq!(cut_shown_end("\\u{zz}abc", 4).0, "\\u{…");
+        assert_eq!(cut_shown_end("\\u{202E}abc", 4).0, "…");
+        // With room for nothing but the note, neither end is kept.
+        let long = "a".repeat(200);
+        assert_eq!(
+            shorten_shown(&long, 10),
+            "… (shortened: 200 characters in full)"
+        );
+        assert_eq!(cut_middle(&long, 10), " (… 200 characters left out …) ");
+    }
 }

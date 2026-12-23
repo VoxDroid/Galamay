@@ -65,7 +65,7 @@ impl Inner {
     /// `notebook.read`: the cells of a notebook, or one in full.
     pub(super) fn op_notebook_read(
         &self,
-        _task: &str,
+        task: &str,
         path: &Path,
         offset: u64,
         cell: Option<u64>,
@@ -92,7 +92,9 @@ impl Inner {
                 "{shown} is not a UTF-8 text file, so it is not a notebook."
             ))
         })?;
-        crate::notebook::read(&text, &shown, offset, cell).map_err(Fail::new)
+        let out = crate::notebook::read(&text, &shown, offset, cell).map_err(Fail::new)?;
+        self.taint_for(task, &shown)?;
+        Ok(out)
     }
 
     /// `fs.read` with `hex`: bytes from `offset` as hex and text, 16 to a
