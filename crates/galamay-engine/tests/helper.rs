@@ -594,8 +594,11 @@ async fn everything_is_off_until_the_user_switches_it_on() {
     let block = c.chat_ready(1).await;
     assert!(!words(&block).contains("chat.ask"), "{block}");
     env.engine().set_takes_work("chat2", true).await.unwrap();
-    let block = c.chat_ready(1).await;
-    assert!(words(&block).contains("chat.ask(to, text)"), "{block}");
+    // Sent by itself; an older one may still be on its way.
+    c.expect("instructions with the tools", |v| {
+        v["type"] == "instructions" && v["tab"] == 1 && words(v).contains("chat.ask(to, text)")
+    })
+    .await;
     let other = c.chat_ready(2).await;
     assert!(!words(&other).contains("chat.ask"), "{other}");
     let view = env.engine().unattended().await.unwrap();
