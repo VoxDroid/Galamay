@@ -59,10 +59,10 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Gemini's Chat and Task switch pressed when an agent asks for a mode (a control tool, a wire field) | done |
 | A send taken in a hidden tab answers "sent, waiting for the tab" to a control client, not "not sent" | done |
 | The app says when a chat waits because its tab is hidden (a wire field) | done |
-| ChatGPT: a saved page holds two message boxes; a look at the live page | next |
+| ChatGPT: the page can hold two message boxes; on 2026-12-23 the one in use was found on the live page | done |
 | ChatGPT: Skip pressed on the 'which reply is better' card, seen on the live site | next |
 | A table in a reply is read row by row, with its empty cells (on 2026-12-22 Qwen's came apart; put right, and seen right in a real chat the same day) | done |
-| The status chip's place checked on each site (moved below the header on AI Studio). Looked at on 2026-12-22 on eleven sites; on Kimi's start page it touches the site's plan button | done |
+| The status chip's place checked on each site (moved below the header on AI Studio). Looked at on 2026-12-22 on eleven sites; on Kimi's start page it touched the site's plan button, and on Duck.ai the line about the daily limit: since 2026-12-23 it moves below them | done |
 | A command, a background server and stop, on Qwen on 2026-12-22 | done |
 | A command that fails, and one that reaches its time limit (both seen on Grok on 2026-12-23) | done |
 | Blender through a tool server: a render and an image result | next |
@@ -171,12 +171,12 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Firefox release: the release workflow sends the build to Mozilla for signing and publishes the signed file (0.1.0 and 0.2.0 were signed) | done |
 | Site-change detection and a health check | done |
 | The site check confirmed on each real site (Gemini and AI Studio done; an empty chat no longer warns) | now |
-| Work in a background tab: a site that does nothing until its tab is shown no longer pauses the task; the message goes out once when the tab is shown. Seen live on Qwen, not yet on Z.ai. Qwen also stops drawing a reply there, so it is read once the tab is shown; other sites were not checked for that. Galamay does not keep a site awake | now |
+| Work in a background tab: a site that does nothing until its tab is shown no longer pauses the task; the message goes out once when the tab is shown. Seen live on Qwen and Z.ai. Both also stop drawing a reply there, so it is read once the tab is shown; other sites were not checked for that. Galamay does not keep a site awake | done |
 | A slower default pace on sites that refuse fast sends (DeepSeek, Kimi, T3 Chat), and a resend after a short speed limit | done |
 | Desktop app: a list of the supported sites, each with its state and a button that opens a new chat in the browser | done |
 | Much shorter instructions for the AI (about 5,500 characters, with `galamay.help` for the rest) | done |
-| Qwen, Z.ai, Perplexity | done (built from recordings of the real pages of 2026-12-22 and tested with stand-ins; a first task went through on each of them, the long test has not been run. Qwen's code is read before the site redraws it as an editor, and a reply with a box that was not read whole is not passed on) |
-| Duck.ai (built from a recording; first tasks went through on 2026-12-22, the long test has not been run. The AI there tends to call the site's own web search instead of Galamay, so its instructions have a line about it; its Stop button is found by its English label only, so in another language no reply is passed on) | done |
+| Qwen, Z.ai, Perplexity | done (built from recordings of the real pages of 2026-12-22 and tested with stand-ins; a first task went through on each of them; the long test on 2026-12-23 ran until the site's own limit on Perplexity and Z.ai, and passed on Qwen except for the 600-line read, corrected and to be run again. Qwen's code is read before the site redraws it as an editor, and a reply with a box that was not read whole is not passed on) |
+| Duck.ai (built from a recording; first tasks went through on 2026-12-22; the long test on 2026-12-23 ran until the site's daily limit. The AI there tends to call the site's own web search instead of Galamay, so its instructions have a line about it; its Stop button is found by its English label only, so in another language no reply is passed on) | done |
 | Copilot, Meta AI, Arena, Kagi (on 2026-12-22 the last three asked the user to sign in first; Kagi is a paid service) | later |
 | Public compatibility table: each site, how far it was tested and what is known not to work (`docs/providers.md`, short in the README) | done |
 | Fourteen languages besides English, for the window, the side panel and the chip (translated by a computer, not checked by native speakers; Filipino seen in the running app) | done |

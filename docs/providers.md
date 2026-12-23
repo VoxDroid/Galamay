@@ -23,10 +23,10 @@ known not to work, and how to check a site by hand.
 | Kimi | `https://www.kimi.ai` | `/`, `/chat/<id>` | Fixtures and browser tests; observed by hand on 2026-12-09; run live on 2026-12-15 until the site's own limit for free use | Generic (not yet confirmed live) |
 | OpenRouter | `https://openrouter.ai` | `/chat`, `/chat?room=<id>` | Fixtures and browser tests; observed by hand on 2026-12-09; run live on 2026-12-15 until the site's own limit for free use | Recorded (paste; not yet confirmed live), then generic |
 | T3 Chat | `https://t3.chat` | `/`, `/chat/<id>` | Fixtures and browser tests; observed by hand on 2026-12-09; the long live test passed on 2026-12-15 | Refused by the site for non-subscribers (its own page says so); the generic chain tries and reports the refusal |
-| Z.ai | `https://chat.z.ai` | `/`, `/c/<id>` | Fixtures and unit tests from a recording of 2026-12-22; a first task (list, write, read back) went through on the site the same day; the long test not run | Generic (not tried) |
-| Perplexity | `https://www.perplexity.ai` | `/`, `/session/<id>` (`/search/new/<id>` between them) | Fixtures and unit tests from a recording of 2026-12-22; a first task (list, write, read back) went through on the site the same day; the long test not run | Generic (not tried) |
-| Qwen | `https://chat.qwen.ai` | `/`, `/c/<id>` (`/c/new-chat` between them) | Fixtures and unit tests from a recording of 2026-12-22; first runs on the site the same day found that code was read too early; corrected, a first task went through; the long test not run | Generic (not tried) |
-| Duck.ai | `https://duck.ai` | `/`, `/?chatID=<id>` | Fixtures and unit tests from a recording of 2026-12-22; first tasks went through on the site the same day; the long test not run | Generic (not tried) |
+| Z.ai | `https://chat.z.ai` | `/`, `/c/<id>` | Fixtures and unit tests from a recording of 2026-12-22; a first task (list, write, read back) went through on the site the same day; the long test on 2026-12-23: five calls in one reply passed, then the site's daily quota for free use ended the 600-line read at line 493 | Generic (not tried) |
+| Perplexity | `https://www.perplexity.ai` | `/`, `/session/<id>` (`/search/new/<id>` between them) | Fixtures and unit tests from a recording of 2026-12-22; a first task (list, write, read back) went through on the site the same day; the long test on 2026-12-23: five calls in one reply and the 600-line read passed, then the site's own limit for free use after four of the ten single steps | Generic (not tried) |
+| Qwen | `https://chat.qwen.ai` | `/`, `/c/<id>` (`/c/new-chat` between them) | Fixtures and unit tests from a recording of 2026-12-22; first runs on the site the same day found that code was read too early; corrected, a first task went through; the long test on 2026-12-23: five calls in one reply and ten single steps passed; the 600-line read stopped at a long result, corrected the same day and not run again yet | Generic (not tried) |
+| Duck.ai | `https://duck.ai` | `/`, `/?chatID=<id>` | Fixtures and unit tests from a recording of 2026-12-22; first tasks went through on the site the same day; the long test on 2026-12-23: five calls in one reply passed, then the site's daily limit for free use during the 600-line read | Generic (not tried) |
 
 **New-chat addresses.** Each site's spec names one address that starts a new
 chat, `newChatUrl`, taken only from the paths in the table above. The
@@ -768,13 +768,13 @@ so (`tab hidden`, `aside stall why=tab_hidden`). The state stays as it was
 (a reply awaited stays "busy"). When the tab is shown again the stall is
 cleared and its wait starts anew, the page is read at once for a reply
 drawn meanwhile (the recheck, not its timer, a second reading 0.3 s later)
-and the state is judged again. The side panel says "This chat's tab is in the
-background. Open it so the site goes on." while something waits for the page.
+and the state is judged again. The side panel says "This chat's page is
+not on screen: its tab is in the background, or another window covers the
+browser. Show it so the site goes on." while something waits for the page.
 Nothing keeps the site awake: no sound, no pretended focus, no tab switching.
 The app is told that the tab is hidden (`chat_page` `hidden`, protocol section
 3): while a task waits for the AI or the chat in such a tab, its activity
-carries `why: tab_hidden` and Home and the task's page say "This chat's tab
-is in the background. Open it so the site goes on." with the same words as the
+carries `why: tab_hidden` and Home and the task's page say the same words as the
 side panel. The states themselves are unchanged.
 
 **Galamay's own messages in a hidden tab.** A site may do nothing that can be
@@ -786,14 +786,17 @@ it waits (`parked`), the task goes on waiting, and the app hears `chat_busy`
 for anything else meant for that chat. When the tab is shown the message is
 seen sent, or, if its text still stands in the box, pressed again. Seen live on
 Qwen on 2026-12-22: pressed once, sent once, and the task went on when the tab
-was shown. On Z.ai not yet.
+was shown. Seen live on Z.ai on 2026-12-23: a result of 7,084 characters, sent
+once, and taken up when the tab was shown.
 
 **A reply that ends in a hidden tab.** Qwen stops drawing there part of the way
 and still shows the reply as finished: a request of 120 characters was read as
 37 (seen live; it could not be read as a request, so nothing ran). On a site
 marked `drawsOnlyShown` a reply that ends while the tab is hidden is read only
 once the tab is shown and the text has held still. So on Qwen a task goes on
-only while its tab is shown. Other sites were not checked for this.
+only while its tab is shown. Z.ai (seen live on 2026-12-23) may leave
+a reply undrawn in a hidden tab, with its Stop button still there: the reply
+counts as still being written, and it is read as soon as the tab is shown. Other sites were not checked for this.
 
 **A message sent into a hidden tab.** When the control tool `galamay_chat_send`
 types a message and the page takes it, the page waits up to 28 s to see the
