@@ -80,25 +80,60 @@ pub(crate) fn write_new(path: &Path, data: &[u8]) -> io::Result<()> {
     f.sync_all()
 }
 
-fn transient(e: &io::Error) -> bool {
+/// Whether `e` says, on a system that is Windows or not, that another program
+/// holds a file for a moment.
+fn transient(windows: bool, e: &io::Error) -> bool {
     // Windows: sharing and lock violations, often a virus scanner or indexer
     // looking at a file for a moment.
-    cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33))
+    windows && matches!(e.raw_os_error(), Some(32 | 33))
 }
 
 /// `fs::rename`, retried briefly while another program holds the file.
 pub(crate) fn rename_retry(from: &Path, to: &Path) -> io::Result<()> {
+    rename_while(cfg!(windows), || Ok(()), || fs::rename(from, to))
+}
+
+/// Does `rename`, and again for a moment while another program holds a file it
+/// needs. `free` is asked before every try, and its refusal ends them.
+fn rename_while(
+    windows: bool,
+    free: impl Fn() -> io::Result<()>,
+    rename: impl Fn() -> io::Result<()>,
+) -> io::Result<()> {
     let mut attempt: u64 = 0;
     loop {
-        match fs::rename(from, to) {
+        free()?;
+        match rename() {
             Ok(()) => return Ok(()),
-            Err(e) if attempt < 8 && transient(&e) => {
+            Err(e) if attempt < 8 && transient(windows, &e) => {
                 attempt += 1;
                 thread::sleep(Duration::from_millis(25 * attempt));
             }
             Err(e) => return Err(e),
         }
     }
+}
+
+/// Does `rename`, which takes the name `dst`, looking before every try that
+/// nothing else has taken it meanwhile: there is nothing there, or only the
+/// empty file that holds the name (`reserved`).
+///
+/// What another program puts there between the last look and the rename itself
+/// is still replaced: the standard library has no rename that refuses to, and
+/// this crate uses no unsafe code.
+fn rename_into(
+    windows: bool,
+    dst: &Path,
+    reserved: bool,
+    rename: impl Fn() -> io::Result<()>,
+) -> io::Result<()> {
+    let free = || match fs::symlink_metadata(dst) {
+        Ok(_) if !(reserved && is_placeholder(dst)) => {
+            Err(io::Error::from(io::ErrorKind::AlreadyExists))
+        }
+        _ => Ok(()),
+    };
+    rename_while(windows, free, rename)
 }
 
 /// Whether a rename failed because source and target are on different volumes.
@@ -132,11 +167,12 @@ pub(crate) fn remove_placeholder(p: &Path) {
 /// The name `dst` is first reserved by creating it empty (which fails if
 /// anything is there), then `src` is renamed over that reservation. Works on
 /// every file system, unlike hard links. If the rename fails the reservation is
-/// removed and the error returned; `src` is untouched.
+/// removed and the error returned; `src` is untouched. What is written into the
+/// reservation before a try is not replaced (see [`rename_into`]).
 pub(crate) fn place_file_no_clobber(src: &Path, dst: &Path) -> io::Result<()> {
     fault::at("durable.place", dst)
         .and_then(|()| OpenOptions::new().write(true).create_new(true).open(dst))?;
-    match rename_retry(src, dst) {
+    match rename_into(cfg!(windows), dst, true, || fs::rename(src, dst)) {
         Ok(()) => Ok(()),
         Err(e) => {
             remove_placeholder(dst);
@@ -162,12 +198,9 @@ pub(crate) fn place_dir_no_clobber(src: &Path, dst: &Path) -> io::Result<()> {
     }
     #[cfg(not(unix))]
     {
-        // Windows never lets a rename replace a folder, and a folder rename
-        // onto an existing name fails.
-        if fs::symlink_metadata(dst).is_ok() {
-            return Err(io::Error::from(io::ErrorKind::AlreadyExists));
-        }
-        rename_retry(src, dst)
+        // Windows never lets a rename replace a folder, but it does let a
+        // folder replace a file, so the name has to be free at every try.
+        rename_into(cfg!(windows), dst, false, || fs::rename(src, dst))
     }
 }
 
@@ -1495,5 +1528,28 @@ mod refusal_tests {
         assert!(why.to_string().contains("a link took its place"), "{why}");
         assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
         assert!(copy.join("a").exists());
+    }
+
+    #[test]
+    fn what_appears_at_the_name_between_two_tries_is_not_replaced() {
+        let d = tempfile::tempdir().unwrap();
+        for reserved in [false, true] {
+            let dst = d.path().join(format!("reserved-{reserved}"));
+            if reserved {
+                fs::write(&dst, "").unwrap();
+            }
+            let tries = std::cell::Cell::new(0);
+            // Held by another program at the first try; by the next, somebody
+            // has made a file there, or written into the one holding the name.
+            let e = rename_into(true, &dst, reserved, || {
+                tries.set(tries.get() + 1);
+                fs::write(&dst, "theirs").unwrap();
+                Err(io::Error::from_raw_os_error(32))
+            })
+            .unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{e}");
+            assert_eq!(tries.get(), 1);
+            assert_eq!(fs::read_to_string(&dst).unwrap(), "theirs");
+        }
     }
 }
