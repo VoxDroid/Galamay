@@ -6,6 +6,16 @@ All notable changes to Galamay. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A project page, with a question to answer for trying out how Galamay asks.
+
+### Changed
+
+- The documents match version 0.4.0: what each approval mode asks about, hooks,
+  what goes to other chats and programs, every file Galamay keeps, and how much
+  of the code the tests go through.
+
 ## [0.4.0] - 2026-12-23
 
 **Before you update.** The four new chat sites need the browser's permission, so

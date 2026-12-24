@@ -56,6 +56,10 @@ the emoji check to the real-window tests (see its
 end-to-end suite (see its [README](tests/e2e/README.md)). What the tests cover
 and what they leave out is in [docs/testing.md](docs/testing.md).
 
+In `i18n`, `pnpm check --complete` and `pnpm test`. A new or changed text of
+the window or the side panel needs its translations, or the check on GitHub
+fails ([docs/translating.md](docs/translating.md)).
+
 From the repository root, after `pnpm install --frozen-lockfile`, this checks
 that `THIRD-PARTY-LICENSES.md` is what the lockfiles produce (see "Third-party
 licences" below):

@@ -100,7 +100,7 @@ the app in Applications is replaced. A portable copy only says that there is a n
 no update signature, only its checksum and the proof of where it was built.
 
 In the workflow, one job builds and has no key. A second one, on a fresh
-machine that builds nothing, signs both installers and checks the signatures
+machine that builds nothing, signs the installers and checks the signatures
 against the public key in `tauri.release.json`, as the app will: when they
 do not fit, nothing is published. A third one publishes only files whose
 checksums the second one wrote.

@@ -62,13 +62,14 @@ Not recorded: Microsoft Copilot.
 
 ### What "level of testing" means
 
-- **Observed by hand.** On 2026-12-09 each site was used by hand in a
-  signed-in browser, in up to three rounds: prompts were sent, and the
+- **Observed by hand.** On 2026-12-09 the first ten sites were used by hand in a
+  signed-in browser (Z.ai, Perplexity, Qwen and Duck.ai on 2026-12-22, Duck.ai
+  without an account), in up to three rounds: prompts were sent, and the
   page's structure, its timings and how its composer takes text were
   written down. Sites change their pages often; nothing here says a site
   still looks the same today.
-- **Run live.** Later on 2026-12-09 Galamay itself was run by hand on each
-  of the five sites, with a paired app. On Gemini, ChatGPT, Grok and
+- **Run live.** Later on 2026-12-09 Galamay itself was run by hand on
+  Gemini, ChatGPT, Grok, claude.ai and Google AI Studio, with a paired app. On Gemini, ChatGPT, Grok and
   claude.ai it worked. On AI Studio it did not: the user's message was never
   recognised as sent (see the AI Studio section), so the instruction block
   went in front of every message and no reply was passed on. That is fixed
@@ -1019,7 +1020,9 @@ Galamay to type is never sent in part or as a file either; the app is told
 
 Do this with the development build or a production build, a paired Galamay
 app, and a chat on the site you are allowed to use. Use a folder with
-nothing in it you care about.
+nothing in it you care about. At the top of the side panel choose "Every chat":
+a new install starts with "Only when I ask", which puts no instruction block
+into a chat by itself.
 
 1. Open a new chat. The side panel names the site and says Ready.
 2. Open a page of the site that is not a chat (for example its library). The
