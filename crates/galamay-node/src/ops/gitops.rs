@@ -409,3 +409,30 @@ impl Inner {
         }
     }
 }
+
+#[cfg(test)]
+mod refusal_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[test]
+    fn a_comparison_with_nothing_and_a_git_that_is_gone_are_said() {
+        let d = tempfile::tempdir().unwrap();
+        let (node, _) = crate::Node::open(d.path().join("data")).unwrap();
+        let file = d.path().join("a.txt");
+        std::fs::write(&file, "a").unwrap();
+        let mut inner = node.lock().unwrap();
+        let why = inner.op_diff("t", &file, None, None, 0).unwrap_err();
+        assert_eq!(why.body, "Nothing to compare with.");
+        // Git was there when the call was planned and is not now.
+        let _gone = crate::fault::arm("git.find", &inner.data_dir, 0, std::io::ErrorKind::NotFound);
+        let request: Request =
+            serde_json::from_value(serde_json::json!({"id": "c1", "tool": "git.status"})).unwrap();
+        let status = GitAction::Status {
+            top: d.path().to_path_buf(),
+            rel: ".".into(),
+        };
+        let why = inner.op_git("t", &request, "s", status).unwrap_err();
+        assert!(why.body.starts_with("Git was not found"), "{}", why.body);
+    }
+}

@@ -247,12 +247,11 @@ impl<'a> Lex<'a> {
             b'0'..=b'9' | b'+' | b'-' | b'.' => Some(self.number()),
             _ => {
                 let start = self.p;
+                // A byte that starts no word is a case of its own above, or
+                // was skipped as space, so this one belongs to the word.
+                self.p += 1;
                 while self.d.get(self.p).is_some_and(|&c| is_regular(c)) {
                     self.p += 1;
-                }
-                if self.p == start {
-                    self.p += 1;
-                    return Some(Obj::Null);
                 }
                 let word = std::str::from_utf8(&self.d[start..self.p]).unwrap_or("");
                 Some(match word {
@@ -447,7 +446,9 @@ fn header_before(d: &[u8], j: usize) -> Option<u32> {
     if k == num_end || num_end - k > 9 || (k > 0 && is_regular(d[k - 1])) {
         return None;
     }
-    std::str::from_utf8(&d[k..num_end]).ok()?.parse().ok()
+    std::str::from_utf8(&d[k..num_end])
+        .ok()
+        .and_then(|digits| digits.parse().ok())
 }
 
 fn find(d: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
@@ -652,18 +653,17 @@ impl<'a> Doc<'a> {
                 continue;
             };
             let mut stream = None;
-            if matches!(value, Obj::Dict(_)) && lx.peek_word(b"stream") {
+            if let Obj::Dict(dd) = &value
+                && lx.peek_word(b"stream")
+            {
                 let mut s = lx.p + 6;
                 if d.get(s) == Some(&13) && d.get(s + 1) == Some(&10) {
                     s += 2;
                 } else if matches!(d.get(s), Some(10 | 13)) {
                     s += 1;
                 }
-                let declared = match &value {
-                    Obj::Dict(dd) => match dget(dd, "Length") {
-                        Some(Obj::Num(n)) if *n >= 0.0 && *n < d.len() as f64 => Some(*n as usize),
-                        _ => None,
-                    },
+                let declared = match dget(dd, "Length") {
+                    Some(Obj::Num(n)) if *n >= 0.0 && *n < d.len() as f64 => Some(*n as usize),
                     _ => None,
                 };
                 let end = declared
@@ -690,17 +690,16 @@ impl<'a> Doc<'a> {
                 }
             }
             count += 1;
-            let keep = doc.objs.get(&num).is_none_or(|e| e.pos < j);
-            if keep {
-                doc.objs.insert(
-                    num,
-                    Entry {
-                        loc: Loc::File(j + 3),
-                        pos: j,
-                        stream,
-                    },
-                );
-            }
+            // The file is gone through from its start: what is written
+            // later replaces what has its number.
+            doc.objs.insert(
+                num,
+                Entry {
+                    loc: Loc::File(j + 3),
+                    pos: j,
+                    stream,
+                },
+            );
         }
         // Trailer dictionaries.
         let mut t = 0usize;
@@ -723,12 +722,11 @@ impl<'a> Doc<'a> {
             if self.late() {
                 return;
             }
-            let Some(e) = self.objs.get(&s).copied() else {
+            let Some((Obj::Dict(dict), stream)) = self.load(s) else {
                 continue;
             };
-            let Some((Obj::Dict(dict), _)) = self.load(s) else {
-                continue;
-            };
+            // Where the stream stands, which it does: it was loaded.
+            let pos = self.objs.get(&s).map_or(0, |e| e.pos);
             let n = match dget(&dict, "N") {
                 Some(Obj::Num(n)) if *n >= 0.0 => *n as usize,
                 _ => continue,
@@ -737,7 +735,7 @@ impl<'a> Doc<'a> {
                 Some(Obj::Num(n)) if *n >= 0.0 => *n as usize,
                 _ => continue,
             };
-            let Some(data) = self.decode(&dict, e.stream) else {
+            let Some(data) = self.decode(&dict, stream) else {
                 continue;
             };
             let data = Rc::new(data);
@@ -752,7 +750,7 @@ impl<'a> Doc<'a> {
             }
             for (num, off) in pairs {
                 let keep = match self.objs.get(&num) {
-                    Some(x) => x.pos < e.pos,
+                    Some(x) => x.pos < pos,
                     None => {
                         self.partial |= self.objs.len() >= MAX_OBJECTS;
                         self.objs.len() < MAX_OBJECTS
@@ -766,7 +764,7 @@ impl<'a> Doc<'a> {
                                 stream: s,
                                 at: first.saturating_add(off),
                             },
-                            pos: e.pos,
+                            pos,
                             stream: None,
                         },
                     );
@@ -787,14 +785,15 @@ impl<'a> Doc<'a> {
                 let mut lx = Lex::new(self.d, off, true);
                 let value = lx.value(0);
                 self.partial |= lx.short;
-                Some((value?, e.stream))
+                value.map(|value| (value, e.stream))
             }
             Loc::InStream { stream, at } => {
-                let data = self.stm_cache.get(&stream)?.clone();
+                // An object is known to be in a stream once that is unpacked.
+                let data = self.stm_cache.get(&stream).cloned().unwrap_or_default();
                 let mut lx = Lex::new(&data, at, true);
                 let value = lx.value(0);
                 self.partial |= lx.short;
-                Some((value?, None))
+                value.map(|value| (value, None))
             }
         }
     }
@@ -833,7 +832,8 @@ impl<'a> Doc<'a> {
     }
 
     fn unpack(&mut self, dict: &Dict, s: usize, e: usize) -> Option<Vec<u8>> {
-        let mut data = self.d.get(s..e)?.to_vec();
+        // The range of a stream lies in the file.
+        let mut data = self.d.get(s..e).unwrap_or_default().to_vec();
         let filters: Vec<String> = match dget(dict, "Filter").map(|f| self.resolve(f)) {
             None | Some(Obj::Null) => Vec::new(),
             Some(Obj::Name(n)) => vec![n],
@@ -1593,7 +1593,7 @@ fn skip_inline_image(lx: &mut Lex<'_>) {
     };
     let mut k = id + 2;
     while let Some(e) = find(d, k, b"EI") {
-        let before = e == 0 || is_ws(d[e - 1]);
+        let before = d[..e].last().is_none_or(|&b| is_ws(b));
         let after = d.get(e + 2).is_none_or(|&b| is_ws(b));
         if before && after {
             lx.p = e + 2;
@@ -3397,5 +3397,41 @@ mod feature_tests {
             r.stopped
         );
         assert!(r.text.len() < TEXT_MAX + 300_000, "{}", r.text.len());
+    }
+
+    /// Wherever the reading is when the time runs out, it says so and does
+    /// not pass what it has for the whole.
+    #[test]
+    fn whenever_the_time_runs_out_it_is_said() {
+        let packed = format!("8 0 {PLAIN}");
+        let objects = [
+            o("<< /Type /Catalog /Pages 2 0 R >>"),
+            o("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /Resources 6 0 R >>"),
+            o("<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>"),
+            o("<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>"),
+            stream("", SHOW),
+            o("<< /Font << /F1 8 0 R >> >>"),
+            stream("/Type /ObjStm /N 1 /First 4", packed.as_bytes()),
+        ];
+        let data = pdf(&objects, "");
+        let from = Path::new("pdf-swept");
+        let whole = extract_until(&data, usize::MAX, from, far()).unwrap();
+        assert!(whole.done && whole.stopped.is_none());
+        assert_eq!(whole.text.matches("packed").count(), 2, "{}", whole.text);
+        for looks in 0.. {
+            let late = crate::fault::arm("pdf.late", from, looks, std::io::ErrorKind::TimedOut);
+            let read = extract_until(&data, usize::MAX, from, far());
+            if late.fired() == 0 {
+                assert_eq!(read.unwrap().text, whole.text);
+                break;
+            }
+            match read {
+                Ok(part) => {
+                    assert!(!part.done, "after {looks} looks");
+                    assert_eq!(part.stopped, Some(STOPPED_LATE), "after {looks} looks");
+                }
+                Err(why) => assert_eq!(why, PdfError::TooLong, "after {looks} looks"),
+            }
+        }
     }
 }

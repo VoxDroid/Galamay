@@ -7127,4 +7127,20 @@ mod tests {
             ("sh", &["-c", "RUSTC_WRAPPER=./x cargo metadata"], Caution),
         ]);
     }
+
+    #[test]
+    fn what_looks_like_the_stop_of_parsing_and_is_not_hides_nothing() {
+        use CommandClass::Dangerous;
+        const AFTER: &str = "Remove-Item -Recurse -Force C:\\";
+        for before in ["--% x; ", "&--% x; ", "echo 'a'<b; "] {
+            let text = format!("{before}{AFTER}");
+            check(&[("pwsh", &["-Command", &text], Dangerous)]);
+        }
+        check(&[("bash", &["-c", "echo $$; rm -rf /"], Dangerous)]);
+    }
+
+    #[test]
+    fn an_entry_of_no_words_gives_no_command() {
+        assert_eq!(ps_entry(&[]), None);
+    }
 }

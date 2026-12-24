@@ -272,6 +272,21 @@ fn chars(s: &str) -> usize {
     s.chars().count()
 }
 
+/// How many of `units`, taken in turn, fit into `room` characters of which
+/// `used` are taken; `used` grows by them.
+fn fitting<'a>(units: impl Iterator<Item = &'a &'a str>, used: &mut usize, room: usize) -> usize {
+    units
+        .take_while(|unit| {
+            let after = *used + chars(unit);
+            let fits = after <= room;
+            if fits {
+                *used = after;
+            }
+            fits
+        })
+        .count()
+}
+
 /// Shown text cut at the end to at most `max` characters (at least 1): a
 /// cut result ends with `…`, never inside an escape. Returns whether it was
 /// cut.
@@ -317,17 +332,9 @@ pub(crate) fn shorten_shown(shown: &str, max: usize) -> String {
         thousands(all.len() as u64)
     );
     let room = max.saturating_sub(1 + chars(&note));
-    let mut head = 0usize;
     let mut used = 0usize;
-    while head < all.len() && used + chars(all[head]) <= room / 2 {
-        used += chars(all[head]);
-        head += 1;
-    }
-    let mut tail = all.len();
-    while tail > head && used + chars(all[tail - 1]) <= room {
-        used += chars(all[tail - 1]);
-        tail -= 1;
-    }
+    let head = fitting(all.iter(), &mut used, room / 2);
+    let tail = all.len() - fitting(all[head..].iter().rev(), &mut used, room);
     format!("{}…{}{note}", all[..head].concat(), all[tail..].concat())
 }
 
@@ -348,17 +355,9 @@ pub(crate) fn cut_middle(text: &str, max: usize) -> String {
     // The note is at most this long whatever the count.
     let note_max = " (… 18,446,744,073,709,551,615 characters left out …) ".len();
     let room = max.saturating_sub(note_max);
-    let mut head = 0usize;
     let mut used = 0usize;
-    while head < units.len() && used + chars(units[head]) <= room / 2 {
-        used += chars(units[head]);
-        head += 1;
-    }
-    let mut tail = units.len();
-    while tail > head && used + chars(units[tail - 1]) <= room {
-        used += chars(units[tail - 1]);
-        tail -= 1;
-    }
+    let head = fitting(units.iter(), &mut used, room / 2);
+    let tail = units.len() - fitting(units[head..].iter().rev(), &mut used, room);
     let left_out: usize = units[head..tail].iter().map(|u| chars(u)).sum();
     format!(
         "{} (… {} characters left out …) {}",
@@ -392,10 +391,10 @@ pub(crate) fn bytes(n: u64) -> String {
 
 /// Seconds since the Unix epoch, now.
 pub(crate) fn now_secs() -> i64 {
-    match SystemTime::now().duration_since(UNIX_EPOCH) {
-        Ok(d) => i64::try_from(d.as_secs()).unwrap_or(i64::MAX),
-        Err(_) => 0,
-    }
+    // Zero when the clock is set before the epoch.
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 /// Nanoseconds since the Unix epoch for a time, or `None` before 1970.

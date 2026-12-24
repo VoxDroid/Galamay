@@ -67,7 +67,7 @@ pub(crate) fn relative_folder(name: &str) -> String {
 /// yet: a link or junction would put the copy somewhere else.
 pub(crate) fn check_place(top: &Path) -> Result<(), String> {
     for p in [top.join(".galamay"), top.join(".galamay").join("worktrees")] {
-        match fs::symlink_metadata(&p) {
+        match crate::fault::at("worktree.look", &p).and_then(|()| fs::symlink_metadata(&p)) {
             Ok(m) if m.file_type().is_symlink() => {
                 return Err(format!(
                     "{} is a link (a symlink or junction), so Galamay makes and removes no worktree there.",
@@ -225,12 +225,17 @@ pub(crate) fn list(git: &Git, top: &Path) -> Result<Vec<Listed>, String> {
 
 /// Whether git's spelling `listed` names the folder `p`, which may be gone.
 fn names(listed: &str, p: &Path) -> bool {
+    names_on(cfg!(windows), listed, p)
+}
+
+/// [`names`] on a system that is Windows, where case does not count, or not.
+fn names_on(windows: bool, listed: &str, p: &Path) -> bool {
     if let Ok(real) = fs::canonicalize(listed) {
         return fs::canonicalize(p).is_ok_and(|p| p == real);
     }
     let flat = |s: String| {
         let s = s.replace('\\', "/");
-        if cfg!(windows) { s.to_lowercase() } else { s }
+        if windows { s.to_lowercase() } else { s }
     };
     flat(listed.to_string()) == flat(crate::git::plain(p).to_string_lossy().into_owned())
 }
@@ -446,9 +451,10 @@ fn check_links(git: &Git, wt: &Path) -> Result<(), String> {
             let entry = entry.map_err(unread)?;
             let kind = entry.file_type().map_err(unread)?;
             if kind.is_symlink() {
-                if let Ok(rel) = entry.path().strip_prefix(wt) {
-                    links.push(rel.to_string_lossy().replace('\\', "/"));
-                }
+                // What is found below the folder has its path there.
+                let path = entry.path();
+                let rel = path.strip_prefix(wt).ok();
+                links.extend(rel.map(|rel| rel.to_string_lossy().replace('\\', "/")));
             } else if kind.is_dir() {
                 folders.push(entry.path());
             }
@@ -720,6 +726,7 @@ impl Inner {
 #[cfg(test)]
 mod tests {
     use super::check_name;
+    use super::{check_place, names_on};
 
     #[test]
     fn names_that_are_no_folder_or_branch_name_are_refused() {
@@ -733,5 +740,31 @@ mod tests {
         ] {
             assert!(check_name(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_folder_that_is_gone_is_named_as_each_system_names_it() {
+        let d = tempfile::tempdir().unwrap();
+        let gone = d.path().join("Gone");
+        let listed = crate::git::plain(&gone)
+            .to_string_lossy()
+            .replace('\\', "/");
+        assert!(names_on(true, &listed.to_uppercase(), &gone));
+        assert!(names_on(false, &listed, &gone));
+        assert!(!names_on(false, &listed.to_uppercase(), &gone));
+    }
+
+    #[test]
+    fn a_place_that_cannot_be_looked_at_gets_no_worktree() {
+        let d = tempfile::tempdir().unwrap();
+        let _no = crate::fault::arm(
+            "worktree.look",
+            d.path(),
+            0,
+            std::io::ErrorKind::PermissionDenied,
+        );
+        let why = check_place(d.path()).unwrap_err();
+        assert!(why.starts_with("Could not look at "), "{why}");
+        assert!(why.contains(".galamay"), "{why}");
     }
 }

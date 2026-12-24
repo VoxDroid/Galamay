@@ -85,9 +85,7 @@ pub(crate) fn sniff(head: &[u8]) -> Option<Sniffed> {
 pub(crate) fn head_of(path: &Path) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     let mut buf = Vec::with_capacity(SNIFF_BYTES);
-    std::fs::File::open(path)?
-        .take(SNIFF_BYTES as u64)
-        .read_to_end(&mut buf)?;
+    std::fs::File::open(path).and_then(|f| f.take(SNIFF_BYTES as u64).read_to_end(&mut buf))?;
     Ok(buf)
 }
 
@@ -183,10 +181,7 @@ fn png(d: &[u8]) -> Result<(u32, u32), String> {
     loop {
         let len = be32(d, at).ok_or(CUT)? as usize;
         let name = d.get(at + 4..at + 8).ok_or(CUT)?;
-        let next = at
-            .checked_add(12)
-            .and_then(|n| n.checked_add(len))
-            .ok_or(DAMAGED)?;
+        let next = at.saturating_add(12).saturating_add(len);
         if next > d.len() {
             return Err(CUT.into());
         }
@@ -268,9 +263,8 @@ fn webp_size(d: &[u8]) -> Option<(u32, u32)> {
 }
 
 fn webp(d: &[u8]) -> Result<(u32, u32), String> {
-    let (w, h) = webp_size(d).ok_or(DAMAGED)?;
-    let riff = le32(d, 4).ok_or(DAMAGED)? as usize;
-    if d.len() < riff.saturating_add(8) {
+    let ((w, h), riff) = webp_size(d).zip(le32(d, 4)).ok_or(DAMAGED)?;
+    if d.len() < (riff as usize).saturating_add(8) {
         return Err(CUT.into());
     }
     Ok((w, h))
@@ -289,9 +283,10 @@ fn bmp_size(d: &[u8]) -> Option<(u32, u32)> {
 }
 
 fn bmp(d: &[u8]) -> Result<(u32, u32), String> {
-    let (w, h) = bmp_size(d).ok_or(DAMAGED)?;
-    let declared = le32(d, 2).ok_or(DAMAGED)? as usize;
-    let pixels_at = le32(d, 10).ok_or(DAMAGED)? as usize;
+    let ((w, h), (declared, pixels_at)) = bmp_size(d)
+        .zip(le32(d, 2).zip(le32(d, 10)))
+        .ok_or(DAMAGED)?;
+    let (declared, pixels_at) = (declared as usize, pixels_at as usize);
     if (declared != 0 && d.len() < declared) || pixels_at > d.len() {
         return Err(CUT.into());
     }
@@ -641,5 +636,30 @@ mod last_tests {
         // Without the last chunk, `IEND`.
         let e = image_info(ImageKind::Png, &whole[..whole.len() - 12]).unwrap_err();
         assert!(e.contains("cut off"), "{e}");
+    }
+
+    #[test]
+    fn a_number_past_the_end_of_the_bytes_is_not_read() {
+        for read in [be16, be32, le16, le24, le32] {
+            assert_eq!(read(&[1], 2), None);
+        }
+    }
+
+    #[test]
+    fn headers_that_stop_short_or_name_no_known_form_are_refused() {
+        let mut riff = b"RIFF\x40\0\0\0WEBPVP8X".to_vec();
+        riff.extend([0u8; 16]);
+        // The size the file declares is more than it holds.
+        assert_eq!(webp(&riff), Err(CUT.to_owned()));
+        riff[12..16].copy_from_slice(b"ALPH");
+        assert_eq!(webp(&riff), Err(DAMAGED.to_owned()));
+        let mut header = [0u8; 40];
+        header[14] = 20;
+        assert_eq!(bmp(&header), Err(DAMAGED.to_owned()));
+        let missing = std::path::Path::new("no such file");
+        assert_eq!(
+            head_of(missing).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
     }
 }

@@ -228,14 +228,11 @@ pub(crate) fn parse(text: &str) -> Result<Vec<FilePatch>, String> {
             };
             // A new or deleted file without a hunk is a header of its own when
             // these lines name another file.
-            let another = git
-                .as_ref()
-                .and_then(|g| git_header_path(&g.line, g.new))
-                .is_some_and(|named| named != path);
-            if another {
-                flush_git(&mut git, &mut files, i)?;
-            }
-            git = None;
+            files.extend(git.take().and_then(|g| {
+                git_header_path(&g.line, g.new)
+                    .filter(|named| *named != path && (g.new || g.deleted))
+                    .map(|named| without_hunks(named, g.new))
+            }));
             i += 2;
             let mut hunks: Vec<Hunk> = Vec::new();
             while i < lines.len() && lines[i].starts_with("@@") {
@@ -402,16 +399,17 @@ fn flush_git(
     }
     let path = git_header_path(&g.line, g.new)
         .ok_or_else(|| at(g.at, "the `diff --git` line has no usable path."))?;
-    files.push(FilePatch {
-        path,
-        change: if g.new {
-            Change::Create
-        } else {
-            Change::Delete
-        },
-        hunks: Vec::new(),
-    });
+    files.push(without_hunks(path, g.new));
     Ok(())
+}
+
+/// The new, or else deleted, file at `path`, which has no hunks.
+fn without_hunks(path: String, new: bool) -> FilePatch {
+    FilePatch {
+        path,
+        change: if new { Change::Create } else { Change::Delete },
+        hunks: Vec::new(),
+    }
 }
 
 /// `name` without the leading git prefix `prefix`, when it has it.
@@ -421,8 +419,7 @@ fn strip_prefix(name: &str, prefix: &str) -> String {
 
 /// The path of the new or deleted file from `diff --git a/x b/x`.
 fn git_header_path(line: &str, new: bool) -> Option<String> {
-    let rest = line.strip_prefix("diff --git ")?;
-    let a = rest.strip_prefix("a/")?;
+    let a = line.strip_prefix("diff --git a/")?;
     // Both halves name the same file, and the name itself may hold ` b/`.
     let half = a.len().saturating_sub(" b/".len()) / 2;
     let (a, b) = a

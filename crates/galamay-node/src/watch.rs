@@ -113,14 +113,21 @@ fn walk_order(a: &str, b: &str) -> Ordering {
         .unwrap_or_else(|| a.len().cmp(&b.len()))
 }
 
-fn stamp_of(p: &Path) -> Option<Stamp> {
-    let m = fs::symlink_metadata(p).ok()?;
+fn stamp(m: &fs::Metadata) -> Stamp {
     let t = m.file_type();
-    Some(Stamp {
+    Stamp {
         is_dir: t.is_dir() && !t.is_symlink(),
         len: if t.is_file() { m.len() } else { 0 },
         mtime: m.modified().ok().and_then(crate::text::nanos),
-    })
+    }
+}
+
+/// `None` when the entry is gone since it was listed.
+fn stamp_of(p: &Path) -> Option<Stamp> {
+    crate::fault::at("watch.stat", p)
+        .and_then(|()| fs::symlink_metadata(p))
+        .ok()
+        .map(|m| stamp(&m))
 }
 
 /// Looks at `root` (a file, or a folder: its own entries, or with
@@ -152,9 +159,7 @@ pub fn scan(root: &Path, data_dir: &Path, recursive: bool) -> Result<Snapshot, S
     }
     let mut snap = Snapshot::default();
     if !meta.is_dir() {
-        if let Some(s) = stamp_of(root) {
-            snap.entries.insert(String::new(), s);
-        }
+        snap.entries.insert(String::new(), stamp(&meta));
         return Ok(snap);
     }
     let w = Walk {
@@ -373,5 +378,52 @@ mod last_tests {
         let after = scan(d.path(), data.path(), true).unwrap();
         let told: Vec<String> = diff(&before, &after).into_iter().map(|c| c.path).collect();
         assert_eq!(told, ["sub/new"]);
+    }
+
+    #[test]
+    fn an_entry_that_goes_away_while_the_folder_is_looked_at_is_left_out() {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("a"), "a").unwrap();
+        fs::write(d.path().join("b"), "b").unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let whole = scan(d.path(), data.path(), false).unwrap();
+        let cut = {
+            let gone = d.path().join("a");
+            let _gone = crate::fault::arm("watch.stat", &gone, 0, std::io::ErrorKind::NotFound);
+            scan(d.path(), data.path(), false).unwrap()
+        };
+        let seen: Vec<&String> = cut.entries.keys().collect();
+        assert_eq!(seen, ["b"]);
+        let changes = diff(&whole, &cut);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(
+            (changes[0].path.as_str(), changes[0].kind),
+            ("a", ChangeKind::Deleted)
+        );
+    }
+
+    #[test]
+    fn a_file_that_became_a_folder_of_the_same_key_is_a_change() {
+        // A walk names a folder with a `/`, so only an entry that was one
+        // thing when listed and another when looked at gets here.
+        let one = |is_dir: bool| Snapshot {
+            entries: BTreeMap::from([(
+                "a".to_owned(),
+                Stamp {
+                    is_dir,
+                    len: 0,
+                    mtime: None,
+                },
+            )]),
+            ..Snapshot::default()
+        };
+        let changes = diff(&one(false), &one(true));
+        assert_eq!(changes.len(), 1);
+        assert_eq!(
+            (changes[0].path.as_str(), changes[0].kind, changes[0].is_dir),
+            ("a", ChangeKind::Modified, true)
+        );
+        // A folder that stayed one is not reported for its own time.
+        assert!(diff(&one(true), &one(true)).is_empty());
     }
 }

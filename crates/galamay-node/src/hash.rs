@@ -55,8 +55,8 @@ pub(crate) fn fingerprint(path: &Path, is_dir: bool) -> io::Result<String> {
 /// Folder times are left out because adding and removing entries changes them;
 /// the entries themselves are covered. Links are not followed.
 pub(crate) fn dir_manifest(root: &Path) -> io::Result<String> {
-    dir_manifest_bounded(root, usize::MAX)?
-        .ok_or_else(|| io::Error::other("the folder holds too many entries"))
+    dir_manifest_bounded(root, usize::MAX)
+        .and_then(|all| all.ok_or(io::Error::other("the folder holds too many entries")))
 }
 
 /// [`dir_manifest`], but `None` once more than `limit` entries were seen.
@@ -326,5 +326,17 @@ mod last_tests {
         assert!(dir_manifest(&plain).is_err());
         fs::remove_file(verbatim.join("ends in a dot.")).unwrap();
         assert!(dir_manifest(&plain).is_ok());
+    }
+
+    /// What is neither a file nor a folder nor a link counts as an entry,
+    /// and adds nothing to the size.
+    #[cfg(unix)]
+    #[test]
+    fn a_socket_in_a_folder_is_listed_and_has_no_size() {
+        let d = tempfile::tempdir().unwrap();
+        let _socket = std::os::unix::net::UnixListener::bind(d.path().join("s")).unwrap();
+        let walk = walk_folder(d.path(), 10);
+        assert!(walk.manifest.unwrap().is_some());
+        assert_eq!((walk.contents.files, walk.contents.bytes), (1, 0));
     }
 }
