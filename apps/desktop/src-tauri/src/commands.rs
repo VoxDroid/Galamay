@@ -1115,6 +1115,18 @@ mod tests {
             assert!(act(&window, s).is_ok(), "{s:?}");
             assert_eq!(window.calls(), [call], "{s:?}");
         }
+        // And the window itself takes each of them.
+        let m = crate::fakes::Mock::new();
+        let view = m.window();
+        for s in [
+            Step::Minimize,
+            Step::Maximize,
+            Step::Unmaximize,
+            Step::Drag,
+            Step::Close,
+        ] {
+            assert!(act(&view, s).is_ok(), "{s:?}");
+        }
         assert_eq!(
             refused(tauri::Error::FailedToReceiveMessage).to_string(),
             format!(
