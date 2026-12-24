@@ -795,14 +795,26 @@ async fn a_connection_reset_before_the_request_is_whole_is_dropped() {
         .port()
         .unwrap();
     let wait = tokio::spawn(async move { listener.answer("s1").await });
-    let mut broken = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    broken.write_all(b"GET /cb").await.unwrap();
+    // As many as the listener reads at a time: were one of them kept, no
+    // further request would be taken until its time to send was over.
+    let mut broken = Vec::new();
+    for _ in 0..16 {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        s.write_all(b"GET /cb").await.unwrap();
+        broken.push(s);
+    }
     tokio::time::sleep(Duration::from_millis(200)).await;
-    reset(broken);
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    broken.into_iter().for_each(reset);
+    let asked = std::time::Instant::now();
     let request = format!("GET /cb?code=ab&state=s1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
     bytes_to(port, request.as_bytes()).await;
     assert_eq!(wait.await.unwrap().unwrap().code, Ok("ab".to_owned()));
+    // A connection that was not dropped holds its place for ten seconds.
+    assert!(
+        asked.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        asked.elapsed()
+    );
 }
 
 /// Closes with a reset in place of an orderly end.

@@ -46,3 +46,26 @@ fn an_output_that_is_not_there_ends_at_once_and_holds_nothing() {
     );
     assert!(reading.kept.lock().unwrap().0.is_empty());
 }
+
+#[test]
+fn what_git_reads_of_its_own_is_taken_away_and_nothing_else() {
+    let mut cmd = process_wrap::std::CommandWrap::with_new("git", |_| {});
+    together(&mut cmd);
+    let c = cmd.command_mut();
+    let names = [
+        "GIT_DIR",
+        "git_work_tree",
+        "Git_Pager",
+        "PATH",
+        "GITHUB_TOKEN",
+        "MY_GIT_DIR",
+    ];
+    drop_git_variables(c, names.into_iter().map(std::ffi::OsString::from));
+    let mut taken: Vec<String> = c
+        .get_envs()
+        .filter(|(_, v)| v.is_none())
+        .map(|(k, _)| k.to_string_lossy().to_ascii_uppercase())
+        .collect();
+    taken.sort();
+    assert_eq!(taken, ["GIT_DIR", "GIT_PAGER", "GIT_WORK_TREE"]);
+}

@@ -838,10 +838,17 @@ async fn a_request_that_is_cancelled_stops_waiting() {
     let binary = || Some(Message::binary(vec![0u8]));
     let (client, tx, _rx) = open(&socket(binary).await).await.unwrap();
     let asked = client.request("ping", json!({}), &tx);
+    // Given up once it waits for its answer.
     let cancel = async {
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        // The first request was `initialize`.
-        client.cancel(2, "stopped");
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        let id = loop {
+            if let Some(id) = lock(&client.waiting).open.keys().next().copied() {
+                break id;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "nothing waits");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        };
+        client.cancel(id, "stopped");
     };
     let (answer, ()) = tokio::join!(asked, cancel);
     assert_eq!(answer, Err("the connection to the server ended".to_owned()));

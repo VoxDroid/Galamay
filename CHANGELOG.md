@@ -29,6 +29,15 @@ All notable changes to Galamay. The format follows
 - With one chat open in two tabs, approving a plan could approve a newer one that
   had just taken its place and that you had not seen. Only the plan you were shown
   is approved now.
+- When you rejected a plan with a note and the AI sent a newer plan right after,
+  the call that was waiting could be told only that a newer plan took its place.
+  Your answer and your note now always reach it.
+- "Clear now" for process logs no longer deletes the file a running terminal
+  line saves its folder and variables to, or the log of a program that starts
+  while the logs are being deleted.
+- Asking for the facts of the system could wait far past its time limit when a
+  program asked for its version left a helper running. What such a program
+  starts is now ended with it.
 - A note typed for one plan stayed in the box when the AI sent a newer plan. Each
   plan starts with an empty note now.
 - Unpacking an archive could replace a file that was made under the new folder's
