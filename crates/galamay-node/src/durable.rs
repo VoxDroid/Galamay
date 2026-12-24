@@ -95,7 +95,7 @@ pub(crate) fn rename_retry(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Does `rename`, and again for a moment while another program holds a file it
 /// needs. `free` is asked before every try, and its refusal ends them.
-fn rename_while(
+pub(crate) fn rename_while(
     windows: bool,
     free: impl Fn() -> io::Result<()>,
     rename: impl Fn() -> io::Result<()>,
