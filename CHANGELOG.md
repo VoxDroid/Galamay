@@ -37,6 +37,8 @@ All notable changes to Galamay. The format follows
 - Asking for the facts of the system could wait far past its time limit when a
   program asked for its version left a helper running. What such a program
   starts is now ended with it.
+- A note typed for one plan stayed in the box when the AI sent a newer plan. Each
+  plan starts with an empty note now.
 
 ## [0.4.0] - 2026-12-23
 
