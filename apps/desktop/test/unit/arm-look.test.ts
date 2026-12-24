@@ -11,7 +11,7 @@ import { approval, preview, render, scope, settle, snapshot, started } from './h
 const T1 = 't0000000000000001';
 
 /** The window measures nothing in jsdom, so the sizes are given here. */
-const size = { width: 1000, height: 700, pageTop: 0, railEnd: 200, words: 0 };
+const size = { width: 1000, height: 700, bar: 0, pageTop: 0, railEnd: 200, words: 0 };
 let reduce = false;
 let motionListeners: (() => void)[] = [];
 let resized: (() => void)[] = [];
@@ -19,7 +19,7 @@ const rect = (left: number, top: number, width: number, height: number): DOMRect
   ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top }) as DOMRect;
 
 beforeEach(() => {
-  Object.assign(size, { width: 1000, height: 700, pageTop: 0, railEnd: 200, words: 0 });
+  Object.assign(size, { width: 1000, height: 700, bar: 0, pageTop: 0, railEnd: 200, words: 0 });
   reduce = true;
   motionListeners = [];
   resized = [];
@@ -45,6 +45,7 @@ beforeEach(() => {
       }) as unknown as MediaQueryList,
   );
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => size.width);
+  vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(() => size.width + size.bar);
   vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => size.height);
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
     if (this.tagName === 'MAIN') return rect(0, size.pageTop, size.width, 500);

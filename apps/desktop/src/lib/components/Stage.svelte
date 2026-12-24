@@ -56,6 +56,8 @@
   let onHome = $state(false);
   /** Where the page begins, below any bar over it: on Home the arm is part of the page and goes under the bar with it. */
   let pageTop = $state(0);
+  /** How wide the page's scrollbar is: the arm comes from behind it, never over it. */
+  let pageBar = $state(0);
 
   /** The words on the tag, with hidden characters shown as everywhere else. */
   const words = $derived(cutEnd(proseParts(shown?.text ?? '', true), 140));
@@ -98,6 +100,7 @@
   function measurePage(): void {
     const page = document.querySelector('main');
     pageTop = page ? Math.max(0, rectOf(page).y) : 0;
+    pageBar = page ? page.offsetWidth - page.clientWidth : 0;
   }
 
   function settle(): void {
@@ -212,7 +215,7 @@
 </script>
 
 {#if hasArm(app.look)}
-  <div class="stage" bind:this={root} aria-hidden="true" data-testid="stage" style:clip-path={onHome && pageTop > 0 ? `inset(${String(pageTop)}px 0 0 0)` : null}>
+  <div class="stage" bind:this={root} aria-hidden="true" data-testid="stage" style:clip-path={onHome && pageTop + pageBar > 0 ? `inset(${String(pageTop)}px ${String(pageBar)}px 0 0)` : null}>
     <div class="layers" style:transform={onHome ? `translateY(${-scrolled}px)` : null}>
       <canvas bind:this={back}></canvas>
       <button type="button" class="tag" tabindex="-1" data-tone={shown?.tone} bind:this={tag} hidden onclick={onopen}>

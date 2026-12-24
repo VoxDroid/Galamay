@@ -16,6 +16,11 @@ All notable changes to Galamay. The format follows
   what goes to other chats and programs, every file Galamay keeps, and how much
   of the code the tests go through.
 
+### Fixed
+
+- The app's title bar: "Connected" stands level with the buttons beside it.
+- The arm on Home no longer lies over the scrollbar.
+
 ## [0.4.0] - 2026-12-23
 
 **Before you update.** The four new chat sites need the browser's permission, so
