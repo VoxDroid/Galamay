@@ -188,14 +188,16 @@ fn load<T: DeserializeOwned + Default>(path: &Path) -> T {
 
 /// Writes a JSON file atomically: temporary file, flush, rename.
 fn save<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
-    let bytes = serde_json::to_vec(value).map_err(std::io::Error::other)?;
+    let bytes = serde_json::to_vec(value)?;
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
     {
         let mut f = fs::File::create(&tmp)?;
-        f.write_all(&bytes)?;
-        f.sync_all()?;
+        // A full disk shows here: the old file is then left as it was.
+        galamay_node::fault::at("store.write", path)
+            .and_then(|()| f.write_all(&bytes))
+            .and_then(|()| f.sync_all())?;
     }
     fs::rename(&tmp, path)
 }
@@ -215,9 +217,11 @@ pub struct PrefsFile {
 /// `file` with every value that differs between `before` and `now`, as `now`
 /// has it.
 fn with_changes(before: &Prefs, now: &Prefs, file: Prefs) -> Prefs {
-    let fields = |p: &Prefs| match serde_json::to_value(p) {
-        Ok(serde_json::Value::Object(m)) => m,
-        _ => serde_json::Map::new(),
+    let fields = |p: &Prefs| {
+        serde_json::to_value(p)
+            .ok()
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default()
     };
     let (before, mut out) = (fields(before), fields(&file));
     for (name, value) in fields(now) {
@@ -308,6 +312,36 @@ mod tests {
             assert!(p.prefs.start_in_tray);
             assert_eq!(p.prefs.language.as_deref(), Some("de"));
         }
+    }
+
+    #[test]
+    fn a_write_the_disk_refuses_leaves_the_old_file_as_it_was() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join(PREFS_FILE);
+        let mut p = PrefsFile::open(d.path());
+        p.prefs.close_window = CloseWindow::Tray;
+        assert!(p.save());
+        let before = fs::read(&file).unwrap();
+        let full =
+            galamay_node::fault::arm("store.write", d.path(), 0, std::io::ErrorKind::StorageFull);
+        p.prefs.close_window = CloseWindow::Quit;
+        assert!(!p.save());
+        assert_eq!(full.fired(), 1);
+        assert_eq!(fs::read(&file).unwrap(), before);
+    }
+
+    #[test]
+    fn what_cannot_be_written_as_json_writes_nothing() {
+        struct Never;
+        impl Serialize for Never {
+            fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("no"))
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("x.json");
+        assert_eq!(save(&file, &Never).unwrap_err().to_string(), "no");
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 0);
     }
 
     #[test]

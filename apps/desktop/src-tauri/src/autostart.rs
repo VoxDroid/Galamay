@@ -8,7 +8,8 @@
 //! in the user's `LaunchAgents` folder. The system is asked each time
 //! whether it is there, so nothing about it is kept in the data folder.
 
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 use crate::error::AppError;
 
@@ -71,35 +72,50 @@ fn command_line(exe: &str, args: &[String]) -> String {
 pub struct Autostart {
     name: String,
     command: Option<String>,
+    /// Where the system looks for what starts at sign-in.
+    place: imp::Place,
+}
+
+/// The program the entry starts. An AppImage runs from a folder that is gone
+/// when it ends; the file itself is what starts it.
+fn program(appimage: Option<OsString>, os: &str, exe: Option<PathBuf>) -> Option<PathBuf> {
+    appimage
+        .filter(|_| os == "linux")
+        .map(PathBuf::from)
+        .or(exe)
 }
 
 impl Autostart {
     /// For the running executable, with the value name and arguments
     /// [`entry`] gives.
     pub fn new(name: &str, args: &[String]) -> Self {
-        // An AppImage runs from a folder that is gone when it ends; the file
-        // itself is what starts it.
-        let exe = std::env::var_os("APPIMAGE")
-            .filter(|_| cfg!(target_os = "linux"))
-            .map(std::path::PathBuf::from)
-            .or_else(|| std::env::current_exe().ok());
+        Self::at(imp::Place::real(), name, args)
+    }
+
+    fn at(place: imp::Place, name: &str, args: &[String]) -> Self {
+        let exe = program(
+            std::env::var_os("APPIMAGE"),
+            std::env::consts::OS,
+            std::env::current_exe().ok(),
+        );
         let command = exe.and_then(|e| e.to_str().map(|e| imp::command(e, args)));
         Self {
             name: name.to_owned(),
             command,
+            place,
         }
     }
 
     /// Whether the system starts Galamay at sign-in.
     pub fn is_on(&self) -> bool {
-        imp::is_on(&self.name)
+        imp::is_on(&self.place, &self.name)
     }
 
     /// Turns it on or off. Returns whether it is on now.
     pub fn set(&self, on: bool) -> Result<bool, AppError> {
         let done = match (&self.command, on) {
-            (Some(command), true) => imp::add(&self.name, command),
-            (_, false) => imp::remove(&self.name),
+            (Some(command), true) => imp::add(&self.place, &self.name, command),
+            (_, false) => imp::remove(&self.place, &self.name),
             (None, true) => false,
         };
         if done {
@@ -132,49 +148,57 @@ mod imp {
     /// `ERROR_FILE_NOT_FOUND` as an HRESULT.
     const NOT_FOUND: i32 = 0x8007_0002_u32.cast_signed();
 
-    pub fn is_on(name: &str) -> bool {
+    /// The two keys of the current user: what starts at sign-in, and what Task
+    /// Manager says of each.
+    pub struct Place {
+        pub run: String,
+        pub approved: String,
+    }
+
+    impl Place {
+        pub fn real() -> Self {
+            Self {
+                run: RUN.to_owned(),
+                approved: APPROVED.to_owned(),
+            }
+        }
+    }
+
+    pub fn is_on(place: &Place, name: &str) -> bool {
         let there = CURRENT_USER
-            .open(RUN)
+            .open(&place.run)
             .and_then(|k| k.get_string(name))
             .is_ok();
         // Turned off in Task Manager: the first byte is odd there.
         let disabled = CURRENT_USER
-            .open(APPROVED)
+            .open(&place.approved)
             .and_then(|k| k.get_value(name))
             .is_ok_and(|v| v.first().is_some_and(|b| b % 2 == 1));
         there && !disabled
     }
 
-    pub fn add(name: &str, command: &str) -> bool {
+    pub fn add(place: &Place, name: &str, command: &str) -> bool {
         let added = CURRENT_USER
-            .create(RUN)
+            .create(&place.run)
             .and_then(|k| k.set_string(name, command))
             .is_ok();
         // Turning it on here also undoes a "Disabled" from Task Manager.
         if added {
-            let _ = forget_approval(name);
+            let _ = remove_value(&place.approved, name);
         }
         added
     }
 
-    pub fn remove(name: &str) -> bool {
-        let removed = match CURRENT_USER
-            .options()
-            .write()
-            .open(RUN)
-            .and_then(|k| k.remove_value(name))
-        {
-            Ok(()) => true,
-            Err(e) => e.code().0 == NOT_FOUND,
-        };
-        removed && forget_approval(name)
+    pub fn remove(place: &Place, name: &str) -> bool {
+        remove_value(&place.run, name) && remove_value(&place.approved, name)
     }
 
-    fn forget_approval(name: &str) -> bool {
+    /// Whether the value is not there afterwards.
+    fn remove_value(key: &str, name: &str) -> bool {
         match CURRENT_USER
             .options()
             .write()
-            .open(APPROVED)
+            .open(key)
             .and_then(|k| k.remove_value(name))
         {
             Ok(()) => true,
@@ -197,10 +221,61 @@ fn file_stem(name: &str) -> String {
     format!("com.galamay.desktop.{n:016x}")
 }
 
+/// The file that starts Galamay on Linux and macOS.
+#[cfg(any(not(windows), test))]
+mod files {
+    use std::ffi::OsString;
+    use std::path::{Path, PathBuf};
+
+    /// The folder the system `os` reads at sign-in, from the variables that
+    /// say where it is; `None` when they say nothing.
+    pub fn folder(os: &str, xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+        let home = home.map(PathBuf::from);
+        if os == "macos" {
+            return home.map(|h| h.join("Library/LaunchAgents"));
+        }
+        xdg.map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| home.map(|h| h.join(".config")))
+            .map(|config| config.join("autostart"))
+    }
+
+    /// The entry's file in that folder.
+    pub fn file(folder: &Path, os: &str, name: &str) -> PathBuf {
+        let end = if os == "macos" { "plist" } else { "desktop" };
+        folder.join(format!("{}.{end}", super::file_stem(name)))
+    }
+
+    pub fn is_on(file: &Path) -> bool {
+        // The desktop's own settings turn an entry off inside its file.
+        std::fs::read_to_string(file).is_ok_and(|t| {
+            !t.lines().any(|l| {
+                let l: String = l.chars().filter(|c| !c.is_whitespace()).collect();
+                l == "Hidden=true" || l == "X-GNOME-Autostart-enabled=false"
+            })
+        })
+    }
+
+    pub fn add(file: &Path, text: &str) -> bool {
+        file.parent()
+            .is_some_and(|d| std::fs::create_dir_all(d).is_ok())
+            && std::fs::write(file, text).is_ok()
+    }
+
+    pub fn remove(file: &Path) -> bool {
+        match std::fs::remove_file(file) {
+            Ok(()) => true,
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        }
+    }
+}
+
 /// A file that starts Galamay, written in the form the system reads.
 #[cfg(not(windows))]
 mod imp {
     use std::path::PathBuf;
+
+    use super::files;
 
     #[cfg(not(target_os = "macos"))]
     pub fn command(exe: &str, args: &[String]) -> String {
@@ -212,54 +287,35 @@ mod imp {
         super::launch_agent(exe, args)
     }
 
-    #[cfg(not(target_os = "macos"))]
-    fn file(name: &str) -> Option<PathBuf> {
-        let config = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))?;
-        Some(
-            config
-                .join("autostart")
-                .join(format!("{}.desktop", super::file_stem(name))),
-        )
+    /// The folder of the entries, when the system says where it is.
+    pub struct Place(pub Option<PathBuf>);
+
+    impl Place {
+        pub fn real() -> Self {
+            Self(files::folder(
+                std::env::consts::OS,
+                std::env::var_os("XDG_CONFIG_HOME"),
+                std::env::var_os("HOME"),
+            ))
+        }
     }
 
-    #[cfg(target_os = "macos")]
-    fn file(name: &str) -> Option<PathBuf> {
-        Some(
-            PathBuf::from(std::env::var_os("HOME")?)
-                .join("Library/LaunchAgents")
-                .join(format!("{}.plist", super::file_stem(name))),
-        )
+    fn file(place: &Place, name: &str) -> Option<PathBuf> {
+        let folder = place.0.as_deref()?;
+        Some(files::file(folder, std::env::consts::OS, name))
     }
 
-    pub fn is_on(name: &str) -> bool {
-        // The desktop's own settings turn an entry off inside its file.
-        file(name)
-            .and_then(|f| std::fs::read_to_string(f).ok())
-            .is_some_and(|t| {
-                !t.lines().any(|l| {
-                    let l: String = l.chars().filter(|c| !c.is_whitespace()).collect();
-                    l == "Hidden=true" || l == "X-GNOME-Autostart-enabled=false"
-                })
-            })
+    pub fn is_on(place: &Place, name: &str) -> bool {
+        file(place, name).is_some_and(|f| files::is_on(&f))
     }
 
-    pub fn add(name: &str, text: &str) -> bool {
-        let Some(f) = file(name) else {
-            return false;
-        };
-        f.parent()
-            .is_some_and(|d| std::fs::create_dir_all(d).is_ok())
-            && std::fs::write(&f, text.replace("{label}", &super::file_stem(name))).is_ok()
+    pub fn add(place: &Place, name: &str, text: &str) -> bool {
+        let text = text.replace("{label}", &super::file_stem(name));
+        file(place, name).is_some_and(|f| files::add(&f, &text))
     }
 
-    pub fn remove(name: &str) -> bool {
-        file(name).is_some_and(|f| match std::fs::remove_file(f) {
-            Ok(()) => true,
-            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-        })
+    pub fn remove(place: &Place, name: &str) -> bool {
+        file(place, name).is_some_and(|f| files::remove(&f))
     }
 }
 
@@ -438,9 +494,11 @@ mod tests {
     fn a_copy_with_no_command_line_cannot_be_turned_on() {
         use tauri::Manager as _;
         let app = tauri::test::mock_app();
+        let scratch = Scratch::new();
         app.manage(Autostart {
             name: "Galamay (no entry has this name)".to_owned(),
             command: None,
+            place: scratch.place(),
         });
         let e = crate::commands::set_start_at_login(app.state(), true).unwrap_err();
         assert!(
@@ -449,5 +507,226 @@ mod tests {
             "{e}"
         );
         assert!(!app.state::<Autostart>().is_on());
+    }
+
+    /// A place of this test's own to write entries to, never the one the
+    /// system reads at sign-in. Removed when the test ends.
+    #[cfg(windows)]
+    struct Scratch(String);
+
+    #[cfg(windows)]
+    impl Scratch {
+        fn new() -> Self {
+            let mut n = [0; 8];
+            getrandom::fill(&mut n).unwrap();
+            Self(format!(
+                r"Software\GalamayTest-{:016x}",
+                u64::from_le_bytes(n)
+            ))
+        }
+
+        fn place(&self) -> imp::Place {
+            imp::Place {
+                run: format!(r"{}\Run", self.0),
+                approved: format!(r"{}\Approved", self.0),
+            }
+        }
+
+        /// Writes what Task Manager keeps of an entry.
+        fn task_manager_says(&self, name: &str, bytes: &[u8]) {
+            windows_registry::CURRENT_USER
+                .create(self.place().approved)
+                .unwrap()
+                .set_bytes(name, windows_registry::Type::Bytes, bytes)
+                .unwrap();
+        }
+
+        fn approved(&self, name: &str) -> bool {
+            windows_registry::CURRENT_USER
+                .open(self.place().approved)
+                .and_then(|k| k.get_value(name))
+                .is_ok()
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = windows_registry::CURRENT_USER.remove_tree(&self.0);
+        }
+    }
+
+    #[cfg(not(windows))]
+    struct Scratch(tempfile::TempDir);
+
+    #[cfg(not(windows))]
+    impl Scratch {
+        fn new() -> Self {
+            Self(tempfile::tempdir().unwrap())
+        }
+
+        fn place(&self) -> imp::Place {
+            imp::Place(Some(self.0.path().join("entries")))
+        }
+    }
+
+    const NAME: &str = "Galamay (a test entry)";
+
+    fn scratched(scratch: &Scratch) -> Autostart {
+        Autostart::at(scratch.place(), NAME, &["--autostart".to_owned()])
+    }
+
+    #[test]
+    fn it_is_turned_on_and_off_and_off_again() {
+        let scratch = Scratch::new();
+        let a = scratched(&scratch);
+        assert!(!a.is_on());
+        // Nothing to remove is not a failure.
+        assert_eq!(a.set(false), Ok(false));
+        assert_eq!(a.set(true), Ok(true));
+        assert!(a.is_on());
+        assert!(scratched(&scratch).is_on());
+        assert_eq!(a.set(false), Ok(false));
+        assert!(!a.is_on());
+        assert_eq!(a.set(false), Ok(false));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn what_task_manager_turned_off_is_off_until_it_is_turned_on_here_again() {
+        let scratch = Scratch::new();
+        let a = scratched(&scratch);
+        assert_eq!(a.set(true), Ok(true));
+        // Task Manager keeps an even first byte for enabled, odd for disabled.
+        scratch.task_manager_says(NAME, &[2, 0, 0]);
+        assert!(a.is_on());
+        scratch.task_manager_says(NAME, &[3, 0, 0]);
+        assert!(!a.is_on());
+        assert_eq!(a.set(true), Ok(true));
+        assert!(!scratch.approved(NAME), "the old answer is forgotten");
+        // Turning it off leaves nothing of it behind.
+        scratch.task_manager_says(NAME, &[3, 0, 0]);
+        assert_eq!(a.set(false), Ok(false));
+        assert!(!scratch.approved(NAME));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_entry_the_system_refuses_is_told_to_the_user() {
+        let scratch = Scratch::new();
+        // Longer than the system takes for the name of a value or of a key.
+        let endless = "x".repeat(20_000);
+        let refused = |a: &Autostart, on| {
+            let e = a.set(on).unwrap_err().to_string();
+            let what = if on { "add" } else { "remove" };
+            assert!(
+                e.starts_with(&format!("The system did not let Galamay {what} itself")),
+                "{e}"
+            );
+        };
+        let mut a = scratched(&scratch);
+        assert_eq!(a.set(true), Ok(true));
+        a.name.clone_from(&endless);
+        refused(&a, true);
+        assert!(!a.is_on());
+        // Task Manager's key cannot be opened: the entry is not said to be gone.
+        let mut a = scratched(&scratch);
+        a.place.approved = endless.clone();
+        refused(&a, false);
+        // Nor when the key it starts from cannot be opened.
+        let mut a = scratched(&scratch);
+        a.place.run = endless;
+        refused(&a, false);
+        refused(&a, true);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn an_entry_that_cannot_be_written_is_told_to_the_user() {
+        let scratch = Scratch::new();
+        let a = scratched(&scratch);
+        // A file is where the folder of the entries would be.
+        std::fs::write(scratch.0.path().join("entries"), "in the way").unwrap();
+        let e = a.set(true).unwrap_err().to_string();
+        assert!(
+            e.starts_with("The system did not let Galamay add itself"),
+            "{e}"
+        );
+        assert!(!a.is_on());
+        // Nowhere to write at all.
+        let nowhere = Autostart::at(imp::Place(None), NAME, &[]);
+        assert!(nowhere.set(true).is_err());
+        assert!(nowhere.set(false).is_err());
+        assert!(!nowhere.is_on());
+    }
+
+    #[test]
+    fn an_appimage_starts_from_its_own_file_and_every_other_copy_from_the_program() {
+        let exe = || Some(PathBuf::from("galamay"));
+        let image = || Some(OsString::from("Galamay.AppImage"));
+        assert_eq!(
+            program(image(), "linux", exe()).unwrap(),
+            Path::new("Galamay.AppImage")
+        );
+        assert_eq!(program(None, "linux", exe()), exe());
+        // The variable means nothing elsewhere.
+        assert_eq!(program(image(), "windows", exe()), exe());
+        assert_eq!(program(None, "macos", None), None);
+    }
+
+    #[test]
+    fn the_folder_of_the_entries_is_the_one_the_system_reads() {
+        let here = std::env::temp_dir();
+        let (xdg, home) = (here.join("x"), here.join("h"));
+        let folder = |os, xdg: Option<&Path>, home: Option<&Path>| {
+            files::folder(os, xdg.map(Into::into), home.map(Into::into))
+        };
+        assert_eq!(
+            folder("linux", Some(&xdg), Some(&home)),
+            Some(xdg.join("autostart"))
+        );
+        // A relative XDG folder is not one, as the specification says.
+        for xdg in [None, Some(Path::new("relative"))] {
+            assert_eq!(
+                folder("linux", xdg, Some(&home)),
+                Some(home.join(".config").join("autostart"))
+            );
+        }
+        assert_eq!(folder("linux", None, None), None);
+        assert_eq!(
+            folder("macos", Some(&xdg), Some(&home)),
+            Some(home.join("Library/LaunchAgents"))
+        );
+        assert_eq!(folder("macos", Some(&xdg), None), None);
+        assert_eq!(
+            files::file(&here, "macos", "Galamay"),
+            here.join("com.galamay.desktop.plist")
+        );
+        assert_eq!(
+            files::file(&here, "linux", "Galamay"),
+            here.join("com.galamay.desktop.desktop")
+        );
+    }
+
+    #[test]
+    fn an_entry_file_that_says_it_is_off_is_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("new").join("entry");
+        assert!(!files::is_on(&file));
+        assert!(files::remove(&file), "nothing to remove is no failure");
+        assert!(files::add(&file, "[Desktop Entry]\n"));
+        assert!(files::is_on(&file));
+        for off in ["Hidden = true", "X-GNOME-Autostart-enabled=false"] {
+            assert!(files::add(&file, &format!("[Desktop Entry]\n{off}\n")));
+            assert!(!files::is_on(&file), "{off}");
+        }
+        assert!(files::remove(&file));
+        assert!(!file.exists());
+        // A folder cannot be written over or removed as a file.
+        let folder = dir.path().join("new");
+        assert!(!files::add(&folder, "x"));
+        assert!(!files::remove(&folder));
+        assert!(folder.is_dir());
+        assert!(!files::add(Path::new(""), "x"));
     }
 }
