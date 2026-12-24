@@ -8,9 +8,10 @@ mod common;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use common::*;
-use galamay_node::{Outcome, Status};
+use galamay_node::{Checkpoint, NodeOptions, Outcome, Status};
 use serde_json::json;
 
 /// Most bytes one archive may hold, as the program has it.
@@ -353,4 +354,44 @@ fn a_source_larger_than_an_archive_holds_is_refused() {
     let o = zip_to(&e, &["big.bin"], "out.zip");
     refused(&e, &o, "these sources hold more");
     assert!(!e.sp("out.zip").exists());
+}
+
+#[test]
+fn what_appears_while_extracting_is_not_replaced() {
+    let target: Arc<Mutex<Option<(std::path::PathBuf, bool)>>> = Arc::default();
+    let at = Arc::clone(&target);
+    let e = Env::with(NodeOptions {
+        checkpoint: Some(Arc::new(move |c| {
+            if c == Checkpoint::Pending
+                && let Some((p, folder)) = at.lock().unwrap().take()
+            {
+                if folder {
+                    fs::create_dir(p).unwrap();
+                } else {
+                    fs::write(p, "mine").unwrap();
+                }
+            }
+        })),
+        ..NodeOptions::default()
+    });
+    archive(&e.sp("in.zip"), &["a.txt"]);
+    for folder in [false, true] {
+        *target.lock().unwrap() = Some((e.sp("out"), folder));
+        let o = unzip(&e, "in.zip");
+        assert_eq!(o.status, Status::Error, "{folder}: {}", o.body);
+        assert!(
+            o.body
+                .contains("appeared while Galamay was extracting, so Galamay did not replace it."),
+            "{}",
+            o.body
+        );
+        if folder {
+            assert_eq!(fs::read_dir(e.sp("out")).unwrap().count(), 0);
+            fs::remove_dir(e.sp("out")).unwrap();
+        } else {
+            assert_eq!(fs::read_to_string(e.sp("out")).unwrap(), "mine");
+            fs::remove_file(e.sp("out")).unwrap();
+        }
+        assert_no_temps(&e.scope);
+    }
 }

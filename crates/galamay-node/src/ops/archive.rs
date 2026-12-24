@@ -10,7 +10,9 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use super::{Fail, OpResult, exists, parent_of, require_folder, s};
 use crate::db::OpRecord;
-use crate::durable::{place_file_no_clobber, remove_temp, remove_tree, sync_dir, temp_in};
+use crate::durable::{
+    place_dir_no_clobber, place_file_no_clobber, remove_temp, remove_tree, sync_dir, temp_in,
+};
 use crate::find;
 use crate::hash::{self, hash_file};
 use crate::node::Inner;
@@ -453,7 +455,8 @@ impl Inner {
                 format!("Galamay could not record the extraction in its journal ({e})."),
             ));
         }
-        if let Err(e) = fs::rename(&temp, to) {
+        // A plain rename would replace a file made under this name meanwhile.
+        if let Err(e) = place_dir_no_clobber(&temp, to) {
             let msg = if exists(to) {
                 format!(
                     "{ts} appeared while Galamay was extracting, so Galamay did not replace it."
