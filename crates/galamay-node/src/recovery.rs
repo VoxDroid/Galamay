@@ -27,6 +27,15 @@ fn is_empty_dir(p: &Path) -> bool {
         && fs::read_dir(p).is_ok_and(|mut r| r.next().is_none())
 }
 
+/// Removes `p` if it is an empty folder: what Galamay leaves at a folder's new
+/// name when it stops while placing it there (see
+/// [`crate::durable::place_dir_no_clobber`]).
+fn remove_reserved_folder(p: &Path) {
+    if is_empty_dir(p) {
+        let _ = fs::remove_dir(p);
+    }
+}
+
 /// Where an interrupted relocation stands.
 enum Reloc {
     /// The item is at the target (any leftovers are described).
@@ -150,9 +159,7 @@ fn is_away(p: &Path) -> bool {
 fn reloc_recover(src: &Path, dst: &Path, is_dir: bool, progress: Option<&Progress>) -> Reloc {
     let drop_reservation = || {
         if is_dir {
-            if is_empty_dir(dst) {
-                let _ = fs::remove_dir(dst);
-            }
+            remove_reserved_folder(dst);
         } else {
             remove_placeholder(dst);
         }
@@ -267,6 +274,9 @@ impl Inner {
             } => {
                 let t = Path::new(temp);
                 if exists(t) {
+                    // Before the temporary folder, so that a stop here is
+                    // settled at the next start too.
+                    remove_reserved_folder(Path::new(path));
                     let _ = crate::durable::remove_tree(t);
                     failed(
                         rec,
@@ -473,6 +483,10 @@ impl Inner {
                     aside, removing, ..
                 }) if exists(Path::new(aside)) => {
                     let a = Path::new(aside);
+                    // Left by a stop while the folder was put back.
+                    if !*removing {
+                        remove_reserved_folder(Path::new(path));
+                    }
                     let same = fingerprint.is_some()
                         && crate::hash::fingerprint(a, true).ok() == *fingerprint;
                     if *removing || same {
@@ -510,6 +524,9 @@ impl Inner {
                 match &row.progress {
                     Some(Progress::Aside { aside, .. }) if exists(Path::new(aside)) => {
                         let a = Path::new(aside);
+                        // The empty file that held the name, left by a stop
+                        // while the file was put back.
+                        remove_placeholder(p);
                         if hash_is(a, hash) {
                             let _ = remove_file_forced(a);
                             undone(FINISHED)
