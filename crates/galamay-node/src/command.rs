@@ -889,6 +889,12 @@ mod system_tests {
         let (node, work) = commands_in(&base);
         let program = base.join("tool.exe");
         std::fs::write(&program, "never started").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let runs = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(&program, runs).unwrap();
+        }
         let _no = crate::fault::arm(
             "command.step",
             &base,
