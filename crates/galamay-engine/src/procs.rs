@@ -3547,8 +3547,10 @@ impl Procs {
     fn state_of_this_run(&self, path: &Path) -> Option<bool> {
         path.extension()
             .filter(|x| *x == crate::terminal::STATE_EXT)?;
-        let name = path.file_name()?.to_string_lossy();
-        Some(name.starts_with(&self.inner.run_tag))
+        Some(
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(&self.inner.run_tag)),
+        )
     }
 
     /// Deletes logs as the retention setting and the caps say. Logs of
