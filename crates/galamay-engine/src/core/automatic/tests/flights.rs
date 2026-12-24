@@ -809,3 +809,15 @@ async fn a_chat_is_not_given_back_while_another_message_is_on_its_way() {
     assert_eq!(r.core.alone(1), Some("A task"));
     assert!(r.core.auto.store.data.unconfirmed.contains("chat1"));
 }
+
+/// A tab that is gone holds nothing for the chat, not even the state it was in
+/// last: no message goes, for want of a tab.
+#[tokio::test]
+async fn a_tab_that_is_gone_does_not_count_as_busy() {
+    let mut r = away();
+    let tab = r.core.tabs.get_mut(&1).unwrap();
+    tab.present = false;
+    tab.state = AdapterState::Busy;
+    let why = r.core.free_tab(None, "chat1", r.core.wall()).unwrap_err();
+    assert!(!why.contains("still writing"), "{why}");
+}
