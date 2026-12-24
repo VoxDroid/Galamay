@@ -3402,6 +3402,27 @@ mod feature_tests {
     /// Wherever the reading is when the time runs out, it says so and does
     /// not pass what it has for the whole.
     #[test]
+    fn a_page_tree_larger_than_is_walked_says_there_may_be_more() {
+        // Four nodes that name one page so often that it is too many.
+        let kids = "7 0 R ".repeat(MAX_PAGE_NODES / 3);
+        let node = o(&format!("<< /Type /Pages /Kids [{kids}] >>"));
+        let objects = [
+            o("<< /Type /Catalog /Pages 2 0 R >>"),
+            o("<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] >>"),
+            node.clone(),
+            node.clone(),
+            node.clone(),
+            node,
+            o("<< /Type /Page /Contents 8 0 R >>"),
+            stream("", SHOW),
+        ];
+        let data = pdf(&objects, "");
+        let read = extract_until(&data, usize::MAX, Path::new("pdf-wide"), far()).unwrap();
+        assert_eq!(read.pages, 1);
+        assert!(read.pages_capped);
+    }
+
+    #[test]
     fn whenever_the_time_runs_out_it_is_said() {
         let packed = format!("8 0 {PLAIN}");
         let objects = [

@@ -195,18 +195,15 @@ fn reached_on(windows: bool, program: &Path) -> Vec<PathBuf> {
         };
         at = at.parent().unwrap_or(Path::new("/")).join(to);
         // The folder is made real, so that a check of where it lies holds.
-        if let (Some(dir), Some(name)) = (at.parent(), at.file_name()) {
-            if let Ok(dir) = dir.canonicalize() {
-                at = dir.join(name);
-            }
-        }
+        let real = at
+            .parent()
+            .zip(at.file_name())
+            .and_then(|(dir, name)| Some(dir.canonicalize().ok()?.join(name)));
+        at = real.unwrap_or(at);
         out.push(at.clone());
     }
-    if let Ok(real) = program.canonicalize() {
-        if !out.contains(&real) {
-            out.push(real);
-        }
-    }
+    let real = program.canonicalize().ok().filter(|r| !out.contains(r));
+    out.extend(real);
     out
 }
 
@@ -354,9 +351,10 @@ impl Inner {
 
     /// `p` with its folder made real and its own name kept, when it exists.
     fn with_real_folder(&self, p: &Path) -> Option<PathBuf> {
-        let name = p.file_name()?;
-        let at = self.real(p.parent()?)?.join(name);
-        at.exists().then_some(at)
+        p.file_name()
+            .zip(p.parent())
+            .and_then(|(name, dir)| Some(self.real(dir)?.join(name)))
+            .filter(|at| at.exists())
     }
 
     /// Finds a bare name in the folders of PATH on Linux and macOS. A link
@@ -549,7 +547,12 @@ impl Inner {
             if let Some(why) = paths::sensitive_reason(step) {
                 return Err(format!("{shown} is protected: {why}."));
             }
-            if is_within(step, &self.data_dir) || self.inside_data_dir(step).unwrap_or(true) {
+            // What cannot be told to lie outside it counts as inside.
+            let inside = crate::fault::at("command.step", step)
+                .map_err(|e| e.to_string())
+                .and_then(|()| self.inside_data_dir(step))
+                .unwrap_or(true);
+            if is_within(step, &self.data_dir) || inside {
                 return Err(format!(
                     "{shown} is inside Galamay's own data folder, which no command may run from."
                 ));
@@ -808,5 +811,49 @@ mod system_tests {
         assert!(not.starts_with("Git was not found"), "{not}");
         let not = inner.find_git_on(true, &only).unwrap_err();
         assert!(not.starts_with("Git was not found"), "{not}");
+    }
+
+    /// A link to nothing, and a program spelled another way than the disk
+    /// spells it, are followed as far as they go.
+    #[test]
+    fn what_a_link_leads_to_is_followed_as_far_as_it_goes() {
+        let d = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(d.path()).unwrap();
+        std::fs::write(base.join("tool"), "x").unwrap();
+        let steps = reached_on(false, &d.path().join("tool"));
+        assert_eq!(
+            steps.last().unwrap().canonicalize().unwrap(),
+            base.join("tool")
+        );
+        let link = base.join("nowhere");
+        link_to(&link, &base.join("gone").join("deeper"));
+        let steps = reached_on(false, &link);
+        assert_eq!(steps.len(), 2, "{steps:?}");
+        assert!(steps[1].ends_with("gone/deeper"), "{steps:?}");
+    }
+
+    #[test]
+    fn a_link_never_makes_a_command_less_risky() {
+        let d = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(d.path()).unwrap();
+        std::fs::create_dir(base.join("ls")).unwrap();
+        link_to(&base.join("rm"), &base.join("ls"));
+        let args = args(&["-rf", "/"]);
+        let risk = risk_on(false, &base.join("rm"), &args);
+        assert_eq!(risk.class, galamay_protocol::wire::CommandClass::Dangerous);
+    }
+
+    #[test]
+    fn a_folder_named_like_a_program_or_no_folder_at_all_is_not_found() {
+        let d = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(d.path()).unwrap();
+        std::fs::create_dir_all(base.join("bin").join("tool")).unwrap();
+        let (node, _) = Node::open(base.join("data")).unwrap();
+        let inner = node.lock().unwrap();
+        for folder in [base.join("bin"), base.join("none")] {
+            let path_var = std::env::join_paths([&folder]).unwrap();
+            let why = inner.find_by_name("tool", &path_var).unwrap_err();
+            assert!(why.contains("tool"), "{why}");
+        }
     }
 }

@@ -274,9 +274,9 @@ fn bmp_size(d: &[u8]) -> Option<(u32, u32)> {
     match le32(d, 14)? {
         12 => Some((le16(d, 18)?, le16(d, 20)?)),
         n if n >= 40 => {
-            let w = i32::from_le_bytes(d.get(18..22)?.try_into().ok()?);
-            let h = i32::from_le_bytes(d.get(22..26)?.try_into().ok()?);
-            Some((w.unsigned_abs(), h.unsigned_abs()))
+            // Both are signed: a negative height is a picture top down.
+            let side = |at| le32(d, at).map(|v| v.cast_signed().unsigned_abs());
+            side(18).zip(side(22))
         }
         _ => None,
     }
@@ -656,6 +656,8 @@ mod last_tests {
         let mut header = [0u8; 40];
         header[14] = 20;
         assert_eq!(bmp(&header), Err(DAMAGED.to_owned()));
+        header[14] = 40;
+        assert_eq!(bmp(&header[..20]), Err(DAMAGED.to_owned()));
         let missing = std::path::Path::new("no such file");
         assert_eq!(
             head_of(missing).unwrap_err().kind(),

@@ -2693,4 +2693,20 @@ mod refusal_tests {
             assert!(why.ends_with("is not a regular file."), "{why}");
         }
     }
+
+    #[test]
+    fn a_listing_with_an_entry_that_cannot_be_read_is_refused() {
+        let e = Env::new();
+        let folder = e.folder("listed");
+        fs::write(folder.join("a"), "a").unwrap();
+        let _no = crate::fault::arm(
+            "durable.entry",
+            &folder,
+            0,
+            std::io::ErrorKind::PermissionDenied,
+        );
+        let inner = e.node.lock().unwrap();
+        let why = said(inner.op_list(&folder, 0));
+        assert!(why.starts_with("Could not list "), "{why}");
+    }
 }

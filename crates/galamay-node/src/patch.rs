@@ -871,6 +871,16 @@ mod tests {
         let fp = one("--- x\n+++ x\n@@ -2,0 +3,1 @@\n+z\n");
         assert_eq!(apply("a\nb\n", &fp, "x").unwrap().text, "a\nb\nz\n");
     }
+
+    /// A header of git that neither makes nor deletes a file says nothing of
+    /// its own.
+    #[test]
+    fn a_header_for_another_file_that_changes_nothing_is_passed_over() {
+        let text = "diff --git a/x b/x\nindex 1111111..2222222 100644\n--- a/y\n+++ b/y\n@@ -1 +1 @@\n-a\n+b\n";
+        let files = parse(text).unwrap();
+        let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["y"]);
+    }
 }
 
 #[cfg(test)]

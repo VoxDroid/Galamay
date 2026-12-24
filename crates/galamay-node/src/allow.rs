@@ -410,7 +410,7 @@ fn same_kind(args: &[String], f: &RunFacts) -> bool {
         return true;
     }
     let own = crate::risk::classify(&f.path, args).why;
-    own == f.why && (!args.is_empty() && !f.why.is_empty() || f.why == crate::risk::UNKNOWN)
+    own == f.why && (!args.is_empty() || f.why == crate::risk::UNKNOWN)
 }
 
 fn is_full_path(windows: bool, p: &str) -> bool {

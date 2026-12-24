@@ -2401,8 +2401,10 @@ mod refusal_tests {
     #[test]
     fn a_grant_whose_folder_cannot_be_identified_once_is_removed_where_it_is_listed() {
         let (_d, node, _, inside) = nested();
-        let _once = crate::fault::arm("node.identity", &inside, 0, StorageFull);
+        let real = fs::canonicalize(&inside).unwrap();
+        let once = crate::fault::arm("node.identity", &real, 0, StorageFull);
         let report = node.remove_scope_report(&display(&inside)).unwrap();
+        assert!(once.fired() > 0);
         assert_eq!(report.changes.len(), 1, "{report:?}");
         assert!(matches!(report.changes[0], RemovalChange::Removed { .. }));
         assert_eq!(node.scopes().unwrap().len(), 1);
@@ -2460,5 +2462,46 @@ mod refusal_tests {
                 .execute_one("t", &request, &[deny], None, &mut HashSet::new());
         assert_eq!(out.status, Status::Denied, "{}", out.body);
         assert!(!outer.join("new").exists());
+    }
+
+    #[test]
+    fn a_grant_from_before_that_cannot_be_read_again_stops_the_start() {
+        let (d, node, ..) = nested();
+        let data = fs::canonicalize(d.path()).unwrap().join("data");
+        drop(node);
+        rusqlite::Connection::open(data.join("journal.db"))
+            .unwrap()
+            .execute("UPDATE grants SET ident = NULL", [])
+            .unwrap();
+        let why = {
+            let _no = crate::fault::arm("db.scopes", &data, 1, StorageFull);
+            Node::open(data.clone()).map(|_| ()).unwrap_err()
+        };
+        assert!(why.to_string().contains("db.scopes failed"), "{why}");
+        // The start after it finds them by where they are.
+        let (node, _) = Node::open(data).unwrap();
+        assert_eq!(node.scopes().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_step_that_ran_no_command_takes_no_news_of_one() {
+        let (_d, node, ..) = nested();
+        let record = crate::db::OpRecord::Note { text: "n".into() };
+        let (_, step) = node
+            .lock()
+            .unwrap()
+            .db
+            .insert_pending(crate::db::NewRow {
+                task: "t",
+                call_id: "c",
+                tool: "note",
+                summary: "s",
+                record: &record,
+                progress: None,
+                allowed_by: None,
+                chat: None,
+            })
+            .unwrap();
+        assert!(node.run_not_started("t", step, "why").is_err());
     }
 }

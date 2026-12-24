@@ -880,7 +880,8 @@ pub(crate) fn walk_folders(
             Err(e) if is_missing(&e) => continue,
             Err(e) => return Err(e),
         };
-        if !meta.is_dir() || meta.file_type().is_symlink() {
+        // A link is not a folder by its own metadata.
+        if !meta.is_dir() {
             continue;
         }
         let id = identity(a)?;
@@ -1365,6 +1366,27 @@ mod tests {
                 .contains("could not tell what kind of drive")
         );
     }
+
+    #[test]
+    fn a_home_too_short_to_stand_for_is_left_as_it_is_and_case_counts_where_it_does() {
+        let text = "see /Home/me/a and /home/me/b";
+        assert_eq!(tilde_on(false, "see /x/a", Path::new("/x")), "see /x/a");
+        assert_eq!(
+            tilde_on(false, text, Path::new("/home/me")),
+            "see /Home/me/a and ~/b"
+        );
+        assert_eq!(
+            tilde_on(true, text, Path::new("/home/me")),
+            "see ~/a and ~/b"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_letter_with_no_slash_after_it_is_no_path() {
+        let why = parse("//?/C:folder", None).unwrap_err();
+        assert!(why.ends_with("is not a valid path."), "{why}");
+    }
 }
 
 /// Section 5 and PRIVACY.md: `text` for the AI with the user's home folder
@@ -1387,6 +1409,12 @@ pub fn home_as_tilde(text: &str, home: &Path) -> String {
 }
 
 fn tilde_for(text: &str, home: &Path) -> String {
+    tilde_on(cfg!(any(windows, target_os = "macos")), text, home)
+}
+
+/// [`tilde_for`] on a system that takes no notice of letter case (`folds`),
+/// or does.
+fn tilde_on(folds: bool, text: &str, home: &Path) -> String {
     let shown = display_full(home);
     let shown = shown.trim_end_matches('/');
     let home: Vec<char> = shown.chars().collect();
@@ -1394,7 +1422,6 @@ fn tilde_for(text: &str, home: &Path) -> String {
         return text.to_owned();
     }
     // Where the system takes no notice of letter case, so does this.
-    let folds = cfg!(any(windows, target_os = "macos"));
     let same = |a: char, b: char| a == b || (folds && a.to_lowercase().eq(b.to_lowercase()));
     let opens = |c: char| c.is_whitespace() || "\"'`([{<".contains(c);
     let chars: Vec<char> = text.chars().collect();

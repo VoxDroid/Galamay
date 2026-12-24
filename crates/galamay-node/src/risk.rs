@@ -953,9 +953,10 @@ impl Scanner {
         self.d == Dialect::Ps
             && self.word == "--%"
             && (self.cmd.called || !self.cmd.words.is_empty())
-            && self.i >= 5
-            && self.c[self.i - 4..self.i - 1] == ['-', '-', '%']
-            && self.c[self.i - 5].is_whitespace()
+            && matches!(
+                self.c.get(..self.i),
+                Some([.., before, '-', '-', '%', _]) if before.is_whitespace()
+            )
     }
 
     /// After `--%`: the rest of the line goes to the program as it stands.
@@ -7136,7 +7137,9 @@ mod tests {
             let text = format!("{before}{AFTER}");
             check(&[("pwsh", &["-Command", &text], Dangerous)]);
         }
-        check(&[("bash", &["-c", "echo $$; rm -rf /"], Dangerous)]);
+        for line in ["echo $$; rm -rf /", "echo $?; rm -rf /"] {
+            check(&[("bash", &["-c", line], Dangerous)]);
+        }
     }
 
     #[test]

@@ -1460,4 +1460,23 @@ mod refusal_tests {
         assert!(e.to_string().contains("a special file"), "{e}");
         assert!(!dst.exists());
     }
+
+    #[test]
+    fn what_cannot_be_put_back_stops_the_restore_and_what_is_not_removable_stays() {
+        let d = tempfile::tempdir().unwrap();
+        let (src, copy) = (d.path().join("src"), d.path().join("copy"));
+        fs::create_dir(&copy).unwrap();
+        fs::write(copy.join("a"), "a").unwrap();
+        let made = copy_tree_verified(&copy, &src, &|| {}).unwrap();
+        fs::remove_file(src.join("a")).unwrap();
+        {
+            let _no = fault::arm("durable.place", &src, 0, StorageFull);
+            refused(restore_from_copy(&src, &copy, true, &made), "durable.place");
+        }
+        assert!(!src.join("a").exists() && copy.join("a").exists());
+        // A file is no folder to remove, and a folder no file.
+        assert!(remove_dir_forced(&copy.join("a")).is_err());
+        assert!(remove_file_forced(&src).is_err());
+        assert!(src.is_dir() && copy.join("a").exists());
+    }
 }

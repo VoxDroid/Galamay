@@ -1324,4 +1324,23 @@ mod refusal_tests {
             kept
         );
     }
+
+    #[test]
+    fn grants_that_cannot_be_read_and_a_step_that_cannot_be_written_are_errors() {
+        let d = tempfile::tempdir().unwrap();
+        let mut db = Db::open(&d.path().join("j.db"), "j").unwrap();
+        let record = OpRecord::Note { text: "n".into() };
+        for (point, words) in [
+            ("db.scopes", "db.scopes failed"),
+            ("db.insert", "db.insert failed"),
+        ] {
+            let _no = crate::fault::arm(point, d.path(), 0, StorageFull);
+            let why = match point {
+                "db.scopes" => db.scopes().map(|_| ()).unwrap_err(),
+                _ => db.insert_pending(note(&record)).map(|_| ()).unwrap_err(),
+            };
+            assert!(why.to_string().contains(words), "{why}");
+        }
+        assert!(db.task_rows("t").unwrap().is_empty());
+    }
 }

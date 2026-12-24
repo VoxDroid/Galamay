@@ -1646,4 +1646,36 @@ mod failure_tests {
         assert!(late.fired() > 0);
         assert_eq!(why, "The query ran longer than 5 seconds and was stopped.");
     }
+
+    #[test]
+    fn a_cell_that_is_long_only_as_shown_says_its_length() {
+        let text = "\u{1}".repeat(CELL_CHARS / 2);
+        let shown = cell(ValueRef::Text(text.as_bytes()));
+        assert!(
+            shown.ends_with(&format!("… ({} characters)", CELL_CHARS / 2)),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_schema_whose_time_is_up_is_not_passed_off_as_whole() {
+        let (_d, data, p) = database(ONE_ROW);
+        let none = QueryLimits {
+            time: Duration::ZERO,
+        };
+        let said = match schema(data.path(), &p, None, none) {
+            Ok(text) | Err(text) => text,
+        };
+        assert!(!said.contains("(1 column"), "{said}");
+    }
+
+    /// Windows takes no long path as it is, so SQLite is given the whole one,
+    /// which there is only for a file that exists.
+    #[cfg(windows)]
+    #[test]
+    fn a_long_path_to_no_file_opens_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let long = d.path().join("a".repeat(120)).join("b".repeat(130));
+        assert!(connect(&long, OpenFlags::SQLITE_OPEN_READ_ONLY).is_err());
+    }
 }

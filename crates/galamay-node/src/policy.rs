@@ -2819,7 +2819,8 @@ impl Inner {
                 ));
             }
         };
-        if !meta.is_dir() || meta.file_type().is_symlink() {
+        // A link is not a folder by its own metadata.
+        if !meta.is_dir() {
             return Ok(());
         }
         // Granted folders and the data folder are recognized by identity on
@@ -3011,6 +3012,11 @@ pub(crate) enum Stamp {
     Unreadable,
 }
 
+/// The size of a file and the time it was last changed.
+fn size_and_time(m: &fs::Metadata) -> (u64, Option<i128>) {
+    (m.len(), m.modified().ok().and_then(crate::text::nanos))
+}
+
 impl Stamp {
     /// The entry at `p` now, without following a link.
     pub(crate) fn of(p: &Path) -> Stamp {
@@ -3025,7 +3031,7 @@ impl Stamp {
             Err(_) => return (Stamp::Unreadable, None),
         };
         let t = m.file_type();
-        if t.is_dir() && !t.is_symlink() {
+        if t.is_dir() {
             let walk = crate::hash::walk_folder(p, SUBTREE_LIMIT);
             let stamp = match walk.manifest {
                 Ok(Some(contents)) => Stamp::Folder { contents },
@@ -3039,13 +3045,11 @@ impl Stamp {
                 file: fs::metadata(p)
                     .ok()
                     .filter(fs::Metadata::is_file)
-                    .map(|m| (m.len(), m.modified().ok().and_then(crate::text::nanos))),
+                    .map(|m| size_and_time(&m)),
             }
         } else if t.is_file() {
-            Stamp::File {
-                len: m.len(),
-                mtime: m.modified().ok().and_then(crate::text::nanos),
-            }
+            let (len, mtime) = size_and_time(&m);
+            Stamp::File { len, mtime }
         } else {
             Stamp::Other
         };
@@ -3880,6 +3884,9 @@ mod refusal_tests {
         let mut other = preview.clone();
         other.tool = "fs.write".into();
         assert!(!matches_preview(&preview, &paths, &other, &paths));
+        let mut fewer = preview.clone();
+        fewer.effects.clear();
+        assert!(!matches_preview(&preview, &paths, &fewer, &paths));
         let mut sent = preview.clone();
         sent.external = Some(
             serde_json::from_value(serde_json::json!(
@@ -3928,5 +3935,41 @@ mod refusal_tests {
             .unwrap_err();
         assert!(why.contains("would be larger than"), "{why}");
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_patch_that_does_not_fit_a_new_file_is_not_planned() {
+        let e = Env::new();
+        let path = e.folder("scope").join("new.txt");
+        let patch = format!(
+            "--- /dev/null\n+++ {}\n@@ -1 +1 @@\n-old\n+new\n",
+            paths::display_raw(&path).replace('\\', "/")
+        );
+        let request = Request::new("c", "fs.patch", serde_json::json!({ "patch": patch }));
+        let planned = e.node.plan("t", &[request]).unwrap().remove(0);
+        assert_eq!(planned.verdict, Verdict::Blocked, "{}", planned.reason);
+        assert!(planned.reason.contains("new.txt"), "{}", planned.reason);
+        assert!(!path.exists());
+    }
+
+    /// A file larger than Galamay writes is left out of a replacement.
+    #[test]
+    fn a_file_too_large_to_write_is_not_replaced_in() {
+        let e = Env::new();
+        let scope = e.folder("scope");
+        fs::write(scope.join("small.txt"), "needle").unwrap();
+        fs::write(
+            scope.join("large.txt"),
+            "needle".repeat(tools::WRITE_MAX / 6 + 1),
+        )
+        .unwrap();
+        let request = Request::new(
+            "c",
+            "fs.replace",
+            serde_json::json!({"path": paths::display_raw(&scope), "old": "needle", "new": "x"}),
+        );
+        let planned = e.node.plan("t", &[request]).unwrap().remove(0);
+        assert_eq!(planned.effects.len(), 1, "{planned:?}");
+        assert!(format!("{planned:?}").contains("small.txt"));
     }
 }
