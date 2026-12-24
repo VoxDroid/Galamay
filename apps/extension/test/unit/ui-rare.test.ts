@@ -15,7 +15,6 @@ import { fakeBrowser } from './page-fake.ts';
 import { panelBrowser, settle, snapshot, tab, task, type PanelBrowser } from './panel-world.ts';
 
 let shown: ReturnType<typeof mount> | null = null;
-
 beforeEach(() => {
   vi.useFakeTimers();
 });

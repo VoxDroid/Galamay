@@ -109,10 +109,9 @@
     };
   });
 
-  function decide(calls: CallPreview[], allow: boolean, remember: Remember): void {
-    if (!task) return;
+  function decide(taskId: string, calls: CallPreview[], allow: boolean, remember: Remember): void {
     notice = null;
-    bg?.post({ k: 'decision', task: task.task, calls: calls.map((c) => ({ call_id: c.call_id, preview: c.preview })), allow, remember });
+    bg?.post({ k: 'decision', task: taskId, calls: calls.map((c) => ({ call_id: c.call_id, preview: c.preview })), allow, remember });
   }
 
   function stop(): void {
@@ -342,7 +341,7 @@
             {task}
             {connected}
             session={snapshot.session}
-            {decide}
+            decide={(calls: CallPreview[], allow: boolean, remember: Remember) => decide(task.task, calls, allow, remember)}
             {stop}
             undo={() => undo(task.task)}
             stopCall={(callId: string) => bg?.post({ k: 'stop_call', task: task.task, callId })}

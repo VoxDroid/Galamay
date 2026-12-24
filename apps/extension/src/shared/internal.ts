@@ -1107,6 +1107,6 @@ export function newSession(): string {
   crypto.getRandomValues(bytes);
   const abc = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-';
   let s = '';
-  for (const b of bytes) s += abc[b & 63] ?? '';
+  for (const b of bytes) s += abc.charAt(b & 63);
   return s;
 }

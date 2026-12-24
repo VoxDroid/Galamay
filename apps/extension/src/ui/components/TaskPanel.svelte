@@ -33,6 +33,8 @@
   } = $props();
 
   const gone = $derived(task.gone === true);
+  /** Steps the app holds in its History and not here. */
+  const earlier = $derived(task.earlier ?? 0);
   const checking = $derived(unconfirmed(task, session));
   const active = $derived(taskActive(task));
   // Nothing more goes to the app for a task it no longer has: its History in the app can undo it.
@@ -116,9 +118,9 @@
 
   <div class="steps">
     <h3 class="sm">{tr('Steps')}</h3>
-    {#if (task.earlier ?? 0) > 0}
+    {#if earlier > 0}
       <p class="sm muted" data-testid="earlier-steps">
-        {trn(task.earlier ?? 0, "{n} earlier step is in the app's History, not here.", "{n} earlier steps are in the app's History, not here.")}
+        {trn(earlier, "{n} earlier step is in the app's History, not here.", "{n} earlier steps are in the app's History, not here.")}
       </p>
     {/if}
     {#if task.cards.length > 0}

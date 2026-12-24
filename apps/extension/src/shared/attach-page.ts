@@ -144,7 +144,8 @@ export function pagesFile(pages: readonly ReadTab[], mark: string = newMark()): 
       `[${n}, end ${mark}]`,
     ].join('\n');
   });
-  const only = pages.length === 1 ? parse(pages[0]?.address ?? '') : null;
+  const [first] = pages;
+  const only = pages.length === 1 && first !== undefined ? parse(first.address) : null;
   const host = only?.hostname.replace(/[^A-Za-z0-9.-]+/g, '-').slice(0, 60) ?? '';
   const name = pages.length === 1 ? `page${host === '' ? '' : `-${host}`}.txt` : 'pages.txt';
   return { name, text: `${firstLine(parts.length, mark)}\n\n${parts.join('\n\n')}\n` };

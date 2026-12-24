@@ -44,7 +44,7 @@ export function clientInfo(nav: NavLike): ClientInfo {
   else if (browser === 'Microsoft Edge') browser = 'Edge';
   const version = (nav.brave !== undefined ? chromium?.version : named?.version) ?? fromAgent;
   const platform = nav.userAgentData?.platform ?? nav.platform ?? '';
-  const major = cut(version.split('.')[0] ?? '', CLIENT_VERSION_CHARS);
+  const major = cut(version.replace(/\..*$/s, ''), CLIENT_VERSION_CHARS);
   const where = cut(platform, CLIENT_PLATFORM_CHARS);
   return {
     browser: cut(browser, CLIENT_BROWSER_CHARS),
@@ -102,8 +102,7 @@ export function titleFrom(docTitle: string, siteNames: readonly string[], rules?
   if (ownPageName(t, rules)) return '';
   t = withoutTail(t, rules?.titleTail);
   const names = siteNames.map((n) => n.toLowerCase());
-  const m = /^(.*?)\s+[-|–—]\s+([^-|–—]{1,40})$/.exec(t);
-  if (m && names.includes((m[2] ?? '').trim().toLowerCase())) t = (m[1] ?? '').trim();
+  t = t.replace(/^(.*?)\s+[-|–—]\s+([^-|–—]{1,40})$/, (whole, before: string, after: string) => (names.includes(after.trim().toLowerCase()) ? before.trim() : whole));
   if (names.includes(t.toLowerCase()) || ownPageName(t, rules)) t = '';
   return t.length > CHAT_TITLE_CHARS ? `${t.slice(0, CHAT_TITLE_CHARS - 1)}…` : t;
 }

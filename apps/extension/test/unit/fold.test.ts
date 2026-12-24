@@ -560,6 +560,8 @@ describe('what a message is', () => {
     expect(blockLineEnd(['hello', BLOCK])).toBe(-1);
     expect(blockLineEnd(['[galamay instructions]', 'never closed'])).toBe(-1);
     expect(blockLineEnd(['', '[galamay instructions]', '[/galamay instructions]', 'x'])).toBe(2);
+    // Nothing but blank lines after it: they all go with the block.
+    expect(blockLineEnd(['[galamay instructions]', '[/galamay instructions]', '', '  '])).toBe(3);
   });
 });
 

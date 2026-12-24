@@ -82,7 +82,7 @@
       <p class="sm error" data-testid="card-detail"><Glyph name="failed" size={16} /><SafeText value={nativePathsIn(text, named)} max={800} /></p>
     {:else if detail.kind === 'diff'}
       <pre class="mono well block diff" data-testid="card-detail">{#each diffLines(detail.text ?? '') as d, i (i)}<span
-            class="diff-{d.kind}"><Pieces pieces={rawParts(d.line)} />
+            class={`diff-${d.kind}`}><Pieces pieces={rawParts(d.line)} />
 </span>{/each}</pre>
     {:else if detail.kind === 'list'}
       {#if detail.text}<p class="sm" data-testid="card-detail"><SafeText value={nativePathsIn(text, [...named, ...(detail.items ?? [])])} max={400} /></p>{/if}

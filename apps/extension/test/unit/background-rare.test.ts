@@ -7,8 +7,8 @@
 import { createHash } from 'node:crypto';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ATTACH_WORDS } from '../../src/background/attachments.ts';
-import { reviveState } from '../../src/background/state.ts';
-import { answerTo, app, endWorker, notices, openChat, openPanel, page, pass, quitApp, removed, resetWorld, startWorker, tabIn, taskIn, told, until, world, type Msg } from './worker-world.ts';
+import { reviveState, sendKey } from '../../src/background/state.ts';
+import { answerTo, app, endWorker, notices, openChat, openPanel, page, pass, quitApp, removed, resetWorld, snapshot, startWorker, tabIn, taskIn, told, until, world, type Msg } from './worker-world.ts';
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -148,5 +148,49 @@ describe('a send that loses what it waited on', () => {
     await pass(50);
     expect(answerTo(again)).toMatchObject({ ok: true });
     expect(p.of('send_text')).toHaveLength(1);
+  });
+});
+
+describe('the page says it waits for its tab before the record of the send is stored', () => {
+  it('the app hears that the chat is busy, once, and the user that nothing was typed', async () => {
+    await startWorker();
+    const p = await openChat(1);
+    const side = await openPanel();
+    let release = (): void => {};
+    world.slowWrite = new Promise<void>((r) => (release = r));
+    world.localWriteFails = true;
+    const id = app({ type: 'send_text', tab: 1, task: 't1', seq: 1, text: '[galamay results]\nok' });
+    await pass(20);
+    // The page of a worker that was started again tells again what it holds back.
+    p.say({ k: 'parked', key: sendKey('t1', 1), on: true });
+    release();
+    world.slowWrite = null;
+    await pass(300);
+    expect(world.sent.filter((m) => m['re'] === id)).toMatchObject([{ ok: false, error: 'chat_busy' }]);
+    expect(p.of('send_text')).toEqual([]);
+    expect(notices(side).map((n) => n.text)).toEqual([expect.stringContaining('could not save its record')]);
+  });
+});
+
+describe('a chat page that opens right after a look for the app that found nothing', () => {
+  it('does not look again within two seconds, and does after them', async () => {
+    await startWorker();
+    const side = await openPanel();
+    quitApp();
+    vi.spyOn(Math, 'random').mockReturnValue(0.99);
+    await pass(60_000);
+    const tried = world.tries;
+    await until(() => world.tries > tried);
+    await pass(300);
+    await openChat(1);
+    await pass(300);
+    expect((snapshot(side)['link'] as Msg)['kind']).toBe('disconnected');
+    const looked = world.tries;
+    await openChat(2);
+    expect(world.tries).toBe(looked);
+    await pass(2000);
+    const later = world.tries;
+    await openChat(3);
+    expect(world.tries).toBeGreaterThan(later);
   });
 });

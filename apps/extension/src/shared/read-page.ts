@@ -65,7 +65,7 @@ export function readPage(maxChars: number, budgetMs: number): PageRead | null {
     const path = style.getPropertyValue('clip-path');
     const inset = /^inset\(([^)]*)\)/.exec(path)?.[1];
     if (inset !== undefined) {
-      const sides = (inset.split(' round ')[0] ?? '').trim().split(/ +/).map((v) => (v.endsWith('%') ? parseFloat(v) : 0));
+      const sides = inset.replace(/ round .*$/s, '').trim().split(/ +/).map((v) => (v.endsWith('%') ? parseFloat(v) : 0));
       const [t = 0, r = t, b = t, l = r] = sides;
       return t + b >= 100 || l + r >= 100;
     }
@@ -151,12 +151,13 @@ export function readPage(maxChars: number, budgetMs: number): PageRead | null {
       gap = s.slice(body.length, body.length + 200);
     };
     let seen = 0;
+    const isText = (node: Node): node is Text => node.nodeType === 3;
     const walk = (node: Node, shown: boolean, pre: boolean, depth: number): void => {
       if (late || size > maxChars || depth > 500) return;
       if ((++seen & 31) === 0 && Date.now() > deadline) late = true;
-      if (node.nodeType === 3) {
+      if (isText(node)) {
         if (!shown) return;
-        const s = (node.textContent ?? '').slice(0, maxChars + 1);
+        const s = node.textContent.slice(0, maxChars + 1);
         if (pre) {
           s.split('\n').forEach((line, i) => {
             if (i > 0) lineEnd();

@@ -328,7 +328,6 @@ type Item =
  * frame is kept, so nothing that arrives while the client is busy hashing is
  * skipped: the exchange looks at each one.
  */
-/** The frames of one connection, one at a time, for the exchanges. */
 export class Reader {
   readonly queue: Item[] = [];
   private waiter: ((i: Item) => void) | null = null;
@@ -601,7 +600,8 @@ export class LinkClient {
     await this.dropAllUnconfirmed('a new pairing started');
     let result: PairResult = { ok: false, reason: 'error', message: en(trMark('Pairing did not finish.')) };
     // The user forgot the pairing meanwhile, or the store still holds one it could not forget: none is made.
-    const forgotten = !this.toForget || (await this.clearPairing());
+    let forgotten = true;
+    if (this.toForget) forgotten = await this.clearPairing();
     if (!forgotten || this.unpairs !== unpairs) {
       this.setStatus({ kind: 'not_paired' });
       return result;

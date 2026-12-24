@@ -21,6 +21,7 @@
     SENT_LOOK,
     allowAllLabel,
     allowLabel,
+    holdText,
     appOnly,
     canRememberForTask,
     changesAfter,
@@ -266,7 +267,7 @@
                 <p class="sm strong" data-testid="app-only-note">{APP_ONLY_WORDS}</p>
               {:else if hold}
                 <HoldButton
-                  label={allowLabel(call)}
+                  words={holdText(allowLabel(call))}
                   glyph={call.risk === 'delete' ? 'delete' : 'write'}
                   disabled={locked || !armed(call)}
                   testid="allow-call"
@@ -307,7 +308,7 @@
       {#if anyAppOnly}
         <p class="sm strong" data-testid="app-only-batch">{APP_ONLY_WORDS}</p>
       {:else if holdAll}
-        <HoldButton label={allLabel} holdLabel={holdAllLabel} glyph="approve" disabled={locked || !allArmed} testid="allow-all" onconfirm={() => answer(openCalls, true)} />
+        <HoldButton words={holdAllLabel} glyph="approve" disabled={locked || !allArmed} testid="allow-all" onconfirm={() => answer(openCalls, true)} />
       {:else}
         <button type="button" class="btn btn-accent" disabled={locked || !allArmed} data-testid="allow-all" onclick={() => answer(openCalls, true)}
           ><Glyph name="approve" size={16} />{` ${allLabel}`}</button

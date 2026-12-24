@@ -16,7 +16,7 @@ export interface Piece {
   escape: boolean;
 }
 
-export const hex = (c: string): string => `\\u{${(c.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`;
+export const hex = (c: string): string => `\\u{${Number(c.codePointAt(0)).toString(16).toUpperCase()}}`;
 
 /**
  * Never shown as themselves, whatever the text (protocol section 7 item 11,
@@ -148,7 +148,6 @@ function units(s: string, mode: Mode): Piece[] {
       out.push({ text: c, escape: false });
       return;
     }
-    if (mode === 'prose' && c === '\r' && !fromEngine) return;
     if (fromEngine || (HIDDEN.test(c) && !keepsForm(plain(i - 1), c, plain(i + 1)))) {
       marks = 0;
       out.push({ text: hex(c), escape: true });
@@ -335,7 +334,7 @@ export function nativePathsIn(text: string, paths: readonly (string | null | und
 function windowsSeparators(path: string, after: string): string {
   let out = '';
   for (let i = 0; i < path.length; i++) {
-    const c = path[i] ?? '';
+    const c = path.charAt(i);
     if (c !== '/') {
       out += c;
       continue;
