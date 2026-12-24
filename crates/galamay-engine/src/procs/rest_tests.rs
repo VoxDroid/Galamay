@@ -1200,3 +1200,494 @@ fn the_users_restart_is_refused_when_the_process_will_not_stop() {
     let why = r.procs.restart_by_user("p1").unwrap_err();
     assert!(why.contains("gone"), "{why}");
 }
+
+#[test]
+fn a_byte_that_is_no_text_at_the_end_of_a_chunk_is_replaced() {
+    let mut dec = Decoder::default();
+    assert!(dec.feed(b"a\xff").is_empty());
+    assert_eq!(dec.flush(true), vec![("a\u{fffd}".to_owned(), false)]);
+}
+
+/// Poisons a lock as a panic elsewhere would.
+fn poison<T: Send>(m: &std::sync::Mutex<T>) {
+    std::thread::scope(|s| {
+        let held = s.spawn(|| {
+            let _g = m.lock().unwrap();
+            panic!("a panic while the lock is held (test)");
+        });
+        assert!(held.join().is_err());
+    });
+    assert!(m.is_poisoned());
+}
+
+#[test]
+fn a_panic_elsewhere_does_not_stop_the_processes_from_being_read() {
+    let r = rig();
+    r.put(proc(1, "c"));
+    poison(&r.procs.inner.state);
+    poison(&r.procs.inner.ports);
+    let st = r.procs.nap(r.procs.lock(), Duration::from_millis(1));
+    drop(st);
+    assert!(r.procs.ai_list("c", None).contains("p1"));
+    assert!(
+        r.procs
+            .ai_ports("c", None, None)
+            .unwrap()
+            .contains("None of")
+    );
+    assert_eq!(r.procs.all_ports().len(), r.procs.all_ports().len());
+}
+
+/// Nobody listens for what happens to a task's commands: the engine has not
+/// given the channel yet.
+#[test]
+fn a_card_with_nobody_to_tell_is_no_error() {
+    let r = rig();
+    r.put(Proc {
+        card_id: "card".into(),
+        deadline: Some(Instant::now()),
+        ..proc(1, "c")
+    });
+    r.procs.notify_changed(1);
+    r.procs.finish(1, Some(0));
+    assert_eq!(r.with(1, |p| p.exit_code), Some(0));
+}
+
+#[test]
+fn a_line_too_long_for_the_memory_is_still_the_end_of_the_output() {
+    let r = rig();
+    r.put(proc(1, "c"));
+    let huge = "y".repeat(TAIL_CHARS + 10);
+    r.lines(1, &["first", &huge]);
+    assert_eq!(r.with(1, |p| p.out.tail.len()), 1);
+    assert_eq!(r.with(1, |p| p.out.tail[0].n), 2);
+}
+
+#[test]
+fn a_log_that_cannot_be_written_or_read_says_so_and_loses_nothing_else() {
+    let r = rig();
+    let dir = r.data.path().to_path_buf();
+    let header =
+        galamay_node::fault::arm("procs.log_head", &dir, 0, std::io::ErrorKind::StorageFull);
+    let log = Log::create(dir.join("full"), vec!["a command".into()]);
+    assert_eq!(
+        log.problem.as_deref(),
+        Some("Log stopped: the disk is full.")
+    );
+    assert!(log.files().is_empty());
+    drop(header);
+
+    r.put(proc(1, "c"));
+    r.log(1, "read");
+    r.lines(1, &["one", "two", "three"]);
+    let _second_line = galamay_node::fault::arm(
+        "procs.log_line",
+        &dir,
+        // The first line is read.
+        1,
+        std::io::ErrorKind::Other,
+    );
+    let mut read = Vec::new();
+    let found = r.with(1, |p| {
+        p.log.as_ref().unwrap().scan(1, |e, _| {
+            read.push(e.text);
+            true
+        })
+    });
+    assert!(found);
+    assert_eq!(read, ["one"]);
+}
+
+#[tokio::test]
+async fn text_for_a_program_that_is_gone_is_answered_with_the_error() {
+    let (near, far) = tokio::io::duplex(8);
+    drop(far);
+    let (to, from) = unbounded_channel();
+    let (taken, answer) = std::sync::mpsc::channel();
+    to.send(Typed {
+        bytes: b"yes".to_vec(),
+        end: false,
+        taken,
+    })
+    .unwrap_or_else(|_| panic!("the writer's channel is open"));
+    // Ends at the first write that fails, though the channel stays open.
+    type_into(near, from).await;
+    assert!(answer.recv().unwrap().is_err());
+    drop(to);
+}
+
+#[cfg(windows)]
+#[test]
+fn rights_that_cannot_be_checked_count_as_administrator_rights() {
+    assert!(listed_as_high(None));
+    let root = tempfile::tempdir().unwrap();
+    assert!(listed_as_high(Some(root.path().into())), "no whoami there");
+    // A `whoami` that fails: here the system's `where`, which refuses these
+    // arguments.
+    let system = root.path().join("System32");
+    std::fs::create_dir(&system).unwrap();
+    let windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+    std::fs::copy(
+        windows.join("System32").join("where.exe"),
+        system.join("whoami.exe"),
+    )
+    .unwrap();
+    assert!(listed_as_high(Some(root.path().into())));
+    assert!(names_a_high_level("\"Label\",\"S-1-16-12288\""));
+    assert!(names_a_high_level("\"Label\",\"S-1-16-16384\""));
+    assert!(!names_a_high_level("\"Label\",\"S-1-16-8192\""));
+}
+
+#[test]
+fn a_process_that_left_the_table_while_it_was_waited_for_is_said_to_be_unknown() {
+    let r = rig();
+    let go = AtomicBool::new(false);
+    let gone_later = |n: u64| {
+        let procs = r.procs.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            procs.lock().procs.remove(&n);
+        })
+    };
+    let unknown = "The process is no longer known.".to_owned();
+
+    r.put(proc(1, "c"));
+    let t = gone_later(1);
+    let read = r
+        .procs
+        .ai_read("p1", "c", &ReadForm::New, 20, None, &go, None);
+    assert_eq!(read.unwrap_err(), unknown);
+    t.join().unwrap();
+
+    r.put(proc(2, "c"));
+    let t = gone_later(2);
+    assert_eq!(r.procs.ai_stop("p2", "c", None).unwrap_err(), unknown);
+    t.join().unwrap();
+
+    // While an answer to typed text is waited for, and before the failed
+    // write is noted.
+    let (to, mut from) = unbounded_channel::<Typed>();
+    r.put(Proc {
+        input: true,
+        stdin: Some(to),
+        ..proc(3, "c")
+    });
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let t = from.blocking_recv().unwrap();
+            let _ = t.taken.send(Ok(()));
+            std::thread::sleep(Duration::from_millis(200));
+            r.procs.lock().procs.remove(&3);
+        });
+        r.procs
+            .type_text(3, "a", true, false, Some(20), None, &go)
+            .unwrap();
+    });
+    let (to, mut from) = unbounded_channel::<Typed>();
+    r.put(Proc {
+        input: true,
+        stdin: Some(to),
+        ..proc(4, "c")
+    });
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let t = from.blocking_recv().unwrap();
+            r.procs.lock().procs.remove(&4);
+            let _ = t
+                .taken
+                .send(Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe)));
+        });
+        let why = r
+            .procs
+            .type_text(4, "a", true, false, Some(0), None, &go)
+            .unwrap_err();
+        assert!(why.starts_with("The program closed its input ("), "{why}");
+    });
+}
+
+#[test]
+fn the_wait_after_typed_text_ends_with_the_process_or_the_tasks_end() {
+    let r = rig();
+    let (to, mut from) = unbounded_channel::<Typed>();
+    r.put(Proc {
+        input: true,
+        stdin: Some(to),
+        ..proc(1, "c")
+    });
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let t = from.blocking_recv().unwrap();
+            let _ = t.taken.send(Ok(()));
+            let t = from.blocking_recv().unwrap();
+            let _ = t.taken.send(Ok(()));
+            std::thread::sleep(Duration::from_millis(200));
+            r.with(1, |p| p.ended = Some(Instant::now()));
+        });
+        let began = Instant::now();
+        r.procs
+            .type_text(1, "a", true, false, Some(30), None, &AtomicBool::new(true))
+            .unwrap();
+        r.procs
+            .type_text(1, "b", true, false, Some(30), None, &AtomicBool::new(false))
+            .unwrap();
+        assert!(began.elapsed() < Duration::from_secs(20));
+    });
+}
+
+#[test]
+fn a_wait_limit_with_nothing_to_stop_the_command_with_still_ends_the_wait() {
+    let r = rig();
+    r.put(Proc {
+        background: false,
+        deadline: Some(Instant::now()),
+        ..proc(1, "c")
+    });
+    let procs = r.procs.clone();
+    let ends = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        procs.lock().procs.get_mut(&1).unwrap().ended = Some(Instant::now());
+    });
+    let waited = r
+        .procs
+        .wait_run(1, None, None, true, &AtomicBool::new(false));
+    assert_eq!(waited, Waited::Ended);
+    assert_eq!(r.with(1, |p| p.stop_by), Some(StopBy::WaitLimit));
+    ends.join().unwrap();
+    // Stopping one that has ended only says how it is.
+    let text = r.procs.ai_stop("p1", "c", None).unwrap();
+    assert!(text.contains("p1"), "{text}");
+    assert_eq!(r.with(1, |p| p.stop_by), Some(StopBy::WaitLimit));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn output_not_yet_read_is_waited_for_five_seconds_and_no_longer() {
+    let r = rig();
+    r.put(Proc {
+        streams_open: 1,
+        ..proc(1, "c")
+    });
+    r.put(Proc {
+        streams_open: 1,
+        detached: true,
+        ..proc(2, "c")
+    });
+    let began = Instant::now();
+    r.procs.wait_read(2, true).await;
+    r.procs.wait_read(9, true).await;
+    assert!(began.elapsed() < Duration::from_secs(2));
+    r.procs.wait_read(1, true).await;
+    assert!(began.elapsed() >= Duration::from_secs(5));
+    // The file of a process left running is waited for too.
+    let procs = r.procs.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        procs.lock().procs.get_mut(&2).unwrap().streams_open = 0;
+    });
+    let began = Instant::now();
+    r.procs.wait_read(2, false).await;
+    assert!(began.elapsed() < Duration::from_secs(4));
+}
+
+#[tokio::test]
+async fn what_a_left_running_process_wrote_last_is_read_and_an_unreadable_file_ends_it() {
+    let r = rig();
+    let file = r.data.path().join("out");
+    std::fs::write(&file, "last words\n").unwrap();
+    r.put(Proc {
+        streams_open: 1,
+        ..ended(1, "c", Some(0))
+    });
+    r.procs.clone().tail_file(1, file.clone()).await;
+    assert_eq!(r.with(1, |p| (p.out.lines, p.streams_open)), (1, 0));
+
+    let _armed =
+        galamay_node::fault::arm("procs.tail", r.data.path(), 0, std::io::ErrorKind::Other);
+    r.put(Proc {
+        streams_open: 1,
+        ..ended(2, "c", Some(0))
+    });
+    r.procs.clone().tail_file(2, file).await;
+    assert_eq!(r.with(2, |p| (p.out.lines, p.streams_open)), (0, 0));
+}
+
+#[tokio::test]
+async fn an_output_file_that_cannot_be_opened_twice_stops_the_start() {
+    let r = rig();
+    r.procs.lock().settings.on_quit = OnQuit::LeaveRunning;
+    for passes in [0, 1] {
+        let _armed = galamay_node::fault::arm(
+            "procs.clone_output",
+            r.data.path(),
+            passes,
+            std::io::ErrorKind::Other,
+        );
+        let why = r.procs.start(&run(true), &context()).unwrap_err();
+        assert!(
+            why.starts_with("its output file could not be opened ("),
+            "{why}"
+        );
+    }
+}
+
+#[test]
+fn a_restart_the_user_may_not_have_is_refused_in_words() {
+    let r = rig();
+    r.put(Proc {
+        background: false,
+        ..ended(1, "c", Some(0))
+    });
+    let why = r.procs.restart_by_user("p1").unwrap_err();
+    assert!(why.contains("did not run in the background"), "{why}");
+    r.put(Proc {
+        task: "x".repeat(300),
+        ..ended(2, "c", Some(0))
+    });
+    assert!(!r.procs.restart_by_user("p2").unwrap_err().is_empty());
+}
+
+#[test]
+fn a_port_shared_with_others_is_left_to_them() {
+    let r = rig();
+    let (control, mut told) = unbounded_channel();
+    r.put(Proc {
+        control: Some(control),
+        ..proc(1, "c")
+    });
+    let row = |owner: Option<(&str, &str)>| PortRow {
+        port: 80,
+        address: "127.0.0.1".into(),
+        pid: 5,
+        name: "server".into(),
+        owner: owner.map(|(id, chat)| (id.to_owned(), chat.to_owned())),
+        child: false,
+    };
+    let procs = r.procs.clone();
+    let ends = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        procs.lock().procs.get_mut(&1).unwrap().ended = Some(Instant::now());
+    });
+    let rows = [row(Some(("p1", "c"))), row(None), row(Some(("p7", "d")))];
+    let text = r.procs.ports_told(&rows, "c", Some(80), None).unwrap();
+    ends.join().unwrap();
+    assert_eq!(told.try_recv(), Ok(Control::Kill));
+    assert!(
+        text.contains("Port 80 is also held by another program: "),
+        "{text}"
+    );
+    assert!(
+        text.contains("belongs to another chat (p7); it was left alone."),
+        "{text}"
+    );
+    // The process of a row that is gone by the time of the stop.
+    let why = r
+        .procs
+        .ports_told(&[row(Some(("p9", "c")))], "c", Some(80), None)
+        .unwrap_err();
+    assert!(why.contains("p9"), "{why}");
+}
+
+#[test]
+fn a_list_of_processes_marks_the_ends_it_showed() {
+    let r = rig();
+    r.put(ended(1, "c", Some(0)));
+    r.put(ended(2, "d", Some(0)));
+    assert!(r.procs.ai_list("c", None).contains("p1"));
+    assert!(r.with(1, |p| p.end_shown));
+    assert!(!r.with(2, |p| p.end_shown));
+}
+
+#[test]
+fn a_log_with_a_problem_is_not_searched_and_the_memory_is_used() {
+    let r = rig();
+    r.put(proc(1, "c"));
+    let body = read(&r, &search("x", 0));
+    assert!(!body.contains("Older lines are not kept"), "{body}");
+    r.log(1, "broken");
+    r.lines(1, &["alpha", "beta"]);
+    r.with(1, |p| {
+        p.log.as_mut().unwrap().problem = Some("Log stopped: test.".into());
+    });
+    let body = read(&r, &search("beta", 1));
+    assert!(body.contains("search: 1 matching lines"), "{body}");
+    assert!(!body.contains("Older lines"), "{body}");
+    let long = "z".repeat(2000);
+    let lines: Vec<&str> = std::iter::repeat_n(long.as_str(), 300).collect();
+    r.lines(1, &lines);
+    let body = read(&r, &ReadForm::Range { line: 40, lines: 3 });
+    assert!(body.contains("These lines are not kept"), "{body}");
+}
+
+#[test]
+fn a_range_read_from_the_log_stops_at_its_last_line() {
+    let r = rig();
+    r.put(proc(1, "c"));
+    r.log(1, "long");
+    let long = "w".repeat(2000);
+    let lines: Vec<&str> = std::iter::repeat_n(long.as_str(), 300).collect();
+    r.lines(1, &lines);
+    let body = read(&r, &ReadForm::Range { line: 40, lines: 2 });
+    assert!(body.contains("lines: 40 to 41 of 300"), "{body}");
+    let page = r.procs.output("p1", 40, 2).unwrap();
+    assert_eq!(page.lines.len(), 2);
+    assert_eq!(page.gap, None);
+}
+
+#[test]
+fn logs_that_cannot_be_deleted_stay_and_other_things_in_their_folder_too() {
+    let r = rig();
+    let dir = r.dir();
+    std::fs::create_dir_all(dir.join("a-folder")).unwrap();
+    let ours = dir.join(format!(
+        "{}-t.{}",
+        r.procs.inner.run_tag,
+        crate::terminal::STATE_EXT
+    ));
+    std::fs::write(&ours, "x").unwrap();
+    std::fs::write(dir.join("kept.log"), "x").unwrap();
+    r.put(proc(1, "c"));
+    r.log(1, "running");
+    r.put(ended(2, "c", Some(0)));
+    r.put(Proc {
+        detached: true,
+        ..ended(3, "c", Some(0))
+    });
+    {
+        let _armed = galamay_node::fault::arm(
+            "procs.remove_log",
+            r.data.path(),
+            0,
+            std::io::ErrorKind::PermissionDenied,
+        );
+        assert_eq!(r.procs.clear_logs(), 0);
+        old_file(&dir.join("big.log"), LOGS_MAX_BYTES + 1);
+        r.procs.sweep_logs();
+        assert!(dir.join("big.log").exists());
+    }
+    r.procs.sweep_logs();
+    assert!(!dir.join("big.log").exists());
+    assert!(ours.exists(), "the state of a line that may still run");
+    std::fs::remove_file(&ours).unwrap();
+    std::fs::write(dir.join("new.log"), "x").unwrap();
+    assert_eq!(r.procs.clear_logs(), 2, "kept.log and new.log");
+    assert!(dir.join("a-folder").is_dir());
+}
+
+#[test]
+fn a_process_left_running_without_a_log_is_left_without_one() {
+    let r = rig();
+    r.put(Proc {
+        detached: true,
+        ..proc(1, "c")
+    });
+    r.procs.shutdown();
+    assert!(r.with(1, |p| p.log.is_none() && p.stop_by.is_none()));
+}
+
+#[test]
+fn output_that_still_comes_after_the_end_does_not_stop_anything() {
+    let r = rig();
+    r.put(ended(1, "c", Some(0)));
+    r.with(1, |p| p.out.bytes = OUTPUT_CAP);
+    r.lines(1, &["late"]);
+    assert_eq!(r.with(1, |p| p.stop_by), None);
+}
