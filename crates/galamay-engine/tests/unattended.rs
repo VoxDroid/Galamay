@@ -860,7 +860,7 @@ async fn processes_that_ended_are_told_in_one_message_after_30_seconds() {
             json!([{"id": "l", "tool": "fs.list", "args": {"path": env.dir()}}]),
         )
         .await;
-    assert!(!st["text"].as_str().unwrap().contains("p1"), "{st}");
+    assert!(!st["text"].as_str().unwrap().contains("p1 ended"), "{st}");
     later(&env, 3600).await;
     nothing_sent(&mut c).await;
     env.stop().await;

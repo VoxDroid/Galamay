@@ -9,6 +9,7 @@ use std::ffi::OsString;
 use std::sync::Mutex;
 
 use super::*;
+#[cfg(windows)]
 use std::process::Command;
 
 /// What a stand-in clipboard answers, and what was put on it.
