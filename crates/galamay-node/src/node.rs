@@ -1885,9 +1885,14 @@ impl Inner {
         if let Some(why) = builds_on(r, action.as_ref(), written) {
             return Err(outcome(r, Status::Blocked, why, None));
         }
-        // A blocked plan has no action; one that had it would still not run.
-        let Some(action) = action.filter(|_| planned.verdict != Verdict::Blocked) else {
-            return Err(outcome(r, Status::Blocked, planned.reason, None));
+        // What the plan says comes first, and a blocked one is refused here and
+        // nowhere else. A plan with nothing to do is refused with it.
+        let (action, remembered) = match (planned.verdict, action) {
+            (Verdict::Allowed, Some(action)) => (action, true),
+            (Verdict::NeedsApproval, Some(action)) => (action, false),
+            (Verdict::Blocked, _) | (_, None) => {
+                return Err(outcome(r, Status::Blocked, planned.reason, None));
+            }
         };
         // Section 7 item 12: an approval counts only for the exact request
         // that was previewed, and only while what it changes is what the
@@ -1923,105 +1928,95 @@ impl Inner {
         }
         let mut changes = policy::changed_entries(&action);
         changes.extend(policy::made_entries(&action));
-        match planned.verdict {
-            Verdict::Allowed => Ok(Go {
+        if remembered {
+            return Ok(Go {
                 planned,
                 action,
                 by: AllowedBy::Remembered,
                 remember: false,
                 changes,
-            }),
-            // Blocked plans are refused above.
-            Verdict::NeedsApproval | Verdict::Blocked => {
-                let Some(a) = allowed else {
-                    return Err(outcome(
-                        r,
-                        Status::Denied,
-                        format!(
-                            "This call needs the user's approval ({}) and was not approved. Nothing was changed.",
-                            planned.reason.trim_end_matches('.')
-                        ),
-                        None,
-                    ));
-                };
-                let fresh_paths = policy::effect_paths(&action);
-                match previewed {
-                    Some(p)
-                        if policy::matches_preview(
-                            &p.planned,
-                            &p.paths,
-                            &planned,
-                            &fresh_paths,
-                        ) => {}
-                    Some(_) => {
-                        return Err(outcome(
-                            r,
-                            Status::Blocked,
-                            format!(
-                                "This call no longer does what the user approved (it would now: {}). Nothing was changed; ask again.",
-                                planned.summary
-                            ),
-                            None,
-                        ));
-                    }
-                    None => {
-                        return Err(outcome(
-                            r,
-                            Status::Denied,
-                            "This exact call was not shown to the user, so the approval does not count for it. Nothing was changed."
-                                .into(),
-                            None,
-                        ));
-                    }
-                }
-                // A rule of the Auto allow-list never lets a command that is
-                // classed dangerous, or a call that is not a command, go
-                // ahead. The engine does not offer such a decision, and the
-                // node refuses it as well.
-                if a.rule.is_some() {
-                    use galamay_protocol::wire::CommandClass::{Caution, Safe};
-                    let fine = planned.kind == Some(Kind::Run)
-                        && a.mode.is_some()
-                        && planned
-                            .command
-                            .as_ref()
-                            .is_some_and(|c| matches!(c.class, Some(Safe | Caution)));
-                    if !fine {
-                        return Err(outcome(
-                            r,
-                            Status::Error,
-                            "Nothing was run: no rule of the allow-list can allow this call."
-                                .into(),
-                            None,
-                        ));
-                    }
-                }
-                let by = match (&a.mode, a.remember) {
-                    (Some(_), _) if a.rule.is_some() => {
-                        let (rule, text) = a.rule.clone().unwrap_or_default();
-                        AllowedBy::Rule { rule, text }
-                    }
-                    (Some(mode), _) => AllowedBy::Mode { mode: mode.clone() },
-                    (None, Remember::Task) => AllowedBy::UserForTask,
-                    (None, Remember::Once) => AllowedBy::User,
-                };
-                // Only a call that creates something is remembered for the
-                // task (section 7 item 7): deletes, overwrites and moves of
-                // a folder ask every time, and their tool must not stand for
-                // the calls that may be remembered.
-                let remember = a.remember == Remember::Task
-                    && planned.kind == Some(Kind::Write)
-                    && !planned.moves_folder
-                    && !planned.always_asks;
-                Ok(Go {
-                    planned,
-                    action,
-                    by,
-                    remember,
-                    changes,
-                })
+            });
+        }
+        let Some(a) = allowed else {
+            return Err(outcome(
+                r,
+                Status::Denied,
+                format!(
+                    "This call needs the user's approval ({}) and was not approved. Nothing was changed.",
+                    planned.reason.trim_end_matches('.')
+                ),
+                None,
+            ));
+        };
+        let fresh_paths = policy::effect_paths(&action);
+        match previewed {
+            Some(p) if policy::matches_preview(&p.planned, &p.paths, &planned, &fresh_paths) => {}
+            Some(_) => {
+                return Err(outcome(
+                    r,
+                    Status::Blocked,
+                    format!(
+                        "This call no longer does what the user approved (it would now: {}). Nothing was changed; ask again.",
+                        planned.summary
+                    ),
+                    None,
+                ));
+            }
+            None => {
+                return Err(outcome(
+                    r,
+                    Status::Denied,
+                    "This exact call was not shown to the user, so the approval does not count for it. Nothing was changed."
+                        .into(),
+                    None,
+                ));
             }
         }
+        // A rule of the Auto allow-list never lets a command that is
+        // classed dangerous, or a call that is not a command, go
+        // ahead. The engine does not offer such a decision, and the
+        // node refuses it as well.
+        if a.rule.is_some() {
+            use galamay_protocol::wire::CommandClass::{Caution, Safe};
+            let fine = planned.kind == Some(Kind::Run)
+                && a.mode.is_some()
+                && planned
+                    .command
+                    .as_ref()
+                    .is_some_and(|c| matches!(c.class, Some(Safe | Caution)));
+            if !fine {
+                return Err(outcome(
+                    r,
+                    Status::Error,
+                    "Nothing was run: no rule of the allow-list can allow this call.".into(),
+                    None,
+                ));
+            }
+        }
+        let by = match (&a.mode, a.remember) {
+            (Some(_), _) if a.rule.is_some() => {
+                let (rule, text) = a.rule.clone().unwrap_or_default();
+                AllowedBy::Rule { rule, text }
+            }
+            (Some(mode), _) => AllowedBy::Mode { mode: mode.clone() },
+            (None, Remember::Task) => AllowedBy::UserForTask,
+            (None, Remember::Once) => AllowedBy::User,
+        };
+        // Only a call that creates something is remembered for the
+        // task (section 7 item 7): deletes, overwrites and moves of
+        // a folder ask every time, and their tool must not stand for
+        // the calls that may be remembered.
+        let remember = a.remember == Remember::Task
+            && planned.kind == Some(Kind::Write)
+            && !planned.moves_folder
+            && !planned.always_asks;
+        Ok(Go {
+            planned,
+            action,
+            by,
+            remember,
+            changes,
+        })
     }
 
     /// Runs a call that passed [`Inner::gate_one`].
@@ -2462,6 +2457,61 @@ mod refusal_tests {
                 .execute_one("t", &request, &[deny], None, &mut HashSet::new());
         assert_eq!(out.status, Status::Denied, "{}", out.body);
         assert!(!outer.join("new").exists());
+
+        // Planning an edit reads the file, so this shows whether it was planned.
+        fs::write(outer.join("f"), "old").unwrap();
+        let edit = Request::new(
+            "c",
+            "fs.edit",
+            serde_json::json!({
+                "path": display(&outer.join("f")),
+                "edits": [{"old": "old", "new": "new"}],
+            }),
+        );
+        let planning = crate::fault::arm(
+            "policy.read",
+            &fs::canonicalize(&outer).unwrap(),
+            0,
+            StorageFull,
+        );
+        let deny = Approval {
+            allow: false,
+            ..Approval::allow_once("c".to_owned())
+        };
+        let run = |approvals: &[Approval]| {
+            node.lock()
+                .unwrap()
+                .execute_one("t", &edit, approvals, None, &mut HashSet::new())
+        };
+        assert_eq!(run(&[deny]).status, Status::Denied);
+        assert_eq!(planning.fired(), 0);
+        let out = run(&[]);
+        assert!(planning.fired() > 0, "{}", out.body);
+        assert_eq!(out.status, Status::Blocked, "{}", out.body);
+    }
+
+    #[test]
+    fn a_blocked_call_does_not_run_even_when_it_was_allowed() {
+        let (_d, node, _, inner) = nested();
+        let target = inner.join("new");
+        let request = Request::new(
+            "c",
+            "fs.mkdir",
+            serde_json::json!({"path": display(&target)}),
+        );
+        let planned = node
+            .plan("t", std::slice::from_ref(&request))
+            .unwrap()
+            .remove(0);
+        assert_eq!(planned.verdict, Verdict::Blocked, "{}", planned.reason);
+        let allow = Approval::allow_once("c".to_owned());
+        let out =
+            node.lock()
+                .unwrap()
+                .execute_one("t", &request, &[allow], None, &mut HashSet::new());
+        assert_eq!(out.status, Status::Blocked, "{}", out.body);
+        assert_eq!(out.body, planned.reason);
+        assert!(!target.exists());
     }
 
     #[test]
