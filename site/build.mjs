@@ -37,8 +37,8 @@ for (const [dir, file] of [['fraunces', 'Fraunces-VF'], ['atkinson-hyperlegible-
   copy(`design/fonts/${dir}/OFL.txt`, `fonts/${file}-OFL.txt`);
 }
 copy('design/icon/out/galamay-64.png', 'images/icon-64.png');
-for (const n of ['app-approvals-light', 'app-approvals-dark', 'app-history-light', 'app-history-dark', 'footer', 'social-preview', 'demo-poster']) copy(`docs/images/${n}.png`, `images/${n}.png`);
-for (const n of ['demo.mp4', 'demo.vtt']) copy(`docs/images/${n}`, `images/${n}`);
+for (const n of ['app-approvals-light', 'app-approvals-dark', 'app-history-light', 'app-history-dark', 'footer', 'social-preview', 'demo-poster', 'film-blender-poster', 'film-code-poster']) copy(`docs/images/${n}.png`, `images/${n}.png`);
+for (const n of ['demo', 'film-blender', 'film-code'].flatMap((f) => [`${f}.mp4`, `${f}.vtt`])) copy(`docs/images/${n}`, `images/${n}`);
 
 // Every file the page names must be there, and every link inside the page must lead somewhere.
 const html = read('site/index.html');

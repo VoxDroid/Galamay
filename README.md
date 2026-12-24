@@ -54,8 +54,20 @@ before you allow it.
 </p>
 
 A real recording of version 0.4.0 with Gemini, with the waiting cut out. The
-[film on the project page](https://voxdroid.github.io/Galamay/#film) is
-smoother and sharper, and a voice explains each step.
+[films on the project page](https://voxdroid.github.io/Galamay/#film) are
+smoother and sharper, and a voice explains each step: this one, a cabin built in
+Blender, and a failing test found and fixed.
+
+<table>
+<tr>
+<td width="50%"><a href="https://voxdroid.github.io/Galamay/#film-blender"><img src="docs/images/film-blender-poster.png" alt="Blender with the snowy cabin that Gemini built: wooden walls, a red roof, a chimney and pine trees" /></a></td>
+<td width="50%"><a href="https://voxdroid.github.io/Galamay/#film-code"><img src="docs/images/film-code-poster.png" alt="The app shows a change to a file before it is made: the old line in red, the new line in green" /></a></td>
+</tr>
+<tr>
+<td>"Build a snowy cabin in Blender."</td>
+<td>"The tests fail. Fix the bug and run them again."</td>
+</tr>
+</table>
 
 ![The browser: Gemini has sorted the folder and says which files went where, with Galamay's side panel beside the chat](docs/images/browser-gemini.png)
 
