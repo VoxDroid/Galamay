@@ -1150,8 +1150,7 @@ impl Mcp {
         loop {
             if last_shown.elapsed() >= Duration::from_secs(1) {
                 let now = lock(&self.inner.progress).get(&token).cloned();
-                if now.is_some()
-                    && now != shown
+                if now != shown
                     && now
                         .as_ref()
                         .is_some_and(|p| p.done > 0 || p.message.is_some())

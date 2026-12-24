@@ -1089,7 +1089,14 @@ async fn a_session_that_cannot_be_started_again_fails_the_request_with_the_reaso
         b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 99\r\n\r\ndata"
             .to_vec()
     };
-    for (case, expected) in [(0, "could not be read"), (1, "no thanks"), (2, "HTTP 500")] {
+    // In the last case the notification gets no answer at all.
+    let cases = [
+        (0, "could not be read"),
+        (1, "no thanks"),
+        (2, "HTTP 500"),
+        (3, ""),
+    ];
+    for (case, expected) in cases {
         let started = Arc::new(AtomicU64::new(0));
         let url = server(move |req| {
             let id = &req.body["id"];
@@ -1107,7 +1114,11 @@ async fn a_session_that_cannot_be_started_again_fails_the_request_with_the_reaso
                 },
                 // The first one is taken; the one after a new session is not.
                 Some("notifications/initialized") if started.load(Ordering::Relaxed) > 1 => {
-                    http("500 Broken", "", "")
+                    if case == 3 {
+                        Vec::new()
+                    } else {
+                        http("500 Broken", "", "")
+                    }
                 }
                 Some(m) if m.starts_with("notifications/") => accepted(),
                 _ => http("404 Not Found", "", ""),

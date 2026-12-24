@@ -168,10 +168,12 @@ fn a_program_that_a_link_leads_to_inside_a_skipped_folder_is_not_used() {
         find_on_path("tool", &path, true, &[]),
         Some(link.join("tool.exe"))
     );
-    assert_eq!(
-        find_on_path("tool", &path, true, &[granted.path().to_owned()]),
-        None
-    );
+    for skipped in [
+        granted.path().to_owned(),
+        granted.path().canonicalize().unwrap(),
+    ] {
+        assert_eq!(find_on_path("tool", &path, true, &[skipped]), None);
+    }
 }
 
 #[test]

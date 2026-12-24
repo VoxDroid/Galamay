@@ -888,6 +888,7 @@ async fn a_changed_list_that_cannot_be_taken_leaves_the_tools_as_they_are() {
     let (rig, _rx) = Rig::new();
     rig.ready(&url, json!({})).await;
     let names = || -> Vec<String> { rig.status().tools.into_iter().map(|t| t.name).collect() };
+    let connected = lock(&rig.mcp.inner.live)["web"].client.clone();
 
     noted(&rig.mcp, "web", Note::ListChanged).await;
     assert_eq!(names(), ["first"]);
@@ -913,6 +914,7 @@ async fn a_changed_list_that_cannot_be_taken_leaves_the_tools_as_they_are() {
         let mut live = lock(&rig.mcp.inner.live);
         let l = live.get_mut("web").unwrap();
         let (notes, _) = mpsc::unbounded_channel();
+        l.client = connected;
         l.notes = Some(notes);
     }
     noted(&rig.mcp, "web", Note::ListChanged).await;
@@ -1066,4 +1068,35 @@ async fn signing_out_says_what_could_not_be_done() {
     };
     let (out, ()) = tokio::join!(mcp.sign_out("web"), remove);
     assert_eq!(out.unwrap_err(), "No server is named web.");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn progress_that_does_not_change_is_reported_once() {
+    let url = serving(json!({"tools": {}}), |body| {
+        match body["method"].as_str().unwrap() {
+            "tools/list" => result(body, json!({"tools": [{"name": "work"}]})),
+            _ => {
+                let token = body["params"]["_meta"]["progressToken"].clone();
+                let note = json!({"jsonrpc": "2.0", "method": "notifications/progress",
+                    "params": {"progressToken": token, "progress": 1, "total": 2}});
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {note}\n\n"
+                );
+                let done = json!({"jsonrpc": "2.0", "id": body["id"], "result": {}});
+                vec![
+                    (Duration::ZERO, head.into_bytes()),
+                    (
+                        Duration::from_millis(2500),
+                        format!("data: {done}\n\n").into_bytes(),
+                    ),
+                ]
+            }
+        }
+    })
+    .await;
+    let (rig, _rx) = Rig::new();
+    rig.ready(&url, json!({"call_secs": 20})).await;
+    let (out, seen) = rig.call("work", json!({}), None).await;
+    assert!(out.ok, "{}", out.text);
+    assert_eq!(seen.len(), 1, "{seen:?}");
 }

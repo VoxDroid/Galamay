@@ -81,11 +81,13 @@ fn a_picture_that_cannot_be_read_or_has_no_side_is_refused() {
     );
     let why = read_picture(&file).map(|_| ()).unwrap_err().why;
     assert!(why.contains("could not be read"), "{why}");
-    let why = with_something_in_it(image::RgbaImage::new(0, 1))
-        .map(|_| ())
-        .unwrap_err()
-        .why;
-    assert!(why.contains("nothing in it"), "{why}");
+    for (width, height) in [(0, 1), (1, 0)] {
+        let why = with_something_in_it(image::RgbaImage::new(width, height))
+            .map(|_| ())
+            .unwrap_err()
+            .why;
+        assert!(why.contains("nothing in it"), "{why}");
+    }
 }
 
 /// Made, but never asked for a picture or for the screens.

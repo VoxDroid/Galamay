@@ -1625,9 +1625,17 @@ fn a_range_read_from_the_log_stops_at_its_last_line() {
     let long = "w".repeat(2000);
     let lines: Vec<&str> = std::iter::repeat_n(long.as_str(), 300).collect();
     r.lines(1, &lines);
-    let body = read(&r, &ReadForm::Range { line: 40, lines: 2 });
-    assert!(body.contains("lines: 40 to 41 of 300"), "{body}");
-    let page = r.procs.output("p1", 40, 2).unwrap();
+    // Neither among the first lines nor the last ones: both come from the
+    // log.
+    let body = read(
+        &r,
+        &ReadForm::Range {
+            line: 150,
+            lines: 2,
+        },
+    );
+    assert!(body.contains("lines: 150 to 151 of 300"), "{body}");
+    let page = r.procs.output("p1", 150, 2).unwrap();
     assert_eq!(page.lines.len(), 2);
     assert_eq!(page.gap, None);
 }
@@ -1713,4 +1721,37 @@ fn the_variables_of_galamay_its_shell_and_its_web_view_are_taken_out() {
     removed.sort_unstable();
     expected.sort_unstable();
     assert_eq!(removed, expected);
+}
+
+#[tokio::test]
+async fn a_command_that_runs_in_the_foreground_is_not_counted_as_a_background_one() {
+    let r = rig();
+    r.put(Proc {
+        background: false,
+        ..proc(1, "c")
+    });
+    let why = r.procs.start(&run(true), &context()).unwrap_err();
+    assert!(!why.contains("already running"), "{why}");
+}
+
+#[test]
+fn a_running_process_with_nothing_to_stop_it_with_is_said_not_to_stop() {
+    let r = rig();
+    r.put(proc(1, "c"));
+    let why = r.procs.stop_for_restart("p1", false).unwrap_err();
+    assert!(why.contains("did not stop"), "{why}");
+}
+
+#[test]
+fn a_restart_the_node_cannot_record_is_said() {
+    let r = rig();
+    r.put(ended(1, "c", Some(0)));
+    let _armed = galamay_node::fault::arm(
+        "procs.user_run",
+        r.data.path(),
+        0,
+        std::io::ErrorKind::Other,
+    );
+    let why = r.procs.restart_by_user("p1").unwrap_err();
+    assert!(why.contains("procs.user_run"), "{why}");
 }

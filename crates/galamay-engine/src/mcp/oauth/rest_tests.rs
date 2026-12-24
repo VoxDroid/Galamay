@@ -1015,3 +1015,28 @@ async fn keeping_only_what_the_servers_still_name() {
     assert!(!s.signins.view("one", &format!("{base}/one"), false).stored);
     assert!(s.signins.view("two", &format!("{base}/two"), false).stored);
 }
+
+#[tokio::test]
+async fn what_comes_after_nothing_waits_any_more_is_not_kept() {
+    let stand = stand().await;
+    stand.issuer(&stand.base);
+    let s = setup();
+    let url = stand.url();
+    s.signins.plan("far", &url, &[]).await.unwrap();
+    let flow = super::Flow {
+        plan: s.plan_of(),
+        creds: creds(),
+        state: "s".into(),
+        verifier: "v".into(),
+        redirect_uri: "http://127.0.0.1:1/".into(),
+    };
+    let attempt = s.signins.state().session("far").attempt;
+    let tokens = Tokens {
+        access: "too-late-token".into(),
+        refresh: None,
+        expires_in: None,
+        scopes: None,
+    };
+    assert!(!s.signins.finished("far", attempt, &flow, Ok(tokens)));
+    assert!(!s.file().contains("too-late-token"));
+}
