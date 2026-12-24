@@ -9,8 +9,9 @@ import { tr, trn, type Catalog } from '../generated/i18n/tr.ts';
 
 const FILES = import.meta.glob<Catalog>('../generated/i18n/locales/*.json', { import: 'default' });
 
-async function read(code: string): Promise<Catalog> {
-  const file = FILES[`../generated/i18n/locales/${code}.json`];
+/** The texts of one language, from the files the build holds. */
+export async function readTexts(code: string, files: Partial<typeof FILES> = FILES): Promise<Catalog> {
+  const file = files[`../generated/i18n/locales/${code}.json`];
   if (file === undefined) throw new Error(`no texts for ${code}`);
   return file();
 }
@@ -47,7 +48,7 @@ export async function startLanguage(backend: Pick<Backend, 'language' | 'useLang
   } catch {
     // The window says what is wrong once it is drawn.
   }
-  const now = await loadLanguage(chosen ?? bestLanguage(system) ?? 'en', read);
+  const now = await loadLanguage(chosen ?? bestLanguage(system) ?? 'en', readTexts);
   backend.useLanguage(now, now === 'en' ? null : nativeWords()).catch(() => undefined);
   return chosen;
 }

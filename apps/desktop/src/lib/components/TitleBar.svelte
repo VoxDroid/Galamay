@@ -63,9 +63,9 @@
     {:else if app.engine.state === 'stopped'}
       <span class="muted">{tr('Quitting')}</span>
     {:else if app.status?.connected}
-      <span class="on"><Glyph name="connected" size={16} /> {tr('Connected')}</span>
+      <span class="on"><Glyph name="connected" size={16} />{` ${tr('Connected')}`}</span>
     {:else if app.engine.state === 'running'}
-      <span class="off"><Glyph name="disconnected" size={16} /> {tr('Not connected')}</span>
+      <span class="off"><Glyph name="disconnected" size={16} />{` ${tr('Not connected')}`}</span>
     {/if}
   </div>
   <div class="buttons">

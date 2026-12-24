@@ -340,7 +340,7 @@
           <button type="button" class="btn btn-outline" data-testid="always-any" disabled={locked || !offer.any} onclick={() => void always(true)}
             >{RULE_WORDS.offerAny}</button
           >
-          <p class="sm muted" data-testid="always-note">{RULE_WORDS.offerNote} {RULE_WORDS.anyWarning}</p>
+          <p class="sm muted" data-testid="always-note">{`${RULE_WORDS.offerNote} ${RULE_WORDS.anyWarning}`}</p>
         </div>
       {:else if command && offer}
         <p class="sm muted always-none" data-testid="always-none">

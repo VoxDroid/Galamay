@@ -21,7 +21,7 @@
   const long = $derived(cutEnd(parts, max).cut);
 </script>
 
-<span class="safe untrusted {cls}" class:multi={!oneLine}
+<span class={`safe untrusted ${cls}`} class:multi={!oneLine}
   >{#if whole || !long}<Pieces pieces={parts} />{:else}<Pieces pieces={cut.shown} />{'\u{2026}'}{/if}</span
 >{#if long}
   <button type="button" class="text-btn sm more" onclick={() => (whole = !whole)}>

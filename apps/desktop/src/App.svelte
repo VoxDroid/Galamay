@@ -195,11 +195,11 @@
       </div>
     {/if}
 
-    <main class="page" bind:this={page} onscroll={() => (scrolled = page?.scrollTop ?? 0)}>
+    <main class="page" bind:this={page} onscroll={(e) => (scrolled = e.currentTarget.scrollTop)}>
       {#key app.screen}
       <div class="column" class:back>
         {#if place === 'settings' && app.screen !== 'settings'}
-          <button type="button" class="text-btn up" data-testid="back-to-settings" onclick={() => go('settings')}><span class="left"><Glyph name="expand" size={16} /></span> {tr('Settings')}</button>
+          <button type="button" class="text-btn up" data-testid="back-to-settings" onclick={() => go('settings')}><span class="left"><Glyph name="expand" size={16} /></span>{` ${tr('Settings')}`}</button>
         {/if}
         {#if app.screen === 'status'}
           <StatusScreen {app} {go} />
@@ -234,7 +234,7 @@
       {/key}
     </main>
     </div>
-    <Stage {app} {scrolled} scrollNow={() => page?.scrollTop ?? 0} onopen={() => go('approvals')} />
+    <Stage {app} {scrolled} onopen={() => go('approvals')} />
   </div>
 {/if}
 </div>

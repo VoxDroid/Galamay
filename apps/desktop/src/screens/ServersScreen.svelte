@@ -67,7 +67,7 @@
     callSecs: string;
   }
   let form = $state<Form | null>(null);
-  let askStart = $state<ServerConfig | null>(null);
+  let askStart = $state<{ server: ServerConfig; program: string } | null>(null);
 
   // ---- finding a program typed by name alone --------------------------
   /** What the last look-up gave, and for which name. Shown only while the field still holds that name. */
@@ -165,11 +165,11 @@
     return { name, enabled: old?.enabled ?? true, transport: { kind: reach.kind, url: f.url.trim(), headers }, tools: old?.tools ?? {}, call_secs: secs, rule: old?.rule ?? 'ask' };
   }
 
-  /** Whether saving this starts a program that was not set to start before. */
-  function startsNewProgram(s: ServerConfig, was: string | null): boolean {
-    if (s.transport.kind !== 'stdio') return false;
+  /** The program saving this starts, when it was not set to start before; else null. */
+  function newProgram(s: ServerConfig, was: string | null): string | null {
+    if (s.transport.kind !== 'stdio') return null;
     const old = config.servers.find((x) => x.name === was);
-    return !old || JSON.stringify(old.transport) !== JSON.stringify(s.transport);
+    return !old || JSON.stringify(old.transport) !== JSON.stringify(s.transport) ? s.transport.program : null;
   }
 
   function submit(e: SubmitEvent): void {
@@ -181,8 +181,9 @@
       return;
     }
     error = null;
-    if (startsNewProgram(s, form.was)) askStart = s;
-    else void save(s);
+    const program = newProgram(s, form.was);
+    if (program === null) void save(s);
+    else askStart = { server: s, program };
   }
 
   async function save(s: ServerConfig): Promise<void> {
@@ -219,8 +220,9 @@
 
   /** A declared resource in three parts, so that its host is shown whole like any other. */
   function addressParts(address: string): { start: string; host: string; rest: string } {
-    const m = /^([a-z]+:\/\/)([^/?#]+)(.*)$/is.exec(address);
-    return { start: m?.[1] ?? '', host: m?.[2] ?? '', rest: m ? (m[3] ?? '') : address };
+    const m = /^([a-z]+:\/\/)([^/?#]+)/i.exec(address);
+    const [start, host] = [m?.[1] ?? '', m?.[2] ?? ''];
+    return { start, host, rest: address.slice(start.length + host.length) };
   }
 
   async function prepare(name: string): Promise<void> {
@@ -391,7 +393,7 @@
                     }
                     setRule(s.name, r.value);
                   }}
-                /> {r.label}</label
+                />{` ${r.label}`}</label
               >
             {/each}
             <span class="muted" data-testid="server-rule-detail">{RULES.find((r) => r.value === s.rule)?.detail}</span>
@@ -460,7 +462,7 @@
                   {#if plan.other_hosts.length > 0}
                     <ul class="hosts" data-testid="sign-in-hosts">
                       {#each plan.other_hosts as o (o.role)}
-                        <li>{HOST_ROLE[o.role]} <HostName value={o.host} /></li>
+                        <li>{`${HOST_ROLE[o.role]} `}<HostName value={o.host} /></li>
                       {/each}
                     </ul>
                   {/if}
@@ -619,12 +621,14 @@
       {#if form.kind === 'stdio'}
         <label>{tr('Program (its full path)')} <input type="text" bind:value={form.program} data-testid="server-program" autocomplete="off" /></label>
         {#if bareName !== null}
+          {@const bare = bareName}
           <div class="find" data-testid="server-find">
             {#if lookedNow?.path != null}
+              {@const found = lookedNow.path}
               <p class="sm" data-testid="server-found">
                 <Tr text={'{name} was found here: {path}'}>
-                  {#snippet name()}<SafeText value={bareName ?? ''} max={80} />{/snippet}
-                  {#snippet path()}<PathText value={lookedNow?.path ?? ''} />{/snippet}
+                  {#snippet name()}<SafeText value={bare} max={80} />{/snippet}
+                  {#snippet path()}<PathText value={found} />{/snippet}
                 </Tr>
               </p>
               <p class="sm muted">{tr('Check that this is the program you mean. Nothing is saved until you choose Save.')}</p>
@@ -637,7 +641,7 @@
                 <p class="sm" data-testid="server-find-failed"><SafeText value={say(lookedNow.failed)} max={400} /></p>
               {:else if lookedNow}
                 <p class="sm" data-testid="server-not-found">
-                  <Tr text={'No program named {name} was found in the folders of PATH. Type its full path.'}>{#snippet name()}<SafeText value={bareName ?? ''} max={80} />{/snippet}</Tr>
+                  <Tr text={'No program named {name} was found in the folders of PATH. Type its full path.'}>{#snippet name()}<SafeText value={bare} max={80} />{/snippet}</Tr>
                 </p>
               {:else}
                 <p class="sm muted">{tr('A name alone is not looked up when the server starts. Galamay can look for its full path now.')}</p>
@@ -663,15 +667,15 @@
       <label>{tr('Time limit per call, in seconds')} <input type="number" min="1" max="3600" bind:value={form.callSecs} data-testid="server-call-secs" /></label>
       {#if askStart}
         <Confirm
-          question={tr('Start {name} as a tool server?', { name: askStart.name })}
+          question={tr('Start {name} as a tool server?', { name: askStart.server.name })}
           confirmLabel={tr('Save and start it')}
           {busy}
           testid="server-start-confirm"
-          onconfirm={() => askStart && void save(askStart)}
+          onconfirm={() => askStart && void save(askStart.server)}
           oncancel={() => (askStart = null)}
         >
           <span data-testid="server-start-sentence">{START_SENTENCE}</span>
-          {#if askStart.transport.kind === 'stdio'}<PathText value={askStart.transport.program} />{/if}
+          <PathText value={askStart.program} />
         </Confirm>
       {:else}
         <div class="actions">

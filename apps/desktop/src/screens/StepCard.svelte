@@ -31,7 +31,8 @@
   // Every form in which the step's text may name its paths.
   const named = $derived([...entry.paths, ...cardPaths]);
   // What a connected server answered stays as it wrote it: translated, it would read as Galamay's own words.
-  const note = $derived(nativePathsIn(entry.tool.startsWith('mcp.') ? (entry.note ?? '') : say(entry.note ?? ''), named));
+  const noteShown = (text: string): string => nativePathsIn(entry.tool.startsWith('mcp.') ? text : say(text), named);
+  const allowed = $derived(allowedByText(entry.allowed_by));
   const classLook = $derived(isCommand(entry.tool) ? commandClassLook(entry.class) : null);
   let asking = $state(false);
   let undoButton = $state<HTMLButtonElement | null>(null);
@@ -62,13 +63,14 @@
     </ul>
   {/if}
   {#if entry.note}
+    {@const note = noteShown(entry.note)}
     <p class="sm muted note">
       <SafeText value={note} max={500} />
       <CopyButton text={visibleProse(note)} what={tr('Copy this note')} testid="step-note-copy" />
     </p>
   {/if}
   <p class="faint xs">
-    {when(entry.created_at)}{#if allowedByText(entry.allowed_by)}<span data-testid="step-allowed-by">. {allowedByText(entry.allowed_by)}.</span>{/if}
+    {when(entry.created_at)}{#if allowed}<span data-testid="step-allowed-by">{`. ${allowed}.`}</span>{/if}
   </p>
   {#if asking}
     <Confirm

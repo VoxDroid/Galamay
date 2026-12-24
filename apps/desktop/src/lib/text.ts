@@ -12,7 +12,8 @@
 import { language, num, say, tr, trn } from '../generated/i18n/tr.ts';
 import type { LastRun, When, CallPreview, CheckLine, CommandClass, EffectOp, HistoryState, PageState, PathStyle, Risk, SiteMode, StepStatus } from './types.ts';
 
-const hex = (c: string): string => `\\u{${(c.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`;
+// Every caller passes one character, so it has a code point.
+const hex = (c: string): string => `\\u{${Number(c.codePointAt(0)).toString(16).toUpperCase()}}`;
 
 /**
  * Characters never shown as themselves, as the engine escapes them (protocol
@@ -316,7 +317,8 @@ const SHORTENED = / \(shortened: ([\d,]+) characters in full\)$/;
 
 export function splitShortened(p: string): { path: string; fullLength: string | null } {
   const m = SHORTENED.exec(p);
-  return m ? { path: p.slice(0, m.index), fullLength: m[1] ?? null } : { path: p, fullLength: null };
+  // The note's only digits and commas are those of the length.
+  return m ? { path: p.slice(0, m.index), fullLength: m[0].replace(/[^\d,]/g, '') } : { path: p, fullLength: null };
 }
 
 /** A displayed path as plain text. */
@@ -399,7 +401,7 @@ export function tagWords(call: Pick<CallPreview, 'summary' | 'effects'>): string
 function windowsSeparators(path: string, after: string): string {
   let out = '';
   for (let i = 0; i < path.length; i++) {
-    const c = path[i] ?? '';
+    const c = path.charAt(i);
     if (c !== '/') {
       out += c;
       continue;
@@ -1042,7 +1044,7 @@ export const COMMAND_WORDS = {
 
 /** The values a command's arguments ask the AI for, each once (as the engine reads them). */
 export function commandValues(args: string[]): string[] {
-  const all = args.flatMap((a) => [...a.matchAll(/\{([a-z][a-z0-9_]{0,31})\}/g)].map((m) => m[1] ?? ''));
+  const all = args.flatMap((a) => a.match(/(?<=\{)[a-z][a-z0-9_]{0,31}(?=\})/g) ?? []);
   return [...new Set(all)];
 }
 

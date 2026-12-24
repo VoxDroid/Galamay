@@ -89,7 +89,7 @@
           {#each windows as w (w.id)}
             <li>
               <label class="win">
-                <input type="radio" name={`win-${call.call_id}`} value={w.id} bind:group={picked} data-testid="window-option" />
+                <input type="radio" name={`win-${call.call_id}`} checked={picked === w.id} onchange={() => (picked = w.id)} data-testid="window-option" />
                 <span><span class="strong"><SafeText value={w.app} max={80} oneLine /></span> <SafeText value={w.title} max={160} oneLine /></span>
               </label>
             </li>

@@ -17,12 +17,13 @@
 
   let openName = $state<string | null>(null);
   const offered = $derived(READY_SERVERS.filter((r) => onWindows() || !r.windowsOnly));
-  const installs = (l: Launcher): string | null => (onWindows() ? l.install : 'command' in l.elsewhere ? l.elsewhere.command : null);
+  const installs = (l: Launcher): Launcher['elsewhere'] => (onWindows() ? { command: l.install } : l.elsewhere);
   const open = $derived(READY_SERVERS.find((r) => r.name === openName) ?? null);
   /** Where the launcher of the open one lies: null while it is looked for, '' when it is not there. */
   let program = $state<string | null>(null);
   let token = $state('');
-  let asking = $state(false);
+  /** The launcher's path as it is asked about, or null while nothing is asked. */
+  let asking = $state<string | null>(null);
   let error = $state<string | null>(null);
   let panel = $state<HTMLElement | null>(null);
 
@@ -44,7 +45,7 @@
   async function show(r: ReadyServer): Promise<void> {
     openName = r.name;
     token = '';
-    asking = false;
+    asking = null;
     void look(r);
     await tick();
     panel?.scrollIntoView({ block: 'nearest' });
@@ -57,12 +58,12 @@
       return;
     }
     error = null;
-    asking = true;
+    asking = program ?? '';
   }
 
-  async function save(r: ReadyServer): Promise<void> {
-    const r2 = await app.saveServers({ servers: [...servers, readyConfig(r, { program: program ?? '', token })] });
-    asking = false;
+  async function save(r: ReadyServer, found: string): Promise<void> {
+    const r2 = await app.saveServers({ servers: [...servers, readyConfig(r, { program: found, token })] });
+    asking = null;
     token = '';
     if (!r2.ok) error = r2.error.message;
   }
@@ -97,14 +98,14 @@
             {#if program === null}
               <p>{tr('Looking for {from}, which starts it.', { from: open.launcher.from })}</p>
             {:else if program === ''}
-              {@const command = installs(open.launcher)}
-              {#if command}
+              {@const install = installs(open.launcher)}
+              {#if 'command' in install}
                 <p>{onWindows()
                   ? tr('Install {from}, which starts it: open a terminal (press the Windows key, type "terminal", press Enter) and run this.', { from: open.launcher.from })
                   : tr('Install {from}, which starts it: open a terminal and run this.', { from: open.launcher.from })}</p>
-                <p class="command"><code class="mono">{command}</code> <CopyButton text={command} what={tr('Copy the command')} /></p>
-              {:else if 'text' in open.launcher.elsewhere}
-                <p>{tr('Install {from}, which starts it. {text}', { from: open.launcher.from, text: open.launcher.elsewhere.text })}</p>
+                <p class="command"><code class="mono">{install.command}</code> <CopyButton text={install.command} what={tr('Copy the command')} /></p>
+              {:else}
+                <p>{tr('Install {from}, which starts it. {text}', { from: open.launcher.from, text: install.text })}</p>
               {/if}
               <p>{tr('Then quit Galamay from its icon near the clock and start it again, so that it sees {from}.', { from: open.launcher.from })}</p>
               <button type="button" class="btn btn-outline" data-testid="ready-look-again" disabled={app.busy.has('find-program')} onclick={() => void look(open)}>{tr('Look again')}</button>
@@ -121,7 +122,7 @@
         {/each}
         {#if !has(open.name) && open.kind === 'address' && open.token}
           <li>
-            <label class="token">{open.token.label} <input type="password" bind:value={token} autocomplete="off" data-testid="ready-token" /></label>
+            <label class="token">{`${open.token.label} `}<input type="password" bind:value={token} autocomplete="off" data-testid="ready-token" /></label>
             <p class="sm muted">{tr("It is stored unprotected in Galamay's data folder, in mcp-servers.json.")}</p>
           </li>
         {/if}
@@ -143,19 +144,20 @@
                 <p>{tr('The first time can take a few minutes, because its program is downloaded.')}</p>
               {/if}
             </div>
-          {:else if asking}
-            <Confirm question={tr('Connect {title}?', { title: open.title })} confirmLabel={tr('Connect')} {busy} testid="ready-confirm" onconfirm={() => void save(open)} oncancel={() => (asking = false)}>
+          {:else if asking !== null}
+            {@const found = asking}
+            <Confirm question={tr('Connect {title}?', { title: open.title })} confirmLabel={tr('Connect')} {busy} testid="ready-confirm" onconfirm={() => void save(open, found)} oncancel={() => (asking = null)}>
               {#if open.kind === 'program'}
                 <p>
                   {tr('Galamay will start this program with your rights each time it runs.')}
                   {open.launcher ? tr('It downloads the server from the internet, and newer versions of it later.') : ''}
                 </p>
-                <p class="sm"><PathText value={program ?? ''} /> <code class="mono">{open.args.join(' ')}</code></p>
+                <p class="sm"><PathText value={found} /> <code class="mono">{open.args.join(' ')}</code></p>
               {:else}
                 <p>{token.trim() ? tr('What the AI writes in its calls is sent to this address, with your token:') : tr('What the AI writes in its calls is sent to this address:')}</p>
                 <p class="sm"><code class="mono">{open.url}</code></p>
               {/if}
-              <p>{tr('Its tools are not limited to your folders, and what they do cannot be undone here.')} {open.note ?? ''}</p>
+              <p>{`${tr('Its tools are not limited to your folders, and what they do cannot be undone here.')} ${open.note ?? ''}`}</p>
             </Confirm>
           {:else}
             <button type="button" class="btn btn-ink" data-testid="ready-connect" disabled={busy || (open.kind === 'program' && !program)} onclick={() => connect(open)}>{tr('Connect {title}', { title: open.title })}</button>

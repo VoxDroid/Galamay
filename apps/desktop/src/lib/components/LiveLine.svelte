@@ -77,7 +77,6 @@
     {/if}
 
     {#each calls as c (c.id)}
-      {@const fraction = c.progress ? progressFraction(c.progress) : null}
       <div class="call" data-testid="live-call" data-call={c.call_id}>
         <p class="sm summary"><SafeText value={say(c.summary)} max={200} oneLine /></p>
         <p class="xs muted times">
@@ -89,17 +88,18 @@
           {/if}
         </p>
         {#if c.progress}
-          {#if fraction !== null}
+          {@const total = c.progress.total ?? 0}
+          {#if total > 0}
             <div
               class="bar"
               role="progressbar"
               aria-label={tr('Progress of this call')}
               aria-valuemin="0"
-              aria-valuemax={c.progress.total ?? 0}
-              aria-valuenow={Math.min(c.progress.done, c.progress.total ?? 0)}
+              aria-valuemax={total}
+              aria-valuenow={Math.min(c.progress.done, total)}
               data-testid="live-bar"
             >
-              <div class="bar-fill" style:transform={`scaleX(${String(fraction)})`}></div>
+              <div class="bar-fill" style:transform={`scaleX(${String(progressFraction(c.progress))})`}></div>
             </div>
           {/if}
           <p class="xs progress" data-testid="live-progress">

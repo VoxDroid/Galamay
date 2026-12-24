@@ -47,7 +47,7 @@
     <span class="select"
       ><select data-testid="default-access" disabled={!running || app.busy.has('access:default')} onchange={changeDefault}>
         {#each ACCESS_LEVELS as l (l.value)}
-          <option value={l.value} selected={l.value === level}>{l.label}</option>
+          <option {...{ value: l.value }} selected={l.value === level}>{l.label}</option>
         {/each}
       </select></span
     >

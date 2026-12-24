@@ -292,7 +292,7 @@ export class AppState {
   }
 
   private keepCardPaths(cards: readonly Card[]): void {
-    const fresh = cards.filter((c) => c.paths && c.paths.length > 0).map((c): [string, string[]] => [c.id, [...(c.paths ?? [])]]);
+    const fresh = cards.flatMap((c): [string, string[]][] => (c.paths && c.paths.length > 0 ? [[c.id, [...c.paths]]] : []));
     if (fresh.length === 0) return;
     const ids = fresh.map(([id]) => id);
     // Only the newest cards are kept, so a long session cannot grow this
