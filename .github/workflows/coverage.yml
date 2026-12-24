@@ -75,12 +75,16 @@ jobs:
       - name: Tests
         run: cargo +nightly llvm-cov --branch --workspace --no-fail-fast --no-report
 
-      # The clipboard and the screen of this machine, which is thrown away afterwards.
+      # The clipboard, the screen, the tray and a notification of this machine,
+      # which is thrown away afterwards.
       - name: Tests that need a real desktop
         if: runner.os == 'Windows'
+        shell: bash
         env:
           GALAMAY_REAL_DESKTOP: "1"
-        run: cargo +nightly llvm-cov --branch --no-report -p galamay-engine --lib -- --ignored extras::real
+        run: |
+          cargo +nightly llvm-cov --branch --no-report -p galamay-engine --lib -- --ignored extras::real
+          cargo +nightly llvm-cov --branch --no-report -p galamay-desktop --lib -- --ignored
 
       - name: Put the measurement together
         run: cargo +nightly llvm-cov report --branch --json --output-path rust-${{ runner.os }}.json
