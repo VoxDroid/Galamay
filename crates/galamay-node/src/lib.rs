@@ -36,6 +36,8 @@ mod db;
 mod durable;
 mod error;
 mod extras;
+#[doc(hidden)]
+pub mod fault;
 mod find;
 mod git;
 mod hash;

@@ -1462,6 +1462,7 @@ version = "0.4.0"
 dependencies = [
  "futures-util",
  "galamay-engine",
+ "galamay-node",
  "galamay-protocol",
  "getrandom 0.4.4",
  "notify-rust",
@@ -1520,6 +1521,7 @@ version = "0.4.0"
 dependencies = [
  "file-id",
  "flate2",
+ "galamay-node",
  "galamay-protocol",
  "proptest",
  "regex",
