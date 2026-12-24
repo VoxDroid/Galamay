@@ -174,7 +174,12 @@ fn failed<R: Runtime>(app: &AppHandle<R>, message: &str) -> AppError {
 
 /// Asks GitHub whether a newer version exists. `quiet`: a look Galamay makes
 /// by itself, whose failure (no network, for one) is not worth a message.
-pub async fn look<R: Runtime>(app: &AppHandle<R>, quiet: bool) -> Result<(), AppError> {
+/// `core` is what has to stop before an installer runs.
+pub async fn look<R: Runtime>(
+    app: &AppHandle<R>,
+    core: &Arc<AppCore>,
+    quiet: bool,
+) -> Result<(), AppError> {
     let updates = app.state::<Updates>();
     if updates.view() == UpdateView::NotSetUp {
         return Err(AppError::Refused(
@@ -189,7 +194,7 @@ pub async fn look<R: Runtime>(app: &AppHandle<R>, quiet: bool) -> Result<(), App
     let builder = app
         .updater_builder()
         .timeout(LOOK_TIMEOUT)
-        .on_before_exit(before_exit(app));
+        .on_before_exit(before_exit(app, core));
     let found = match builder.build() {
         Ok(u) => u.check().await,
         Err(e) => Err(e),
@@ -294,7 +299,8 @@ async fn install_as<R: Runtime>(
         #[cfg(not(windows))]
         {
             // The new version is in place: stop the engine, then start it.
-            let _ = tauri::async_runtime::spawn_blocking(before_exit(app)).await;
+            let core = app.state::<Arc<AppCore>>();
+            let _ = tauri::async_runtime::spawn_blocking(before_exit(app, &core)).await;
             start_again(app);
             return Ok(());
         }
@@ -329,9 +335,12 @@ fn by_hand(portable: bool) -> Result<(), AppError> {
 /// What the updater runs once the installer is unpacked, right before it
 /// starts. It holds the engine's core itself, so an update on offer keeps
 /// hold of what has to stop before its installer runs.
-fn before_exit<R: Runtime>(app: &AppHandle<R>) -> impl Fn() + Send + Sync + 'static {
+fn before_exit<R: Runtime>(
+    app: &AppHandle<R>,
+    core: &Arc<AppCore>,
+) -> impl Fn() + Send + Sync + 'static {
     let closing = app.clone();
-    let core = app.state::<Arc<AppCore>>().inner().clone();
+    let core = core.clone();
     move || stop_for_installer(&closing, &core)
 }
 
@@ -382,7 +391,7 @@ async fn keep_looking_every<R: Runtime>(app: AppHandle<R>, first: Duration, ever
         }
         let offered = matches!(app.state::<Updates>().view(), UpdateView::Available { .. });
         if core.look_for_updates() && !offered {
-            let _ = look(&app, true).await;
+            let _ = look(&app, &core, true).await;
         }
         tokio::time::sleep(every).await;
     }

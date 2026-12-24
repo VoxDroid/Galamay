@@ -262,6 +262,15 @@ mod tests {
         assert_eq!((system.focused)(&w), Some(false));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_the_program_was_started_from_is_the_apps_own() {
+        let m = Mock::new();
+        let env = (System::<MockRuntime>::real(false).env)(m.app.handle());
+        assert_eq!(env.appimage, m.app.env().appimage);
+        assert_eq!(env.args_os, m.app.env().args_os);
+    }
+
     #[test]
     fn a_program_is_started_and_one_that_is_missing_is_told() {
         let m = Mock::new();

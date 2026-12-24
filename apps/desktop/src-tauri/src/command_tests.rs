@@ -407,15 +407,10 @@ fn a_command_asked_for_before_the_program_is_set_up_is_refused_and_does_nothing(
             _ => ran.push(cmd),
         }
     }
-    // These need nothing of the program but the system and the updater.
+    // These need nothing of the program but the system, or what is known of updates.
     assert_eq!(
         ran,
-        [
-            "update_state",
-            "look_for_update",
-            "open_project_page",
-            "open_newest_release"
-        ]
+        ["update_state", "open_project_page", "open_newest_release"]
     );
     assert!(
         matches!(&w.fakes.asked()[..], [Asked::Start(..), Asked::Start(..)]),

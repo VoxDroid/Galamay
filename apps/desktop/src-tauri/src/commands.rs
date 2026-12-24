@@ -381,8 +381,11 @@ pub fn update_state(updates: State<'_, Updates>) -> UpdateView {
 
 /// Asks GitHub now whether a newer version exists.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn look_for_update<R: Runtime>(app: AppHandle<R>) -> Result<(), AppError> {
-    updates::look(&app, false).await
+pub async fn look_for_update<R: Runtime>(
+    app: AppHandle<R>,
+    core: Core<'_>,
+) -> Result<(), AppError> {
+    updates::look(&app, &core, false).await
 }
 
 /// Installs the update the user was shown. It closes Galamay.

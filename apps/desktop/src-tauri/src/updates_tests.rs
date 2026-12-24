@@ -154,7 +154,7 @@ fn rig_with(server: Arc<Server>, endpoints: Value, system: System<MockRuntime>) 
 
 impl Rig {
     fn look(&self, quiet: bool) -> Result<(), AppError> {
-        tauri::async_runtime::block_on(look(self.app.handle(), quiet))
+        tauri::async_runtime::block_on(look(self.app.handle(), &self.core, quiet))
     }
 
     fn install(&self, version: &str) -> Result<(), AppError> {
@@ -411,7 +411,7 @@ fn before_the_installer_starts_the_window_goes_and_the_engine_stops() {
     let _view = WebviewWindowBuilder::new(&r.app, "main", tauri::WebviewUrl::default())
         .build()
         .unwrap();
-    let run = before_exit(r.app.handle());
+    let run = before_exit(r.app.handle(), &r.core);
     assert!(!r.core.is_quitting());
     run();
     assert_eq!(r.fakes.asked(), [Asked::Window(WindowAsk::Hide)]);
@@ -460,7 +460,7 @@ fn a_build_that_cannot_look_does_not_try() {
             .unwrap();
     });
     assert!(matches!(
-        tauri::async_runtime::block_on(look(fakes_app.app.handle(), false)),
+        tauri::async_runtime::block_on(look(fakes_app.app.handle(), &fakes_app.core, false)),
         Err(AppError::Refused(_))
     ));
 }
@@ -501,9 +501,20 @@ fn the_appimage_is_started_again_with_the_same_arguments_from_the_home_folder() 
         "--autostart".into(),
         said.clone().into(),
     ];
-    run_again(env, Some(home.path().into()));
-    let expected = format!("{} --autostart", home.path().display());
-    assert!(until(
-        || std::fs::read_to_string(&said).is_ok_and(|t| t == expected)
-    ));
+    // Without a home folder, from the top; and no AppImage, no start.
+    for (home, from) in [
+        (Some(home.path().into()), home.path().display().to_string()),
+        (None, "/".into()),
+    ] {
+        run_again(env.clone(), home);
+        let expected = format!("{from} --autostart");
+        assert!(until(
+            || std::fs::read_to_string(&said).is_ok_and(|t| t == expected)
+        ));
+    }
+    std::fs::remove_file(&said).unwrap();
+    env.appimage = None;
+    run_again(env, None);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!said.exists());
 }
