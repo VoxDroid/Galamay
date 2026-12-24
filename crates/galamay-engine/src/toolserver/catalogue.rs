@@ -306,4 +306,9 @@ mod tests {
         assert_eq!(read["inputSchema"]["properties"]["path"]["type"], "string");
         assert_eq!(read["inputSchema"].get("required"), None);
     }
+
+    #[test]
+    fn a_parameter_of_any_kind_is_not_narrowed() {
+        assert_eq!(kind_schema(ParamKind::Any), json!({}));
+    }
 }
