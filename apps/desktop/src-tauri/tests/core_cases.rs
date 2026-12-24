@@ -775,3 +775,65 @@ async fn a_choice_the_engine_cannot_keep_never_passes_for_kept() {
     assert!(core.set_tool_server(true).await.is_err());
     env.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_an_engine_the_settings_are_not_made_up() {
+    let data = tempfile::tempdir().unwrap();
+    let core = core_at(data.path());
+    let down = |e: AppError| assert_eq!(e, AppError::engine_down());
+    down(core.process_settings().await.unwrap_err());
+    down(core.attachment_settings().await.unwrap_err());
+    down(core.safety_settings().await.unwrap_err());
+    down(core.workstyle_settings().await.unwrap_err());
+    down(core.extra_tools().await.unwrap_err());
+}
+
+/// What the engine refuses reaches the user as its sentence, with nothing
+/// changed.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_engine_refuses_is_told_and_changes_nothing() {
+    let env = Env::new().await;
+    let core = &env.core;
+    let missing = format!("{}/not-there", env.dir());
+    let refused = |e: AppError| {
+        let sentence = e.to_string();
+        assert!(sentence.ends_with(['.', '!', '?']), "{sentence}");
+    };
+    refused(core.add_folder(&missing, Access::Read).await.unwrap_err());
+    refused(
+        core.set_folder_access(&missing, Access::Read)
+            .await
+            .unwrap_err(),
+    );
+    refused(core.folder_removal(&missing).await.unwrap_err());
+    refused(core.remove_folder(&missing).await.unwrap_err());
+    assert!(core.scopes().await.unwrap().is_empty());
+
+    refused(core.answer_plan("chat1", 1, true, None).await.unwrap_err());
+    let config = serde_json::from_value(json!({"servers": [{
+        "name": "Not A Name",
+        "transport": {"kind": "stdio", "program": "node"}
+    }]}))
+    .unwrap();
+    refused(core.set_mcp_config(config).await.unwrap_err());
+    assert!(core.mcp_config().await.unwrap().servers.is_empty());
+    refused(core.sign_out_server("none").await.unwrap_err());
+    refused(core.remove_schedule("s1").await.unwrap_err());
+    refused(core.pause_schedule("s1", true).await.unwrap_err());
+    refused(core.run_schedule_now("s1").await.unwrap_err());
+    refused(core.set_away_updates("chat1", true).await.unwrap_err());
+    refused(core.set_may_ask("chat1", true).await.unwrap_err());
+    refused(core.set_takes_work("chat1", true).await.unwrap_err());
+    let _ = core.stop_task("t1").await;
+    let _ = core.set_chat_access("chat1", AccessLevel::ReadOnly).await;
+    let _ = core
+        .set_chat_tools("chat1", ToolGroup::Commands, false)
+        .await;
+    let _ = core.set_plan_mode("chat1", true).await;
+    assert!(core.unattended().await.unwrap().schedules.is_empty());
+
+    // Files of its own that cannot be made where something else lies.
+    std::fs::write(env.data.path().join("skills"), "in the way").unwrap();
+    refused(core.skills_folder().await.unwrap_err());
+    env.stop().await;
+}
