@@ -3896,6 +3896,15 @@ mod refusal_tests {
             .unwrap(),
         );
         assert!(!matches_preview(&preview, &paths, &sent, &paths));
+        let mut ran = preview.clone();
+        ran.command = Some(
+            serde_json::from_value(serde_json::json!(
+                {"program": "p", "args": [], "line": "p", "background": false,
+                 "wait_secs": 1, "at_limit": "stop"}
+            ))
+            .unwrap(),
+        );
+        assert!(!matches_preview(&preview, &paths, &ran, &paths));
     }
 
     /// The limit on a patch's own size keeps a new file far below the most

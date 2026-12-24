@@ -776,7 +776,7 @@ impl Scanner {
                             self.ansi_quoted();
                         }
                         // `$$`, `$?` and `$^` are variables of PowerShell.
-                        Some(n @ ('$' | '?' | '^')) if d == Dialect::Ps => {
+                        Some(n) if d == Dialect::Ps && matches!(n, '$' | '?' | '^') => {
                             self.i += 1;
                             self.word.extend(['$', n]);
                         }

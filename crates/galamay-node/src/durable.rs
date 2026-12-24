@@ -1479,4 +1479,21 @@ mod refusal_tests {
         assert!(remove_file_forced(&src).is_err());
         assert!(src.is_dir() && copy.join("a").exists());
     }
+
+    #[test]
+    fn a_link_where_a_removed_file_was_stops_the_restore() {
+        let d = tempfile::tempdir().unwrap();
+        let (src, copy) = (d.path().join("src"), d.path().join("copy"));
+        fs::create_dir(&copy).unwrap();
+        fs::write(copy.join("a"), "a").unwrap();
+        let made = copy_tree_verified(&copy, &src, &|| {}).unwrap();
+        fs::remove_file(src.join("a")).unwrap();
+        let elsewhere = d.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        crate::test_link::dir_link(&src.join("a"), &elsewhere);
+        let why = restore_from_copy(&src, &copy, true, &made).unwrap_err();
+        assert!(why.to_string().contains("a link took its place"), "{why}");
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+        assert!(copy.join("a").exists());
+    }
 }

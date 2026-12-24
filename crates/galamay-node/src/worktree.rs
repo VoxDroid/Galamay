@@ -447,9 +447,10 @@ fn check_links(git: &Git, wt: &Path) -> Result<(), String> {
                 crate::text::io_text(&e)
             )
         };
-        for entry in fs::read_dir(&dir).map_err(unread)? {
-            let entry = entry.map_err(unread)?;
-            let kind = entry.file_type().map_err(unread)?;
+        for entry in crate::durable::entries(&dir).map_err(unread)? {
+            let (entry, kind) = entry
+                .and_then(|e| e.file_type().map(|kind| (e, kind)))
+                .map_err(unread)?;
             if kind.is_symlink() {
                 // What is found below the folder has its path there.
                 let path = entry.path();

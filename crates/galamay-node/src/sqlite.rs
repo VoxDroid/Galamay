@@ -430,7 +430,8 @@ fn cell(v: ValueRef<'_>) -> String {
             let text = String::from_utf8_lossy(t);
             let head: String = text.chars().take(CELL_CHARS + 1).collect();
             let (shown, cut) = cut_shown_end(&shown_str(&head), CELL_CHARS);
-            if cut || text.chars().count() > CELL_CHARS {
+            // Text is never shorter as shown, so this catches long text too.
+            if cut {
                 format!(
                     "{}… ({} characters)",
                     shown.trim_end_matches('…'),

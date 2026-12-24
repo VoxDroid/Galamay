@@ -1384,6 +1384,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_drive_letter_with_no_slash_after_it_is_no_path() {
+        assert!(parse("//?/C:", None).is_ok());
         let why = parse("//?/C:folder", None).unwrap_err();
         assert!(why.ends_with("is not a valid path."), "{why}");
     }

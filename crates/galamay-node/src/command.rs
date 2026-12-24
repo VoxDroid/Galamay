@@ -856,4 +856,60 @@ mod system_tests {
             assert!(why.contains("tool"), "{why}");
         }
     }
+
+    /// A node with commands on for a folder of its own.
+    fn commands_in(base: &Path) -> (Node, PathBuf) {
+        let work = base.join("work");
+        std::fs::create_dir(&work).unwrap();
+        let (node, _) = Node::open(base.join("data")).unwrap();
+        let shown = work.to_string_lossy();
+        node.add_scope(&shown, crate::Access::ReadWrite).unwrap();
+        node.set_commands(&shown, true).unwrap();
+        node.set_elevated(false).unwrap();
+        (node, work)
+    }
+
+    fn planned(node: &Node, work: &Path, program: &Path) -> crate::Planned {
+        let request = crate::Request::new(
+            "r",
+            "proc.run",
+            serde_json::json!({
+                "program": crate::paths::display_raw(program),
+                "args": [],
+                "cwd": crate::paths::display_raw(work),
+            }),
+        );
+        node.plan("t", &[request]).unwrap().remove(0)
+    }
+
+    #[test]
+    fn a_program_that_cannot_be_told_to_be_outside_the_data_folder_is_not_run() {
+        let d = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(d.path()).unwrap();
+        let (node, work) = commands_in(&base);
+        let program = base.join("tool.exe");
+        std::fs::write(&program, "never started").unwrap();
+        let _no = crate::fault::arm(
+            "command.step",
+            &base,
+            0,
+            std::io::ErrorKind::PermissionDenied,
+        );
+        let p = planned(&node, &work, &program);
+        assert_eq!(p.verdict, crate::Verdict::Blocked, "{}", p.summary);
+        assert!(p.reason.contains("own data folder"), "{}", p.reason);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_not_marked_as_a_program_is_not_run() {
+        let d = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(d.path()).unwrap();
+        let (node, work) = commands_in(&base);
+        let program = base.join("tool");
+        std::fs::write(&program, "never started").unwrap();
+        let p = planned(&node, &work, &program);
+        assert_eq!(p.verdict, crate::Verdict::Blocked, "{}", p.summary);
+        assert!(p.reason.contains("not marked as a program"), "{}", p.reason);
+    }
 }
