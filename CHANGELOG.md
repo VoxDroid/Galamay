@@ -33,6 +33,14 @@ All notable changes to Galamay. The format follows
 - Unpacking an archive could replace a file that was made under the new folder's
   name while it was unpacking (Windows). That file is now left as it is, and
   nothing is unpacked there.
+- A file that you saved while Galamay waited for another program, a virus scanner
+  for example, before it replaced that file could be overwritten (Windows). Your
+  save is kept now.
+- After a crash during the undo of a change to a file that had been empty, the
+  file could stay empty, with your later version beside it under a temporary
+  name. Your version is put back now.
+- A crash at the wrong moment of a move to another drive could leave an empty file
+  and a temporary one at the old place.
 
 ## [0.4.0] - 2026-12-23
 

@@ -95,7 +95,7 @@ pub(crate) fn rename_retry(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Does `rename`, and again for a moment while another program holds a file it
 /// needs. `free` is asked before every try, and its refusal ends them.
-fn rename_while(
+pub(crate) fn rename_while(
     windows: bool,
     free: impl Fn() -> io::Result<()>,
     rename: impl Fn() -> io::Result<()>,
@@ -147,6 +147,43 @@ fn cross_device_on(windows: bool, e: &io::Error) -> bool {
         e.raw_os_error() == Some(17) // ERROR_NOT_SAME_DEVICE
     } else {
         e.raw_os_error() == Some(18) // EXDEV
+    }
+}
+
+/// Clears away what [`restore_from_copy`] leaves in `src` when a crash ends it
+/// between taking a name and filling it: the empty file at the name and, next to
+/// it under a temporary name, what was to fill it. Only where `copy` holds that
+/// very content at that name, so nothing is lost with the two.
+pub(crate) fn clear_half_put_back(src: &Path, copy: &Path) {
+    let mut stack = vec![src.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(list) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let (temps, others): (Vec<PathBuf>, Vec<PathBuf>) = list
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .partition(|p| {
+                p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with(TEMP_PREFIX))
+            });
+        for p in others {
+            if fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir()) {
+                stack.push(p);
+                continue;
+            }
+            if !is_placeholder(&p) {
+                continue;
+            }
+            let Ok(whole) = hash_file(&copy.join(below(src, &p))) else {
+                continue;
+            };
+            let holds_it = |t: &&PathBuf| hash_file(t).is_ok_and(|h| h == whole);
+            if let Some(temp) = temps.iter().find(holds_it) {
+                let _ = remove_file_forced(temp);
+                remove_placeholder(&p);
+            }
+        }
     }
 }
 
@@ -1528,6 +1565,26 @@ mod refusal_tests {
         assert!(why.to_string().contains("a link took its place"), "{why}");
         assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
         assert!(copy.join("a").exists());
+    }
+
+    /// The numbers that say "held" on Windows mean something else elsewhere,
+    /// where a rename is not tried again.
+    #[test]
+    fn only_windows_tries_a_held_file_again() {
+        for (windows, asked) in [(true, 9), (false, 1)] {
+            let tries = std::cell::Cell::new(0);
+            let e = rename_while(
+                windows,
+                || Ok(()),
+                || {
+                    tries.set(tries.get() + 1);
+                    Err(io::Error::from_raw_os_error(32))
+                },
+            )
+            .unwrap_err();
+            assert_eq!(e.raw_os_error(), Some(32));
+            assert_eq!(tries.get(), asked, "windows: {windows}");
+        }
     }
 
     #[test]

@@ -9,7 +9,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use crate::db::{NewRow, OpRecord, Progress};
 use crate::durable::{
     self, copy_file_verified, copy_tree_verified, place_dir_no_clobber, place_file_no_clobber,
-    remove_temp, rename_retry, sync_dir, sync_parent, temp_in, write_new,
+    remove_temp, rename_retry, rename_while, sync_dir, sync_parent, temp_in, write_new,
 };
 use crate::fault;
 use crate::find;
@@ -1581,26 +1581,23 @@ impl Inner {
                 ),
             ));
         }
-        if !unchanged() {
+        // Looked at before every try: another program can hold the new content
+        // for a moment, and the user can save the file in that time.
+        let look = || unchanged().then_some(()).ok_or_else(durable::changed_error);
+        let swap = || fault::at("ops.replace", path).and_then(|()| fs::rename(&temp, path));
+        if let Err(e) = rename_while(cfg!(windows), look, swap) {
             remove_temp(&temp);
-            return Err(self.fail_row(
-                id,
-                step,
-                &rec,
-                format!("{shown} changed just before Galamay replaced it. Nothing was changed; try again."),
-            ));
-        }
-        if let Err(e) = rename_retry(&temp, path) {
-            remove_temp(&temp);
-            return Err(self.fail_row(
-                id,
-                step,
-                &rec,
+            let why = if durable::is_changed(&e) {
+                format!(
+                    "{shown} changed just before Galamay replaced it. Nothing was changed; try again."
+                )
+            } else {
                 format!(
                     "Could not replace {shown}: {}. Nothing was changed.",
                     io_text(&e)
-                ),
-            ));
+                )
+            };
+            return Err(self.fail_row(id, step, &rec, why));
         }
         sync_dir(parent);
         self.finish_row(

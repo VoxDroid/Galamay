@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use crate::db::{OpRecord, Progress, Row};
 use crate::durable::{
-    is_placeholder, place_dir_no_clobber, place_file_no_clobber, remove_file_forced,
-    remove_placeholder, remove_same, remove_temp, same_at,
+    clear_half_put_back, is_placeholder, place_dir_no_clobber, place_file_no_clobber,
+    remove_file_forced, remove_placeholder, remove_same, remove_temp, same_at,
 };
 use crate::error::NodeError;
 use crate::hash::{fingerprint, hash_file};
@@ -135,6 +135,8 @@ fn finish_source(src: &Path, dst: &Path, ids: [&Option<String>; 2]) -> Option<St
             shown(src)
         ));
     }
+    // The crash may have come while what had been removed was being put back.
+    clear_half_put_back(src, dst);
     let kept = remove_same(src, dst).unwrap_or_else(|_| vec![src.to_path_buf()]);
     (!kept.is_empty()).then(|| left_there(src, dst, &kept))
 }
@@ -567,7 +569,11 @@ impl Inner {
                 let old_ok = hash_is(p, old_blob);
                 match aside.filter(|a| exists(a)) {
                     Some(a) => {
-                        if old_ok {
+                        // An empty old content looks like the empty file that
+                        // holds the name while a changed version is put back.
+                        let half_back =
+                            is_placeholder(p) && hash_file(&a).is_ok_and(|h| h != *new_hash);
+                        if old_ok && !half_back {
                             if hash_is(&a, new_hash) {
                                 let _ = remove_file_forced(&a);
                             }
