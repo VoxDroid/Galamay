@@ -1297,14 +1297,8 @@ mod tests {
         let (v2, s2) = (v.clone(), stop.clone());
         let t =
             thread::spawn(move || v2.submit_plan("a", &label("a"), "1. read\n2. write", &[&s2]));
-        let seq = loop {
-            if let Some(p) = c.pending_plans().first() {
-                assert_eq!(p.text, "1. read\n2. write");
-                assert_eq!(p.chat.chat, "a");
-                break p.seq;
-            }
-            thread::sleep(Duration::from_millis(5));
-        };
+        let seq = shown(&c, "1. read\n2. write");
+        assert_eq!(c.pending_plans()[0].chat.chat, "a");
         // Still plan mode while it waits.
         assert!(c.ceiling_of("a").plan);
         c.answer_plan("a", seq, true, None).unwrap();
@@ -1331,18 +1325,28 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let (v2, s2) = (v.clone(), stop.clone());
         let t = thread::spawn(move || v2.submit_plan("a", &label("a"), "plan", &[&s2]));
-        let seq = loop {
-            if let Some(p) = c.pending_plans().first() {
-                break p.seq;
-            }
-            thread::sleep(Duration::from_millis(5));
-        };
+        let seq = shown(&c, "plan");
         c.answer_plan("a", seq, false, Some("  leave the config alone  "))
             .unwrap();
         let said = text(t.join().unwrap());
         assert!(said.contains("did not approve"), "{said}");
         assert!(said.contains("leave the config alone"), "{said}");
         assert!(c.ceiling_of("a").plan, "plan mode stays on");
+    }
+
+    /// Waits until the plan `text` is the one that waits, and gives its number.
+    fn shown(c: &ChatControls, text: &str) -> u64 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(p) = c.pending_plans().first().filter(|p| p.text == text) {
+                break p.seq;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the plan {text:?} never waited"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// A plan whose answer the AI has not read yet, as it lies between the
@@ -1426,16 +1430,10 @@ mod tests {
             let v = c.view();
             thread::spawn(move || self::text(v.submit_plan("a", &label("a"), text, &[])))
         };
-        let shown = |text: &str| loop {
-            if let Some(p) = c.pending_plans().first().filter(|p| p.text == text) {
-                break p.seq;
-            }
-            thread::sleep(Duration::from_millis(5));
-        };
         let first = submit("one");
-        let old = shown("one");
+        let old = shown(&c, "one");
         let second = submit("two");
-        let new = shown("two");
+        let new = shown(&c, "two");
         assert!(first.join().unwrap().contains("newer plan"));
         assert!(c.answer_plan("a", old, true, None).is_err());
         assert!(c.ceiling_of("a").plan);
@@ -1459,14 +1457,7 @@ mod tests {
         c.set_plan("a", None, true).unwrap();
         let v = c.view();
         let first = thread::spawn(move || text(v.submit_plan("a", &label("a"), "one", &[])));
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        while c.pending_plans().is_empty() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the plan never waited"
-            );
-            thread::sleep(Duration::from_millis(5));
-        }
+        shown(&c, "one");
         {
             // Under one lock, so the first call cannot look in between.
             let mut s = lock(&c.0);
@@ -1560,16 +1551,12 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let (v2, s2) = (v.clone(), stop.clone());
         let first = thread::spawn(move || v2.submit_plan("a", &label("a"), "one", &[&s2]));
-        while c.pending_plans().is_empty() {
-            thread::sleep(Duration::from_millis(5));
-        }
+        shown(&c, "one");
         let (v3, s3) = (v.clone(), stop.clone());
         let second = thread::spawn(move || v3.submit_plan("a", &label("a"), "two", &[&s3]));
         let first_said = text(first.join().unwrap());
         assert!(first_said.contains("newer plan"), "{first_said}");
-        while c.pending_plans().first().is_none_or(|p| p.text != "two") {
-            thread::sleep(Duration::from_millis(5));
-        }
+        shown(&c, "two");
         c.set_plan("a", None, false).unwrap();
         let said = text(second.join().unwrap());
         assert!(said.contains("turned plan mode off"), "{said}");
