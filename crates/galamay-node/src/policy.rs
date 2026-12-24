@@ -620,7 +620,8 @@ fn read_text(p: &Path) -> Result<String, String> {
             ));
         }
     }
-    let data = fs::read(p)
+    let data = crate::fault::at("policy.read", p)
+        .and_then(|()| fs::read(p))
         .map_err(|e| format!("Could not read {shown}: {}.", crate::text::io_text(&e)))?;
     String::from_utf8(data).map_err(|_| {
         format!("{shown} is not a UTF-8 text file, so Galamay does not edit or add to it.")
@@ -856,16 +857,14 @@ impl Inner {
                         format!("The folder {} does not exist.", display(&c.res.path)),
                     ));
                 }
-                let index = match self.scope_of(&c.res.path) {
-                    Ok(Some((i, _))) => i,
-                    Ok(None) => {
-                        return Err((rough(), "The folder is outside the granted folders.".into()));
-                    }
-                    Err(e) => return Err((rough(), e)),
-                };
                 let cwd = c.res.path;
+                let outside = String::from("The folder is outside the granted folders.");
                 let (program, line, preview) = self
-                    .plan_run(a, cwd.clone(), index, req.context.as_ref())
+                    .scope_of(&cwd)
+                    .and_then(|found| found.ok_or(outside))
+                    .and_then(|(index, _)| {
+                        self.plan_run(a, cwd.clone(), index, req.context.as_ref())
+                    })
                     .map_err(|e| (rough(), e))?;
                 let name = program
                     .file_name()
@@ -989,16 +988,16 @@ impl Inner {
             }
             ToolCall::Proc(p) => {
                 let summary = match p {
-                    // Planned above.
-                    crate::tools::ProcCall::Shell(_) | crate::tools::ProcCall::Write { .. } => {
-                        rough()
-                    }
                     crate::tools::ProcCall::Read { id, .. } => {
                         format!("Read the output of process {id}")
                     }
                     crate::tools::ProcCall::Stop { id } => format!("Stop process {id}"),
-                    crate::tools::ProcCall::Restart { id } => format!("Restart process {id}"),
-                    crate::tools::ProcCall::List => "List your processes".to_string(),
+                    // Restarting, running a line and typing are planned
+                    // above and never come here.
+                    crate::tools::ProcCall::List
+                    | crate::tools::ProcCall::Restart { .. }
+                    | crate::tools::ProcCall::Shell(_)
+                    | crate::tools::ProcCall::Write { .. } => "List your processes".to_string(),
                     crate::tools::ProcCall::Ports { stop: None } => {
                         "List the TCP ports your processes listen on".to_string()
                     }
@@ -1970,26 +1969,11 @@ impl Inner {
             ToolCall::Mkdir { path } => {
                 let c = self.check_path(path, true).map_err(|e| (rough(), e))?;
                 refuse_link(&c, "create a folder at").map_err(|e| (rough(), e))?;
-                refuse_hidden_new_names(&c).map_err(|e| (rough(), e))?;
                 let p = c.res.path.clone();
+                let create = refuse_hidden_new_names(&c)
+                    .and_then(|()| folders_to_create(&p, c.res.missing, &c.scope_root))
+                    .map_err(|e| (rough(), e))?;
                 let summary = format!("Create folder {}", display(&p));
-                let mut create: Vec<PathBuf> = Vec::new();
-                for k in (0..c.res.missing).rev() {
-                    let Some(dir) = p.ancestors().nth(k) else {
-                        continue;
-                    };
-                    if !is_within(dir, &c.scope_root) {
-                        return Err((
-                            summary,
-                            format!(
-                                "Creating {} would also create {}, which is outside the folders you granted Galamay.",
-                                display(&p),
-                                display(dir)
-                            ),
-                        ));
-                    }
-                    create.push(dir.to_path_buf());
-                }
                 let eff = vec![effect("mkdir", None, Some(&p))];
                 (Kind::Write, Action::Mkdir { path: p, create }, summary, eff)
             }
@@ -2170,28 +2154,30 @@ impl Inner {
                 // the target "exists" because it is the same entry.
                 let mut target = t.res.path.clone();
                 let mut case_rename = false;
-                if f.res.exists()
-                    && t.res.exists()
-                    && paths::same_entry(&f.res.path, &t.res.path)
-                    && f.res
-                        .path
-                        .parent()
-                        .zip(t.res.path.parent())
-                        .is_some_and(|(a, b)| paths::same_entry(a, b))
-                {
-                    if let (Some(literal), Some(on_disk)) = (
-                        t.parsed.last_name(),
-                        t.res.path.file_name().and_then(|n| n.to_str()),
-                    ) {
-                        if literal != on_disk && fold(literal) == fold(on_disk) {
-                            refuse_hidden_name(literal).map_err(|e| (rough(), e))?;
-                            if let Some(parent) = t.res.path.parent() {
-                                target = parent.join(literal);
-                                case_rename = true;
-                            }
-                        }
-                    }
+                // A name that differs only in case, in the same folder, is the
+                // same entry: the move gives it the new spelling.
+                let same_folder = t.res.path.parent().filter(|to| {
+                    f.res.exists()
+                        && t.res.exists()
+                        && paths::same_entry(&f.res.path, &t.res.path)
+                        && f.res
+                            .path
+                            .parent()
+                            .is_some_and(|from| paths::same_entry(from, to))
+                });
+                let respelt = t
+                    .parsed
+                    .last_name()
+                    .zip(t.res.path.file_name().and_then(|n| n.to_str()))
+                    .filter(|(literal, on_disk)| {
+                        literal != on_disk && fold(literal) == fold(on_disk)
+                    });
+                if let Some((parent, (literal, _))) = same_folder.zip(respelt) {
+                    refuse_hidden_name(literal).map_err(|e| (rough(), e))?;
+                    target = parent.join(literal);
+                    case_rename = true;
                 }
+
                 // The same place under another name, such as its short one.
                 if !case_rename && f.res.exists() && f.res.path == target {
                     return Err((
@@ -2244,7 +2230,8 @@ impl Inner {
             verdict = Verdict::NeedsApproval;
             reason = "Notes go into every later chat about this folder, so a change to them needs your approval every time, in every approval mode but Bypass.".into();
         }
-        if req.tool == "fs.patch" && verdict == Verdict::NeedsApproval {
+        // A patch changes or deletes files, so it always needs approval.
+        if req.tool == "fs.patch" {
             reason = if kind == Kind::Delete {
                 "This patch deletes a file, so it needs your approval every time. Changed files are saved first, deleted ones go to Galamay's trash, and one undo puts everything back.".into()
             } else {
@@ -2330,15 +2317,14 @@ impl Inner {
             summary.push_str(". The change is too large, or the file is not text, so it is not shown line by line");
         }
         // A command's approval starts with how risky the command is.
-        if let Some(c) = &command {
-            if let Some(class) = c.class {
-                let why = c.class_why.as_deref().unwrap_or_default();
-                reason = format!("{}: {why}. {reason}", class.label());
-                if class == galamay_protocol::wire::CommandClass::Dangerous {
-                    reason.push_str(
-                        " A dangerous command asks in every approval mode except Bypass.",
-                    );
-                }
+        let classed = command
+            .as_ref()
+            .and_then(|c| c.class.map(|class| (c, class)));
+        if let Some((c, class)) = classed {
+            let why = c.class_why.as_deref().unwrap_or_default();
+            reason = format!("{}: {why}. {reason}", class.label());
+            if class == galamay_protocol::wire::CommandClass::Dangerous {
+                reason.push_str(" A dangerous command asks in every approval mode except Bypass.");
             }
         }
         if let (Some(name), true, Verdict::NeedsApproval) = (&auto_run, tainted, verdict) {
@@ -2690,9 +2676,7 @@ impl Inner {
             let dir = if fs::metadata(&p).is_ok_and(|m| m.is_dir()) {
                 p.clone()
             } else {
-                p.parent()
-                    .map(Path::to_path_buf)
-                    .unwrap_or_else(|| p.clone())
+                p.parent().unwrap_or(&p).to_path_buf()
             };
             let top =
                 crate::git::top_level(self.opts.git.as_ref(), &self.find_git()?, &dir, &empty)?;
@@ -2783,10 +2767,9 @@ impl Inner {
                     format!("A commit changes the repository {}, which must be inside a folder granted read and write: {e}", display(&top))
                 })?;
                 let top = c.res.path;
-                let git = self.worktree_git()?;
-                if let Some(why) = crate::worktree::lfs_change(&git, &top, &rels)? {
-                    return Err(why);
-                }
+                self.worktree_git()
+                    .and_then(|git| crate::worktree::lfs_change(&git, &top, &rels))
+                    .and_then(|refused| refused.map_or(Ok(()), Err))?;
                 let first = message.lines().next().unwrap_or("");
                 let summary = format!(
                     "Commit {} in {}: {} ({})",
@@ -2878,7 +2861,7 @@ impl Inner {
         let mut seen = 0usize;
         let mut stack = vec![root.to_path_buf()];
         while let Some(dir) = stack.pop() {
-            let entries = fs::read_dir(&dir).map_err(|e| {
+            let entries = crate::durable::entries(&dir).map_err(|e| {
                 format!(
                     "Galamay could not look inside {} to check it holds nothing protected ({}), so it will not move or delete {shown}.",
                     display(&dir),
@@ -2918,6 +2901,26 @@ impl Inner {
         }
         Ok(())
     }
+}
+
+/// The folders `fs.mkdir` of `p` makes, the outermost first: the last
+/// `missing` of its path. None of them may be outside the granted folder.
+fn folders_to_create(p: &Path, missing: usize, granted: &Path) -> Result<Vec<PathBuf>, String> {
+    let dirs: Vec<&Path> = p.ancestors().take(missing).collect();
+    dirs.into_iter()
+        .rev()
+        .map(|dir| {
+            if is_within(dir, granted) {
+                Ok(dir.to_path_buf())
+            } else {
+                Err(format!(
+                    "Creating {} would also create {}, which is outside the folders you granted Galamay.",
+                    display(p),
+                    display(dir)
+                ))
+            }
+        })
+        .collect()
 }
 
 /// Section 7 items 6 to 8.
@@ -3276,9 +3279,7 @@ pub(crate) fn stamps_and_contents(a: &Action) -> (Vec<(PathBuf, Stamp)>, Option<
         .into_iter()
         .map(|p| {
             let (s, contents) = Stamp::with_contents(&p);
-            if found.is_none() {
-                found = contents;
-            }
+            found = found.take().or(contents);
             (p, s)
         })
         .collect();
@@ -3670,5 +3671,280 @@ mod stamp_tests {
         assert_eq!(at("x/../run.ps1"), Some("run.ps1".into()));
         assert_eq!(at(".."), None);
         assert_eq!(at("."), None);
+    }
+}
+
+/// The checks of a plan that only a change on disk between two looks, or a
+/// caller inside the node, can reach.
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+    use std::io::ErrorKind::StorageFull;
+
+    struct Env {
+        d: tempfile::TempDir,
+        node: crate::Node,
+    }
+
+    impl Env {
+        fn new() -> Env {
+            let d = tempfile::tempdir().unwrap();
+            let (node, _) = crate::Node::open(d.path().join("data")).unwrap();
+            fs::create_dir(d.path().join("scope")).unwrap();
+            let scope = d.path().join("scope");
+            node.add_scope(&scope.to_string_lossy(), Access::ReadWrite)
+                .unwrap();
+            Env { d, node }
+        }
+
+        fn folder(&self, rel: &str) -> PathBuf {
+            let p = fs::canonicalize(self.d.path()).unwrap().join(rel);
+            fs::create_dir_all(&p).unwrap();
+            p
+        }
+
+        fn link(&self, rel: &str, to: &Path) -> PathBuf {
+            let link = self.d.path().join(rel);
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(to, &link).unwrap();
+            // cmd takes only its own separator, and no `\\?\` prefix.
+            #[cfg(windows)]
+            let back = |p: &Path| {
+                let p = p.to_string_lossy().replace('/', "\\");
+                p.trim_start_matches("\\\\?\\").to_owned()
+            };
+            #[cfg(windows)]
+            assert!(
+                std::process::Command::new("cmd")
+                    .args(["/c", "mklink", "/J"])
+                    .arg(back(&link))
+                    .arg(back(to))
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+            link
+        }
+    }
+
+    #[test]
+    fn a_folder_above_the_granted_one_is_never_made() {
+        let root = Path::new("/a/b");
+        assert_eq!(
+            folders_to_create(Path::new("/a/b/c/d"), 2, root).unwrap(),
+            [PathBuf::from("/a/b/c"), PathBuf::from("/a/b/c/d")]
+        );
+        let why = folders_to_create(Path::new("/a/b/c"), 3, root).unwrap_err();
+        assert!(why.starts_with("Creating "), "{why}");
+        assert!(why.contains("outside the folders you granted"), "{why}");
+    }
+
+    #[test]
+    fn a_tool_of_a_server_always_asks() {
+        let state = TaskState {
+            task: "t".into(),
+            tainted: false,
+            remembered: vec!["x".into()],
+        };
+        let (verdict, why) = decide(Kind::External, "x", &state, false, false);
+        assert_eq!(verdict, Verdict::NeedsApproval);
+        assert!(why.contains("connected server"), "{why}");
+    }
+
+    #[test]
+    fn a_replacement_with_a_broken_expression_is_refused() {
+        let e = Env::new();
+        let root = e.folder("scope");
+        let why = e
+            .node
+            .lock()
+            .unwrap()
+            .replace_plan(&root, "(", "x", true, false, None, 1)
+            .map(|_| ())
+            .unwrap_err();
+        assert!(why.contains("fs.replace"), "{why}");
+    }
+
+    #[test]
+    fn a_commit_of_no_path_is_refused() {
+        let e = Env::new();
+        let why = e
+            .node
+            .lock()
+            .unwrap()
+            .plan_git(&tools::GitCall::Commit {
+                paths: Vec::new(),
+                message: "m".into(),
+            })
+            .map(|_| ())
+            .unwrap_err();
+        assert_eq!(why, "git.commit needs at least one path.");
+    }
+
+    #[test]
+    fn a_commit_is_shown_for_its_repository() {
+        let commit = GitAction::Commit {
+            top: "/r".into(),
+            rels: vec!["a".into()],
+            message: "m".into(),
+        };
+        assert_eq!(commit.shown_path(), PathBuf::from("/r"));
+    }
+
+    #[test]
+    fn what_cannot_be_checked_is_not_moved_or_deleted() {
+        let e = Env::new();
+        let top = e.folder("scope/top");
+        e.folder("scope/top/inner");
+        let link = e.link("scope/to-top", &top);
+        let mut inner = e.node.lock().unwrap();
+        // A link is moved or deleted as itself: nothing below it is looked at.
+        inner.check_subtree(&link).unwrap();
+        inner.check_subtree(&top).unwrap();
+        let why = inner.check_subtree(Path::new("a\0b")).unwrap_err();
+        assert!(why.starts_with("Galamay could not check "), "{why}");
+        {
+            paths::test_hook::fail_under(Some(top.clone()));
+            let why = inner.check_subtree(&top).unwrap_err();
+            paths::test_hook::fail_under(None);
+            assert!(why.contains("could not read the identity of"), "{why}");
+        }
+        {
+            let _no = crate::fault::arm("durable.entry", &top, 0, StorageFull);
+            let why = inner.check_subtree(&top).unwrap_err();
+            assert!(why.contains("could not look inside"), "{why}");
+        }
+        // The data folder is known by its identity, under any name.
+        inner.data_id = paths::identity(&top.join("inner")).unwrap();
+        let why = inner.check_subtree(&top).unwrap_err();
+        assert!(why.contains("contains Galamay's own data folder"), "{why}");
+    }
+
+    #[test]
+    fn every_stamp_is_said_in_words_and_tells_what_is_there() {
+        let folder = Stamp::Folder {
+            contents: "c".into(),
+        };
+        let link = Stamp::Link {
+            to: None,
+            file: None,
+        };
+        for (stamp, words) in [
+            (Stamp::Absent, "not there"),
+            (Stamp::Unreadable, "something Galamay could not look at"),
+            (folder, "a folder with certain contents"),
+            (Stamp::FolderUnchecked, "a folder"),
+            (link, "a link"),
+            (Stamp::Other, "neither a file nor a folder"),
+        ] {
+            assert_eq!(Stamp::describe(&stamp), words);
+        }
+        let e = Env::new();
+        assert_eq!(Stamp::of(Path::new("a\0b")), Stamp::Unreadable);
+        // A folder that cannot be gone through can never count as unchanged.
+        let top = e.folder("scope/top");
+        {
+            let _no = crate::fault::arm("durable.entry", &top, 0, StorageFull);
+            fs::write(top.join("f"), "x").unwrap();
+            assert_eq!(Stamp::of(&top), Stamp::FolderUnchecked);
+        }
+        // A link that leads nowhere is still told apart by where it points.
+        let gone = e.folder("scope/gone");
+        let link = e.link("scope/dangling", &gone);
+        fs::remove_dir(&gone).unwrap();
+        let Stamp::Link { to, file } = Stamp::of(&link) else {
+            panic!("a link");
+        };
+        assert!(to.is_some_and(|to| to.ends_with("gone")));
+        assert_eq!(file, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_file_and_a_socket_have_stamps_of_their_own() {
+        let e = Env::new();
+        let file = e.d.path().join("f");
+        fs::write(&file, "abc").unwrap();
+        let link = e.d.path().join("l");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(matches!(
+            Stamp::of(&link),
+            Stamp::Link {
+                file: Some((3, _)),
+                ..
+            }
+        ));
+        let socket = e.d.path().join("s");
+        let _listening = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        assert_eq!(Stamp::of(&socket), Stamp::Other);
+    }
+
+    #[test]
+    fn a_plan_that_became_blocked_or_another_call_is_not_what_was_approved() {
+        let e = Env::new();
+        let scope = e.d.path().join("scope").to_string_lossy().into_owned();
+        let request = Request::new(
+            "c",
+            "fs.mkdir",
+            serde_json::json!({"path": format!("{scope}/new")}),
+        );
+        let preview = e.node.plan("t", &[request]).unwrap().remove(0);
+        let paths = [PathBuf::from("p")];
+        assert!(matches_preview(&preview, &paths, &preview, &paths));
+        let mut blocked = preview.clone();
+        blocked.verdict = Verdict::Blocked;
+        assert!(!matches_preview(&blocked, &paths, &preview, &paths));
+        let mut other = preview.clone();
+        other.tool = "fs.write".into();
+        assert!(!matches_preview(&preview, &paths, &other, &paths));
+        let mut sent = preview.clone();
+        sent.external = Some(
+            serde_json::from_value(serde_json::json!(
+                {"server": "s", "tool": "t", "arguments": "{}", "complete": true,
+                 "read_only": false, "destructive": false}
+            ))
+            .unwrap(),
+        );
+        assert!(!matches_preview(&preview, &paths, &sent, &paths));
+    }
+
+    /// The limit on a patch's own size keeps a new file far below the most
+    /// Galamay writes; the file is held to that limit all the same.
+    #[test]
+    fn a_new_file_larger_than_galamay_writes_is_not_planned() {
+        let e = Env::new();
+        let path = e.folder("scope").join("big.txt");
+        let call = ToolCall::Patch {
+            root: None,
+            files: vec![crate::patch::FilePatch {
+                path: paths::display_raw(&path),
+                change: crate::patch::Change::Create,
+                hunks: vec![crate::patch::Hunk {
+                    old_start: 0,
+                    old_len: 0,
+                    lines: vec![crate::patch::HunkLine {
+                        op: crate::patch::Op::Add,
+                        text: "x".repeat(tools::WRITE_MAX + 1),
+                        no_eol: false,
+                    }],
+                }],
+            }],
+        };
+        let state = TaskState {
+            task: "t".into(),
+            tainted: false,
+            remembered: Vec::new(),
+        };
+        let request = Request::new("c", "fs.patch", serde_json::json!({}));
+        let (_, why) = e
+            .node
+            .lock()
+            .unwrap()
+            .plan_call(&request, &call, &state, false)
+            .map(|_| ())
+            .unwrap_err();
+        assert!(why.contains("would be larger than"), "{why}");
+        assert!(!path.exists());
     }
 }

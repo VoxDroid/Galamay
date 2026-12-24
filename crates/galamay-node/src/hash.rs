@@ -142,7 +142,7 @@ fn walk_into(root: &Path, limit: usize, seen: &mut Seen) -> io::Result<bool> {
     let mut stack: Vec<(PathBuf, String, String)> =
         vec![(root.to_path_buf(), String::new(), String::new())];
     while let Some((dir, rel, rel_shown)) = stack.pop() {
-        for entry in fs::read_dir(&dir)? {
+        for entry in crate::durable::entries(&dir)? {
             let entry = entry?;
             if seen.lines.len() >= limit {
                 return Ok(false);
