@@ -141,6 +141,83 @@ fn rename() -> Option<Value> {
     Some(json!({"stage": "rename"}))
 }
 
+/// The identity of `p`, as the journal writes it.
+fn identity(p: &str) -> String {
+    match file_id::get_file_id(p).unwrap() {
+        file_id::FileId::Inode {
+            device_id,
+            inode_number,
+        } => {
+            let born = fs::metadata(p)
+                .and_then(|m| m.created())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos().to_string())
+                .unwrap_or_default();
+            format!("unix:{device_id}:{inode_number}:{born}")
+        }
+        file_id::FileId::LowRes {
+            volume_serial_number,
+            file_index,
+        } => format!("win:{volume_serial_number}:{file_index}"),
+        file_id::FileId::HighRes {
+            volume_serial_number,
+            file_id,
+        } => format!("winx:{volume_serial_number}:{file_id}"),
+    }
+}
+
+/// A move of the folder `a` to `b` that had copied it and begun to remove it.
+fn folder_copied(d: &Disk) -> (Value, Option<Value>) {
+    let p = json!({"stage": "copied", "src": identity(&d.p("a")), "dst": identity(&d.p("b"))});
+    (moving(d, true), Some(p))
+}
+
+/// The crash came while the files already removed were being put back: a name
+/// was taken and not yet filled.
+#[test]
+fn a_move_cut_off_while_putting_files_back_leaves_no_empty_file() {
+    check(
+        "pending",
+        &[
+            Case {
+                name: "a name taken, its content beside it",
+                setup: |d| {
+                    d.file("b/kept.txt", "k");
+                    d.file("b/sub/f.txt", "the content");
+                    d.file("a/kept.txt", "k");
+                    d.file("a/sub/f.txt", "");
+                    d.file("a/sub/.galamay-tmp-1", "the content");
+                    folder_copied(d)
+                },
+                status: DONE,
+                note: "",
+                left: &["b/", "b/kept.txt=k", "b/sub/", "b/sub/f.txt=the content"],
+            },
+            Case {
+                name: "empty files of the user's own are no such thing",
+                setup: |d| {
+                    d.file("b/emptied.txt", "as it was");
+                    d.file("a/emptied.txt", "");
+                    d.file("a/new.txt", "");
+                    d.file("a/.galamay-tmp-2", "something else");
+                    folder_copied(d)
+                },
+                status: DONE,
+                note: "left at the old place",
+                left: &[
+                    "a/",
+                    "a/.galamay-tmp-2=something else",
+                    "a/emptied.txt=",
+                    "a/new.txt=",
+                    "b/",
+                    "b/emptied.txt=as it was",
+                ],
+            },
+        ],
+    );
+}
+
 const DONE: StepStatus = StepStatus::Done;
 const FAILED: StepStatus = StepStatus::Failed;
 const UNDONE: StepStatus = StepStatus::Undone;

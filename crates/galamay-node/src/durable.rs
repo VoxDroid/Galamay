@@ -150,6 +150,43 @@ fn cross_device_on(windows: bool, e: &io::Error) -> bool {
     }
 }
 
+/// Clears away what [`restore_from_copy`] leaves in `src` when a crash ends it
+/// between taking a name and filling it: the empty file at the name and, next to
+/// it under a temporary name, what was to fill it. Only where `copy` holds that
+/// very content at that name, so nothing is lost with the two.
+pub(crate) fn clear_half_put_back(src: &Path, copy: &Path) {
+    let mut stack = vec![src.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(list) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let (temps, others): (Vec<PathBuf>, Vec<PathBuf>) = list
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .partition(|p| {
+                p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with(TEMP_PREFIX))
+            });
+        for p in others {
+            if fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir()) {
+                stack.push(p);
+                continue;
+            }
+            if !is_placeholder(&p) {
+                continue;
+            }
+            let Ok(whole) = hash_file(&copy.join(below(src, &p))) else {
+                continue;
+            };
+            let holds_it = |t: &&PathBuf| hash_file(t).is_ok_and(|h| h == whole);
+            if let Some(temp) = temps.iter().find(holds_it) {
+                let _ = remove_file_forced(temp);
+                remove_placeholder(&p);
+            }
+        }
+    }
+}
+
 /// Whether `p` is an empty regular file (Galamay's name reservation).
 pub(crate) fn is_placeholder(p: &Path) -> bool {
     fs::symlink_metadata(p).is_ok_and(|m| m.is_file() && m.len() == 0)
