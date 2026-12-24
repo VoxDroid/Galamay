@@ -81,20 +81,31 @@ fn a_file_that_cannot_be_opened_is_not_attached() {
     assert!(e.node.take_files("c1").is_empty());
 }
 
+/// The index says that a file is encrypted, from an object and from a trailer.
+/// Out of time it reads neither, so this says why it stopped; a loop of the
+/// index that did not look at the time would find the file encrypted.
 #[test]
 fn a_pdf_that_takes_too_long_to_index_is_given_up() {
     let e = Env::new();
-    fs::write(e.sp("slow.pdf"), two_pages("never read")).unwrap();
-    let late = fault::arm(
-        "pdf.late",
-        &fs::canonicalize(e.base()).unwrap(),
-        0,
-        ErrorKind::TimedOut,
-    );
-    let o = e.run1("t", "fs.read", json!({"path": e.p("slow.pdf")}));
-    assert_eq!(o.status, Status::Error, "{}", o.body);
-    assert!(o.body.contains("takes too long"), "{}", o.body);
-    assert!(late.fired() > 0);
+    let mut object = two_pages("never read");
+    define(&mut object, 9, "<< /Type /XRef /Encrypt 8 0 R >>");
+    let mut trailer = two_pages("never read");
+    trailer.extend_from_slice(b"trailer << /Encrypt 8 0 R >>\n");
+    fs::write(e.sp("object.pdf"), object).unwrap();
+    fs::write(e.sp("trailer.pdf"), trailer).unwrap();
+    let folder = fs::canonicalize(e.base()).unwrap();
+    for name in ["object.pdf", "trailer.pdf"] {
+        let read = || e.run1("t", "fs.read", json!({"path": e.p(name)}));
+        {
+            let late = fault::arm("pdf.late", &folder, 0, ErrorKind::TimedOut);
+            let o = read();
+            assert_eq!(o.status, Status::Error, "{}", o.body);
+            assert!(o.body.contains("takes too long"), "{name}: {}", o.body);
+            assert!(late.fired() > 0);
+        }
+        let o = read();
+        assert!(o.body.contains("encrypted"), "{name}: {}", o.body);
+    }
 }
 
 #[test]

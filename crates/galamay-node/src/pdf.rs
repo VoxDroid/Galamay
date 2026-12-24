@@ -3399,8 +3399,6 @@ mod feature_tests {
         assert!(r.text.len() < TEXT_MAX + 300_000, "{}", r.text.len());
     }
 
-    /// Wherever the reading is when the time runs out, it says so and does
-    /// not pass what it has for the whole.
     #[test]
     fn a_page_tree_larger_than_is_walked_says_there_may_be_more() {
         // Four nodes that name one page so often that it is too many.
@@ -3422,6 +3420,8 @@ mod feature_tests {
         assert!(read.pages_capped);
     }
 
+    /// Wherever the reading is when the time runs out, it says so and does
+    /// not pass what it has for the whole.
     #[test]
     fn whenever_the_time_runs_out_it_is_said() {
         let packed = format!("8 0 {PLAIN}");

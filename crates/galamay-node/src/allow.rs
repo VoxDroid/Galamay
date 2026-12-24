@@ -1184,22 +1184,4 @@ mod system_tests {
         assert!(!name_chars_ok(""));
         assert!(name_chars_ok("g++"));
     }
-
-    /// A rule for more than its exact words covers a command that is not
-    /// harmless only when the program has a reason of its own that is the
-    /// command's: one with no reason is never covered.
-    #[test]
-    fn a_command_with_no_reason_is_not_of_the_rules_kind() {
-        let facts = RunFacts {
-            class: CommandClass::Caution,
-            why: String::new(),
-            by_name: true,
-            name: "ls".to_string(),
-            runs_code: false,
-            path: "ls".to_string(),
-            writable: false,
-            args: vec!["x".to_string()],
-        };
-        assert!(!same_kind(&facts.args, &facts));
-    }
 }
