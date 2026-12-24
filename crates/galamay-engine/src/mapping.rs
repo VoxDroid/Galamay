@@ -105,8 +105,9 @@ pub(crate) fn contents(c: &NodeContents) -> FolderContents {
 pub(crate) fn preview_token(card_id: &str, p: &CallPreview) -> Option<Bytes32> {
     let mut unsigned = p.clone();
     unsigned.preview = Bytes32::new([0; 32]);
-    let fields = serde_json::to_vec(&unsigned).ok()?;
-    Some(Bytes32::new(auth::preview_digest(card_id, &fields)))
+    serde_json::to_vec(&unsigned)
+        .ok()
+        .map(|fields| Bytes32::new(auth::preview_digest(card_id, &fields)))
 }
 
 /// The approval preview of a planned call, with its preview token for
@@ -135,7 +136,7 @@ pub(crate) fn preview_with(
     }
     // Summary and reason are passed on exactly as the node wrote them; one
     // beyond the node's bound fails `preview_fits` instead of being cut.
-    let mut pv = CallPreview {
+    let pv = CallPreview {
         call_id: p.call_id.clone(),
         tool: p.tool.clone(),
         summary: p.summary.clone(),
@@ -155,8 +156,7 @@ pub(crate) fn preview_with(
     if !crate::frames::preview_fits(&pv) {
         return None;
     }
-    pv.preview = preview_token(card_id, &pv)?;
-    Some(pv)
+    preview_token(card_id, &pv).map(|preview| CallPreview { preview, ..pv })
 }
 
 /// The card status for a plan verdict.

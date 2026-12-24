@@ -135,8 +135,9 @@ impl SiteSettings {
     /// Writes the settings: a temporary file, then a rename.
     pub(crate) fn save(&self, dir: &Path) -> Result<(), String> {
         let tmp = dir.join(format!("{SITE_SETTINGS_FILE}.tmp"));
-        let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(&tmp, bytes)
+        serde_json::to_vec_pretty(self)
+            .map_err(std::io::Error::from)
+            .and_then(|bytes| std::fs::write(&tmp, bytes))
             .and_then(|()| std::fs::rename(&tmp, dir.join(SITE_SETTINGS_FILE)))
             .map_err(|e| format!("the result sizes could not be saved ({e})"))
     }

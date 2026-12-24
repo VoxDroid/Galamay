@@ -77,8 +77,9 @@ impl WorkStyleSettings {
     /// Writes the settings: a temporary file, then a rename.
     pub(crate) fn save(&self, dir: &Path) -> Result<(), String> {
         let tmp = dir.join(format!("{WORKSTYLE_SETTINGS_FILE}.tmp"));
-        let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(&tmp, bytes)
+        serde_json::to_vec_pretty(self)
+            .map_err(std::io::Error::from)
+            .and_then(|bytes| std::fs::write(&tmp, bytes))
             .and_then(|()| std::fs::rename(&tmp, dir.join(WORKSTYLE_SETTINGS_FILE)))
             .map_err(|e| format!("the instruction and skill settings could not be saved ({e})"))
     }
@@ -474,7 +475,13 @@ impl WorkStyle {
         let folders: Vec<Folder> = match path {
             Some(p) => {
                 let (folder, root) = node.resolve_folder(p)?;
-                let (Some(working), Some(root)) = (canonical(&folder), canonical(&root)) else {
+                // The folder may be gone since the node looked at it.
+                let real = |p: &Path| {
+                    galamay_node::fault::at("workstyle.folder", p)
+                        .ok()
+                        .and_then(|()| canonical(p))
+                };
+                let (Some(working), Some(root)) = (real(&folder), real(&root)) else {
                     return Err("That folder could not be found.".into());
                 };
                 vec![Folder { working, root }]

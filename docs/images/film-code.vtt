@@ -1,0 +1,22 @@
+WEBVTT
+
+00:00:00.450 --> 00:00:03.640
+This small project has a bug, and its tests fail.
+
+00:00:07.065 --> 00:00:08.714
+Gemini asks to run them.
+
+00:00:08.714 --> 00:00:12.425
+A command waits for your yes, just like a change does.
+
+00:00:13.977 --> 00:00:18.937
+Then it reads the code, finds the mistake, and shows you the fix, line by line.
+
+00:00:20.898 --> 00:00:21.791
+You allow it.
+
+00:00:21.791 --> 00:00:24.948
+The tests run again, and this time, they pass.
+
+00:00:28.598 --> 00:00:32.078
+Galamay. Your chat, your tools, your say.

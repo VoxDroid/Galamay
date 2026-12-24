@@ -66,3 +66,20 @@ fn a_damaged_file_that_cannot_be_put_aside_is_kept() {
     drop(held);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "damaged");
 }
+
+/// A file the system cannot even look at is not taken for a missing one, so
+/// the starters do not stand in for what the user may have.
+#[test]
+fn a_file_that_cannot_be_looked_at_is_not_taken_for_a_missing_one() {
+    // No system takes a name with a NUL byte.
+    const NAMELESS: Kind<String> = Kind {
+        file: "words\0.json",
+        starters: || vec!["starter".into()],
+        ..KIND
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (list, warning) = ListStore::open(&NAMELESS, dir.path());
+    assert!(list.list().is_empty());
+    let warning = warning.unwrap();
+    assert!(warning.contains("could not be read"), "{warning}");
+}

@@ -8,7 +8,8 @@ All notable changes to Galamay. The format follows
 
 ### Added
 
-- A project page, with a question to answer for trying out how Galamay asks.
+- A project page, with a question to answer for trying out how Galamay asks,
+  and narrated films of real tasks with Gemini.
 
 ### Changed
 
@@ -25,6 +26,22 @@ All notable changes to Galamay. The format follows
   page and in the side panel; the chat looked idle before.
 - The app's title bar: "Connected" stands level with the buttons beside it.
 - The arm on Home no longer lies over the scrollbar.
+- With one chat open in two tabs, approving a plan could approve a newer one that
+  had just taken its place and that you had not seen. Only the plan you were shown
+  is approved now.
+- A note typed for one plan stayed in the box when the AI sent a newer plan. Each
+  plan starts with an empty note now.
+- Unpacking an archive could replace a file that was made under the new folder's
+  name while it was unpacking (Windows). That file is now left as it is, and
+  nothing is unpacked there.
+- A file that you saved while Galamay waited for another program, a virus scanner
+  for example, before it replaced that file could be overwritten (Windows). Your
+  save is kept now.
+- After a crash during the undo of a change to a file that had been empty, the
+  file could stay empty, with your later version beside it under a temporary
+  name. Your version is put back now.
+- A crash at the wrong moment of a move to another drive could leave an empty file
+  and a temporary one at the old place.
 
 ## [0.4.0] - 2026-12-23
 

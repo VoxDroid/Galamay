@@ -293,7 +293,7 @@ pub(super) fn present(source: &SearchSource, url: &Url, call: &SearchCall, hop: 
             if !is_text_page(&hop.headers) {
                 return failed(format!(
                     "The search was not done: {name} answered with a page of type {}, not a results page. {hint}. No results were made up.",
-                    media_type(&hop.headers).unwrap_or_else(|| "unknown".into())
+                    media_type(&hop.headers).unwrap_or_default()
                 ));
             }
             from_duckduckgo(&body, url)
@@ -483,5 +483,22 @@ mod tests {
         assert!(!on_site("https://notdocs.rs/x", "docs.rs"));
         assert!(!on_site("https://docs.rs.evil.example/x", "docs.rs"));
         assert!(!on_site("not an address", "docs.rs"));
+    }
+
+    #[test]
+    fn a_results_page_gives_no_more_results_than_the_limit_and_each_once() {
+        let mut html = String::new();
+        for i in 0..HITS_MAX + 5 {
+            for _ in 0..2 {
+                html.push_str(&format!(
+                    "<div class=result><a class=result__a href=\"https://example.org/{i}\">n {i}</a></div>"
+                ));
+            }
+        }
+        let Parsed::Hits(hits) = from_duckduckgo(&html, &page()) else {
+            panic!("no results were read");
+        };
+        assert_eq!(hits.len(), HITS_MAX);
+        assert_eq!(hits[1].url, "https://example.org/1");
     }
 }

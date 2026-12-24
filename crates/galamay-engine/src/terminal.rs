@@ -100,7 +100,11 @@ fn own_variable(name: &str) -> bool {
 
 /// How a name is compared: Windows takes `Path` and `PATH` for one.
 fn folded(name: &str) -> String {
-    if cfg!(windows) {
+    folded_on(cfg!(windows), name)
+}
+
+fn folded_on(windows: bool, name: &str) -> String {
+    if windows {
         name.to_uppercase()
     } else {
         name.to_owned()
@@ -133,7 +137,10 @@ fn read_state(path: &Path) -> Option<(PathBuf, Vars)> {
     if size == 0 || size > STATE_MAX {
         return None;
     }
-    parse_state(&fs::read(path).ok()?)
+    galamay_node::fault::at("terminal.state", path)
+        .and_then(|()| fs::read(path))
+        .ok()
+        .and_then(|bytes| parse_state(&bytes))
 }
 
 fn parse_state(bytes: &[u8]) -> Option<(PathBuf, Vars)> {
@@ -377,9 +384,8 @@ impl ShellStart {
         if let Some(env) = &self.env {
             c.env_clear();
             c.envs(env);
-            if let Some(own) = std::env::var_os("PSModulePath") {
-                c.env("PSModulePath", own);
-            }
+            let own = std::env::var_os("PSModulePath");
+            c.envs(own.map(|own| ("PSModulePath", own)));
         }
         c.env("GALAMAY_LINE", &self.line);
         c.env("GALAMAY_STATE", &self.state);

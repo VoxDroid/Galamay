@@ -418,10 +418,9 @@ impl Decoder {
                 }
                 Err(e) => {
                     let valid = e.valid_up_to();
-                    if let Ok(s) = std::str::from_utf8(&buf[i..i + valid]) {
-                        for c in s.chars() {
-                            self.push(c, &mut out);
-                        }
+                    // Valid up to there, so nothing is replaced in it.
+                    for c in String::from_utf8_lossy(&buf[i..i + valid]).chars() {
+                        self.push(c, &mut out);
                     }
                     match e.error_len() {
                         Some(n) => {
@@ -460,6 +459,11 @@ impl Decoder {
 
 // ---------------------------------------------------------------------------
 // Logs
+
+/// The file at `path`, read from `offset` on.
+fn open_at(path: &Path, offset: u64) -> std::io::Result<File> {
+    File::open(path).and_then(|mut f| f.seek(SeekFrom::Start(offset)).map(|_| f))
+}
 
 #[derive(Debug)]
 struct Log {
@@ -532,7 +536,9 @@ impl Log {
                 if self.seg > 0 {
                     head.push_str(&format!("# continued, part {}\n", self.seg + 1));
                 }
-                if let Err(e) = f.write_all(head.as_bytes()) {
+                let written = galamay_node::fault::at("procs.log_head", &path)
+                    .and_then(|()| f.write_all(head.as_bytes()));
+                if let Err(e) = written {
                     self.fail(&e);
                     return;
                 }
@@ -552,15 +558,16 @@ impl Log {
         if self.seg_bytes >= SEGMENT_BYTES {
             self.seg += 1;
             self.open_segment(e.n);
-            while self.segs.len() > SEGMENTS_KEPT {
-                if let Some((old, _)) = self.segs.pop_front() {
-                    let _ = fs::remove_file(Log::seg_path(&self.base, old));
-                    self.index.retain(|(_, s, _)| *s != old);
-                }
-                if let Some((_, first)) = self.segs.front() {
-                    self.removed_upto = first.saturating_sub(1);
-                }
+            let over = self.segs.len().saturating_sub(SEGMENTS_KEPT);
+            for (old, _) in self.segs.drain(..over) {
+                let _ = fs::remove_file(Log::seg_path(&self.base, old));
+                self.index.retain(|(_, s, _)| *s != old);
             }
+            // The first segment kept begins after what was removed.
+            self.removed_upto = self
+                .segs
+                .front()
+                .map_or(self.removed_upto, |(_, first)| first.saturating_sub(1));
             if self.problem.is_some() {
                 return;
             }
@@ -631,15 +638,13 @@ impl Log {
         let mut offset = offset;
         let mut read_bytes = 0u64;
         loop {
-            let Ok(mut f) = File::open(Log::seg_path(&self.base, seg)) else {
+            let path = Log::seg_path(&self.base, seg);
+            let Ok(f) = open_at(&path, offset) else {
                 return false;
             };
-            if f.seek(SeekFrom::Start(offset)).is_err() {
-                return false;
-            }
             let reader = BufReader::new(f);
             for raw in reader.split(b'\n') {
-                let Ok(raw) = raw else {
+                let Ok(raw) = galamay_node::fault::at("procs.log_line", &path).and(raw) else {
                     return true;
                 };
                 read_bytes += raw.len() as u64 + 1;
@@ -694,9 +699,8 @@ impl Output {
         self.tail_chars += n;
         self.tail.push_back(e);
         while self.tail_chars > TAIL_CHARS && self.tail.len() > 1 {
-            if let Some(old) = self.tail.pop_front() {
-                self.tail_chars -= old.text.chars().count() + 1;
-            }
+            let gone = self.tail.pop_front();
+            self.tail_chars -= gone.map_or(0, |old| old.text.chars().count() + 1);
         }
     }
 
@@ -932,7 +936,7 @@ fn unended(typed: &str) -> &str {
 }
 
 async fn type_into(
-    mut to: tokio::process::ChildStdin,
+    mut to: impl tokio::io::AsyncWrite + Unpin,
     mut rx: tokio::sync::mpsc::UnboundedReceiver<Typed>,
 ) {
     use tokio::io::AsyncWriteExt;
@@ -967,29 +971,53 @@ fn secs_text(d: Duration) -> String {
 pub(crate) fn elevated() -> bool {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let Some(root) = std::env::var_os("SystemRoot") else {
-            return true;
-        };
-        let whoami = PathBuf::from(root).join("System32").join("whoami.exe");
-        let out = std::process::Command::new(whoami)
-            .args(["/groups", "/fo", "csv", "/nh"])
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-        match out {
-            Ok(o) if o.status.success() => {
-                let text = String::from_utf8_lossy(&o.stdout);
-                text.contains("S-1-16-12288") || text.contains("S-1-16-16384")
-            }
-            _ => true,
-        }
+        listed_as_high(std::env::var_os("SystemRoot"))
     }
     #[cfg(unix)]
     {
         rustix::process::geteuid().is_root()
+    }
+}
+
+/// What the `whoami` of the Windows folder says; yes when it cannot be asked.
+#[cfg(windows)]
+fn listed_as_high(system_root: Option<std::ffi::OsString>) -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let Some(root) = system_root else {
+        return true;
+    };
+    let whoami = PathBuf::from(root).join("System32").join("whoami.exe");
+    let out = std::process::Command::new(whoami)
+        .args(["/groups", "/fo", "csv", "/nh"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    match out {
+        Ok(o) if o.status.success() => names_a_high_level(&String::from_utf8_lossy(&o.stdout)),
+        _ => true,
+    }
+}
+
+/// Whether a list of groups names the high or the system integrity level.
+#[cfg(windows)]
+fn names_a_high_level(groups: &str) -> bool {
+    groups.contains("S-1-16-12288") || groups.contains("S-1-16-16384")
+}
+
+/// Takes out of `c`'s environment the variables of `names` that are
+/// Galamay's own, those of its app shell and of the app's web view.
+pub(crate) fn without_own_variables(
+    c: &mut std::process::Command,
+    names: impl Iterator<Item = std::ffi::OsString>,
+) {
+    for k in names {
+        let key = k.to_string_lossy().to_ascii_uppercase();
+        if key.starts_with("GALAMAY_") || key.starts_with("TAURI_") || key.starts_with("WEBVIEW2_")
+        {
+            c.env_remove(&k);
+        }
     }
 }
 
@@ -998,13 +1026,7 @@ pub(crate) fn elevated() -> bool {
 /// console nobody sees. Commands and hooks start with the same one.
 pub(crate) fn child_env(c: &mut std::process::Command) {
     crate::clean_env(c);
-    for (k, _) in std::env::vars_os() {
-        let key = k.to_string_lossy().to_ascii_uppercase();
-        if key.starts_with("GALAMAY_") || key.starts_with("TAURI_") || key.starts_with("WEBVIEW2_")
-        {
-            c.env_remove(&k);
-        }
-    }
+    without_own_variables(c, std::env::vars_os().map(|(k, _)| k));
     c.env("NO_COLOR", "1");
     c.env("GIT_TERMINAL_PROMPT", "0");
     c.env("GCM_INTERACTIVE", "never");
@@ -1124,11 +1146,12 @@ impl Together {
                 .and_then(|p| i32::try_from(p).ok())
                 .and_then(rustix::process::Pid::from_raw)
                 .is_some_and(|p| rustix::process::test_kill_process(p).is_err());
-        #[cfg(not(unix))]
-        let group = true;
+        #[cfg(unix)]
         if group {
             let _ = self.child.start_kill();
         }
+        #[cfg(not(unix))]
+        let _ = self.child.start_kill();
         #[cfg(unix)]
         end_marked(&self.mark);
     }
@@ -1340,16 +1363,20 @@ impl Procs {
     }
 
     pub(crate) fn set_job_tx(&self, tx: mpsc::UnboundedSender<JobMsg>) {
-        if let Ok(mut g) = self.inner.job_tx.lock() {
-            *g = Some(tx);
-        }
+        *held(&self.inner.job_tx) = Some(tx);
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
+        held(&self.inner.state)
+    }
+
+    /// Waits for a change of a process, for at most `time`.
+    fn nap<'a>(&self, st: MutexGuard<'a, State>, time: Duration) -> MutexGuard<'a, State> {
         self.inner
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cv
+            .wait_timeout(st, time)
+            .map(|(g, _)| g)
+            .unwrap_or_else(|e| e.into_inner().0)
     }
 
     /// Tells the card of the call that started a running command when its
@@ -1370,14 +1397,12 @@ impl Procs {
             wall_ms(SystemTime::now())
                 .saturating_add(i64::try_from(left.as_millis()).unwrap_or(i64::MAX / 2))
         });
-        if let Ok(g) = self.inner.job_tx.lock() {
-            if let Some(tx) = g.as_ref() {
-                let _ = tx.send(JobMsg::ProcEnds {
-                    task: p.task.clone(),
-                    card_id: p.card_id.clone(),
-                    ends_at: at,
-                });
-            }
+        if let Some(tx) = held(&self.inner.job_tx).as_ref() {
+            let _ = tx.send(JobMsg::ProcEnds {
+                task: p.task.clone(),
+                card_id: p.card_id.clone(),
+                ends_at: at,
+            });
         }
     }
 
@@ -1386,12 +1411,10 @@ impl Procs {
         self.inner.cv.notify_all();
         let info = Box::new(self.info_of(p, Instant::now()));
         self.inner.shared.emit(EngineEvent::ProcessChanged { info });
-        if let Ok(g) = self.inner.job_tx.lock() {
-            if let Some(tx) = g.as_ref() {
-                let _ = tx.send(JobMsg::ProcessesChanged {
-                    chat: p.chat.clone(),
-                });
-            }
+        if let Some(tx) = held(&self.inner.job_tx).as_ref() {
+            let _ = tx.send(JobMsg::ProcessesChanged {
+                chat: p.chat.clone(),
+            });
         }
     }
 
@@ -1408,13 +1431,14 @@ impl Procs {
                 galamay_node::WAIT_MAX
             ));
         }
-        let text = serde_json::to_string_pretty(&s).map_err(|e| e.to_string())?;
         let path = self.inner.data_dir.join(PROCESS_SETTINGS_FILE);
         let tmp = self
             .inner
             .data_dir
             .join(format!("{PROCESS_SETTINGS_FILE}.tmp"));
-        fs::write(&tmp, text)
+        serde_json::to_string_pretty(&s)
+            .map_err(std::io::Error::from)
+            .and_then(|text| fs::write(&tmp, text))
             .and_then(|()| fs::rename(&tmp, &path))
             .map_err(|e| format!("The settings could not be saved: {e}"))?;
         self.lock().settings = s;
@@ -1542,57 +1566,53 @@ impl Procs {
             let deadline = (!run.background).then(|| {
                 now + Duration::from_secs(run.wait_secs.unwrap_or(FOREGROUND_WAIT).min(max_wait))
             });
-            st.procs.insert(
+            let mut entry = Proc {
                 n,
-                Proc {
-                    n,
-                    id: id.clone(),
-                    chat: ctx.chat.clone(),
-                    label: ctx.label.clone(),
-                    tab: ctx.tab,
-                    task: run.task.clone(),
-                    step: run.step,
-                    card_id: ctx.card_id.clone(),
-                    program: run.program.clone(),
-                    args: run.args.clone(),
-                    line: run.line.clone(),
-                    cwd: run.cwd.clone(),
-                    background: run.background,
-                    detached,
-                    pid: None,
-                    started: now,
-                    origin,
-                    started_wall: SystemTime::now(),
-                    ended: None,
-                    exit_code: None,
-                    could_not_start: None,
-                    stop_by: None,
-                    moved_at_wait: None,
-                    limit,
-                    limit_secs: run.limit_secs,
-                    restarts,
-                    deadline,
-                    to_background: false,
-                    out,
-                    log,
-                    cursor,
-                    news_lines,
-                    news_end: false,
-                    end_shown: false,
-                    control: None,
-                    streams_open: 0,
-                    input: run.input,
-                    stdin: None,
-                    unended: String::new(),
-                    shell: None,
-                },
-            );
+                id: id.clone(),
+                chat: ctx.chat.clone(),
+                label: ctx.label.clone(),
+                tab: ctx.tab,
+                task: run.task.clone(),
+                step: run.step,
+                card_id: ctx.card_id.clone(),
+                program: run.program.clone(),
+                args: run.args.clone(),
+                line: run.line.clone(),
+                cwd: run.cwd.clone(),
+                background: run.background,
+                detached,
+                pid: None,
+                started: now,
+                origin,
+                started_wall: SystemTime::now(),
+                ended: None,
+                exit_code: None,
+                could_not_start: None,
+                stop_by: None,
+                moved_at_wait: None,
+                limit,
+                limit_secs: run.limit_secs,
+                restarts,
+                deadline,
+                to_background: false,
+                out,
+                log,
+                cursor,
+                news_lines,
+                news_end: false,
+                end_shown: false,
+                control: None,
+                streams_open: 0,
+                input: run.input,
+                stdin: None,
+                unended: String::new(),
+                shell: None,
+            };
             if again.is_some() {
-                if let Some(p) = st.procs.get_mut(&n) {
-                    let at = local_of(SystemTime::now());
-                    Self::add_marker(p, &format!("--- restarted at {at} ---"));
-                }
+                let at = local_of(SystemTime::now());
+                Self::add_marker(&mut entry, &format!("--- restarted at {at} ---"));
             }
+            st.procs.insert(n, entry);
             Self::evict(&mut st);
         }
         match self.spawn(n, run, detached, ctx.shell.as_ref()) {
@@ -1609,26 +1629,24 @@ impl Procs {
                     .inner
                     .node
                     .run_started(&run.task, run.step, pid, log, detached);
-                if let Some(p) = self.lock().procs.get(&n) {
+                self.lock().procs.get(&n).into_iter().for_each(|p| {
                     let info = Box::new(self.info_of(p, Instant::now()));
                     self.inner.shared.emit(EngineEvent::ProcessStarted { info });
                     self.changed(p);
-                }
+                });
                 Ok(n)
             }
             Err(why) => {
                 let _ = self.inner.node.run_not_started(&run.task, run.step, &why);
                 let mut st = self.lock();
-                if let Some(p) = st.procs.get_mut(&n) {
+                st.procs.get_mut(&n).into_iter().for_each(|p| {
                     p.could_not_start = Some(why.clone());
                     p.ended = Some(Instant::now());
                     if let Some(l) = p.log.as_mut() {
                         l.footer(&format!("could not start: {why}"));
                     }
-                }
-                if let Some(p) = st.procs.get(&n) {
                     self.changed(p);
-                }
+                });
                 Err(why)
             }
         }
@@ -1704,13 +1722,14 @@ impl Procs {
             }
         });
         match &raw {
-            Some((_, f)) => {
-                let out = f
-                    .try_clone()
-                    .map_err(|e| format!("its output file could not be opened ({e})"))?;
-                let err = f
-                    .try_clone()
-                    .map_err(|e| format!("its output file could not be opened ({e})"))?;
+            Some((path, f)) => {
+                let again = || {
+                    galamay_node::fault::at("procs.clone_output", path).and_then(|()| f.try_clone())
+                };
+                let out =
+                    again().map_err(|e| format!("its output file could not be opened ({e})"))?;
+                let err =
+                    again().map_err(|e| format!("its output file could not be opened ({e})"))?;
                 cmd.command_mut().stdout(Stdio::from(out));
                 cmd.command_mut().stderr(Stdio::from(err));
             }
@@ -1744,29 +1763,29 @@ impl Procs {
                 handle.spawn(async move { me.tail_file(n, path).await });
             }
             None => {
-                if let Some(out) = child.stdout().take() {
+                child.stdout().take().into_iter().for_each(|out| {
                     streams += 1;
                     let me = self.clone();
                     handle.spawn(async move { me.read_stream(n, false, out).await });
-                }
-                if let Some(err) = child.stderr().take() {
+                });
+                child.stderr().take().into_iter().for_each(|err| {
                     streams += 1;
                     let me = self.clone();
                     handle.spawn(async move { me.read_stream(n, true, err).await });
-                }
+                });
             }
         }
         {
             let mut st = self.lock();
-            if let Some(p) = st.procs.get_mut(&n) {
-                p.control = Some(tx);
+            st.procs.get_mut(&n).into_iter().for_each(|p| {
+                p.control = Some(tx.clone());
                 p.streams_open = streams;
-                p.stdin = stdin;
+                p.stdin = stdin.clone();
                 if let Some(s) = shell {
                     self.inner.terminals.began(s, &p.id, &run.cwd);
-                    p.shell = Some((s.clone(), gave));
+                    p.shell = Some((s.clone(), gave.clone()));
                 }
-            }
+            });
         }
         let program = Together::new(child, !detached, mark);
         let me = self.clone();
@@ -1904,18 +1923,18 @@ impl Procs {
                 st.procs.get(&n).is_none_or(|p| !p.running())
             };
             let mut got = 0usize;
-            if let Ok(mut f) = File::open(&path) {
-                if f.seek(SeekFrom::Start(offset)).is_ok() {
-                    let mut buf = vec![0u8; 256 * 1024];
-                    while let Ok(k) = f.read(&mut buf) {
-                        if k == 0 {
-                            break;
-                        }
-                        offset += k as u64;
-                        got += k;
-                        let lines = dec.feed(&buf[..k]);
-                        self.add_lines(n, false, lines, k as u64);
+            if let Ok(mut f) = open_at(&path, offset) {
+                let mut buf = vec![0u8; 256 * 1024];
+                while let Ok(k) =
+                    galamay_node::fault::at("procs.tail", &path).and_then(|()| f.read(&mut buf))
+                {
+                    if k == 0 {
+                        break;
                     }
+                    offset += k as u64;
+                    got += k;
+                    let lines = dec.feed(&buf[..k]);
+                    self.add_lines(n, false, lines, k as u64);
                 }
             }
             if got > 0 {
@@ -1982,28 +2001,31 @@ impl Procs {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         program.end_all();
-        let wait_streams = tokio::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            let open = self.lock().procs.get(&n).map_or(0, |p| p.streams_open);
-            let detached = self.lock().procs.get(&n).is_some_and(|p| p.detached);
-            if open == 0 || detached || tokio::time::Instant::now() >= wait_streams {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        self.wait_read(n, true).await;
         drop(program);
         self.finish(n, code);
         // A detached process's file is read to its end once more.
         let detached = self.lock().procs.get(&n).is_some_and(|p| p.detached);
         if detached {
-            let until = tokio::time::Instant::now() + Duration::from_secs(5);
-            loop {
-                let open = self.lock().procs.get(&n).map_or(0, |p| p.streams_open);
-                if open == 0 || tokio::time::Instant::now() >= until {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
+            self.wait_read(n, false).await;
+        }
+    }
+
+    /// Waits, at most five seconds, until what the process wrote has been
+    /// read. With `not_left_running`, a process left running (whose file is
+    /// followed, not ended) is not waited for.
+    async fn wait_read(&self, n: u64, not_left_running: bool) {
+        let until = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let (open, detached) = self
+                .lock()
+                .procs
+                .get(&n)
+                .map_or((0, false), |p| (p.streams_open, p.detached));
+            if open == 0 || (not_left_running && detached) || tokio::time::Instant::now() >= until {
+                break;
             }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
 
@@ -2070,13 +2092,11 @@ impl Procs {
             .map(|p| p.card_id.clone())
             .unwrap_or_default();
         if !card_id.is_empty() {
-            if let Ok(g) = self.inner.job_tx.lock() {
-                if let Some(tx) = g.as_ref() {
-                    let _ = tx.send(JobMsg::ProcessEnded {
-                        task: task.clone(),
-                        card_id,
-                    });
-                }
+            if let Some(tx) = held(&self.inner.job_tx).as_ref() {
+                let _ = tx.send(JobMsg::ProcessEnded {
+                    task: task.clone(),
+                    card_id,
+                });
             }
         }
         let node = self.inner.node.clone();
@@ -2089,9 +2109,7 @@ impl Procs {
                 .emit(EngineEvent::ProcessNotice { id, what });
         }
         let st = self.lock();
-        if let Some(p) = st.procs.get(&n) {
-            self.changed(p);
-        }
+        st.procs.get(&n).into_iter().for_each(|p| self.changed(p));
     }
 
     // ---- waiting ----------------------------------------------------------
@@ -2180,12 +2198,7 @@ impl Procs {
                     }
                 }
             }
-            st = self
-                .inner
-                .cv
-                .wait_timeout(st, Duration::from_millis(200))
-                .map(|(g, _)| g)
-                .unwrap_or_else(|e| e.into_inner().0);
+            st = self.nap(st, Duration::from_millis(200));
         }
     }
 
@@ -2408,10 +2421,7 @@ impl Procs {
         };
         self.wait_ended(n, Duration::from_secs(5));
         let st = self.lock();
-        let p = st
-            .procs
-            .get(&n)
-            .ok_or_else(|| "The process is no longer known.".to_string())?;
+        let p = st.procs.get(&n).ok_or_else(no_longer_known)?;
         Ok(cut_body(self.timer_lines(p, Instant::now(), home)))
     }
 
@@ -2507,10 +2517,9 @@ impl Procs {
         };
         let call_id = format!("restart-{id}");
         let req = self.restart_request(id, None, &call_id)?;
-        let (outcome, start) = self
-            .inner
-            .node
-            .execute_run_by_user(&task, &req)
+        let (outcome, start) = galamay_node::fault::at("procs.user_run", &self.inner.data_dir)
+            .map_err(|e| galamay_node::NodeError::Database(e.to_string()))
+            .and_then(|()| self.inner.node.execute_run_by_user(&task, &req))
             .map_err(|e| e.to_string())?;
         let Some(start) = start else {
             return Err(outcome.body);
@@ -2535,11 +2544,9 @@ impl Procs {
     /// The system is read at most every 2 seconds.
     pub(crate) fn all_ports(&self) -> Vec<PortRow> {
         const FRESH: Duration = Duration::from_secs(2);
-        if let Ok(g) = self.inner.ports.lock() {
-            if let Some((at, rows)) = g.as_ref() {
-                if at.elapsed() < FRESH {
-                    return rows.clone();
-                }
+        if let Some((at, rows)) = held(&self.inner.ports).as_ref() {
+            if at.elapsed() < FRESH {
+                return rows.clone();
             }
         }
         let roots: Vec<(String, String, u32)> = {
@@ -2576,9 +2583,7 @@ impl Procs {
                 }
             })
             .collect();
-        if let Ok(mut g) = self.inner.ports.lock() {
-            *g = Some((Instant::now(), rows.clone()));
-        }
+        *held(&self.inner.ports) = Some((Instant::now(), rows.clone()));
         rows
     }
 
@@ -2605,11 +2610,20 @@ impl Procs {
     ) -> Result<String, String> {
         // A stop reads the system anew.
         if stop.is_some() {
-            if let Ok(mut g) = self.inner.ports.lock() {
-                *g = None;
-            }
+            *held(&self.inner.ports) = None;
         }
         let rows = self.all_ports();
+        self.ports_told(&rows, chat, stop, home)
+    }
+
+    /// What `proc.ports` says and does, given the sockets that listen.
+    fn ports_told(
+        &self,
+        rows: &[PortRow],
+        chat: &str,
+        stop: Option<u16>,
+        home: Option<&Path>,
+    ) -> Result<String, String> {
         let Some(port) = stop else {
             let mine: Vec<&PortRow> = rows
                 .iter()
@@ -2657,14 +2671,20 @@ impl Procs {
         for r in &own {
             out.push_str(&format!("Port {port} was held by {}.\n", r.describe(false)));
         }
-        for id in &ids {
-            out.push_str(&self.ai_stop(id, chat, home)?);
-            out.push('\n');
-        }
-        for o in &others {
-            out.push_str(&format!("Port {port} is also {o}; it was left alone.\n"));
-        }
-        Ok(cut_body(out))
+        ids.iter()
+            .try_fold(out, |mut out, id| {
+                self.ai_stop(id, chat, home).map(|told| {
+                    out.push_str(&told);
+                    out.push('\n');
+                    out
+                })
+            })
+            .map(|mut out| {
+                for o in &others {
+                    out.push_str(&format!("Port {port} is also {o}; it was left alone.\n"));
+                }
+                cut_body(out)
+            })
     }
 
     /// Stops the process `id` for a restart, and waits for it to end. A
@@ -2699,12 +2719,7 @@ impl Procs {
         let until = Instant::now() + max;
         let mut st = self.lock();
         while st.procs.get(&n).is_some_and(Proc::running) && Instant::now() < until {
-            st = self
-                .inner
-                .cv
-                .wait_timeout(st, Duration::from_millis(100))
-                .map(|(g, _)| g)
-                .unwrap_or_else(|e| e.into_inner().0);
+            st = self.nap(st, Duration::from_millis(100));
         }
     }
 
@@ -2741,10 +2756,8 @@ impl Procs {
                 st.earlier.len()
             ));
         }
-        for n in shown {
-            if let Some(p) = st.procs.get_mut(&n) {
-                p.end_shown = true;
-            }
+        for p in st.procs.values_mut().filter(|p| shown.contains(&p.n)) {
+            p.end_shown = true;
         }
         cut_body(out)
     }
@@ -2781,19 +2794,11 @@ impl Procs {
                 if hit {
                     break;
                 }
-                st = self
-                    .inner
-                    .cv
-                    .wait_timeout(st, Duration::from_millis(200))
-                    .map(|(g, _)| g)
-                    .unwrap_or_else(|e| e.into_inner().0);
+                st = self.nap(st, Duration::from_millis(200));
             }
         }
         let mut st = self.lock();
-        let p = st
-            .procs
-            .get_mut(&n)
-            .ok_or_else(|| "The process is no longer known.".to_string())?;
+        let p = st.procs.get_mut(&n).ok_or_else(no_longer_known)?;
         let now = Instant::now();
         let mut body = self.timer_lines(p, now, home);
         let total = p.out.lines;
@@ -2985,13 +2990,14 @@ impl Procs {
     }
 
     /// The `proc.write` call `r` with what the node needs to know of the
-    /// process it types into, or why nothing can be typed.
+    /// process it types into, and that process's number; or why nothing can
+    /// be typed.
     pub(crate) fn input_request(
         &self,
         id: &str,
         chat: &str,
         mut r: galamay_node::Request,
-    ) -> Result<galamay_node::Request, String> {
+    ) -> Result<(galamay_node::Request, u64), String> {
         let mut st = self.lock();
         let p = Self::find(&mut st, id, chat)?;
         if !p.running() {
@@ -3013,7 +3019,7 @@ impl Procs {
             cwd: p.cwd.clone(),
             pending: p.unended.clone(),
         });
-        Ok(r)
+        Ok((r, p.n))
     }
 
     /// Types an approved text into the process that was started as number
@@ -3101,12 +3107,7 @@ impl Procs {
             if answered {
                 break;
             }
-            st = self
-                .inner
-                .cv
-                .wait_timeout(st, Duration::from_millis(100))
-                .map(|(g, _)| g)
-                .unwrap_or_else(|e| e.into_inner().0);
+            st = self.nap(st, Duration::from_millis(100));
         }
         Ok(())
     }
@@ -3536,8 +3537,8 @@ impl Procs {
                 false
             })
             .filter_map(|e| {
-                let m = e.metadata().ok()?;
-                m.is_file().then(|| {
+                let file = e.metadata().ok().filter(fs::Metadata::is_file);
+                file.map(|m| {
                     (
                         m.modified().unwrap_or(SystemTime::UNIX_EPOCH),
                         m.len(),
@@ -3565,7 +3566,7 @@ impl Procs {
             if total <= LOGS_MAX_BYTES && count <= LOGS_MAX_FILES {
                 break;
             }
-            if fs::remove_file(&f.2).is_ok() {
+            if remove_log(&f.2).is_ok() {
                 total = total.saturating_sub(f.1);
                 count -= 1;
             }
@@ -3597,7 +3598,7 @@ impl Procs {
         let mut n = 0;
         for e in rd.filter_map(Result::ok) {
             let p = e.path();
-            if !keep.contains(&p) && p.is_file() && fs::remove_file(&p).is_ok() {
+            if !keep.contains(&p) && p.is_file() && remove_log(&p).is_ok() {
                 n += 1;
             }
         }
@@ -3653,14 +3654,22 @@ impl Procs {
         let until = Instant::now() + Duration::from_secs(5);
         let mut st = self.lock();
         while st.procs.values().any(|p| p.running() && !p.detached) && Instant::now() < until {
-            st = self
-                .inner
-                .cv
-                .wait_timeout(st, Duration::from_millis(100))
-                .map(|(g, _)| g)
-                .unwrap_or_else(|e| e.into_inner().0);
+            st = self.nap(st, Duration::from_millis(100));
         }
     }
+}
+
+/// A mutex, also one a panic left locked: what it holds stays usable.
+fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn no_longer_known() -> String {
+    "The process is no longer known.".to_string()
+}
+
+fn remove_log(path: &Path) -> std::io::Result<()> {
+    galamay_node::fault::at("procs.remove_log", path).and_then(|()| fs::remove_file(path))
 }
 
 fn thousands(n: u64) -> String {

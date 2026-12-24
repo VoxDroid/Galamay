@@ -404,10 +404,15 @@ fn norm(p: &str) -> String {
         }
     }
     let out = format!("{}{}", &s[..lead.min(2)], parts.join("/"));
-    if cfg!(any(windows, target_os = "macos")) {
-        out.to_lowercase()
+    folded(out, cfg!(any(windows, target_os = "macos")))
+}
+
+/// `path` as it is compared where the system takes no notice of case.
+fn folded(path: String, case_blind: bool) -> String {
+    if case_blind {
+        path.to_lowercase()
     } else {
-        out
+        path
     }
 }
 
@@ -837,6 +842,12 @@ fn text_of(kept: &Kept) -> String {
     String::from_utf8_lossy(&kept.lock().unwrap_or_else(PoisonError::into_inner)).into_owned()
 }
 
+/// Gives a hook its input and closes it.
+async fn feed(mut to: tokio::process::ChildStdin, input: Vec<u8>) {
+    let _ = to.write_all(&input).await;
+    let _ = to.shutdown().await;
+}
+
 /// Runs `h` once with `input` on its standard input. It starts in its
 /// program's folder, without a shell and without a console window, with the
 /// environment commands get, and is ended with everything it started when it
@@ -856,9 +867,9 @@ async fn run_one(h: &SavedHook, input: Vec<u8>, grants: &[Granted], stops: &Stop
     let started = Instant::now();
     let mut cmd = CommandWrap::with_new(&h.program, |c| {
         c.args(&h.args);
-        if let Some(d) = home_of(h) {
+        home_of(h).into_iter().for_each(|d| {
             c.current_dir(d);
-        }
+        });
         c.stdin(Stdio::piped());
         c.stdout(Stdio::piped());
         c.stderr(Stdio::piped());
@@ -875,12 +886,7 @@ async fn run_one(h: &SavedHook, input: Vec<u8>, grants: &[Granted], stops: &Stop
     let stderr = child.stderr().take();
     let mut program = crate::procs::Together::new(child, true, mark);
     // The hook may never read its input; the time limit still ends it.
-    let writer = tokio::spawn(async move {
-        if let Some(mut w) = stdin {
-            let _ = w.write_all(&input).await;
-            let _ = w.shutdown().await;
-        }
-    });
+    let writer = stdin.map(|w| tokio::spawn(feed(w, input)));
     let (out_kept, err_kept) = (Kept::default(), Kept::default());
     let mut out = tokio::spawn(read_capped(stdout, out_kept.clone()));
     let mut err = tokio::spawn(read_capped(stderr, err_kept.clone()));
@@ -894,7 +900,12 @@ async fn run_one(h: &SavedHook, input: Vec<u8>, grants: &[Granted], stops: &Stop
         tokio::pin!(end);
         loop {
             tokio::select! {
-                r = &mut wait => break match r {
+                r = &mut wait => break match galamay_node::fault::at(
+                    "hooks.wait",
+                    Path::new(&h.program),
+                )
+                .and(r)
+                {
                     Ok(status) => Ended::Exit(status.code().unwrap_or(-1)),
                     Err(e) => Ended::NotRun(e.to_string()),
                 },
@@ -911,13 +922,12 @@ async fn run_one(h: &SavedHook, input: Vec<u8>, grants: &[Granted], stops: &Stop
     program.end_all();
     let _ = tokio::time::timeout(DRAIN, program.child().inner_mut().wait()).await;
     drop(program);
-    writer.abort();
-    if tokio::time::timeout(DRAIN, &mut out).await.is_err() {
-        out.abort();
-    }
-    if tokio::time::timeout(DRAIN, &mut err).await.is_err() {
-        err.abort();
-    }
+    writer.into_iter().for_each(|w| w.abort());
+    // Ending a reader that is done does nothing.
+    let _ = tokio::time::timeout(DRAIN, &mut out).await;
+    out.abort();
+    let _ = tokio::time::timeout(DRAIN, &mut err).await;
+    err.abort();
     Ran {
         ended,
         stdout: text_of(&out_kept),
@@ -1064,6 +1074,8 @@ struct Running {
 pub(crate) struct HookRunner {
     list: Hooks,
     batches: Mutex<HashMap<String, Running>>,
+    /// How long the hooks of one call may take together.
+    chain: Duration,
 }
 
 impl HookRunner {
@@ -1071,6 +1083,7 @@ impl HookRunner {
         Self {
             list,
             batches: Mutex::new(HashMap::new()),
+            chain: Duration::from_secs(CHAIN_SECS),
         }
     }
 
@@ -1144,7 +1157,7 @@ impl HookRunner {
         when: HookWhen,
         batch: Option<&Batch>,
         request: &Request,
-        place: Option<&CallPlace>,
+        place: &CallPlace,
     ) -> (Vec<SavedHook>, CallFacts) {
         let call = Self::facts(batch, request);
         if is_bookkeeping(&call.tool) {
@@ -1155,9 +1168,7 @@ impl HookRunner {
         let mut names = names_of(&call.tool);
         names.push(&request.tool);
         let mut paths = call.paths.clone();
-        if let Some(place) = place {
-            paths.extend(place.paths.iter().map(|p| p.to_string_lossy().into_owned()));
-        }
+        paths.extend(place.paths.iter().map(|p| p.to_string_lossy().into_owned()));
         let hooks = self
             .list
             .list()
@@ -1192,7 +1203,7 @@ impl HookRunner {
             return out;
         }
         let request = Request::new(out.call_id.clone(), &out.tool, Value::Null);
-        let (hooks, call) = self.hooks_for(HookWhen::After, Some(&batch), &request, Some(&place));
+        let (hooks, call) = self.hooks_for(HookWhen::After, Some(&batch), &request, &place);
         let stops = stops_of(Some(&batch), &out.call_id);
         let started = Instant::now();
         let mut notes: Vec<String> = Vec::new();
@@ -1201,7 +1212,7 @@ impl HookRunner {
             if stops.is_set() {
                 break;
             }
-            if started.elapsed() > Duration::from_secs(CHAIN_SECS) {
+            if started.elapsed() > self.chain {
                 notes.push("The rest of your hooks were not run: they had taken too long.".into());
                 break;
             }
@@ -1270,8 +1281,7 @@ impl CallHooks for HookRunner {
     fn before(&self, task: &str, request: &Request, place: &CallPlace) -> BeforeAnswer {
         let batch = self.batch(task);
         let mut answer = BeforeAnswer::default();
-        let (hooks, call) =
-            self.hooks_for(HookWhen::Before, batch.as_deref(), request, Some(place));
+        let (hooks, call) = self.hooks_for(HookWhen::Before, batch.as_deref(), request, place);
         if is_bookkeeping(&call.tool) {
             return answer;
         }
@@ -1303,7 +1313,7 @@ impl CallHooks for HookRunner {
                 answer.refusal = Some(STOPPED.to_owned());
                 return answer;
             }
-            if started.elapsed() > Duration::from_secs(CHAIN_SECS) {
+            if started.elapsed() > self.chain {
                 answer.notes.push(
                     "The rest of your hooks were not run: they had taken too long, so the call was not run."
                         .into(),

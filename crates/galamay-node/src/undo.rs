@@ -388,15 +388,13 @@ impl Inner {
         let same = |d: &Path| {
             print.is_some() && crate::hash::fingerprint(d, true).ok().as_deref() == print
         };
-        if !same(p) {
+        // A folder Galamay made has a folder above it.
+        let Some(parent) = p.parent().filter(|_| same(p)) else {
             return Err(refuse(
                 p,
                 "files in it were changed, added or removed after Galamay extracted them, so it was kept",
             ));
-        }
-        let parent = p
-            .parent()
-            .ok_or_else(|| refuse(p, "it has no parent folder"))?;
+        };
         let aside = temp_in(parent);
         self.mark(
             row,
@@ -443,15 +441,14 @@ impl Inner {
         if !fs::symlink_metadata(p).is_ok_and(|m| m.is_file()) {
             return Err(refuse(p, "it is no longer a file, so it was kept"));
         }
-        if hash_file(p).ok().as_deref() != Some(h) {
+        // A file Galamay wrote has a folder above it.
+        let unchanged = hash_file(p).ok().as_deref() == Some(h);
+        let Some(parent) = p.parent().filter(|_| unchanged) else {
             return Err(refuse(
                 p,
                 "it was changed after Galamay wrote it, so your version was kept",
             ));
-        }
-        let parent = p
-            .parent()
-            .ok_or_else(|| refuse(p, "it has no parent folder"))?;
+        };
         let aside = temp_in(parent);
         self.mark(
             row,
@@ -504,13 +501,12 @@ impl Inner {
                 "it was changed after Galamay replaced it, so your version was kept",
             ));
         }
-        let blob = self
+        // A file Galamay replaced has a folder above it.
+        let (blob, parent) = self
             .blob_path(old_blob)
             .filter(|b| hash_file(b).ok().as_deref() == Some(old_blob))
+            .and_then(|blob| p.parent().map(|parent| (blob, parent)))
             .ok_or_else(|| refuse(p, "the saved old content is missing or damaged"))?;
-        let parent = p
-            .parent()
-            .ok_or_else(|| refuse(p, "it has no parent folder"))?;
         let aside = temp_in(parent);
         let temp = temp_in(parent);
         self.mark(
@@ -657,9 +653,8 @@ impl Inner {
                 is_dir,
             )
             .map_err(|msg| refuse(path, format!("it could not be put back ({msg})")))?;
-        if let Some(bin) = trash.parent() {
-            let _ = fs::remove_dir(bin);
-        }
+        // The folder of its own in the trash, which is empty now.
+        let _ = trash.parent().map(fs::remove_dir);
         self.cp(Checkpoint::UndoApplied);
         Ok(left)
     }
@@ -702,5 +697,63 @@ mod tests {
     fn a_reason_is_shown_with_a_capital_and_none_stays_none() {
         assert_eq!(first_upper("it was kept"), "It was kept");
         assert_eq!(first_upper(""), "");
+    }
+
+    /// Undo passes these over before it gets here; reversing one is refused
+    /// all the same.
+    #[test]
+    fn what_is_not_a_change_of_the_disk_is_never_reversed() {
+        let d = tempfile::tempdir().unwrap();
+        let (node, _) = crate::Node::open(d.path().join("data")).unwrap();
+        let mut inner = node.lock().unwrap();
+        for (record, words) in [
+            (
+                OpRecord::Note { text: "n".into() },
+                "a note is not a change",
+            ),
+            (
+                OpRecord::External {
+                    server: "s".into(),
+                    tool: "t".into(),
+                    arguments: "{}".into(),
+                    end: None,
+                },
+                "a call to a connected server cannot be undone",
+            ),
+            (
+                OpRecord::Run {
+                    program: "p".into(),
+                    args: Vec::new(),
+                    line: "p".into(),
+                    cwd: "c".into(),
+                    background: false,
+                    pid: None,
+                    log: None,
+                    detached: false,
+                    end: None,
+                    class: None,
+                },
+                "a command cannot be undone",
+            ),
+        ] {
+            let row = Row {
+                id: 1,
+                task: "t".into(),
+                step: 1,
+                call_id: "c".into(),
+                tool: "x".into(),
+                status: StepStatus::Done,
+                summary: "s".into(),
+                record,
+                progress: None,
+                note: None,
+                allowed_by: None,
+                chat: None,
+                created_at: 0,
+                updated_at: 0,
+            };
+            let why = inner.undo_row(&row).unwrap_err().1;
+            assert_eq!(why, words);
+        }
     }
 }

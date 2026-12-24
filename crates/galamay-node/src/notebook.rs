@@ -288,10 +288,12 @@ pub(crate) fn read(
     let nb: Value = serde_json::from_str(text)
         .map_err(|e| format!("{name} is not valid JSON ({e}), so it is not a notebook."))?;
     let parsed = parse_notebook(text)?;
+    // The list `parse_notebook` found.
     let cells = nb
         .get("cells")
         .and_then(Value::as_array)
-        .ok_or("This notebook has no `cells`.")?;
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     let total = cells.len() as u64;
     let language = nb
         .pointer("/metadata/language_info/name")
@@ -423,10 +425,10 @@ fn json_at(value: &Value, unit: &str, depth: usize) -> String {
         let mut buf = Vec::new();
         let fmt = serde_json::ser::PrettyFormatter::with_indent(unit.as_bytes());
         let mut ser = serde_json::Serializer::with_formatter(&mut buf, fmt);
-        if serde::Serialize::serialize(value, &mut ser).is_err() {
-            return String::new();
-        }
-        String::from_utf8(buf).unwrap_or_default()
+        serde::Serialize::serialize(value, &mut ser)
+            .ok()
+            .and_then(|()| String::from_utf8(buf).ok())
+            .unwrap_or_default()
     };
     if unit.is_empty() {
         return text;
@@ -640,10 +642,10 @@ pub(crate) fn edit(text: &str, edits: &[CellEdit]) -> Result<Edited, String> {
     out.push_str(&new_array);
     out.push_str(&text[parsed.cells_at.end..]);
     // The result must be a notebook with the cells the edits left.
-    let check = parse_notebook(&out).map_err(|e| {
-        format!("The edited notebook would not be valid ({e}). Nothing was changed.")
-    })?;
-    if check.cells.len() != cells.len() || serde_json::from_str::<Value>(&out).is_err() {
+    let left = serde_json::from_str::<Value>(&out)
+        .ok()
+        .and_then(|v| v.get("cells").and_then(Value::as_array).map(Vec::len));
+    if left != Some(cells.len()) {
         return Err("The edited notebook would not be valid JSON. Nothing was changed.".into());
     }
     Ok(Edited {
@@ -1146,5 +1148,27 @@ mod tests {
             assert!(parse_edits(Some(&bad)).is_err(), "{bad}");
         }
         assert!(parse_edits(None).is_err());
+    }
+
+    /// The list of cells is found without reading what is in them, so what
+    /// comes out is read whole once: what cannot be read is not written.
+    #[test]
+    fn an_edit_of_a_notebook_nested_too_deeply_to_be_read_is_refused() {
+        let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
+        let nb = format!(
+            r#"{{"cells":[{{"cell_type":"markdown","metadata":{{}},"source":"old"}}],"metadata":{{"d":{deep}}},"nbformat":4,"nbformat_minor":4}}"#
+        );
+        let why = edit(
+            &nb,
+            &[CellEdit::Replace {
+                cell: 0,
+                source: "new".into(),
+            }],
+        )
+        .unwrap_err();
+        assert_eq!(
+            why,
+            "The edited notebook would not be valid JSON. Nothing was changed."
+        );
     }
 }

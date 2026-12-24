@@ -157,3 +157,48 @@ fn a_site_name_and_host_are_checked_and_hyphens_are_allowed_inside() {
     assert!(site(long(MAX_PROVIDER_NAME_CHARS), "a.example").is_err());
     assert!(site("A".into(), "Upper.example").is_err());
 }
+
+/// What the random replies of `hostile.rs` meet now and then, written out so
+/// that it is checked every time.
+#[test]
+fn replies_at_the_edges_of_what_a_call_block_is() {
+    use galamay_protocol::{ParseOutcome, parse_reply};
+    let block = "```galamay\n{\"calls\":[{\"tool\":\"fs.list\"}]}\n```\n";
+    // Two blocks are already one too many; a third changes nothing.
+    let two = parse_reply(&block.repeat(2), true);
+    assert!(matches!(two, ParseOutcome::Malformed(_)), "{two:?}");
+    assert_eq!(parse_reply(&block.repeat(3), true), two);
+    // Two backticks open no block.
+    assert_eq!(
+        parse_reply("``\nfs.list is a tool\n``", true),
+        ParseOutcome::None
+    );
+    // Cut off, text in braces counts as a call begun when it names calls or a
+    // tool.
+    let cut = |text: &str| parse_reply(text, false);
+    assert!(matches!(cut("{\"tool\": "), ParseOutcome::Malformed(_)));
+    assert_eq!(cut("{\"name\": "), ParseOutcome::None);
+    // A reply too long to be read is said to be one only when a call is in it.
+    use galamay_protocol::Malformed;
+    use galamay_protocol::parse::MAX_REPLY_BYTES;
+    let long = |block: &str| format!("{block}\n{}", "x".repeat(MAX_REPLY_BYTES));
+    assert_eq!(
+        parse_reply(&long("```json\n{\"calls\":[]}\n```"), true),
+        ParseOutcome::Malformed(Malformed::TooLong)
+    );
+    assert_eq!(
+        parse_reply(&long("```json\n{\"a\":1}\n```"), true),
+        ParseOutcome::None
+    );
+    // A closed block of other JSON is no call begun, however the reply ended.
+    assert_eq!(cut("```json\n{\"a\":1}\n```"), ParseOutcome::None);
+    // True, false and a number below zero reach the tool as they are.
+    let said = "```galamay\n{\"calls\":[{\"tool\":\"t\",\"args\":{\"a\":true,\"b\":false,\"c\":-1}}]}\n```";
+    let ParseOutcome::Calls(batch) = parse_reply(said, true) else {
+        panic!("one call block");
+    };
+    assert_eq!(
+        Value::Object(batch.calls[0].args.clone()),
+        json!({"a": true, "b": false, "c": -1})
+    );
+}

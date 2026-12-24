@@ -98,7 +98,12 @@ pub struct Offers {
 /// lower case (file names on Windows are case-insensitive). Elsewhere a path
 /// is kept as it is.
 pub fn normal_path(p: &str) -> String {
-    if !cfg!(windows) {
+    normal_path_on(cfg!(windows), p)
+}
+
+/// [`normal_path`] on a system that is Windows or not.
+fn normal_path_on(windows: bool, p: &str) -> String {
+    if !windows {
         return p.to_owned();
     }
     let p = p.strip_prefix(r"\\?\UNC\").map_or_else(
@@ -405,11 +410,11 @@ fn same_kind(args: &[String], f: &RunFacts) -> bool {
         return true;
     }
     let own = crate::risk::classify(&f.path, args).why;
-    own == f.why && (!args.is_empty() && !f.why.is_empty() || f.why == crate::risk::UNKNOWN)
+    own == f.why && (!args.is_empty() || f.why == crate::risk::UNKNOWN)
 }
 
-fn is_full_path(p: &str) -> bool {
-    if cfg!(windows) {
+fn is_full_path(windows: bool, p: &str) -> bool {
+    if windows {
         is_drive_path(p) || is_unc_path(p)
     } else {
         p.starts_with('/') && p.len() > 1 && !p.ends_with('/') && !p.contains("//")
@@ -427,6 +432,11 @@ fn name_chars_ok(n: &str) -> bool {
 /// Checks a rule's program, scope and arguments, and gives the program as
 /// it is stored.
 pub fn check_draft(d: &RuleDraft) -> Result<String, String> {
+    check_draft_on(cfg!(windows), d)
+}
+
+/// [`check_draft`] on a system that is Windows or not.
+fn check_draft_on(windows: bool, d: &RuleDraft) -> Result<String, String> {
     let raw = d.program.trim();
     if raw.is_empty() {
         return Err("Write the program's name or its full path.".into());
@@ -438,9 +448,9 @@ pub fn check_draft(d: &RuleDraft) -> Result<String, String> {
         return Err("The program holds a character that cannot be part of a name.".into());
     }
     let program = if raw.contains(['/', '\\']) {
-        let p = normal_path(raw);
-        if !is_full_path(&p) {
-            let example = if cfg!(windows) {
+        let p = normal_path_on(windows, raw);
+        if !is_full_path(windows, &p) {
+            let example = if windows {
                 "C:/Tools/lint.exe"
             } else {
                 "/usr/local/bin/lint"
@@ -452,12 +462,12 @@ pub fn check_draft(d: &RuleDraft) -> Result<String, String> {
         if p.split('/').any(|c| c == ".." || c == ".") {
             return Err("A path may not hold . or .. parts.".into());
         }
-        if cfg!(windows) && !RUNNABLE.iter().any(|e| p.ends_with(e)) {
+        if windows && !RUNNABLE.iter().any(|e| p.ends_with(e)) {
             return Err("A path must end in .exe, .com, .cmd or .bat.".into());
         }
         p
     } else {
-        let n = if cfg!(windows) {
+        let n = if windows {
             raw.to_lowercase()
         } else {
             raw.to_owned()
@@ -493,8 +503,8 @@ pub fn check_draft(d: &RuleDraft) -> Result<String, String> {
     Ok(program)
 }
 
-fn name_matches(rule: &str, file: &str) -> bool {
-    if !cfg!(windows) {
+fn name_matches(windows: bool, rule: &str, file: &str) -> bool {
+    if !windows {
         return rule == file;
     }
     if RUNNABLE.iter().any(|e| rule.ends_with(e)) {
@@ -516,7 +526,7 @@ impl CommandRule {
         let program_ok = if is_path(&self.program) {
             f.path == self.program
         } else {
-            f.by_name && name_matches(&self.program, &f.name)
+            f.by_name && name_matches(cfg!(windows), &self.program, &f.name)
         };
         if !program_ok {
             return false;
@@ -1133,5 +1143,45 @@ mod kind_tests {
         for p in ["git", "lint", "nodeps", "goreleaser", "shfmt", "atool"] {
             assert!(!runs_code(p), "{p}");
         }
+    }
+}
+
+/// Both systems' ways of writing a program, and the two checks no rule that
+/// passed the others gets to.
+#[cfg(test)]
+mod system_tests {
+    use super::*;
+
+    fn draft(program: &str, args: &[&str]) -> RuleDraft {
+        RuleDraft {
+            program: program.to_string(),
+            scope: RuleScope::Exact,
+            args: args.iter().map(|a| (*a).to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn outside_windows_a_program_is_kept_as_it_is_written() {
+        assert_eq!(normal_path_on(false, "/Opt/A\\b"), "/Opt/A\\b");
+        assert_eq!(normal_path_on(true, r"\\?\C:\A\b"), "c:/a/b");
+        let on = |program: &str| check_draft_on(false, &draft(program, &[]));
+        assert_eq!(on("Git").unwrap(), "Git");
+        assert_eq!(on("/Opt/Lint").unwrap(), "/Opt/Lint");
+        for bad in ["opt/lint", "/opt/", "/opt//lint", "/"] {
+            let why = on(bad).unwrap_err();
+            assert!(why.contains("/usr/local/bin/lint"), "{bad}: {why}");
+        }
+        let why = check_draft_on(true, &draft("tools/lint.exe", &[])).unwrap_err();
+        assert!(why.contains("C:/Tools/lint.exe"), "{why}");
+        assert!(name_matches(false, "git", "git"));
+        assert!(!name_matches(false, "git", "git.exe"));
+        assert!(!name_matches(false, "Git", "git"));
+        assert!(name_matches(true, "git", "git.exe"));
+    }
+
+    #[test]
+    fn a_name_is_never_empty() {
+        assert!(!name_chars_ok(""));
+        assert!(name_chars_ok("g++"));
     }
 }

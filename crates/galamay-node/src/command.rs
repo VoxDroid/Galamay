@@ -8,6 +8,7 @@
 //! path that was found, and every check looks at each step of where it
 //! leads as well ([`reached`]).
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use galamay_protocol::wire::{AtLimit, CommandPreview};
@@ -110,7 +111,12 @@ fn posix_line(program: &Path, args: &[String]) -> String {
 
 /// The command line for `program` and `args`, as this system has it.
 pub(crate) fn command_line(program: &Path, args: &[String]) -> String {
-    if cfg!(windows) {
+    line_on(cfg!(windows), program, args)
+}
+
+/// [`command_line`] on a system that is Windows or not.
+fn line_on(windows: bool, program: &Path, args: &[String]) -> String {
+    if windows {
         windows_line(program, args)
     } else {
         posix_line(program, args)
@@ -172,8 +178,13 @@ const OTHER_RIGHTS: [&str; 11] = [
 /// The program and each step of where its links lead, the real file last.
 /// On Windows the program is already the real file.
 fn reached(program: &Path) -> Vec<PathBuf> {
+    reached_on(cfg!(windows), program)
+}
+
+/// [`reached`] on a system that is Windows or not.
+fn reached_on(windows: bool, program: &Path) -> Vec<PathBuf> {
     let mut out = vec![program.to_path_buf()];
-    if cfg!(windows) {
+    if windows {
         return out;
     }
     let mut at = program.to_path_buf();
@@ -184,18 +195,15 @@ fn reached(program: &Path) -> Vec<PathBuf> {
         };
         at = at.parent().unwrap_or(Path::new("/")).join(to);
         // The folder is made real, so that a check of where it lies holds.
-        if let (Some(dir), Some(name)) = (at.parent(), at.file_name()) {
-            if let Ok(dir) = dir.canonicalize() {
-                at = dir.join(name);
-            }
-        }
+        let real = at
+            .parent()
+            .zip(at.file_name())
+            .and_then(|(dir, name)| Some(dir.canonicalize().ok()?.join(name)));
+        at = real.unwrap_or(at);
         out.push(at.clone());
     }
-    if let Ok(real) = program.canonicalize() {
-        if !out.contains(&real) {
-            out.push(real);
-        }
-    }
+    let real = program.canonicalize().ok().filter(|r| !out.contains(r));
+    out.extend(real);
     out
 }
 
@@ -219,8 +227,13 @@ fn may_execute(p: &Path) -> bool {
 /// How risky the command is: the worst of what the program's name says and
 /// what the file it leads to says.
 pub(crate) fn risk_of(program: &Path, args: &[String]) -> crate::risk::Risk {
+    risk_on(cfg!(windows), program, args)
+}
+
+/// [`risk_of`] on a system that is Windows or not.
+fn risk_on(windows: bool, program: &Path, args: &[String]) -> crate::risk::Risk {
     let mut risk = crate::risk::classify(&program.to_string_lossy(), args);
-    for step in reached(program).iter().skip(1) {
+    for step in reached_on(windows, program).iter().skip(1) {
         let name = file_name(step);
         if name == file_name(program) || MANY_IN_ONE.contains(&name) {
             continue;
@@ -237,10 +250,18 @@ impl Inner {
     /// The git program the git tools run: found as a command's program is,
     /// so never one in a folder the AI may write to.
     pub(crate) fn find_git(&self) -> Result<PathBuf, String> {
-        let name = if cfg!(windows) { "git.exe" } else { "git" };
-        self.find_program(name, Path::new(""))
+        self.find_git_on(cfg!(windows), &crate::childenv::search_path())
+    }
+
+    /// [`Inner::find_git`] on a system that is Windows or not, looked for in
+    /// the folders of `path_var`.
+    fn find_git_on(&self, windows: bool, path_var: &OsStr) -> Result<PathBuf, String> {
+        let name = if windows { "git.exe" } else { "git" };
+        crate::fault::at("git.find", &self.data_dir)
+            .ok()
+            .and_then(|()| self.find_program_on(windows, name, Path::new(""), path_var).ok())
             .map(|p| crate::git::plain(&p))
-            .map_err(|_| {
+            .ok_or_else(|| {
                 "Git was not found: no git program is in a folder on PATH (folders you gave the AI to change are not looked in). Install Git, or run git with proc.run.".to_string()
             })
     }
@@ -260,6 +281,18 @@ impl Inner {
 
     /// Finds the program as section 7 item 15 says.
     pub(crate) fn find_program(&self, program: &str, cwd: &Path) -> Result<PathBuf, String> {
+        self.find_program_on(cfg!(windows), program, cwd, &crate::childenv::search_path())
+    }
+
+    /// [`Inner::find_program`] on a system that is Windows or not, with the
+    /// folders of `path_var` for a bare name.
+    fn find_program_on(
+        &self,
+        windows: bool,
+        program: &str,
+        cwd: &Path,
+        path_var: &OsStr,
+    ) -> Result<PathBuf, String> {
         if program.contains(['/', '\\']) {
             let p = Path::new(program);
             let joined = if p.is_absolute() {
@@ -267,7 +300,7 @@ impl Inner {
             } else {
                 cwd.join(p)
             };
-            let found = if cfg!(windows) {
+            let found = if windows {
                 self.real(&joined)
             } else {
                 self.with_real_folder(&joined)
@@ -275,8 +308,8 @@ impl Inner {
             return found
                 .ok_or_else(|| format!("The program {} does not exist.", display(&joined)));
         }
-        if !cfg!(windows) {
-            return self.find_by_name(program);
+        if !windows {
+            return self.find_by_name(program, path_var);
         }
         let own = std::env::current_exe()
             .ok()
@@ -292,9 +325,8 @@ impl Inner {
         } else {
             pathext.iter().map(|e| format!("{program}.{e}")).collect()
         };
-        let path_var = std::env::var_os("PATH").unwrap_or_default();
-        for entry in std::env::split_paths(&path_var) {
-            if entry.as_os_str().is_empty() || !entry.is_absolute() {
+        for entry in std::env::split_paths(path_var) {
+            if !entry.is_absolute() {
                 continue;
             }
             let Some(dir) = self.real(&entry) else {
@@ -319,16 +351,17 @@ impl Inner {
 
     /// `p` with its folder made real and its own name kept, when it exists.
     fn with_real_folder(&self, p: &Path) -> Option<PathBuf> {
-        let name = p.file_name()?;
-        let at = self.real(p.parent()?)?.join(name);
-        at.exists().then_some(at)
+        p.file_name()
+            .zip(p.parent())
+            .and_then(|(name, dir)| Some(self.real(dir)?.join(name)))
+            .filter(|at| at.exists())
     }
 
     /// Finds a bare name in the folders of PATH on Linux and macOS. A link
     /// keeps its own name, and one that leads into a read and write grant
     /// is passed over.
-    fn find_by_name(&self, program: &str) -> Result<PathBuf, String> {
-        for entry in std::env::split_paths(&crate::childenv::search_path()) {
+    fn find_by_name(&self, program: &str, path_var: &OsStr) -> Result<PathBuf, String> {
+        for entry in std::env::split_paths(path_var) {
             if !entry.is_absolute() {
                 continue;
             }
@@ -461,11 +494,7 @@ impl Inner {
                 .unwrap_or(galamay_protocol::wire::CommandClass::Caution),
             why: preview.class_why.clone().unwrap_or_default(),
             by_name: !a.program.contains(['/', '\\']),
-            name: if cfg!(windows) {
-                name.to_lowercase()
-            } else {
-                name.to_owned()
-            },
+            name: rule_name(cfg!(windows), name),
             runs_code: reached(program)
                 .iter()
                 .any(|p| crate::allow::runs_code(file_name(p))),
@@ -518,7 +547,12 @@ impl Inner {
             if let Some(why) = paths::sensitive_reason(step) {
                 return Err(format!("{shown} is protected: {why}."));
             }
-            if is_within(step, &self.data_dir) || self.inside_data_dir(step).unwrap_or(true) {
+            // What cannot be told to lie outside it counts as inside.
+            let inside = crate::fault::at("command.step", step)
+                .map_err(|e| e.to_string())
+                .and_then(|()| self.inside_data_dir(step))
+                .unwrap_or(true);
+            if is_within(step, &self.data_dir) || inside {
                 return Err(format!(
                     "{shown} is inside Galamay's own data folder, which no command may run from."
                 ));
@@ -568,12 +602,11 @@ impl Inner {
         if program_shown.chars().count() > galamay_protocol::wire::MAX_COMMAND_PROGRAM_CHARS {
             return Err("The program's path is too long to show.".into());
         }
+        // The line holds every argument, and quoting only adds characters, so
+        // arguments too long to show make a line too long to show.
         let line_shown = shown_str(&line);
         let args_shown: Vec<String> = a.args.iter().map(|s| shown_str(s)).collect();
-        if line_shown.chars().count() > galamay_protocol::wire::MAX_COMMAND_LINE_CHARS
-            || args_shown.iter().map(|s| s.chars().count()).sum::<usize>()
-                > galamay_protocol::wire::MAX_COMMAND_LINE_CHARS
-        {
+        if line_shown.chars().count() > galamay_protocol::wire::MAX_COMMAND_LINE_CHARS {
             return Err(
                 "The command line holds too many characters that must be shown escaped.".into(),
             );
@@ -606,6 +639,16 @@ impl Inner {
             },
         };
         Ok((program, line, preview))
+    }
+}
+
+/// A program's name as a rule of the Auto allow-list holds it: without
+/// letter case on Windows, where the system takes no notice of it.
+fn rule_name(windows: bool, name: &str) -> String {
+    if windows {
+        name.to_lowercase()
+    } else {
+        name.to_owned()
     }
 }
 
@@ -654,5 +697,225 @@ mod tests {
         );
         assert!(!"a&b".chars().all(batch_safe));
         assert!("C:/x y-1.txt".chars().all(batch_safe));
+    }
+}
+
+/// Finding a program and judging it by where it leads, as each system does.
+#[cfg(test)]
+mod system_tests {
+    use super::*;
+    use crate::node::Node;
+    use crate::test_link::dir_link as link_to;
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn a_link_is_judged_by_what_it_leads_to_unless_that_does_the_work_of_many() {
+        let d = tempfile::tempdir().unwrap();
+        let base = d.path().canonicalize().unwrap();
+        let base = crate::git::plain(&base);
+        for dir in ["rm", "busybox"] {
+            std::fs::create_dir(base.join(dir)).unwrap();
+        }
+        let (tidy, ls, same) = (base.join("tidy"), base.join("ls"), base.join("sub"));
+        link_to(&tidy, &base.join("rm"));
+        link_to(&ls, &base.join("busybox"));
+        let steps = reached_on(false, &tidy);
+        assert_eq!(steps.first(), Some(&tidy));
+        assert!(paths::same_entry(&steps[1], &base.join("rm")), "{steps:?}");
+        assert_eq!(reached_on(true, &tidy), std::slice::from_ref(&tidy));
+
+        let a = args(&["-rf", "x"]);
+        assert_eq!(
+            risk_on(false, &tidy, &a),
+            crate::risk::classify("rm", &a),
+            "the program the link leads to"
+        );
+        assert_eq!(risk_on(true, &tidy, &a), crate::risk::classify("tidy", &a));
+        assert_eq!(
+            risk_on(false, &ls, &a),
+            crate::risk::classify("ls", &a),
+            "a program that does the work of many is judged by the link's name"
+        );
+        // A link to a folder of its own name changes nothing.
+        std::fs::create_dir_all(base.join("deeper").join("sub")).unwrap();
+        link_to(&same, &base.join("deeper").join("sub"));
+        assert_eq!(risk_on(false, &same, &a), crate::risk::classify("sub", &a));
+    }
+
+    #[test]
+    fn a_line_and_a_rule_name_are_written_as_the_system_has_them() {
+        let a = args(&["a b"]);
+        let p = Path::new("Tool");
+        assert_eq!(line_on(true, p, &a), "\"Tool\" \"a b\"");
+        assert_eq!(line_on(false, p, &a), "Tool 'a b'");
+        assert_eq!(rule_name(true, "Git.EXE"), "git.exe");
+        assert_eq!(rule_name(false, "Git.EXE"), "Git.EXE");
+    }
+
+    /// Outside Windows a bare name is the first file of that name in the
+    /// folders of PATH that may be run, and never one the AI may write.
+    #[test]
+    fn a_bare_name_is_looked_for_in_the_folders_of_the_path() {
+        let d = tempfile::tempdir().unwrap();
+        let base = crate::git::plain(&d.path().canonicalize().unwrap());
+        let (granted, empty, bin) = (base.join("granted"), base.join("empty"), base.join("bin"));
+        for dir in [&granted, &empty, &bin] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        for at in [granted.join("git"), bin.join("git")] {
+            std::fs::write(&at, "#!/bin/sh\n").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        let (node, _) = Node::open(base.join("data")).unwrap();
+        node.add_scope(&display(&granted), Access::ReadWrite)
+            .unwrap();
+        let inner = node.lock().unwrap();
+        let path = std::env::join_paths([
+            Path::new("relative"),
+            &base.join("missing"),
+            &granted,
+            &empty,
+            &bin,
+        ])
+        .unwrap();
+        let found = inner
+            .find_program_on(false, "git", Path::new(""), &path)
+            .unwrap();
+        assert!(paths::same_entry(&found, &bin.join("git")), "{found:?}");
+        let git = inner.find_git_on(false, &path).unwrap();
+        assert_eq!(git, crate::git::plain(&found));
+        // A path with folders in it is taken as it stands, below the working
+        // folder.
+        let named = inner
+            .find_program_on(false, "bin/git", &base, &path)
+            .unwrap();
+        assert!(paths::same_entry(&named, &found), "{named:?}");
+        let not = inner
+            .find_program_on(false, "bin/none", &base, &path)
+            .unwrap_err();
+        assert!(not.contains("does not exist"), "{not}");
+
+        let only = std::env::join_paths([&granted]).unwrap();
+        let not = inner
+            .find_program_on(false, "git", Path::new(""), &only)
+            .unwrap_err();
+        assert!(not.contains("No program named git "), "{not}");
+        let not = inner.find_git_on(false, &only).unwrap_err();
+        assert!(not.starts_with("Git was not found"), "{not}");
+        let not = inner.find_git_on(true, &only).unwrap_err();
+        assert!(not.starts_with("Git was not found"), "{not}");
+    }
+
+    /// A link to nothing, and a program spelled another way than the disk
+    /// spells it, are followed as far as they go.
+    #[test]
+    fn what_a_link_leads_to_is_followed_as_far_as_it_goes() {
+        let d = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(d.path()).unwrap();
+        std::fs::write(base.join("tool"), "x").unwrap();
+        let steps = reached_on(false, &d.path().join("tool"));
+        assert_eq!(
+            steps.last().unwrap().canonicalize().unwrap(),
+            base.join("tool")
+        );
+        let link = base.join("nowhere");
+        link_to(&link, &base.join("gone").join("deeper"));
+        let steps = reached_on(false, &link);
+        assert_eq!(steps.len(), 2, "{steps:?}");
+        assert!(steps[1].ends_with("gone/deeper"), "{steps:?}");
+    }
+
+    #[test]
+    fn a_link_never_makes_a_command_less_risky() {
+        let d = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(d.path()).unwrap();
+        std::fs::create_dir(base.join("ls")).unwrap();
+        link_to(&base.join("rm"), &base.join("ls"));
+        let args = args(&["-rf", "/"]);
+        let risk = risk_on(false, &base.join("rm"), &args);
+        assert_eq!(risk.class, galamay_protocol::wire::CommandClass::Dangerous);
+    }
+
+    #[test]
+    fn a_folder_named_like_a_program_or_no_folder_at_all_is_not_found() {
+        let d = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(d.path()).unwrap();
+        std::fs::create_dir_all(base.join("bin").join("tool")).unwrap();
+        let (node, _) = Node::open(base.join("data")).unwrap();
+        let inner = node.lock().unwrap();
+        for folder in [base.join("bin"), base.join("none")] {
+            let path_var = std::env::join_paths([&folder]).unwrap();
+            let why = inner.find_by_name("tool", &path_var).unwrap_err();
+            assert!(why.contains("tool"), "{why}");
+        }
+    }
+
+    /// A node with commands on for a folder of its own.
+    fn commands_in(base: &Path) -> (Node, PathBuf) {
+        let work = base.join("work");
+        std::fs::create_dir(&work).unwrap();
+        let (node, _) = Node::open(base.join("data")).unwrap();
+        let shown = work.to_string_lossy();
+        node.add_scope(&shown, crate::Access::ReadWrite).unwrap();
+        node.set_commands(&shown, true).unwrap();
+        node.set_elevated(false).unwrap();
+        (node, work)
+    }
+
+    fn planned(node: &Node, work: &Path, program: &Path) -> crate::Planned {
+        let request = crate::Request::new(
+            "r",
+            "proc.run",
+            serde_json::json!({
+                "program": crate::paths::display_raw(program),
+                "args": [],
+                "cwd": crate::paths::display_raw(work),
+            }),
+        );
+        node.plan("t", &[request]).unwrap().remove(0)
+    }
+
+    #[test]
+    fn a_program_that_cannot_be_told_to_be_outside_the_data_folder_is_not_run() {
+        let d = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(d.path()).unwrap();
+        let (node, work) = commands_in(&base);
+        let program = base.join("tool.exe");
+        std::fs::write(&program, "never started").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let runs = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(&program, runs).unwrap();
+        }
+        let _no = crate::fault::arm(
+            "command.step",
+            &base,
+            0,
+            std::io::ErrorKind::PermissionDenied,
+        );
+        let p = planned(&node, &work, &program);
+        assert_eq!(p.verdict, crate::Verdict::Blocked, "{}", p.summary);
+        assert!(p.reason.contains("own data folder"), "{}", p.reason);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_not_marked_as_a_program_is_not_run() {
+        let d = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(d.path()).unwrap();
+        let (node, work) = commands_in(&base);
+        let program = base.join("tool");
+        std::fs::write(&program, "never started").unwrap();
+        let p = planned(&node, &work, &program);
+        assert_eq!(p.verdict, crate::Verdict::Blocked, "{}", p.summary);
+        assert!(p.reason.contains("not marked as a program"), "{}", p.reason);
     }
 }

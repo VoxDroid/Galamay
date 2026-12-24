@@ -355,9 +355,6 @@ impl Reader<'_> {
 
     /// Text from the page: whitespace collapsed, entities decoded.
     fn text(&mut self, raw: &str) {
-        if raw.is_empty() {
-            return;
-        }
         let decoded = decode(raw);
         if self.pre > 0 && self.link.is_none() {
             let s: String = decoded.chars().filter(|c| *c != '\r').collect();

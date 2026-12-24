@@ -9,8 +9,9 @@ use std::time::{Duration, UNIX_EPOCH};
 use crate::db::{NewRow, OpRecord, Progress};
 use crate::durable::{
     self, copy_file_verified, copy_tree_verified, place_dir_no_clobber, place_file_no_clobber,
-    remove_temp, rename_retry, sync_dir, sync_parent, temp_in, write_new,
+    remove_temp, rename_retry, rename_while, sync_dir, sync_parent, temp_in, write_new,
 };
+use crate::fault;
 use crate::find;
 use crate::hash::{self, hash_bytes, hash_file};
 use crate::media::Sniffed;
@@ -342,6 +343,48 @@ fn list_head(shown: &str, total: u64, from: u64, count: u64) -> String {
     )
 }
 
+/// One page of a listing: the lines for `page`, the entries from `offset` on
+/// of the `total` in the folder shown as `shown`, as many as fit.
+fn list_page(shown: &str, total: u64, offset: u64, page: &[ListKey]) -> String {
+    // The room for the lines: one body, less the longest first line,
+    // last line and note this listing can have (every number in them
+    // is at most `total + 1`).
+    let big = total.saturating_add(1);
+    let room = crate::tools::result_body_limit()
+        .saturating_sub(chars(&list_head(shown, total, big, big)))
+        .saturating_sub(chars(&list_tail(big)) + 1)
+        .saturating_sub(chars(LIST_CUT_NOTE) + 1);
+    let mut lines = Vec::new();
+    let mut used = 0usize;
+    let mut cut = false;
+    for key in page {
+        let (line, shortened) = list_line(key);
+        let n = chars(&line) + 1;
+        // A page always shows at least one entry, so paging never
+        // stalls; names are cut short enough that one always fits.
+        if !lines.is_empty() && used + n > room {
+            break;
+        }
+        used += n;
+        cut |= shortened;
+        lines.push(line);
+    }
+    let next = offset.saturating_add(lines.len() as u64);
+    let mut out = list_head(shown, total, offset, lines.len() as u64);
+    for l in &lines {
+        out.push_str(l);
+        out.push('\n');
+    }
+    if cut {
+        out.push_str(LIST_CUT_NOTE);
+        out.push('\n');
+    }
+    if next < total {
+        out.push_str(&list_tail(next));
+    }
+    out
+}
+
 /// The last line of a listing page that is not the last page.
 fn list_tail(next: u64) -> String {
     format!("There are more entries: call fs.list with \"offset\": {next} to see the next ones.")
@@ -353,7 +396,8 @@ pub(crate) fn set_mtime(p: &Path, ns: i64) -> io::Result<()> {
         return Ok(());
     };
     let f = OpenOptions::new().write(true).open(p)?;
-    f.set_modified(UNIX_EPOCH + Duration::from_nanos(ns))?;
+    fault::at("ops.mtime", p)
+        .and_then(|()| f.set_modified(UNIX_EPOCH + Duration::from_nanos(ns)))?;
     f.sync_all()
 }
 
@@ -629,11 +673,10 @@ impl Inner {
         // never sits in memory.
         let mut heap: BinaryHeap<ListKey> = BinaryHeap::new();
         let mut total: u64 = 0;
-        let entries = fs::read_dir(path)
-            .map_err(|e| Fail::new(format!("Could not list {shown}: {}.", io_text(&e))))?;
-        for entry in entries {
-            let entry = entry
-                .map_err(|e| Fail::new(format!("Could not list {shown}: {}.", io_text(&e))))?;
+        let unlisted =
+            |e: io::Error| Fail::new(format!("Could not list {shown}: {}.", io_text(&e)));
+        for entry in durable::entries(path).map_err(unlisted)? {
+            let entry = entry.map_err(unlisted)?;
             heap.push(ListKey {
                 name: entry.file_name(),
                 path: entry.path(),
@@ -654,49 +697,17 @@ impl Inner {
             };
         }
         let from = usize::try_from(offset).unwrap_or(usize::MAX);
-        if offset >= total || from >= sorted.len() {
+        // As many names are kept as the page can need, so there are none
+        // here only when the offset is past the last one.
+        let page = sorted.get(from..).unwrap_or_default();
+        if page.is_empty() {
             return Err(Fail::new(format!(
                 "Offset {offset} is past the end: {shown} has {} entries, so offsets go from 0 to {}.",
                 thousands(total),
                 total - 1
             )));
         }
-        // The room for the lines: one body, less the longest first line,
-        // last line and note this listing can have (every number in them
-        // is at most `total + 1`).
-        let big = total.saturating_add(1);
-        let room = crate::tools::result_body_limit()
-            .saturating_sub(chars(&list_head(&shown, total, big, big)))
-            .saturating_sub(chars(&list_tail(big)) + 1)
-            .saturating_sub(chars(LIST_CUT_NOTE) + 1);
-        let mut lines = Vec::new();
-        let mut used = 0usize;
-        let mut cut = false;
-        for key in &sorted[from..] {
-            let (line, shortened) = list_line(key);
-            let n = chars(&line) + 1;
-            // A page always shows at least one entry, so paging never
-            // stalls; names are cut short enough that one always fits.
-            if !lines.is_empty() && used + n > room {
-                break;
-            }
-            used += n;
-            cut |= shortened;
-            lines.push(line);
-        }
-        let next = from + lines.len();
-        let mut out = list_head(&shown, total, offset, lines.len() as u64);
-        for l in &lines {
-            out.push_str(l);
-            out.push('\n');
-        }
-        if cut {
-            out.push_str(LIST_CUT_NOTE);
-            out.push('\n');
-        }
-        if (next as u64) < total {
-            out.push_str(&list_tail(next as u64));
-        }
+        let out = list_page(&shown, total, offset, page);
         let out = out.trim_end().to_string();
         debug_assert!(chars(&out) <= crate::tools::result_body_limit());
         Ok(out)
@@ -742,11 +753,10 @@ impl Inner {
             )));
         }
         let lead_len = offset.min(3);
-        f.seek(SeekFrom::Start(offset - lead_len))
-            .map_err(fail_io)?;
         let mut all = Vec::new();
-        f.take(lead_len + max_bytes)
-            .read_to_end(&mut all)
+        fault::at("ops.read", path)
+            .and_then(|()| f.seek(SeekFrom::Start(offset - lead_len)))
+            .and_then(|_| f.take(lead_len + max_bytes).read_to_end(&mut all))
             .map_err(fail_io)?;
         let split = usize::try_from(lead_len).unwrap_or(0).min(all.len());
         let (lead, buf) = all.split_at(split);
@@ -1533,7 +1543,12 @@ impl Inner {
                 io_text(&e)
             ))
         })?;
-        let unchanged = || fs::symlink_metadata(path).is_ok_and(|m| stamp(&m) == before);
+        // A test can say that the file changed at one of the two looks.
+        let unchanged = || {
+            fault::at("ops.stamp", path)
+                .and_then(|()| fs::symlink_metadata(path))
+                .is_ok_and(|m| stamp(&m) == before)
+        };
         if !unchanged() {
             return Err(Fail::new(format!(
                 "{shown} changed while Galamay was saving its current content. Nothing was changed; try again."
@@ -1566,26 +1581,23 @@ impl Inner {
                 ),
             ));
         }
-        if !unchanged() {
+        // Looked at before every try: another program can hold the new content
+        // for a moment, and the user can save the file in that time.
+        let look = || unchanged().then_some(()).ok_or_else(durable::changed_error);
+        let swap = || fault::at("ops.replace", path).and_then(|()| fs::rename(&temp, path));
+        if let Err(e) = rename_while(cfg!(windows), look, swap) {
             remove_temp(&temp);
-            return Err(self.fail_row(
-                id,
-                step,
-                &rec,
-                format!("{shown} changed just before Galamay replaced it. Nothing was changed; try again."),
-            ));
-        }
-        if let Err(e) = rename_retry(&temp, path) {
-            remove_temp(&temp);
-            return Err(self.fail_row(
-                id,
-                step,
-                &rec,
+            let why = if durable::is_changed(&e) {
+                format!(
+                    "{shown} changed just before Galamay replaced it. Nothing was changed; try again."
+                )
+            } else {
                 format!(
                     "Could not replace {shown}: {}. Nothing was changed.",
                     io_text(&e)
-                ),
-            ));
+                )
+            };
+            return Err(self.fail_row(id, step, &rec, why));
         }
         sync_dir(parent);
         self.finish_row(
@@ -2345,5 +2357,360 @@ mod page_tests {
             utf8_page(b"", &euro[..2], 0, false),
             Err(PageError::Invalid)
         );
+    }
+}
+
+/// The refusals an operation meets when the disk changed after it was
+/// planned. Each is asked of the operation itself, with no plan before it.
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+    use crate::NodeOptions;
+    use std::io::ErrorKind::StorageFull;
+
+    struct Env {
+        d: tempfile::TempDir,
+        node: crate::Node,
+    }
+
+    impl Env {
+        fn new() -> Env {
+            Env::with(NodeOptions::default())
+        }
+
+        fn with(opts: NodeOptions) -> Env {
+            let d = tempfile::tempdir().unwrap();
+            let (node, _) = crate::Node::open_with(d.path().join("data"), opts).unwrap();
+            Env { d, node }
+        }
+
+        fn file(&self, name: &str) -> PathBuf {
+            let p = self.d.path().join(name);
+            fs::write(&p, "text").unwrap();
+            p
+        }
+
+        fn folder(&self, name: &str) -> PathBuf {
+            let p = self.d.path().join(name);
+            fs::create_dir_all(&p).unwrap();
+            p
+        }
+
+        fn link(&self, name: &str) -> PathBuf {
+            let real = self.folder(&format!("{name}-target"));
+            let link = self.d.path().join(name);
+            crate::test_link::dir_link(&link, &real);
+            link
+        }
+    }
+
+    fn request() -> Request {
+        Request::new("c", "fs.write", serde_json::json!({}))
+    }
+
+    fn said<T>(r: Result<T, Fail>) -> String {
+        match r {
+            Ok(_) => panic!("it was not refused"),
+            Err(f) => f.body,
+        }
+    }
+
+    /// A name no system accepts, so that looking at it fails.
+    const NO_NAME: &str = "a\0b";
+
+    #[test]
+    fn a_folder_that_cannot_be_looked_at_stops_the_change() {
+        let why = said(require_folder(Path::new(NO_NAME)));
+        assert!(why.starts_with("Could not check the folder "), "{why}");
+        let why = said(parent_of(Path::new("")));
+        assert!(why.ends_with("has no parent folder."), "{why}");
+        let e = Env::new();
+        let why = said(e.node.lock().unwrap().op_mkdir(
+            "t",
+            &request(),
+            "s",
+            Path::new(NO_NAME),
+            &[],
+        ));
+        assert!(why.starts_with("Could not create "), "{why}");
+        let why = said(op_stat(Path::new(NO_NAME)));
+        assert!(why.starts_with("Could not get details of "), "{why}");
+    }
+
+    #[test]
+    fn a_link_is_named_and_never_changed_as_what_it_points_at() {
+        let e = Env::new();
+        let link = e.link("l");
+        let meta = fs::symlink_metadata(&link).unwrap();
+        assert_eq!(kind_word(&meta), "link");
+        let mut inner = e.node.lock().unwrap();
+        for why in [
+            said(refuse_link_entry(&meta, "l")),
+            said(inner.op_delete("t", &request(), "s", &link, None)),
+            said(inner.op_move("t", &request(), "s", &link, &e.d.path().join("to"), false)),
+        ] {
+            assert!(why.contains("became a link"), "{why}");
+        }
+        assert!(e.d.path().join("l-target").is_dir());
+    }
+
+    #[test]
+    fn two_entries_of_one_name_are_ordered_by_their_paths() {
+        let key = |path: &str| ListKey {
+            name: "n".into(),
+            path: path.into(),
+        };
+        assert!(key("a/n") < key("b/n"));
+    }
+
+    #[test]
+    fn a_line_cut_for_its_length_is_said_to_be_cut() {
+        let long = "n".repeat(LIST_NAME_CHARS + 1);
+        let page = [ListKey {
+            name: long.clone().into(),
+            path: PathBuf::from("/no/such/place").join(&long),
+        }];
+        let out = list_page("folder", 2, 0, &page);
+        assert!(out.contains(LIST_CUT_NOTE), "{out}");
+        assert!(out.trim_end().ends_with(&list_tail(1)), "{out}");
+    }
+
+    #[test]
+    fn what_is_gone_since_the_plan_is_said_and_nothing_is_recorded() {
+        let e = Env::new();
+        let gone = e.d.path().join("gone");
+        let to = e.d.path().join("to");
+        let mut inner = e.node.lock().unwrap();
+        let empty = Path::new("");
+        for (why, start) in [
+            (said(inner.op_list(&gone, 0)), "Could not list "),
+            (
+                said(inner.op_read_lines("t", &gone, 1, 1)),
+                "Could not read ",
+            ),
+            (
+                said(inner.op_overwrite("t", &request(), "s", &gone, "x", None)),
+                "Could not replace ",
+            ),
+            (
+                said(inner.op_copy("t", &request(), "s", &gone, &to)),
+                "Could not copy ",
+            ),
+            (
+                said(inner.op_move("t", &request(), "s", &gone, &to, false)),
+                "Could not move ",
+            ),
+            (
+                said(inner.op_delete("t", &request(), "s", &gone, None)),
+                "Could not delete ",
+            ),
+        ] {
+            assert!(why.starts_with(start), "{start}: {why}");
+        }
+        let file = e.file("f");
+        let folder = e.folder("d");
+        for (why, end) in [
+            (
+                said(inner.op_overwrite("t", &request(), "s", &folder, "x", None)),
+                "is not a file. Nothing was changed.",
+            ),
+            (
+                said(inner.op_copy("t", &request(), "s", &folder, &to)),
+                "Nothing was changed.",
+            ),
+            (
+                said(inner.op_write_new("t", &request(), "s", empty, "x", None)),
+                "has no parent folder.",
+            ),
+            (
+                said(inner.op_overwrite("t", &request(), "s", empty, "x", None)),
+                "has no parent folder.",
+            ),
+            (
+                said(inner.op_copy("t", &request(), "s", &file, empty)),
+                "has no parent folder.",
+            ),
+            (
+                said(inner.op_move("t", &request(), "s", &file, empty, false)),
+                "has no parent folder.",
+            ),
+            // The name a path ends with is what goes to the trash.
+            (
+                said(inner.op_delete("t", &request(), "s", Path::new(".."), None)),
+                "cannot be deleted.",
+            ),
+        ] {
+            assert!(why.ends_with(end), "{end}: {why}");
+        }
+        drop(inner);
+        assert!(e.node.tasks().unwrap().is_empty());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "text");
+        assert!(!to.exists());
+    }
+
+    #[test]
+    fn a_search_that_cannot_start_is_said() {
+        let e = Env::new();
+        let inner = e.node.lock().unwrap();
+        let everything = find::Walk {
+            pattern: None,
+            depth: u64::MAX,
+            all: true,
+        };
+        let why = said(inner.op_search("t", e.d.path(), "(", false, true, &everything, 0));
+        assert!(why.contains("fs.search"), "{why}");
+        let gone = e.d.path().join("gone");
+        let why = said(inner.op_search("t", &gone, "x", false, false, &everything, 0));
+        assert!(why.starts_with("Could not search "), "{why}");
+    }
+
+    #[test]
+    fn what_is_no_file_when_it_is_searched_is_counted_as_not_searched() {
+        let d = tempfile::tempdir().unwrap();
+        let mut search = Search {
+            want: vec!['x'],
+            re: None,
+            ignore_case: false,
+            defines: None,
+            offset: 0,
+            total: 0,
+            lines: Vec::new(),
+            files: 0,
+            not_searched: 0,
+            read: 0,
+            stopped: false,
+        };
+        search.file(d.path(), "d");
+        assert_eq!((search.not_searched, search.files, search.read), (1, 0, 0));
+    }
+
+    #[test]
+    fn a_time_or_a_text_that_cannot_be_read_or_set_is_an_error() {
+        let e = Env::new();
+        let file = e.file("f");
+        assert!(set_mtime(&e.d.path().join("gone"), 1).is_err());
+        {
+            let _no = fault::arm("ops.mtime", e.d.path(), 0, StorageFull);
+            assert_eq!(set_mtime(&file, 1).unwrap_err().kind(), StorageFull);
+        }
+        let inner = e.node.lock().unwrap();
+        let _no = fault::arm("ops.read", e.d.path(), 0, StorageFull);
+        let why = said(inner.op_read("t", &file, 0, 100));
+        assert!(why.starts_with("Could not read "), "{why}");
+    }
+
+    #[test]
+    fn a_file_that_changes_while_it_is_saved_is_not_replaced() {
+        let e = Env::new();
+        let file = e.file("f");
+        let mut inner = e.node.lock().unwrap();
+        let _changed = fault::arm("ops.stamp", e.d.path(), 0, StorageFull);
+        let why = said(inner.op_overwrite("t", &request(), "s", &file, "new", None));
+        assert!(
+            why.contains("changed while Galamay was saving its current content"),
+            "{why}"
+        );
+        drop(inner);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "text");
+        assert!(e.node.tasks().unwrap().is_empty());
+    }
+
+    #[test]
+    fn what_cannot_be_put_under_its_name_leaves_nothing() {
+        let e = Env::new();
+        let file = e.file("f");
+        let to = e.d.path().join("to");
+        let mut inner = e.node.lock().unwrap();
+        let _no = fault::arm("durable.place", e.d.path(), 0, StorageFull);
+        for (why, start) in [
+            (
+                said(inner.op_write_new("t", &request(), "s", &to, "x", None)),
+                "Could not write ",
+            ),
+            (
+                said(inner.op_copy("t", &request(), "s", &file, &to)),
+                "Could not copy to ",
+            ),
+        ] {
+            assert!(why.starts_with(start), "{why}");
+            assert!(why.ends_with("Nothing was changed."), "{why}");
+        }
+        assert!(!to.exists());
+        for entry in fs::read_dir(e.d.path()).unwrap() {
+            let name = entry.unwrap().file_name();
+            assert!(!name.to_string_lossy().starts_with(durable::TEMP_PREFIX));
+        }
+    }
+
+    #[test]
+    fn a_folder_that_may_be_inside_itself_is_not_moved() {
+        let e = Env::new();
+        let from = e.folder("from");
+        let to = e.d.path().join("to");
+        let mut inner = e.node.lock().unwrap();
+        crate::paths::test_hook::fail_under(Some(e.d.path().to_path_buf()));
+        let why = said(inner.op_move("t", &request(), "s", &from, &to, false));
+        crate::paths::test_hook::fail_under(None);
+        assert!(why.starts_with("Could not check that "), "{why}");
+        assert!(from.is_dir() && !to.exists());
+    }
+
+    #[test]
+    fn a_move_by_copy_needs_a_folder_above_its_target() {
+        let e = Env::with(NodeOptions {
+            force_copy_moves: true,
+            ..NodeOptions::default()
+        });
+        let file = e.file("f");
+        let record = OpRecord::Note { text: "n".into() };
+        let why = e
+            .node
+            .lock()
+            .unwrap()
+            .relocate(1, StepStatus::Pending, &record, &file, Path::new(""), false)
+            .unwrap_err();
+        assert_eq!(why, "the target has no parent folder");
+        assert!(file.exists());
+    }
+
+    /// A socket is neither a file, a folder nor a link.
+    #[cfg(unix)]
+    #[test]
+    fn what_is_neither_a_file_nor_a_folder_is_not_read_or_copied() {
+        let e = Env::new();
+        let socket = e.d.path().join("s");
+        let _listening = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        assert_eq!(kind_word(&fs::symlink_metadata(&socket).unwrap()), "other");
+        let mut inner = e.node.lock().unwrap();
+        for why in [
+            said(inner.op_read("t", &socket, 0, 10)),
+            said(inner.op_read_lines("t", &socket, 1, 1)),
+            said(inner.op_copy("t", &request(), "s", &socket, &e.d.path().join("to"))),
+        ] {
+            assert!(why.ends_with("is not a regular file."), "{why}");
+        }
+        let walk = find::Walk {
+            pattern: None,
+            depth: 1,
+            all: false,
+        };
+        let why = said(inner.op_count(&socket, &walk));
+        assert!(why.ends_with("is not a file or folder."), "{why}");
+    }
+
+    #[test]
+    fn a_listing_with_an_entry_that_cannot_be_read_is_refused() {
+        let e = Env::new();
+        let folder = e.folder("listed");
+        fs::write(folder.join("a"), "a").unwrap();
+        let _no = crate::fault::arm(
+            "durable.entry",
+            &folder,
+            0,
+            std::io::ErrorKind::PermissionDenied,
+        );
+        let inner = e.node.lock().unwrap();
+        let why = said(inner.op_list(&folder, 0));
+        assert!(why.starts_with("Could not list "), "{why}");
     }
 }

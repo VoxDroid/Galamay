@@ -100,12 +100,10 @@ impl ControlSettings {
 
     /// Writes the settings: a temporary file, then a rename.
     pub(crate) fn save(&self, dir: &Path) -> Result<(), String> {
-        write_atomic(
-            dir,
-            CONTROL_SETTINGS_FILE,
-            &serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| format!("the control settings could not be saved ({e})"))
+        serde_json::to_vec_pretty(self)
+            .map_err(std::io::Error::from)
+            .and_then(|bytes| write_atomic(dir, CONTROL_SETTINGS_FILE, &bytes))
+            .map_err(|e| format!("the control settings could not be saved ({e})"))
     }
 }
 
@@ -297,27 +295,31 @@ impl Control {
     }
 
     async fn start(&self) -> Result<Running, EngineError> {
-        let listener = TcpListener::bind(("127.0.0.1", 0))
+        let (listener, port) = TcpListener::bind(("127.0.0.1", 0))
             .await
+            .and_then(|listener| {
+                galamay_node::fault::at("control.listen", &self.dir)
+                    .and_then(|()| listener.local_addr())
+                    .map(|at| (listener, at.port()))
+            })
             .map_err(|e| EngineError::Io(format!("the control server could not listen ({e})")))?;
-        let port = listener
-            .local_addr()
-            .map_err(|e| EngineError::Io(e.to_string()))?
-            .port();
         let mut raw = [0u8; 32];
-        crate::secure::fill_random(&mut raw)?;
+        galamay_node::fault::at("control.token", &self.dir)
+            .map_err(|e| EngineError::Random(e.to_string()))
+            .and_then(|()| crate::secure::fill_random(&mut raw))?;
         let token = crate::secure::hex(&raw);
         let endpoint = ControlEndpoint {
             url: format!("http://127.0.0.1:{port}/mcp"),
             token: token.clone(),
         };
-        let bytes =
-            serde_json::to_vec_pretty(&endpoint).map_err(|e| EngineError::Io(e.to_string()))?;
-        write_atomic(&self.dir, CONTROL_FILE, &bytes).map_err(|e| {
-            EngineError::Io(format!(
-                "the control server did not start: {CONTROL_FILE} could not be written ({e})"
-            ))
-        })?;
+        serde_json::to_vec_pretty(&endpoint)
+            .map_err(std::io::Error::from)
+            .and_then(|bytes| write_atomic(&self.dir, CONTROL_FILE, &bytes))
+            .map_err(|e| {
+                EngineError::Io(format!(
+                    "the control server did not start: {CONTROL_FILE} could not be written ({e})"
+                ))
+            })?;
         let state = Arc::new(ServerState {
             gate: Gate::new(
                 self.ctx.shared.clone(),
@@ -452,3 +454,6 @@ mod tests {
         assert!(!format!("{e:?}").contains("secret-token"));
     }
 }
+
+#[cfg(test)]
+mod rest_tests;

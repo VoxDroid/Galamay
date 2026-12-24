@@ -5,9 +5,10 @@
 mod common;
 
 use std::fs;
+use std::io::ErrorKind;
 
 use common::*;
-use galamay_node::{Approval, Planned, StepStatus, Verdict};
+use galamay_node::{Approval, Planned, StepStatus, Verdict, fault};
 use serde_json::{Value, json};
 
 fn plan1(e: &Env, tool: &str, args: Value) -> Planned {
@@ -216,4 +217,63 @@ fn a_move_to_the_same_place_is_not_offered() {
         assert_eq!(p.verdict, Verdict::Blocked, "{}", p.reason);
         assert!(p.reason.contains("already exists"), "{}", p.reason);
     }
+}
+
+#[test]
+fn a_change_that_cannot_be_read_again_for_its_preview_is_not_shown_line_by_line() {
+    let e = Env::new();
+    fs::write(e.sp("a"), "one\n").unwrap();
+    let under = fs::canonicalize(&e.scope).unwrap();
+    let patch = format!("--- {0}\n+++ {0}\n@@ -1 +1 @@\n-one\n+two\n", e.p("a"));
+    for (tool, args) in [
+        (
+            "fs.replace",
+            json!({"path": e.p("a"), "old": "one", "new": "two"}),
+        ),
+        ("fs.patch", json!({ "patch": patch })),
+    ] {
+        // The read the preview is made from comes after those of the plan.
+        let mut shown_without_lines = false;
+        for passes in 0..4 {
+            let at = fault::arm("policy.read", &under, passes, ErrorKind::PermissionDenied);
+            let p = plan1(&e, tool, args.clone());
+            if at.fired() > 0 && p.verdict == Verdict::NeedsApproval {
+                assert!(
+                    p.summary.contains("it is not shown line by line"),
+                    "{tool}: {}",
+                    p.summary
+                );
+                shown_without_lines = true;
+            }
+        }
+        assert!(shown_without_lines, "{tool}");
+        let p = plan1(&e, tool, args);
+        assert!(
+            !p.summary.contains("not shown line by line"),
+            "{}",
+            p.summary
+        );
+    }
+    assert_eq!(fs::read_to_string(e.sp("a")).unwrap(), "one\n");
+}
+
+/// A socket is neither a file, a folder nor a link.
+#[cfg(unix)]
+#[test]
+fn a_special_file_is_left_out_of_a_replacement() {
+    let e = Env::new();
+    fs::create_dir(e.sp("d")).unwrap();
+    fs::write(e.sp("d/small"), "one").unwrap();
+    let _listening = std::os::unix::net::UnixListener::bind(e.sp("d/s")).unwrap();
+    let p = plan1(
+        &e,
+        "fs.replace",
+        json!({"path": e.p("d"), "old": "one", "new": "two"}),
+    );
+    assert_eq!(p.verdict, Verdict::NeedsApproval, "{}", p.reason);
+    assert!(
+        p.summary.contains("1 files were not looked at"),
+        "{}",
+        p.summary
+    );
 }

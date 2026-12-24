@@ -668,3 +668,143 @@ async fn a_chat_with_a_question_still_waiting_is_listed_as_busy() {
     let listed = list(&mut r, "chat1").unwrap();
     assert!(listed.ends_with("busy"), "{listed}");
 }
+
+/// The state of the first question and whether its asker is still waited
+/// for.
+fn first(r: &Rig) -> (bool, bool, bool) {
+    let q = &r.core.helpers.questions[0];
+    (
+        matches!(q.state, State::Waiting),
+        matches!(q.state, State::Ended(_)),
+        q.reply.is_some(),
+    )
+}
+
+/// A question that waits because the other chat is busy.
+fn waiting() -> (Rig, String, Said) {
+    let mut r = two();
+    r.frame(json!({"type": "chat_ready", "tab": 2, "provider": "chatgpt", "chat": "chat2", "state": "busy"}));
+    let task = r.core.new_task(1).unwrap();
+    let answer = ask(&mut r, &task, "x");
+    r.sent();
+    assert_eq!(first(&r), (true, false, true));
+    (r, task, answer)
+}
+
+#[tokio::test]
+async fn a_question_that_is_not_there_types_nothing() {
+    let (mut r, _task, mut answer) = waiting();
+    r.core.send_question("q99");
+    r.core
+        .question_typed("q99", "chat2", None, false, false, None);
+    r.core.end_question("q99", "gone");
+    assert!(r.sent().is_empty());
+    assert!(answer.try_recv().is_err(), "the question waits on");
+}
+
+/// A task that ended or was paused asks nothing any more, however the
+/// question learns of it.
+#[tokio::test]
+async fn a_waiting_question_of_a_task_that_no_longer_runs_is_not_typed() {
+    for state in [TaskState::Done, TaskState::Paused] {
+        let (mut r, task, mut answer) = waiting();
+        r.core.tasks.get_mut(&task).unwrap().state = state;
+        r.chat_ready(2, "chat2");
+        r.core.send_question("q1");
+        assert!(refusal(&mut answer).contains("the task that asked ended"));
+        assert!(r.sent_of("say").is_empty());
+    }
+}
+
+/// The page's answer is taken once: a second one tells nobody anything and
+/// does not open the question again.
+#[tokio::test]
+async fn a_second_answer_of_the_page_changes_nothing() {
+    for (failed, busy, untyped) in [
+        (None, false, false),
+        (Some("broke".to_owned()), false, true),
+        (Some("broke".to_owned()), true, false),
+    ] {
+        let mut r = two();
+        let (_task, mut answer, _say) = asked(&mut r);
+        r.core
+            .question_typed("q1", "chat2", None, untyped, busy, failed.clone());
+        answer.try_recv().unwrap().ok();
+        let before = first(&r);
+        r.core
+            .question_typed("q1", "chat2", None, untyped, busy, failed);
+        assert_eq!(first(&r), before, "{busy} {untyped}");
+    }
+}
+
+/// Only a question that is being typed goes back to waiting: one that ended
+/// meanwhile stays ended.
+#[tokio::test]
+async fn a_busy_answer_for_an_ended_question_does_not_reopen_it() {
+    let mut r = two();
+    let (task, mut answer, _say) = asked(&mut r);
+    r.core.question_task_over(&task, "was stopped");
+    r.core.question_typed(
+        "q1",
+        "chat2",
+        None,
+        true,
+        true,
+        Some("the chat was busy".into()),
+    );
+    assert!(refusal(&mut answer).contains("Nothing was sent"));
+    assert_eq!(first(&r), (false, true, false));
+}
+
+#[tokio::test]
+async fn a_waiting_question_nobody_waits_for_ends_quietly() {
+    let (mut r, _task, mut answer) = waiting();
+    r.core.helpers.questions[0].reply = None;
+    r.core.end_question("q1", "over");
+    assert_eq!(first(&r), (false, true, false));
+    assert!(answer.try_recv().is_err(), "nothing is said to anybody");
+}
+
+/// A tab that names a task the engine does not have is passed over when what
+/// waited to run is dropped.
+#[tokio::test]
+async fn a_tab_with_a_forgotten_task_is_passed_over_when_the_user_writes() {
+    let mut r = two();
+    let (_task, _answer, say) = asked(&mut r);
+    page(&mut r, &say, None);
+    r.core.tabs.get_mut(&2).unwrap().open_task = Some("gone".into());
+    r.core.question_interrupted(2, true, true);
+    assert!(
+        r.core.chats.lent_to("chat2").is_none(),
+        "the chat is theirs"
+    );
+}
+
+/// What the approval shows must be the whole of what goes: characters that
+/// are written out can make it too long to show.
+#[tokio::test]
+async fn a_question_too_long_to_show_is_blocked() {
+    let r = two();
+    let mut call = galamay_protocol::parse::Call {
+        id: galamay_protocol::CallId::new("c1").unwrap(),
+        tool: "chat.ask".into(),
+        args: serde_json::Map::new(),
+    };
+    call.args.insert("to".into(), "chat-2".into());
+    call.args
+        .insert("text".into(), "\u{200b}".repeat(3_000).into());
+    let mut plan = crate::core::tests::plan(&[]);
+    plan.verdict = Verdict::NeedsApproval;
+    plan.external = Some(galamay_protocol::wire::ExternalPreview {
+        server: "galamay".into(),
+        tool: "chat.ask".into(),
+        arguments: String::new(),
+        complete: false,
+        read_only: false,
+        destructive: false,
+    });
+    r.core.show_question(1, &mut plan, &call);
+    assert_eq!(plan.verdict, Verdict::Blocked);
+    assert!(plan.reason.contains("too long to show"), "{}", plan.reason);
+    assert_eq!(plan.external.unwrap().arguments, "", "nothing half shown");
+}

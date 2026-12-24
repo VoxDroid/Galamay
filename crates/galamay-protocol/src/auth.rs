@@ -195,13 +195,6 @@ fn scalar(seed: &[u8; SCALAR_SEED_LEN]) -> Option<Scalar> {
     (y != Scalar::ZERO).then_some(y)
 }
 
-/// Decodes a peer's share: `None` if it is not a canonical encoding of a
-/// valid point, or if it is the identity.
-fn decode_share(share: &[u8; RAW_LEN]) -> Option<RistrettoPoint> {
-    let p = CompressedRistretto(*share).decompress()?;
-    (!p.is_identity()).then_some(p)
-}
-
 /// CPace's `scalar_mult_vfy`: `y·X` encoded, or `None` when `X` is invalid
 /// or the result is the identity.
 fn scalar_mult_vfy(y: &Scalar, x: &[u8; RAW_LEN]) -> Option<[u8; RAW_LEN]> {
@@ -357,7 +350,6 @@ impl Party {
         if *peer == self.own {
             return None;
         }
-        decode_share(peer)?;
         let shared = scalar_mult_vfy(&self.y, peer)?;
         let (ya, yb) = match self.role {
             Role::Extension => (self.own, *peer),
@@ -510,40 +502,22 @@ pub fn decode_b64_exact<const N: usize>(text: &str) -> Option<[u8; N]> {
         return None;
     }
     let mut out = [0u8; N];
-    let mut at = 0;
-    for chunk in raw.chunks(4) {
-        let mut n: u32 = 0;
-        for &c in chunk {
-            n = (n << 6) | sextet(c)?;
-        }
-        // 4 chars carry 3 bytes; a final 3 chars carry 2 bytes and 2 spare
-        // bits, a final 2 chars 1 byte and 4 spare bits. Spare bits must be
-        // zero.
-        let bytes = match chunk.len() {
-            4 => 3,
-            3 => {
-                if n & 0b11 != 0 {
-                    return None;
-                }
-                n >>= 2;
-                2
-            }
-            2 => {
-                if n & 0b1111 != 0 {
-                    return None;
-                }
-                n >>= 4;
-                1
-            }
-            _ => return None,
-        };
-        for i in (0..bytes).rev() {
-            let byte = (n >> (8 * i)) & 0xff;
-            *out.get_mut(at)? = byte as u8;
-            at += 1;
+    let mut slots = out.iter_mut();
+    // The bits read and not yet written: fewer than eight between characters.
+    let (mut held, mut bits) = (0u32, 0u32);
+    for &c in raw {
+        held = ((held << 6) | sextet(c)?) & 0xfff;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            // The length above gives a place to every whole byte.
+            let _ = slots
+                .next()
+                .map(|slot| *slot = ((held >> bits) & 0xff) as u8);
         }
     }
-    (at == N).then_some(out)
+    // What is left over are spare bits, and they must be zero.
+    (held & ((1 << bits) - 1) == 0).then_some(out)
 }
 
 /// Reads exactly 43 base64url characters without padding into 32 bytes.
@@ -892,5 +866,25 @@ mod tests {
         for bad in ["", "12345", "1234567", "12345a", "١٢٣٤٥٦"] {
             assert!(!is_code(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_seed_that_gives_no_scalar_starts_no_exchange() {
+        let seed = [0u8; SCALAR_SEED_LEN];
+        assert!(Party::from_parts(Role::Engine, b"p", b"c", b"s", b"a", b"b", &seed).is_none());
+    }
+
+    /// Every number of bytes left over at the end, with every spare bit.
+    #[test]
+    fn each_length_has_one_spelling_for_each_value() {
+        assert_eq!(decode_b64_exact::<1>("_w"), Some([0xff]));
+        assert_eq!(decode_b64_exact::<2>("__8"), Some([0xff, 0xff]));
+        assert_eq!(decode_b64_exact::<3>("____"), Some([0xff, 0xff, 0xff]));
+        assert_eq!(decode_b64_exact::<4>("AQIDBA"), Some([1, 2, 3, 4]));
+        assert_eq!(decode_b64_exact::<1>("_x"), None);
+        assert_eq!(decode_b64_exact::<2>("__9"), None);
+        assert_eq!(decode_b64_exact::<4>("AQIDBB"), None);
+        assert_eq!(decode_b64_exact::<3>("__!_"), None);
+        assert_eq!(decode_b64_exact::<3>("___"), None);
     }
 }

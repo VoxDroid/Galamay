@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; font-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; media-src 'self'; font-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
 <title>Galamay: your AI chat, working on your computer</title>
 <meta name="description" content="Galamay lets the AI chat in your browser edit files, run commands and use programs such as Blender on your computer. No API key. It asks you first, and file changes can be undone. Free and open source.">
 <meta name="color-scheme" content="light dark">
@@ -25,6 +25,7 @@
 <header class="top wrap">
   <a class="mark" href="#main"><img src="images/icon-64.png" width="32" height="32" alt="">Galamay</a>
   <nav aria-label="On this page">
+    <a href="#film">Films</a>
     <a href="#how">How it works</a>
     <a href="#sites">Chat sites</a>
     <a href="#tools">Tools</a>
@@ -73,6 +74,49 @@
       </div>
     </div>
     <p class="hear" id="hear" aria-live="polite"></p>
+  </div>
+</section>
+
+<section class="wrap film" id="film" aria-labelledby="film-h">
+  <h2 id="film-h">Watch it sort a folder</h2>
+  <p>One request to Gemini, seven changes to allow, and one press to take them all back. A real recording of version 0.4.0, one minute long. The waiting and a sign-in banner of Gemini's are cut out, and the voice is computer-made.</p>
+  <video controls playsinline preload="none" width="1920" height="1080" poster="images/demo-poster.png" aria-describedby="film-text"><source src="images/demo.mp4" type="video/mp4"><track kind="captions" src="images/demo.vtt" srclang="en" label="English"><a href="images/demo.mp4">Download the film</a></video>
+  <details id="film-text"><summary>What the film shows, in words</summary>
+    <ol>
+      <li>Gemini is open in the browser, with Galamay's side panel beside it. "Use Galamay in this chat" is pressed.</li>
+      <li>The request is typed into Gemini: "Sort my Downloads folder: photos into Photos, PDFs into Documents. Leave the rest where it is."</li>
+      <li>Gemini asks for a list of the folder, gets it, and asks for seven changes: two new folders and five moves.</li>
+      <li>In the app the arm holds up "7 questions are waiting". The Approvals page shows each change with its full path, and "Allow all 7 changes" is pressed.</li>
+      <li>Gemini hears that all seven are done and says what went where.</li>
+      <li>In History, "Undo all 7 changes" is pressed and confirmed. The app answers "Restored 7 changes".</li>
+    </ol>
+  </details>
+  <div class="more-films">
+    <article>
+      <h3 id="film-blender">It builds in Blender</h3>
+      <video controls playsinline preload="none" width="1920" height="1080" poster="images/film-blender-poster.png" aria-describedby="film-blender-text"><source src="images/film-blender.mp4" type="video/mp4"><track kind="captions" src="images/film-blender.vtt" srclang="en" label="English"><a href="images/film-blender.mp4">Download the film</a></video>
+      <p>Gemini writes a script, you read all of it, and a held press lets it run. 43 seconds. It shows the version after 0.4.0, which lays a script out line by line.</p>
+      <details id="film-blender-text"><summary>What the film shows, in words</summary>
+        <ol>
+          <li>Gemini is asked for a snowy cabin in Blender, where the scene is still empty.</li>
+          <li>In the app the whole script stands line by line. The buttons unlock once it has been read to its end, and "Hold to run this tool" is held down.</li>
+          <li>Blender shows the cabin, with its red roof, its chimney and five pine trees, from all sides. The view was turned, and its light set, afterwards for the film.</li>
+        </ol>
+      </details>
+    </article>
+    <article>
+      <h3 id="film-code">It fixes a failing test</h3>
+      <video controls playsinline preload="none" width="1920" height="1080" poster="images/film-code-poster.png" aria-describedby="film-code-text"><source src="images/film-code.mp4" type="video/mp4"><track kind="captions" src="images/film-code.vtt" srclang="en" label="English"><a href="images/film-code.mp4">Download the film</a></video>
+      <p>Two commands and one changed line, each allowed before it happens. 34 seconds.</p>
+      <details id="film-code-text"><summary>What the film shows, in words</summary>
+        <ol>
+          <li>Gemini is asked to run the tests of a small project, find the bug and fix it.</li>
+          <li>The app shows the command, its folder and why it asks. "Hold to run command" is held down, and the tests fail.</li>
+          <li>Gemini reads the code and asks for a change of one line. The app shows the old line in red and the new one in green.</li>
+          <li>The change and the next test run are allowed together, and Gemini says that both tests pass.</li>
+        </ol>
+      </details>
+    </article>
   </div>
 </section>
 

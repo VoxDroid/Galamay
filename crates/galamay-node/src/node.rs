@@ -64,8 +64,12 @@ impl fmt::Debug for NodeOptions {
 }
 
 fn default_home() -> Option<PathBuf> {
-    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    std::env::var_os(var)
+    home_on(cfg!(windows), |name| std::env::var_os(name))
+}
+
+/// The home folder a system that is Windows or not names in its environment.
+fn home_on(windows: bool, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    var(if windows { "USERPROFILE" } else { "HOME" })
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
 }
@@ -289,8 +293,9 @@ impl Node {
         // A home folder given by a short (8.3) name is used in its full form.
         opts.home = opts.home.map(|h| paths::full_form(&h));
         let dir = data_dir.as_ref();
-        fs::create_dir_all(dir).map_err(|e| data_err(dir, &e))?;
-        let data = fs::canonicalize(dir).map_err(|e| data_err(dir, &e))?;
+        let data = fs::create_dir_all(dir)
+            .and_then(|()| fs::canonicalize(dir))
+            .map_err(|e| data_err(dir, &e))?;
         if data.to_str().is_none() {
             return Err(NodeError::DataDir {
                 path: display(dir),
@@ -349,7 +354,7 @@ impl Node {
         ))
     }
 
-    fn lock(&self) -> Result<MutexGuard<'_, Inner>, NodeError> {
+    pub(crate) fn lock(&self) -> Result<MutexGuard<'_, Inner>, NodeError> {
         self.inner.lock().map_err(|_| {
             NodeError::Internal(
                 "an earlier operation stopped unexpectedly; restart Galamay so it can check its journal"
@@ -406,13 +411,17 @@ impl Node {
                 "{shown} is inside Galamay's own data folder and cannot be granted."
             )));
         }
-        let key = res
+        let (key, ident) = res
             .path
             .to_str()
-            .ok_or_else(|| NodeError::Scope(format!("{shown} is not valid Unicode.")))?
-            .to_string();
-        paths::check_grantable_volume(&res.path).map_err(NodeError::Scope)?;
-        let ident = paths::stable_identity(&res.path).map_err(NodeError::Scope)?;
+            .map(str::to_string)
+            .ok_or(format!("{shown} is not valid Unicode."))
+            .and_then(|key| {
+                paths::check_grantable_volume(&res.path)
+                    .and_then(|()| paths::stable_identity(&res.path))
+                    .map(|ident| (key, ident))
+            })
+            .map_err(NodeError::Scope)?;
         // A grant is never replaced or removed automatically (section 7 item
         // 2). Another grant still listed under this name belongs to a folder
         // that was moved or renamed away unseen; dropping it could make that
@@ -626,11 +635,12 @@ impl Node {
             return Err(NodeError::Invalid("execute_run runs proc.run only".into()));
         }
         let mut out = self.execute_inner(task, std::slice::from_ref(request), approvals, true)?;
-        let start = self.lock()?.run_starts.pop();
-        let o = out
-            .pop()
-            .ok_or_else(|| NodeError::Invalid("no outcome".into()))?;
-        Ok((o, start))
+        self.lock().and_then(|mut inner| {
+            let start = inner.run_starts.pop();
+            out.pop()
+                .map(|o| (o, start))
+                .ok_or(NodeError::Invalid("no outcome".into()))
+        })
     }
 
     /// Runs the node's part of a `proc.run` the user asked for by a click in
@@ -691,11 +701,12 @@ impl Node {
             ));
         }
         let mut out = self.execute_inner(task, std::slice::from_ref(request), approvals, true)?;
-        let start = self.lock()?.external_starts.pop();
-        let o = out
-            .pop()
-            .ok_or_else(|| NodeError::Invalid("no outcome".into()))?;
-        Ok((o, start))
+        self.lock().and_then(|mut inner| {
+            let start = inner.external_starts.pop();
+            out.pop()
+                .map(|o| (o, start))
+                .ok_or(NodeError::Invalid("no outcome".into()))
+        })
     }
 
     /// The notes kept for each granted folder that has any, with the
@@ -751,11 +762,12 @@ impl Node {
             ));
         }
         let mut out = self.execute_inner(task, std::slice::from_ref(request), approvals, true)?;
-        let start = self.lock()?.external_starts.pop();
-        let o = out
-            .pop()
-            .ok_or_else(|| NodeError::Invalid("no outcome".into()))?;
-        Ok((o, start))
+        self.lock().and_then(|mut inner| {
+            let start = inner.external_starts.pop();
+            out.pop()
+                .map(|o| (o, start))
+                .ok_or(NodeError::Invalid("no outcome".into()))
+        })
     }
 
     /// Runs the node's part of one `proc.write` call: approval, the check
@@ -773,11 +785,12 @@ impl Node {
             ));
         }
         let mut out = self.execute_inner(task, std::slice::from_ref(request), approvals, true)?;
-        let start = self.lock()?.external_starts.pop();
-        let o = out
-            .pop()
-            .ok_or_else(|| NodeError::Invalid("no outcome".into()))?;
-        Ok((o, start))
+        self.lock().and_then(|mut inner| {
+            let start = inner.external_starts.pop();
+            out.pop()
+                .map(|o| (o, start))
+                .ok_or(NodeError::Invalid("no outcome".into()))
+        })
     }
 
     /// Tells the node which extra tools the user switched on. A call of one
@@ -804,23 +817,28 @@ impl Node {
         note: &str,
     ) -> Result<(), NodeError> {
         let inner = self.lock()?;
+        let note = crate::text::cut_middle(note, 500);
         let row = inner
             .db
             .task_rows(task)?
             .into_iter()
-            .find(|r| r.step == step && matches!(r.record, crate::db::OpRecord::External { .. }))
+            .filter(|r| r.step == step)
+            .find_map(|mut r| {
+                let crate::db::OpRecord::External { end, .. } = &mut r.record else {
+                    return None;
+                };
+                *end = Some(note.clone());
+                Some(r)
+            })
             .ok_or_else(|| NodeError::Invalid(format!("no server call at step {step}")))?;
-        let mut rec = row.record.clone();
-        let note = crate::text::cut_middle(note, 500);
-        if let crate::db::OpRecord::External { end, .. } = &mut rec {
-            *end = Some(note.clone());
-        }
         let status = if ok {
             StepStatus::Done
         } else {
             StepStatus::Failed
         };
-        inner.db.update(row.id, status, &rec, None, Some(&note))
+        inner
+            .db
+            .update(row.id, status, &row.record, None, Some(&note))
     }
 
     /// Registers the tools of the connected servers (section 6, "Connected
@@ -997,7 +1015,8 @@ impl Node {
             } else {
                 outcome(r, Status::Blocked, duplicate_reason(&r.id), None)
             };
-            if o.status != Status::Ok && change && stop.is_none() {
+            // A change after the one that stopped the batch never gets here.
+            if o.status != Status::Ok && change {
                 stop = Some(&r.id);
             }
             out.push(o);
@@ -1018,26 +1037,20 @@ impl Node {
         detached: bool,
     ) -> Result<(), NodeError> {
         let inner = self.lock()?;
-        let row = inner.run_row(task, step)?;
-        let mut rec = row.record.clone();
-        if let crate::db::OpRecord::Run {
-            pid: p,
-            log: l,
-            detached: d,
-            ..
-        } = &mut rec
-        {
+        let row = inner.run_row(task, step, |p, l, d, _| {
             *p = Some(pid);
-            *l = log;
+            l.clone_from(&log);
             *d = detached;
-        }
-        inner.db.update(row.id, StepStatus::Done, &rec, None, None)
+        })?;
+        inner
+            .db
+            .update(row.id, StepStatus::Done, &row.record, None, None)
     }
 
     /// Records that the command of `step` could not start.
     pub fn run_not_started(&self, task: &str, step: u32, why: &str) -> Result<(), NodeError> {
         let inner = self.lock()?;
-        let row = inner.run_row(task, step)?;
+        let row = inner.run_row(task, step, |_, _, _, _| {})?;
         inner
             .db
             .update(row.id, StepStatus::Failed, &row.record, None, Some(why))
@@ -1047,13 +1060,11 @@ impl Node {
     /// running when Galamay quit.
     pub fn run_ended(&self, task: &str, step: u32, end: RunEnd) -> Result<(), NodeError> {
         let inner = self.lock()?;
-        let row = inner.run_row(task, step)?;
-        let mut rec = row.record.clone();
         let note = end.state.clone();
-        if let crate::db::OpRecord::Run { end: e, .. } = &mut rec {
-            *e = Some(end);
-        }
-        inner.db.update(row.id, row.status, &rec, None, Some(&note))
+        let row = inner.run_row(task, step, |_, _, _, e| *e = Some(end.clone()))?;
+        inner
+            .db
+            .update(row.id, row.status, &row.record, None, Some(&note))
     }
 
     /// Commands from earlier runs of Galamay that the journal shows as never
@@ -1066,30 +1077,19 @@ impl Node {
             .open_run_rows()?
             .into_iter()
             .filter(|r| r.created_at >= since)
-            .filter_map(|r| match r.record {
-                crate::db::OpRecord::Run {
-                    line,
-                    cwd,
-                    pid,
-                    log,
-                    detached,
-                    end,
-                    ..
-                } => Some(OpenRun {
-                    task: r.task,
-                    step: r.step,
-                    line,
-                    cwd: display_full(Path::new(&cwd)),
-                    pid,
-                    log,
-                    state: match (end, detached) {
-                        (Some(_), _) => "left running when Galamay quit; Galamay can no longer stop it".into(),
-                        (None, true) => "Galamay stopped while it ran; it may still be running, and Galamay can no longer stop it".into(),
-                        (None, false) => "ended when Galamay stopped".into(),
-                    },
-                    started_at: r.created_at,
-                }),
-                _ => None,
+            .map(|r| OpenRun {
+                task: r.task,
+                step: r.step,
+                line: r.line,
+                cwd: display_full(Path::new(&r.cwd)),
+                pid: r.pid,
+                log: r.log,
+                state: match (r.left_running, r.detached) {
+                    (true, _) => "left running when Galamay quit; Galamay can no longer stop it".into(),
+                    (false, true) => "Galamay stopped while it ran; it may still be running, and Galamay can no longer stop it".into(),
+                    (false, false) => "ended when Galamay stopped".into(),
+                },
+                started_at: r.created_at,
             })
             .collect())
     }
@@ -1412,7 +1412,10 @@ impl Inner {
         let resolved = paths::resolve(&parsed).ok().filter(|r| r.exists());
         // The folder there now, as the filesystem identifies it.
         if let Some(r) = &resolved {
-            if let Ok(id) = paths::identity(&r.path) {
+            // A test can say the folder could not be identified this once.
+            if let Ok(id) =
+                crate::fault::at("node.identity", &r.path).and_then(|()| paths::identity(&r.path))
+            {
                 let by_id: Vec<RemovalStep> = self
                     .scopes
                     .iter()
@@ -1458,7 +1461,8 @@ impl Inner {
     fn find_grant_folder(&self, grant: &ScopeEntry) -> Option<PathBuf> {
         let want = grant.id.as_deref()?;
         let is_it = |p: &Path| {
-            fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+            // A link is not a folder by its own metadata.
+            fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
                 && paths::identity(p).is_ok_and(|id| id == want)
         };
         if is_it(&grant.root) {
@@ -1881,35 +1885,39 @@ impl Inner {
         if let Some(why) = builds_on(r, action.as_ref(), written) {
             return Err(outcome(r, Status::Blocked, why, None));
         }
-        let Some(action) = action else {
-            return Err(outcome(r, Status::Blocked, planned.reason, None));
+        // What the plan says comes first, and a blocked one is refused here and
+        // nowhere else. A plan with nothing to do is refused with it.
+        let (action, remembered) = match (planned.verdict, action) {
+            (Verdict::Allowed, Some(action)) => (action, true),
+            (Verdict::NeedsApproval, Some(action)) => (action, false),
+            (Verdict::Blocked, _) | (_, None) => {
+                return Err(outcome(r, Status::Blocked, planned.reason, None));
+            }
         };
         // Section 7 item 12: an approval counts only for the exact request
         // that was previewed, and only while what it changes is what the
         // preview showed.
         let previewed = preview.filter(|p| p.request_hash == request_hash(r));
         if let Some(p) = previewed {
-            if planned.verdict != Verdict::Blocked {
-                if let Err(why) = policy::check_stamps(&p.stamps, written) {
-                    return Err(outcome(r, Status::Blocked, why, None));
-                }
-                // The name may stand for another program by now.
-                let program = |p: &Planned| p.command.as_ref().map(|c| c.program.clone());
-                if program(&p.planned) != program(&planned) {
-                    return Err(outcome(
-                        r,
-                        Status::Blocked,
-                        "The program is no longer the one the preview showed. Nothing was run; ask again.".into(),
-                        None,
-                    ));
-                }
+            if let Err(why) = policy::check_stamps(&p.stamps, written) {
+                return Err(outcome(r, Status::Blocked, why, None));
+            }
+            // The name may stand for another program by now.
+            let program = |p: &Planned| p.command.as_ref().map(|c| c.program.clone());
+            if program(&p.planned) != program(&planned) {
+                return Err(outcome(
+                    r,
+                    Status::Blocked,
+                    "The program is no longer the one the preview showed. Nothing was run; ask again.".into(),
+                    None,
+                ));
             }
         }
         // A call that was offered for approval runs only if that same call
         // was allowed: it needs its own answer even when it would now be
         // allowed without one.
         let offered = preview.is_some_and(|p| p.planned.verdict == Verdict::NeedsApproval);
-        if offered && allowed.is_none() && planned.verdict != Verdict::Blocked {
+        if offered && allowed.is_none() {
             return Err(outcome(
                 r,
                 Status::Denied,
@@ -1920,105 +1928,95 @@ impl Inner {
         }
         let mut changes = policy::changed_entries(&action);
         changes.extend(policy::made_entries(&action));
-        match planned.verdict {
-            Verdict::Blocked => Err(outcome(r, Status::Blocked, planned.reason, None)),
-            Verdict::Allowed => Ok(Go {
+        if remembered {
+            return Ok(Go {
                 planned,
                 action,
                 by: AllowedBy::Remembered,
                 remember: false,
                 changes,
-            }),
-            Verdict::NeedsApproval => {
-                let Some(a) = allowed else {
-                    return Err(outcome(
-                        r,
-                        Status::Denied,
-                        format!(
-                            "This call needs the user's approval ({}) and was not approved. Nothing was changed.",
-                            planned.reason.trim_end_matches('.')
-                        ),
-                        None,
-                    ));
-                };
-                let fresh_paths = policy::effect_paths(&action);
-                match previewed {
-                    Some(p)
-                        if policy::matches_preview(
-                            &p.planned,
-                            &p.paths,
-                            &planned,
-                            &fresh_paths,
-                        ) => {}
-                    Some(_) => {
-                        return Err(outcome(
-                            r,
-                            Status::Blocked,
-                            format!(
-                                "This call no longer does what the user approved (it would now: {}). Nothing was changed; ask again.",
-                                planned.summary
-                            ),
-                            None,
-                        ));
-                    }
-                    None => {
-                        return Err(outcome(
-                            r,
-                            Status::Denied,
-                            "This exact call was not shown to the user, so the approval does not count for it. Nothing was changed."
-                                .into(),
-                            None,
-                        ));
-                    }
-                }
-                // A rule of the Auto allow-list never lets a command that is
-                // classed dangerous, or a call that is not a command, go
-                // ahead. The engine does not offer such a decision, and the
-                // node refuses it as well.
-                if a.rule.is_some() {
-                    use galamay_protocol::wire::CommandClass::{Caution, Safe};
-                    let fine = planned.kind == Some(Kind::Run)
-                        && a.mode.is_some()
-                        && planned
-                            .command
-                            .as_ref()
-                            .is_some_and(|c| matches!(c.class, Some(Safe | Caution)));
-                    if !fine {
-                        return Err(outcome(
-                            r,
-                            Status::Error,
-                            "Nothing was run: no rule of the allow-list can allow this call."
-                                .into(),
-                            None,
-                        ));
-                    }
-                }
-                let by = match (&a.mode, a.remember) {
-                    (Some(_), _) if a.rule.is_some() => {
-                        let (rule, text) = a.rule.clone().unwrap_or_default();
-                        AllowedBy::Rule { rule, text }
-                    }
-                    (Some(mode), _) => AllowedBy::Mode { mode: mode.clone() },
-                    (None, Remember::Task) => AllowedBy::UserForTask,
-                    (None, Remember::Once) => AllowedBy::User,
-                };
-                // Only a call that creates something is remembered for the
-                // task (section 7 item 7): deletes, overwrites and moves of
-                // a folder ask every time, and their tool must not stand for
-                // the calls that may be remembered.
-                let remember = a.remember == Remember::Task
-                    && planned.kind == Some(Kind::Write)
-                    && !planned.moves_folder
-                    && !planned.always_asks;
-                Ok(Go {
-                    planned,
-                    action,
-                    by,
-                    remember,
-                    changes,
-                })
+            });
+        }
+        let Some(a) = allowed else {
+            return Err(outcome(
+                r,
+                Status::Denied,
+                format!(
+                    "This call needs the user's approval ({}) and was not approved. Nothing was changed.",
+                    planned.reason.trim_end_matches('.')
+                ),
+                None,
+            ));
+        };
+        let fresh_paths = policy::effect_paths(&action);
+        match previewed {
+            Some(p) if policy::matches_preview(&p.planned, &p.paths, &planned, &fresh_paths) => {}
+            Some(_) => {
+                return Err(outcome(
+                    r,
+                    Status::Blocked,
+                    format!(
+                        "This call no longer does what the user approved (it would now: {}). Nothing was changed; ask again.",
+                        planned.summary
+                    ),
+                    None,
+                ));
+            }
+            None => {
+                return Err(outcome(
+                    r,
+                    Status::Denied,
+                    "This exact call was not shown to the user, so the approval does not count for it. Nothing was changed."
+                        .into(),
+                    None,
+                ));
             }
         }
+        // A rule of the Auto allow-list never lets a command that is
+        // classed dangerous, or a call that is not a command, go
+        // ahead. The engine does not offer such a decision, and the
+        // node refuses it as well.
+        if a.rule.is_some() {
+            use galamay_protocol::wire::CommandClass::{Caution, Safe};
+            let fine = planned.kind == Some(Kind::Run)
+                && a.mode.is_some()
+                && planned
+                    .command
+                    .as_ref()
+                    .is_some_and(|c| matches!(c.class, Some(Safe | Caution)));
+            if !fine {
+                return Err(outcome(
+                    r,
+                    Status::Error,
+                    "Nothing was run: no rule of the allow-list can allow this call.".into(),
+                    None,
+                ));
+            }
+        }
+        let by = match (&a.mode, a.remember) {
+            (Some(_), _) if a.rule.is_some() => {
+                let (rule, text) = a.rule.clone().unwrap_or_default();
+                AllowedBy::Rule { rule, text }
+            }
+            (Some(mode), _) => AllowedBy::Mode { mode: mode.clone() },
+            (None, Remember::Task) => AllowedBy::UserForTask,
+            (None, Remember::Once) => AllowedBy::User,
+        };
+        // Only a call that creates something is remembered for the
+        // task (section 7 item 7): deletes, overwrites and moves of
+        // a folder ask every time, and their tool must not stand for
+        // the calls that may be remembered.
+        let remember = a.remember == Remember::Task
+            && planned.kind == Some(Kind::Write)
+            && !planned.moves_folder
+            && !planned.always_asks;
+        Ok(Go {
+            planned,
+            action,
+            by,
+            remember,
+            changes,
+        })
     }
 
     /// Runs a call that passed [`Inner::gate_one`].
@@ -2114,11 +2112,32 @@ struct Go {
 
 impl Inner {
     /// The journal row of a command.
-    fn run_row(&self, task: &str, step: u32) -> Result<crate::db::Row, NodeError> {
+    /// The journal row of the command of `step`, its process id, log file,
+    /// whether it is detached and its end as `change` leaves them.
+    fn run_row(
+        &self,
+        task: &str,
+        step: u32,
+        change: impl Fn(&mut Option<u32>, &mut Option<String>, &mut bool, &mut Option<RunEnd>),
+    ) -> Result<crate::db::Row, NodeError> {
         self.db
             .task_rows(task)?
             .into_iter()
-            .find(|r| r.step == step && matches!(r.record, crate::db::OpRecord::Run { .. }))
+            .filter(|r| r.step == step)
+            .find_map(|mut r| {
+                let crate::db::OpRecord::Run {
+                    pid,
+                    log,
+                    detached,
+                    end,
+                    ..
+                } = &mut r.record
+                else {
+                    return None;
+                };
+                change(pid, log, detached, end);
+                Some(r)
+            })
             .ok_or_else(|| NodeError::Invalid(format!("task {task} has no command at step {step}")))
     }
 }
@@ -2279,5 +2298,260 @@ mod tests {
             assert!(e.to_string().contains("could not read the identity"), "{e}");
         });
         assert_eq!(node.scopes().unwrap().len(), 1);
+    }
+}
+
+/// What a node meets when a folder cannot be identified, the journal refuses,
+/// or a caller inside it asks for what no engine may.
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+    use crate::paths::test_hook::fail_under;
+    use crate::types::Request;
+    use std::io::ErrorKind::StorageFull;
+
+    /// A node with a read and write grant holding a read-only one.
+    fn nested() -> (tempfile::TempDir, Node, PathBuf, PathBuf) {
+        let d = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(d.path()).unwrap();
+        let base = PathBuf::from(paths::display_raw(&base));
+        let outer = base.join("outer");
+        let inner = outer.join("inner");
+        fs::create_dir_all(&inner).unwrap();
+        let (node, _) = Node::open(base.join("data")).unwrap();
+        node.add_scope(&display(&outer), Access::ReadWrite).unwrap();
+        node.add_scope(&display(&inner), Access::Read).unwrap();
+        (d, node, outer, inner)
+    }
+
+    #[test]
+    fn the_home_folder_comes_from_each_systems_own_variable() {
+        let var = |name: &str| {
+            let home = match name {
+                "USERPROFILE" if cfg!(windows) => "C:\\windows-home",
+                "USERPROFILE" => "/windows-home",
+                "HOME" if cfg!(windows) => "C:\\other-home",
+                "HOME" => "/other-home",
+                _ => return None,
+            };
+            Some(std::ffi::OsString::from(home))
+        };
+        assert!(home_on(true, var).unwrap().ends_with("windows-home"));
+        assert!(home_on(false, var).unwrap().ends_with("other-home"));
+        assert_eq!(home_on(true, |_| Some("relative".into())), None);
+        assert_eq!(home_on(false, |_| None), None);
+    }
+
+    /// The data folder is known by its identity, so that it is refused
+    /// under any name it can be reached by.
+    #[test]
+    fn a_folder_that_is_the_data_folder_by_identity_is_not_granted() {
+        let (_d, node, outer, _) = nested();
+        let other = outer.parent().unwrap().join("other");
+        fs::create_dir(&other).unwrap();
+        node.lock().unwrap().data_id = paths::identity(&other).unwrap();
+        let why = node
+            .add_scope(&display(&other), Access::Read)
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("inside Galamay's own data folder"), "{why}");
+        assert_eq!(node.scopes().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn what_cannot_be_checked_is_said_when_a_grant_is_looked_at() {
+        let (_d, node, outer, inside) = nested();
+        let inner = node.lock().unwrap();
+        let read_only = inner.scopes.iter().find(|s| s.access == Access::Read);
+        let grant = read_only.unwrap().clone();
+        fail_under(Some(outer.clone()));
+        let warning = inner.writable_after_removal(&grant, &inside).unwrap();
+        let (after, held) = inner.access_now(&inside);
+        let step = RemovalStep::Delete {
+            grant: grant.clone(),
+            now: Some(inside.clone()),
+        };
+        let planned = inner.removal_change(&step, false).1;
+        let done = inner.removal_change(&step, true).1;
+        fail_under(None);
+        assert!(
+            warning.starts_with("Galamay could not check whether removing"),
+            "{warning}"
+        );
+        assert!(matches!(after, AccessAfter::Unknown { .. }) && held.is_none());
+        for (sentence, words) in [
+            (
+                planned,
+                "will be removed. Galamay could not tell what it could still do there",
+            ),
+            (
+                done,
+                "was removed. Galamay could not tell what it may still do there",
+            ),
+        ] {
+            assert!(sentence.contains(words), "{sentence}");
+        }
+    }
+
+    #[test]
+    fn a_grant_whose_folder_cannot_be_identified_once_is_removed_where_it_is_listed() {
+        let (_d, node, _, inside) = nested();
+        let real = fs::canonicalize(&inside).unwrap();
+        let once = crate::fault::arm("node.identity", &real, 0, StorageFull);
+        let report = node.remove_scope_report(&display(&inside)).unwrap();
+        assert!(once.fired() > 0);
+        assert_eq!(report.changes.len(), 1, "{report:?}");
+        assert!(matches!(report.changes[0], RemovalChange::Removed { .. }));
+        assert_eq!(node.scopes().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_new_name_for_a_grant_that_cannot_be_kept_is_passed_over() {
+        let (_d, node, outer, _) = nested();
+        let mut inner = node.lock().unwrap();
+        // A name that is not text, and a grant that is gone by now.
+        #[cfg(windows)]
+        let unreadable = {
+            use std::os::windows::ffi::OsStringExt as _;
+            PathBuf::from(std::ffi::OsString::from_wide(&[0x43, 0x3a, 0x5c, 0xd800]))
+        };
+        #[cfg(unix)]
+        let unreadable = {
+            use std::os::unix::ffi::OsStringExt as _;
+            PathBuf::from(std::ffi::OsString::from_vec(vec![b'/', 0xff]))
+        };
+        let key = inner.scopes[0].key;
+        let before: Vec<PathBuf> = inner.scopes.iter().map(|s| s.root.clone()).collect();
+        inner.renamed.borrow_mut().push((key, unreadable));
+        inner.renamed.borrow_mut().push((key + 1_000, outer));
+        inner.apply_scope_renames().unwrap();
+        let after: Vec<PathBuf> = inner.scopes.iter().map(|s| s.root.clone()).collect();
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn a_tool_of_the_chat_that_no_engine_runs_is_not_run() {
+        let (_d, node, ..) = nested();
+        let request = Request::new("c", "chat.show", serde_json::json!({}));
+        let out = node
+            .execute_inner("t", std::slice::from_ref(&request), &[], true)
+            .unwrap();
+        assert_eq!(out[0].status, Status::Blocked, "{}", out[0].body);
+    }
+
+    #[test]
+    fn a_denial_ends_a_call_before_anything_is_planned() {
+        let (_d, node, outer, _) = nested();
+        let request = Request::new(
+            "c",
+            "fs.mkdir",
+            serde_json::json!({"path": display(&outer.join("new"))}),
+        );
+        let deny = Approval {
+            allow: false,
+            ..Approval::allow_once("c".to_owned())
+        };
+        let out =
+            node.lock()
+                .unwrap()
+                .execute_one("t", &request, &[deny], None, &mut HashSet::new());
+        assert_eq!(out.status, Status::Denied, "{}", out.body);
+        assert!(!outer.join("new").exists());
+
+        // Planning an edit reads the file, so this shows whether it was planned.
+        fs::write(outer.join("f"), "old").unwrap();
+        let edit = Request::new(
+            "c",
+            "fs.edit",
+            serde_json::json!({
+                "path": display(&outer.join("f")),
+                "edits": [{"old": "old", "new": "new"}],
+            }),
+        );
+        let planning = crate::fault::arm(
+            "policy.read",
+            &fs::canonicalize(&outer).unwrap(),
+            0,
+            StorageFull,
+        );
+        let deny = Approval {
+            allow: false,
+            ..Approval::allow_once("c".to_owned())
+        };
+        let run = |approvals: &[Approval]| {
+            node.lock()
+                .unwrap()
+                .execute_one("t", &edit, approvals, None, &mut HashSet::new())
+        };
+        assert_eq!(run(&[deny]).status, Status::Denied);
+        assert_eq!(planning.fired(), 0);
+        let out = run(&[]);
+        assert!(planning.fired() > 0, "{}", out.body);
+        assert_eq!(out.status, Status::Blocked, "{}", out.body);
+    }
+
+    #[test]
+    fn a_blocked_call_does_not_run_even_when_it_was_allowed() {
+        let (_d, node, _, inner) = nested();
+        let target = inner.join("new");
+        let request = Request::new(
+            "c",
+            "fs.mkdir",
+            serde_json::json!({"path": display(&target)}),
+        );
+        let planned = node
+            .plan("t", std::slice::from_ref(&request))
+            .unwrap()
+            .remove(0);
+        assert_eq!(planned.verdict, Verdict::Blocked, "{}", planned.reason);
+        let allow = Approval::allow_once("c".to_owned());
+        let out =
+            node.lock()
+                .unwrap()
+                .execute_one("t", &request, &[allow], None, &mut HashSet::new());
+        assert_eq!(out.status, Status::Blocked, "{}", out.body);
+        assert_eq!(out.body, planned.reason);
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn a_grant_from_before_that_cannot_be_read_again_stops_the_start() {
+        let (d, node, ..) = nested();
+        let data = fs::canonicalize(d.path()).unwrap().join("data");
+        drop(node);
+        rusqlite::Connection::open(data.join("journal.db"))
+            .unwrap()
+            .execute("UPDATE grants SET ident = NULL", [])
+            .unwrap();
+        let why = {
+            let _no = crate::fault::arm("db.scopes", &data, 1, StorageFull);
+            Node::open(data.clone()).map(|_| ()).unwrap_err()
+        };
+        assert!(why.to_string().contains("db.scopes failed"), "{why}");
+        // The start after it finds them by where they are.
+        let (node, _) = Node::open(data).unwrap();
+        assert_eq!(node.scopes().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_step_that_ran_no_command_takes_no_news_of_one() {
+        let (_d, node, ..) = nested();
+        let record = crate::db::OpRecord::Note { text: "n".into() };
+        let (_, step) = node
+            .lock()
+            .unwrap()
+            .db
+            .insert_pending(crate::db::NewRow {
+                task: "t",
+                call_id: "c",
+                tool: "note",
+                summary: "s",
+                record: &record,
+                progress: None,
+                allowed_by: None,
+                chat: None,
+            })
+            .unwrap();
+        assert!(node.run_not_started("t", step, "why").is_err());
     }
 }

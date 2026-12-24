@@ -278,17 +278,14 @@ impl PairLock {
         }
         let mut f = self.state.clone();
         f.version = LOCK_VERSION;
-        let Ok(body) = serde_json::to_vec_pretty(&f) else {
-            return;
-        };
         let tmp = self.path.with_extension("json.tmp");
-        let write = || -> std::io::Result<()> {
-            let mut file = fs::File::create(&tmp)?;
-            file.write_all(&body)?;
-            file.sync_all()?;
-            fs::rename(&tmp, &self.path)
-        };
-        let _ = write();
+        let _ = serde_json::to_vec_pretty(&f)
+            .map_err(std::io::Error::from)
+            .and_then(|body| {
+                fs::File::create(&tmp)
+                    .and_then(|mut file| file.write_all(&body).and_then(|()| file.sync_all()))
+            })
+            .and_then(|()| fs::rename(&tmp, &self.path));
     }
 }
 

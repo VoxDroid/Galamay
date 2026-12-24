@@ -860,7 +860,12 @@ impl PathStyle {
     /// The style of the system this program was built for.
     #[must_use]
     pub const fn native() -> PathStyle {
-        if cfg!(windows) {
+        PathStyle::of(cfg!(windows))
+    }
+
+    /// The style of a system that is Windows or is not.
+    const fn of(windows: bool) -> PathStyle {
+        if windows {
             PathStyle::Windows
         } else {
             PathStyle::Posix
@@ -4563,5 +4568,79 @@ mod tests {
             code_of(ext(&probe_result_with_trace(json!("x")))),
             Some(ErrorCode::BadMessage)
         );
+    }
+
+    #[test]
+    fn each_system_has_its_own_path_style() {
+        assert_eq!(PathStyle::of(true), PathStyle::Windows);
+        assert_eq!(PathStyle::of(false), PathStyle::Posix);
+    }
+
+    #[test]
+    fn fixed_length_values_give_their_bytes_back() {
+        let short = [7u8; crate::auth::RAW_LEN];
+        assert_eq!(Bytes32::new(short).bytes(), &short);
+        let long = [9u8; crate::auth::TAG_LEN];
+        assert_eq!(Bytes64::new(long).bytes(), &long);
+    }
+
+    #[test]
+    fn a_site_mode_is_written_as_it_is_on_the_wire() {
+        for mode in [SiteMode::Chat, SiteMode::Task] {
+            assert_eq!(json!(mode.as_str()), serde_json::to_value(mode).unwrap());
+        }
+    }
+
+    #[test]
+    fn extras_and_commands_within_their_limits_are_accepted() {
+        let preview = |more: Value| {
+            let mut all = json!({"call_id": "c1", "tool": "clipboard.read", "summary": "s",
+                "risk": "write", "reversible": true, "reason": "r", "effects": [],
+                "preview": Bytes32::new([0; crate::auth::RAW_LEN])});
+            for (key, value) in more.as_object().unwrap() {
+                all[key] = value.clone();
+            }
+            serde_json::from_value::<CallPreview>(all).unwrap().check()
+        };
+        let text = json!({"extra": {"kind": "clipboard_read", "text": "t", "text_chars": 1,
+            "text_complete": true}});
+        assert_eq!(preview(text), Ok(()));
+        let image = json!({"extra": {"kind": "screen", "text_complete": false,
+            "image": {"mime": "image/png", "data": "AAAA", "width": 1, "height": 1,
+                "bytes": 3, "what": "the screen"}}});
+        assert_eq!(preview(image), Ok(()));
+        let command = json!({"risk": "run", "command": {"program": "p", "args": [], "line": "p",
+            "background": false, "wait_secs": 1, "at_limit": "stop", "input": "build-1"}});
+        assert_eq!(preview(command), Ok(()));
+    }
+
+    /// A message of one side that cannot be written as JSON.
+    #[derive(Debug, Serialize, Deserialize)]
+    struct Unwritable {
+        #[serde(serialize_with = "refuse")]
+        broken: u8,
+    }
+
+    fn refuse<S: serde::Serializer>(_: &u8, _: S) -> Result<S::Ok, S::Error> {
+        Err(serde::ser::Error::custom("not to be written"))
+    }
+
+    impl WireMessage for Unwritable {
+        const TYPES: &'static [&'static str] = &["unwritable"];
+        fn type_name(&self) -> &'static str {
+            "unwritable"
+        }
+        fn check(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_message_that_cannot_be_written_is_an_error_and_no_frame() {
+        let env = Envelope::new(
+            MessageId::new("m1".to_owned()).unwrap(),
+            Unwritable { broken: 1 },
+        );
+        assert!(encode(&env).is_err());
     }
 }

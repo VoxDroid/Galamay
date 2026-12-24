@@ -1,5 +1,13 @@
-//! The real clipboard, screens and machine. Nothing in a test builds these.
+//! The real clipboard, screens and machine.
+//!
+//! What decides something (what an empty clipboard is, where a program is
+//! found, what its version line is, and in [`super::desktop`] which screen
+//! and window is meant) takes its sources as arguments and is tested with
+//! stand-ins. What is left only calls the system. The tests of the clipboard
+//! and the screen themselves need a desktop that may be used and run only
+//! when asked to (`GALAMAY_REAL_DESKTOP=1`).
 
+use std::ffi::OsStr;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -9,23 +17,46 @@ use std::time::{Duration, Instant};
 use super::report::{DiskFact, SystemFacts, plain};
 use super::{Clipboard, ExtraBackends, ScreenSource, SystemSource};
 #[cfg(windows)]
-use super::{RawImage, WindowChoice};
+use super::{
+    RawImage,
+    desktop::{Desktop, Screens, ShownScreen, ShownWindow, raw, words},
+};
 
 pub(super) fn backends() -> ExtraBackends {
     ExtraBackends {
-        clipboard: Arc::new(OsClipboard),
+        clipboard: Arc::new(OsClipboard(arboard::Clipboard::new)),
         screen: screen(),
         system: Arc::new(OsSystem),
     }
 }
 
-/// The operating system's clipboard, text only.
-struct OsClipboard;
+/// What Galamay asks of a clipboard that is open.
+trait Opened {
+    fn text(&mut self) -> Result<String, arboard::Error>;
+    fn put(&mut self, text: String) -> Result<(), arboard::Error>;
+}
 
-impl Clipboard for OsClipboard {
+impl Opened for arboard::Clipboard {
+    fn text(&mut self) -> Result<String, arboard::Error> {
+        self.get_text()
+    }
+
+    fn put(&mut self, text: String) -> Result<(), arboard::Error> {
+        self.set_text(text)
+    }
+}
+
+/// A clipboard, text only, opened anew for each use by what it holds.
+struct OsClipboard<O>(O);
+
+impl<C, O> Clipboard for OsClipboard<O>
+where
+    C: Opened,
+    O: Fn() -> Result<C, arboard::Error> + Send + Sync,
+{
     fn read_text(&self) -> Result<Option<String>, String> {
-        let mut c = arboard::Clipboard::new().map_err(|e| e.to_string())?;
-        match c.get_text() {
+        let mut c = (self.0)().map_err(|e| e.to_string())?;
+        match c.text() {
             Ok(t) => Ok(Some(t)),
             Err(arboard::Error::ContentNotAvailable) => Ok(None),
             Err(e) => Err(e.to_string()),
@@ -33,8 +64,8 @@ impl Clipboard for OsClipboard {
     }
 
     fn write_text(&self, text: &str) -> Result<(), String> {
-        let mut c = arboard::Clipboard::new().map_err(|e| e.to_string())?;
-        c.set_text(text.to_owned()).map_err(|e| e.to_string())
+        let mut c = (self.0)().map_err(|e| e.to_string())?;
+        c.put(text.to_owned()).map_err(|e| e.to_string())
     }
 }
 
@@ -42,7 +73,7 @@ impl Clipboard for OsClipboard {
 /// own screenshot programs on Linux and macOS (see `grab`).
 #[cfg(windows)]
 fn screen() -> Arc<dyn ScreenSource> {
-    Arc::new(OsScreen)
+    Arc::new(Screens(Xcap))
 }
 
 #[cfg(not(windows))]
@@ -52,69 +83,61 @@ fn screen() -> Arc<dyn ScreenSource> {
 
 /// The screens and windows, by the `xcap` crate.
 #[cfg(windows)]
-struct OsScreen;
+struct Xcap;
 
 #[cfg(windows)]
-fn raw(img: xcap::image::RgbaImage) -> RawImage {
-    RawImage {
-        width: img.width(),
-        height: img.height(),
-        rgba: img.into_raw(),
+impl Desktop for Xcap {
+    type Screen = xcap::Monitor;
+    type Window = xcap::Window;
+
+    fn screens(&self) -> Result<Vec<xcap::Monitor>, String> {
+        words(xcap::Monitor::all())
+    }
+
+    fn windows(&self) -> Result<Vec<xcap::Window>, String> {
+        words(xcap::Window::all())
     }
 }
 
 #[cfg(windows)]
-fn shown(s: &str, max: usize) -> String {
-    let p = plain(s, max);
-    crate::extras::escape_for_display(&p)
+impl ShownScreen for xcap::Monitor {
+    fn main_screen(&self) -> Option<bool> {
+        self.is_primary().ok()
+    }
+
+    fn picture(&self) -> Result<RawImage, String> {
+        words(self.capture_image().map(raw))
+    }
 }
 
 #[cfg(windows)]
-impl ScreenSource for OsScreen {
-    fn screen_count(&self) -> Result<u32, String> {
-        let n = xcap::Monitor::all().map_err(|e| e.to_string())?.len();
-        Ok(u32::try_from(n).unwrap_or(u32::MAX))
+impl ShownWindow for xcap::Window {
+    fn number(&self) -> Option<u32> {
+        self.id().ok()
     }
 
-    fn capture_screen(&self, n: u32) -> Result<RawImage, String> {
-        let mut monitors = xcap::Monitor::all().map_err(|e| e.to_string())?;
-        // Screen 1 is the main one, then the others in the system's order.
-        monitors.sort_by_key(|m| !m.is_primary().unwrap_or(false));
-        let m = monitors
-            .get((n as usize).saturating_sub(1))
-            .ok_or_else(|| format!("there is no screen {n}"))?;
-        m.capture_image().map(raw).map_err(|e| e.to_string())
+    fn hidden(&self) -> Option<bool> {
+        self.is_minimized().ok()
     }
 
-    fn windows(&self) -> Result<Vec<WindowChoice>, String> {
-        let mut out = Vec::new();
-        for w in xcap::Window::all().map_err(|e| e.to_string())? {
-            if w.is_minimized().unwrap_or(true) {
-                continue;
-            }
-            let (Ok(id), Ok(title)) = (w.id(), w.title()) else {
-                continue;
-            };
-            if w.width().unwrap_or(0) < 50 || w.height().unwrap_or(0) < 50 {
-                continue;
-            }
-            out.push(WindowChoice {
-                id,
-                title: shown(&title, 120),
-                app: shown(&w.app_name().unwrap_or_default(), 60),
-            });
-        }
-        out.sort_by(|a, b| a.app.cmp(&b.app).then_with(|| a.title.cmp(&b.title)));
-        Ok(out)
+    fn name(&self) -> Option<String> {
+        self.title().ok()
     }
 
-    fn capture_window(&self, id: u32) -> Result<RawImage, String> {
-        let w = xcap::Window::all()
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .find(|w| w.id().is_ok_and(|i| i == id))
-            .ok_or_else(|| "that window is gone".to_owned())?;
-        w.capture_image().map(raw).map_err(|e| e.to_string())
+    fn wide(&self) -> Option<u32> {
+        self.width().ok()
+    }
+
+    fn high(&self) -> Option<u32> {
+        self.height().ok()
+    }
+
+    fn program(&self) -> Option<String> {
+        self.app_name().ok()
+    }
+
+    fn picture(&self) -> Result<RawImage, String> {
+        words(self.capture_image().map(raw))
     }
 }
 
@@ -128,43 +151,51 @@ const VERSION_TIME: Duration = Duration::from_secs(3);
 
 impl SystemSource for OsSystem {
     fn facts(&self) -> SystemFacts {
-        let Ok(mut sys) = sysinfo::System::new() else {
-            return SystemFacts::default();
-        };
-        sys.refresh_memory();
-        sys.refresh_cpu_all();
-        let disks = sysinfo::Disks::new_with_refreshed_list()
-            .map(|d| {
-                d.iter()
-                    .filter(|d| d.total_space() > 0)
-                    .map(|d| DiskFact {
-                        mount: d.mount_point().to_string_lossy().into_owned(),
-                        total: d.total_space(),
-                        free: d.available_space(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        SystemFacts {
-            os_name: sysinfo::System::name().ok(),
-            os_version: sysinfo::System::long_os_version()
-                .or_else(|_| sysinfo::System::os_version())
-                .ok(),
-            arch: sysinfo::System::cpu_arch(),
-            cpu_model: sys.cpus().first().map(|c| c.brand().trim().to_owned()),
-            physical_cores: sysinfo::System::physical_core_count().ok(),
-            logical_cores: sys.cpus().len(),
-            memory_total: sys.total_memory(),
-            memory_free: sys.available_memory(),
-            disks,
-        }
+        // sysinfo can fail to start; then nothing is told of the machine.
+        sysinfo::System::new().map(facts_of).unwrap_or_default()
     }
 
     fn tool_version(&self, tool: &str, skip: &[PathBuf]) -> Option<String> {
-        let program = find_on_path(tool, skip)?;
-        let arg = if tool == "go" { "version" } else { "--version" };
-        first_line_of(&program, arg)
+        let path = galamay_node::childenv::search_path();
+        let program = find_on_path(tool, &path, cfg!(windows), skip)?;
+        first_line_of(&program, &[version_arg(tool)], VERSION_TIME)
     }
+}
+
+/// What `sys` knows of the machine.
+fn facts_of(mut sys: sysinfo::System) -> SystemFacts {
+    sys.refresh_memory();
+    sys.refresh_cpu_all();
+    let disks = sysinfo::Disks::new_with_refreshed_list()
+        .map(|d| {
+            d.iter()
+                .filter(|d| d.total_space() > 0)
+                .map(|d| DiskFact {
+                    mount: d.mount_point().to_string_lossy().into_owned(),
+                    total: d.total_space(),
+                    free: d.available_space(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    SystemFacts {
+        os_name: sysinfo::System::name().ok(),
+        os_version: sysinfo::System::long_os_version()
+            .or(sysinfo::System::os_version())
+            .ok(),
+        arch: sysinfo::System::cpu_arch(),
+        cpu_model: sys.cpus().first().map(|c| c.brand().trim().to_owned()),
+        physical_cores: sysinfo::System::physical_core_count().ok(),
+        logical_cores: sys.cpus().len(),
+        memory_total: sys.total_memory(),
+        memory_free: sys.available_memory(),
+        disks,
+    }
+}
+
+/// The argument that makes `tool` print its version.
+fn version_arg(tool: &str) -> &'static str {
+    if tool == "go" { "version" } else { "--version" }
 }
 
 fn same_or_inside(path: &Path, folder: &Path) -> bool {
@@ -175,19 +206,19 @@ fn same_or_inside(path: &Path, folder: &Path) -> bool {
 }
 
 /// The program a bare name stands for: a direct lookup in the folders of
-/// PATH, skipping the folders in `skip` (read and write granted folders,
+/// `path`, skipping the folders in `skip` (read and write granted folders,
 /// where the AI could have put a program) and the folder of the Windows
-/// store's stand-in programs.
-fn find_on_path(name: &str, skip: &[PathBuf]) -> Option<PathBuf> {
+/// store's stand-in programs. On `windows` the file is `<name>.exe`.
+fn find_on_path(name: &str, path: &OsStr, windows: bool, skip: &[PathBuf]) -> Option<PathBuf> {
     if name.is_empty() || name.contains(['/', '\\', ':', '.']) {
         return None;
     }
-    let file = if cfg!(windows) {
+    let file = if windows {
         format!("{name}.exe")
     } else {
         name.to_owned()
     };
-    for dir in std::env::split_paths(&galamay_node::childenv::search_path()) {
+    for dir in std::env::split_paths(path) {
         if !dir.is_absolute()
             || skip.iter().any(|s| same_or_inside(&dir, s))
             || dir.to_string_lossy().to_lowercase().contains("windowsapps")
@@ -221,11 +252,19 @@ pub(super) fn may_run(p: &Path) -> bool {
     p.is_file()
 }
 
-/// The first line of what the program prints for `arg`, with no shell, no
-/// input and a time limit.
-fn first_line_of(program: &Path, arg: &str) -> Option<String> {
+/// The first 4 KiB of what `pipe` gives, as text.
+fn some_of(pipe: Option<impl Read>) -> String {
+    let mut buf = Vec::new();
+    // What was read before a failure stays.
+    let _ = pipe.map(|p| p.take(4_096).read_to_end(&mut buf));
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+/// The first line of what the program prints for `args`, with no shell, no
+/// input and at most `limit` to run.
+fn first_line_of(program: &Path, args: &[&str], limit: Duration) -> Option<String> {
     let mut cmd = Command::new(program);
-    cmd.arg(arg)
+    cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -242,7 +281,7 @@ fn first_line_of(program: &Path, arg: &str) -> Option<String> {
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() < VERSION_TIME => {
+            Ok(None) if started.elapsed() < limit => {
                 std::thread::sleep(Duration::from_millis(20));
             }
             _ => {
@@ -252,48 +291,13 @@ fn first_line_of(program: &Path, arg: &str) -> Option<String> {
             }
         }
     }
-    let mut text = String::new();
-    if let Some(mut out) = child.stdout.take() {
-        let mut buf = Vec::new();
-        let _ = out.by_ref().take(4_096).read_to_end(&mut buf);
-        text = String::from_utf8_lossy(&buf).into_owned();
-    }
+    let mut text = some_of(child.stdout.take());
     if text.trim().is_empty() {
-        if let Some(mut err) = child.stderr.take() {
-            let mut buf = Vec::new();
-            let _ = err.by_ref().take(4_096).read_to_end(&mut buf);
-            text = String::from_utf8_lossy(&buf).into_owned();
-        }
+        text = some_of(child.stderr.take());
     }
     let line = plain(text.trim(), 100);
     (!line.is_empty()).then_some(line)
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_name_with_a_folder_or_a_dot_is_never_looked_up() {
-        for bad in ["", "../git", "C:\\x\\git", "git.exe", "a/b"] {
-            assert!(find_on_path(bad, &[]).is_none(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn a_folder_inside_a_skipped_folder_is_skipped() {
-        assert!(same_or_inside(
-            Path::new("C:\\Work\\bin"),
-            Path::new("c:/work")
-        ));
-        assert!(same_or_inside(
-            Path::new("C:\\Work"),
-            Path::new("C:\\Work\\")
-        ));
-        assert!(!same_or_inside(
-            Path::new("C:\\Workshop"),
-            Path::new("C:\\Work")
-        ));
-    }
-}
+mod tests;

@@ -1,7 +1,7 @@
 //! The tools of the control server.
 //!
 //! The list is closed and has no tool that decides, changes or stops
-//! anything: see [`TOOL_NAMES`]. Text that comes from a web page sits under
+//! anything: see [`TOOLS`]. Text that comes from a web page sits under
 //! a key whose name starts with `page_`. Every text goes through secret
 //! masking when the user's setting asks for it, as what is typed into the
 //! chat does.
@@ -13,21 +13,37 @@ use super::ControlCtx;
 use crate::core::{Api, ChatInfo, MAX_CHAT_READ_CHARS, SayOutcome};
 use crate::error::EngineError;
 
-/// Every tool the server can list, in the order it lists them. The last one
-/// is listed only while the user allows sending.
-pub const TOOL_NAMES: [&str; 12] = [
-    "galamay_status",
-    "galamay_chats",
-    "galamay_probe",
-    "galamay_tasks",
-    "galamay_task",
-    "galamay_history",
-    "galamay_processes",
-    "galamay_process_output",
-    "galamay_events",
-    "galamay_chat_read",
-    "galamay_chat_mode",
-    "galamay_chat_send",
+#[derive(Clone, Copy)]
+enum Tool {
+    Status,
+    Chats,
+    Probe,
+    Tasks,
+    Task,
+    History,
+    Processes,
+    ProcessOutput,
+    Events,
+    ChatRead,
+    ChatMode,
+    ChatSend,
+}
+
+/// Every tool the server can list, by name and in the order it lists them.
+/// The last one is listed only while the user allows sending.
+const TOOLS: [(&str, Tool); 12] = [
+    ("galamay_status", Tool::Status),
+    ("galamay_chats", Tool::Chats),
+    ("galamay_probe", Tool::Probe),
+    ("galamay_tasks", Tool::Tasks),
+    ("galamay_task", Tool::Task),
+    ("galamay_history", Tool::History),
+    ("galamay_processes", Tool::Processes),
+    ("galamay_process_output", Tool::ProcessOutput),
+    ("galamay_events", Tool::Events),
+    ("galamay_chat_read", Tool::ChatRead),
+    ("galamay_chat_mode", Tool::ChatMode),
+    ("galamay_chat_send", Tool::ChatSend),
 ];
 
 /// Longest result text of one call in `galamay_task`, in characters.
@@ -73,23 +89,22 @@ pub(crate) fn definitions(allow_send: bool) -> Vec<Value> {
 }
 
 pub(crate) async fn call(ctx: &ControlCtx, name: &str, args: &Value) -> Outcome {
-    if !TOOL_NAMES.contains(&name) {
+    let Some(&(_, tool)) = TOOLS.iter().find(|(known, _)| *known == name) else {
         return Outcome::Unknown;
-    }
-    let r = match name {
-        "galamay_status" => status(ctx).await,
-        "galamay_chats" => chats(ctx).await,
-        "galamay_probe" => probe(ctx, args).await,
-        "galamay_tasks" => tasks(ctx).await,
-        "galamay_task" => task(ctx, args).await,
-        "galamay_history" => history(ctx, args).await,
-        "galamay_processes" => processes(ctx).await,
-        "galamay_process_output" => process_output(ctx, args).await,
-        "galamay_events" => events(ctx, args),
-        "galamay_chat_read" => chat_read(ctx, args).await,
-        "galamay_chat_mode" => chat_mode(ctx, args).await,
-        "galamay_chat_send" => chat_send(ctx, args).await,
-        _ => return Outcome::Unknown,
+    };
+    let r = match tool {
+        Tool::Status => status(ctx).await,
+        Tool::Chats => chats(ctx).await,
+        Tool::Probe => probe(ctx, args).await,
+        Tool::Tasks => tasks(ctx).await,
+        Tool::Task => task(ctx, args).await,
+        Tool::History => history(ctx, args).await,
+        Tool::Processes => processes(ctx).await,
+        Tool::ProcessOutput => process_output(ctx, args).await,
+        Tool::Events => events(ctx, args),
+        Tool::ChatRead => chat_read(ctx, args).await,
+        Tool::ChatMode => chat_mode(ctx, args).await,
+        Tool::ChatSend => chat_send(ctx, args).await,
     };
     match r {
         Ok(v) => Outcome::Done(v),
@@ -185,11 +200,20 @@ fn now_ms() -> i64 {
     crate::taskstore::now_ms()
 }
 
+/// Runs `work` away from the async threads.
+pub(super) async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| "The engine stopped.".to_owned())
+}
+
 fn probe_json(r: &crate::probe::ProbeReport) -> Value {
     let mut v = serde_json::to_value(r).unwrap_or(Value::Null);
-    if let Some(o) = v.as_object_mut() {
+    v.as_object_mut().into_iter().for_each(|o| {
         o.insert("age_ms".into(), json!((now_ms() - r.at_ms).max(0)));
-    }
+    });
     v
 }
 
@@ -274,9 +298,9 @@ async fn probe(ctx: &ControlCtx, args: &Value) -> Res {
             .iter()
             .map(|e| json!({"at": e.at, "text": e.text}))
             .collect();
-        if let Some(o) = out.as_object_mut() {
-            o.insert("trace".into(), Value::Array(entries));
-        }
+        out.as_object_mut().into_iter().for_each(|o| {
+            o.insert("trace".into(), Value::Array(entries.clone()));
+        });
     }
     Ok(out)
 }
@@ -347,10 +371,15 @@ async fn history(ctx: &ControlCtx, args: &Value) -> Res {
     let limit = ranged(args, "limit", 1, 100, 20)?;
     let most = u32::try_from(limit).unwrap_or(100);
     let node = ctx.node.clone();
-    let rows = tokio::task::spawn_blocking(move || node.newest_steps(most))
-        .await
-        .map_err(|_| "The engine stopped.".to_owned())?
-        .map_err(|e| sentence(&EngineError::Node(e)))?;
+    let rows = blocking(move || {
+        node.data_dir().and_then(|dir| {
+            galamay_node::fault::at("control.journal", std::path::Path::new(&dir))
+                .map_err(|e| galamay_node::NodeError::Database(e.to_string()))
+                .and_then(|()| node.newest_steps(most))
+        })
+    })
+    .await
+    .and_then(|rows| rows.map_err(|e| sentence(&EngineError::Node(e))))?;
     let out: Vec<Value> = rows
         .iter()
         .map(|(task, e)| {
@@ -374,9 +403,12 @@ async fn history(ctx: &ControlCtx, args: &Value) -> Res {
 
 async fn processes(ctx: &ControlCtx) -> Res {
     let p = ctx.procs.clone();
-    let list = tokio::task::spawn_blocking(move || p.list())
+    blocking(move || p.list())
         .await
-        .map_err(|_| "The engine stopped.".to_owned())?;
+        .map(|list| listed_processes(ctx, &list))
+}
+
+fn listed_processes(ctx: &ControlCtx, list: &[crate::procs::ProcessInfo]) -> Value {
     let out: Vec<Value> = list
         .iter()
         .map(|p| {
@@ -400,21 +432,20 @@ async fn processes(ctx: &ControlCtx) -> Res {
             })
         })
         .collect();
-    Ok(json!({ "processes": out }))
+    json!({ "processes": out })
 }
 
 async fn process_output(ctx: &ControlCtx, args: &Value) -> Res {
     let id = text_arg(args, "id")?.to_owned();
     let lines = ranged(args, "lines", 1, 200, 50)? as u64;
     let p = ctx.procs.clone();
-    let page = tokio::task::spawn_blocking(move || {
+    let page = blocking(move || {
         let total = p.output(&id, 1, 1)?.total;
         let from = total.saturating_sub(lines) + 1;
         p.output(&id, from, lines)
     })
     .await
-    .map_err(|_| "The engine stopped.".to_owned())?
-    .map_err(|e| sentence(&EngineError::Refused(e)))?;
+    .and_then(|page| page.map_err(|e| sentence(&EngineError::Refused(e))))?;
     Ok(json!({
         "from": page.from,
         "to": page.to,
@@ -436,9 +467,9 @@ fn events(ctx: &ControlCtx, args: &Value) -> Res {
         .iter()
         .map(|e| {
             let mut v = serde_json::to_value(e).unwrap_or(Value::Null);
-            if let Some(o) = v.as_object_mut() {
+            v.as_object_mut().into_iter().for_each(|o| {
                 o.insert("text".into(), Value::String(m(ctx, &e.text)));
-            }
+            });
             v
         })
         .collect();

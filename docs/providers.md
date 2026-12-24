@@ -180,7 +180,8 @@ Known limits:
 | Line breaks | Kept as line breaks inside one paragraph | Recorded |
 | Lists and inline code | Read as markdown lists and backticks | **Unconfirmed**: not produced in any round |
 | Older turns of a long chat | Never taken as new messages | **Unconfirmed**: a four-turn chat had all turns drawn and loaded nothing more on scrolling up; a long chat was not tried |
-| Signed out, bot check | Not mapped | **Unconfirmed**: an unknown account index redirects to a signed-in account, and no one signed out to look |
+| Signed out | A guest can chat in the Chat design, and a task goes through (a list, seven changes, the answer). The next message, the fourth of the chat with the two results, was not sent: a dialog "Sign in to keep chatting" with "Not now" and "Sign in" lay over the page. Galamay tells it as signed out, on the page and in the side panel, and never presses the dialog's buttons | Seen live, 2026-12-24, in English; whether the limit counts messages or something else **unconfirmed** |
+| Bot check | Not mapped | **Unconfirmed**: none seen |
 | Trusted Types | Galamay writes no HTML into pages on any site | **Unconfirmed** whether enforced here: the page has a nonce-based policy, and no probe was made; assumed enforced, as on AI Studio |
 
 ### Two designs: Chat and Task

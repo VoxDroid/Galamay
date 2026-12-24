@@ -18,7 +18,7 @@ pub fn at(_point: &'static str, _path: &std::path::Path) -> std::io::Result<()> 
 }
 
 #[cfg(feature = "faults")]
-pub use on::{Armed, arm, at};
+pub use on::{Armed, arm, arm_os, at};
 
 #[cfg(feature = "faults")]
 mod on {
@@ -33,6 +33,8 @@ mod on {
         /// How many more times the point passes before it fails.
         passes: usize,
         kind: io::ErrorKind,
+        /// The system's own error number, when the failure is to carry one.
+        os: Option<i32>,
         fired: usize,
     }
 
@@ -75,6 +77,22 @@ mod on {
     /// it has passed `passes` times there. It goes on failing until the answer
     /// is dropped.
     pub fn arm(point: &'static str, under: &Path, passes: usize, kind: io::ErrorKind) -> Armed {
+        set(point, under, passes, kind, None)
+    }
+
+    /// Like [`arm`], but the step fails with the system's error number `code`,
+    /// for a place that asks which error it was.
+    pub fn arm_os(point: &'static str, under: &Path, passes: usize, code: i32) -> Armed {
+        set(point, under, passes, io::ErrorKind::Other, Some(code))
+    }
+
+    fn set(
+        point: &'static str,
+        under: &Path,
+        passes: usize,
+        kind: io::ErrorKind,
+        os: Option<i32>,
+    ) -> Armed {
         let mut all = traps();
         all.next += 1;
         let id = all.next;
@@ -84,6 +102,7 @@ mod on {
             under: under.to_path_buf(),
             passes,
             kind,
+            os,
             fired: 0,
         });
         Armed(id)
@@ -101,7 +120,10 @@ mod on {
                 continue;
             }
             t.fired += 1;
-            return Err(io::Error::new(t.kind, format!("{point} failed (test)")));
+            return Err(match t.os {
+                Some(code) => io::Error::from_raw_os_error(code),
+                None => io::Error::new(t.kind, format!("{point} failed (test)")),
+            });
         }
         Ok(())
     }
@@ -128,5 +150,10 @@ mod tests {
         assert_eq!(armed.fired(), 2);
         drop(armed);
         at("fault.test", &file).unwrap();
+        let _armed = arm_os("fault.test", &mine, 0, 32);
+        assert_eq!(
+            at("fault.test", &file).unwrap_err().raw_os_error(),
+            Some(32)
+        );
     }
 }

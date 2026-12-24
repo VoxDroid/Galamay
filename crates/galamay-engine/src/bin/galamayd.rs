@@ -9,11 +9,11 @@ use std::process::ExitCode;
 
 use galamay_engine::{
     Access, ApprovalMode, AttachmentSettings, DecidedCall, Engine, EngineConfig, EngineError,
-    EngineEvent, McpConfig, ProcessSettings, Remember,
+    EngineEvent, McpConfig, ProcessSettings, RecoveryReport, Remember,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncWrite, AsyncWriteExt as _, BufReader};
 use tokio::sync::{broadcast, mpsc};
 
 /// Longest command line accepted on stdin, in bytes.
@@ -199,10 +199,15 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let rt = match tokio::runtime::Builder::new_multi_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
-        .build()
-    {
+        .build();
+    run_on(runtime, args)
+}
+
+/// Runs the engine on `runtime`, or says why there is none.
+fn run_on(runtime: std::io::Result<tokio::runtime::Runtime>, args: Args) -> ExitCode {
+    let rt = match runtime {
         Ok(rt) => rt,
         Err(e) => {
             println!("{}", json!({"event": "fatal", "message": e.to_string()}));
@@ -216,11 +221,13 @@ fn main() -> ExitCode {
     code
 }
 
-/// Prints lines on stdout from one place, so replies and events never mix.
-fn printer() -> (mpsc::UnboundedSender<Value>, tokio::task::JoinHandle<()>) {
+/// Prints lines on `out` from one place, so replies and events never mix.
+fn printer<W>(mut out: W) -> (mpsc::UnboundedSender<Value>, tokio::task::JoinHandle<()>)
+where
+    W: AsyncWrite + Unpin + Send + 'static,
+{
     let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
     let handle = tokio::spawn(async move {
-        let mut out = tokio::io::stdout();
         while let Some(v) = rx.recv().await {
             let mut line = v.to_string();
             line.push('\n');
@@ -233,7 +240,7 @@ fn printer() -> (mpsc::UnboundedSender<Value>, tokio::task::JoinHandle<()>) {
 }
 
 async fn run(args: Args) -> ExitCode {
-    let (print, printer_task) = printer();
+    let (print, printer_task) = printer(tokio::io::stdout());
     let mut cfg = EngineConfig::new(&args.data);
     cfg.port = args.port;
     cfg.home_as_tilde = !args.full_home_paths;
@@ -246,42 +253,11 @@ async fn run(args: Args) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let mut events = engine.subscribe();
-    // These were emitted before anyone could subscribe.
-    let _ = print.send(event_value(&EngineEvent::Listening {
-        port: engine.port(),
-    }));
-    if !engine.recovery().is_empty() {
-        let _ = print.send(event_value(&EngineEvent::Recovered {
-            report: engine.recovery().clone(),
-        }));
+    let events = engine.subscribe();
+    for v in start_events(engine.port(), engine.recovery(), engine.start_warnings()) {
+        let _ = print.send(v);
     }
-    for message in engine.start_warnings() {
-        let _ = print.send(event_value(&EngineEvent::Warning {
-            message: message.clone(),
-        }));
-    }
-
-    let ev_print = print.clone();
-    let forward = tokio::spawn(async move {
-        loop {
-            match events.recv().await {
-                Ok(ev) => {
-                    if matches!(ev, EngineEvent::Listening { .. }) {
-                        continue;
-                    }
-                    let _ = ev_print.send(event_value(&ev));
-                }
-                Err(broadcast::error::RecvError::Lagged(n)) => {
-                    let _ = ev_print.send(json!({
-                        "event": "warning",
-                        "message": format!("{n} events were dropped because stdout was too slow"),
-                    }));
-                }
-                Err(broadcast::error::RecvError::Closed) => break,
-            }
-        }
-    });
+    let forward = tokio::spawn(forward(events, print.clone()));
 
     let mut stdin = BufReader::new(tokio::io::stdin());
     loop {
@@ -346,7 +322,48 @@ async fn run(args: Args) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn event_value(ev: &EngineEvent) -> Value {
+/// What was said before anyone could subscribe to the engine's events.
+fn start_events(port: u16, recovery: &RecoveryReport, warnings: &[String]) -> Vec<Value> {
+    let listening = EngineEvent::Listening { port };
+    let recovered = (!recovery.is_empty()).then(|| EngineEvent::Recovered {
+        report: recovery.clone(),
+    });
+    let warned = warnings.iter().map(|message| EngineEvent::Warning {
+        message: message.clone(),
+    });
+    std::iter::once(listening)
+        .chain(recovered)
+        .chain(warned)
+        .map(|ev| event_value(&ev))
+        .collect()
+}
+
+/// Passes the engine's events on to the printer until there are no more.
+async fn forward(
+    mut events: broadcast::Receiver<EngineEvent>,
+    print: mpsc::UnboundedSender<Value>,
+) {
+    loop {
+        match events.recv().await {
+            Ok(ev) => {
+                // Said already, at the start.
+                if matches!(ev, EngineEvent::Listening { .. }) {
+                    continue;
+                }
+                let _ = print.send(event_value(&ev));
+            }
+            Err(broadcast::error::RecvError::Lagged(n)) => {
+                let _ = print.send(json!({
+                    "event": "warning",
+                    "message": format!("{n} events were dropped because stdout was too slow"),
+                }));
+            }
+            Err(broadcast::error::RecvError::Closed) => break,
+        }
+    }
+}
+
+fn event_value(ev: &impl serde::Serialize) -> Value {
     serde_json::to_value(ev)
         .unwrap_or_else(|e| json!({"event": "warning", "message": e.to_string()}))
 }
@@ -380,6 +397,11 @@ fn to_json<T: serde::Serialize>(v: &T) -> Value {
     serde_json::to_value(v).unwrap_or(Value::Null)
 }
 
+/// [`to_json`] for a value that is not kept.
+fn json_of<T: serde::Serialize>(v: T) -> Value {
+    to_json(&v)
+}
+
 async fn execute(engine: &Engine, cmd: Cmd, name: Option<&str>, id: Option<Value>) -> Value {
     let result: Result<Value, EngineError> = match cmd {
         Cmd::Pair => {
@@ -394,25 +416,25 @@ async fn execute(engine: &Engine, cmd: Cmd, name: Option<&str>, id: Option<Value
                 Err(e) => failure(name, id, &e.to_string()),
             };
         }
-        Cmd::Status => engine.status().await.map(|s| to_json(&s)),
+        Cmd::Status => engine.status().await.map(json_of),
         Cmd::CancelPairing => Ok(Value::Bool(engine.cancel_pairing())),
         Cmd::UnlockPairing => Ok(Value::Bool(engine.unlock_pairing())),
         Cmd::Unpair => engine.unpair().await.map(Value::Bool),
-        Cmd::Scopes => engine.scopes().await.map(|s| to_json(&s)),
+        Cmd::Scopes => engine.scopes().await.map(json_of),
         Cmd::AddScope { path, access } => {
             let access = match access {
                 AccessArg::Read => Access::Read,
                 AccessArg::ReadWrite => Access::ReadWrite,
             };
-            engine.add_scope(&path, access).await.map(|s| to_json(&s))
+            engine.add_scope(&path, access).await.map(json_of)
         }
-        Cmd::RemoveScope { path } => engine.remove_scope_report(&path).await.map(|r| to_json(&r)),
-        Cmd::ScopeRemoval { path } => engine.scope_removal(&path).await.map(|r| to_json(&r)),
-        Cmd::Tasks => engine.tasks().await.map(|t| to_json(&t)),
-        Cmd::LiveTasks => engine.live_tasks().await.map(|t| to_json(&t)),
-        Cmd::Journal { task } => engine.journal(&task).await.map(|j| to_json(&j)),
-        Cmd::Undo { task, step } => engine.undo(&task, step).await.map(|r| to_json(&r)),
-        Cmd::Approvals => engine.pending_approvals().await.map(|a| to_json(&a)),
+        Cmd::RemoveScope { path } => engine.remove_scope_report(&path).await.map(json_of),
+        Cmd::ScopeRemoval { path } => engine.scope_removal(&path).await.map(json_of),
+        Cmd::Tasks => engine.tasks().await.map(json_of),
+        Cmd::LiveTasks => engine.live_tasks().await.map(json_of),
+        Cmd::Journal { task } => engine.journal(&task).await.map(json_of),
+        Cmd::Undo { task, step } => engine.undo(&task, step).await.map(json_of),
+        Cmd::Approvals => engine.pending_approvals().await.map(json_of),
         Cmd::Decide {
             task,
             calls,
@@ -429,17 +451,17 @@ async fn execute(engine: &Engine, cmd: Cmd, name: Option<&str>, id: Option<Value
             )),
         },
         Cmd::StopTask { task } => engine.stop_task(&task).await.map(|()| Value::Null),
-        Cmd::Mode => engine.mode().await.map(|m| to_json(&m)),
-        Cmd::SetMode { mode } => engine.set_mode(mode).await.map(|m| to_json(&m)),
+        Cmd::Mode => engine.mode().await.map(json_of),
+        Cmd::SetMode { mode } => engine.set_mode(mode).await.map(json_of),
         Cmd::WouldRunWithoutAsking { mode } => {
-            engine.would_run_without_asking(mode).await.map(|n| to_json(&n))
+            engine.would_run_without_asking(mode).await.map(json_of)
         }
-        Cmd::SetCommands { path, on } => engine.set_commands(&path, on).await.map(|s| to_json(&s)),
-        Cmd::Processes => engine.processes().await.map(|v| to_json(&v)),
+        Cmd::SetCommands { path, on } => engine.set_commands(&path, on).await.map(json_of),
+        Cmd::Processes => engine.processes().await.map(json_of),
         Cmd::ProcessOutput { id, from, max } => engine
             .process_output(&id, from.unwrap_or(1), max.unwrap_or(500))
             .await
-            .map(|p| to_json(&p)),
+            .map(json_of),
         Cmd::StopProcess { id } => engine.stop_process(&id).await.map(|()| Value::Null),
         Cmd::MoreTime { id, secs } => engine.more_time(&id, secs).await.map(|()| Value::Null),
         Cmd::ToBackground { id } => engine.to_background(&id).await.map(|()| Value::Null),
@@ -451,8 +473,8 @@ async fn execute(engine: &Engine, cmd: Cmd, name: Option<&str>, id: Option<Value
         Cmd::SetProcessSettings { settings } => engine
             .set_process_settings(settings)
             .await
-            .map(|s| to_json(&s)),
-        Cmd::ClearProcessLogs => engine.clear_process_logs().await.map(|n| to_json(&n)),
+            .map(json_of),
+        Cmd::ClearProcessLogs => engine.clear_process_logs().await.map(json_of),
         Cmd::McpConfig => Ok(to_json(&engine.mcp_config())),
         Cmd::SetMcpConfig { config } => engine.set_mcp_config(config).await.map(|()| Value::Null),
         Cmd::McpServers => Ok(to_json(&engine.mcp_servers())),
@@ -463,13 +485,13 @@ async fn execute(engine: &Engine, cmd: Cmd, name: Option<&str>, id: Option<Value
         Cmd::SetAttachmentSettings { settings } => engine
             .set_attachment_settings(settings)
             .await
-            .map(|s| to_json(&s)),
+            .map(json_of),
         Cmd::Roles => Ok(to_json(&engine.roles())),
         Cmd::SetRoles { roles } => engine.set_roles(roles).await.map(|()| Value::Null),
         Cmd::SetChatRole { chat, role } => engine
             .set_chat_role(&chat, role.as_deref())
             .await
-            .map(|n| to_json(&n)),
+            .map(json_of),
         Cmd::MyCommands => Ok(to_json(&engine.my_commands())),
         Cmd::SetMyCommands { commands } => engine
             .set_my_commands(commands)
@@ -533,4 +555,125 @@ async fn next_line<R: AsyncBufRead + Unpin>(
         line.pop();
     }
     Ok(Some(Line::Text(line)))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use std::collections::HashMap;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    use galamay_engine::RecoveredStep;
+
+    use super::*;
+
+    #[test]
+    fn without_a_runtime_nothing_is_run_and_the_exit_code_says_so() {
+        let args = Args {
+            data: PathBuf::from("never-made"),
+            port: None,
+            full_home_paths: false,
+        };
+        let code = run_on(Err(std::io::ErrorKind::Other.into()), args);
+        assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::from(1)));
+        assert!(!std::path::Path::new("never-made").exists());
+    }
+
+    #[test]
+    fn what_was_repaired_and_what_was_wrong_are_said_at_the_start() {
+        let report = RecoveryReport {
+            steps: vec![RecoveredStep {
+                task: "t1".into(),
+                step: 1,
+                tool: "fs.write".into(),
+                summary: "Write a.txt".into(),
+                status: serde_json::from_value(json!("failed")).unwrap(),
+                note: "It was not finished.".into(),
+            }],
+        };
+        let said = start_events(7, &report, &["careful".into()]);
+        let names: Vec<_> = said.iter().map(|v| v["event"].clone()).collect();
+        assert_eq!(names, ["listening", "recovered", "warning"]);
+        assert_eq!(said[1]["report"]["steps"][0]["task"], "t1");
+        assert_eq!(said[2]["message"], "careful");
+        assert_eq!(start_events(7, &RecoveryReport::default(), &[]).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn events_are_passed_on_and_lost_ones_are_counted() {
+        let (events, rx) = broadcast::channel(2);
+        let (print, mut printed) = mpsc::unbounded_channel();
+        for message in ["lost", "also lost"] {
+            let _ = events.send(EngineEvent::Warning {
+                message: message.into(),
+            });
+        }
+        let _ = events.send(EngineEvent::Listening { port: 1 });
+        let _ = events.send(EngineEvent::Warning {
+            message: "kept".into(),
+        });
+        drop(events);
+        forward(rx, print).await;
+        let lagged = printed.recv().await.unwrap();
+        assert_eq!(
+            lagged["message"],
+            "2 events were dropped because stdout was too slow"
+        );
+        assert_eq!(printed.recv().await.unwrap()["message"], "kept");
+        assert_eq!(printed.recv().await, None, "listening is not said twice");
+    }
+
+    #[test]
+    fn an_event_that_cannot_be_written_as_json_is_said() {
+        let odd = HashMap::from([((1, 2), 3)]);
+        let v = event_value(&odd);
+        assert_eq!(v["event"], "warning");
+        assert!(!v["message"].as_str().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_printer_ends_when_nothing_reads_it() {
+        let (out, reader) = tokio::io::duplex(8);
+        drop(reader);
+        let (print, task) = printer(out);
+        print.send(json!({"event": "x"})).unwrap();
+        // The sender is still open: only the failed write ends the task.
+        task.await.unwrap();
+        assert!(print.send(json!({})).is_err());
+    }
+
+    /// An input that cannot be read.
+    struct Broken;
+
+    impl tokio::io::AsyncRead for Broken {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &mut tokio::io::ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Err(std::io::ErrorKind::Other.into()))
+        }
+    }
+
+    #[tokio::test]
+    async fn input_that_cannot_be_read_gives_no_line() {
+        let mut r = BufReader::new(Broken);
+        assert!(next_line(&mut r, 8).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_long_line_read_in_pieces_is_too_long_and_the_next_one_is_read() {
+        let input: &[u8] = b"abcdefghijklmnop\nok\r\n";
+        let mut r = BufReader::with_capacity(4, input);
+        assert!(matches!(
+            next_line(&mut r, 5).await,
+            Ok(Some(Line::TooLong))
+        ));
+        assert!(matches!(
+            next_line(&mut r, 5).await,
+            Ok(Some(Line::Text(t))) if t == b"ok"
+        ));
+        assert!(matches!(next_line(&mut r, 5).await, Ok(None)));
+    }
 }

@@ -11,11 +11,13 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use common::*;
+use galamay_node::fault;
 use galamay_node::{
     Access, Approval, Checkpoint, GitOutput, GitRun, GitRunner, Node, NodeOptions, Status, Verdict,
     with_result_limit,
 };
 use serde_json::{Value, json};
+use std::io::ErrorKind::PermissionDenied;
 
 type Answer = Box<dyn FnMut(&GitRun) -> Result<GitOutput, String> + Send>;
 type Disk = Box<dyn FnOnce() + Send>;
@@ -294,6 +296,20 @@ fn a_folder_of_a_worktree_that_cannot_be_looked_into_stops_its_removal() {
 fn add(e: &Env) -> (Status, String) {
     let o = e.run1("t", "git.worktree_add", named(e));
     (o.status, o.body)
+}
+
+#[test]
+fn a_worktree_that_cannot_be_looked_through_is_not_removed() {
+    let Some((e, _)) = repository() else { return };
+    e.ok1("t", "git.worktree_add", named(&e));
+    let at = fs::canonicalize(worktree(&e)).unwrap();
+    let _no = fault::arm("durable.entry", &at, 0, PermissionDenied);
+    let p = e
+        .plan("u", &[req("r", "git.worktree_remove", named(&e))])
+        .remove(0);
+    assert_eq!(p.verdict, Verdict::Blocked, "{}", p.summary);
+    assert!(p.reason.contains("Could not look inside "), "{}", p.reason);
+    assert!(worktree(&e).join("a.txt").exists());
 }
 
 #[test]
