@@ -46,9 +46,13 @@ the short version.
 - **Protected paths.** Keys and credentials (`.ssh`, `.gnupg`, `.aws`,
   `.env` files, `id_rsa` and others), browser profile folders and Galamay's
   own data folder are blocked even inside a granted folder.
-- **Approval for changes.** Writes need your approval unless you allowed that
-  tool for the task; deletes and overwrites need it every time, and so does
-  every change once the task has read a file's content. An approval counts
+- **Approval for changes.** In Manual mode, the default, writes need your
+  approval unless you allowed that tool for the task; deletes and overwrites
+  need it every time, and so does every change once the task has read a file's
+  content. Accept edits, Auto and Bypass let more go ahead without asking, up
+  to everything but the clipboard and the screen in Bypass. Only you can turn
+  them on, in the desktop app, and Bypass ends when Galamay quits (protocol
+  [section 7, "Approval modes"](docs/protocol.md#approval-modes)). An approval counts
   only for the exact call you were shown; if the call or the files on disk
   changed since, it does not run.
 - **Commands only where you allow them.** The AI can run programs only in
@@ -103,7 +107,26 @@ the short version.
   shell, limited to the path asked about, and with hooks, fsmonitor, pagers,
   external diff programs, text conversion, filter drivers and signing off, so
   a repository's own settings cannot make them run another program. A commit
-  asks every time and is never allowed for the rest of a task.
+  asks in every mode but Bypass and is never allowed for the rest of a task.
+- **Hooks that can only say no.** A hook is a program of yours that runs before
+  or after a tool. Only the desktop app adds or changes one. Before a tool it
+  can refuse the call, never approve or change it, and it runs in every mode,
+  Bypass too. While the list of hooks cannot be read, the calls they may be for
+  are refused (protocol [section 6, "Hooks"](docs/protocol.md#hooks)).
+- **Messages Galamay sends by itself.** Scheduled messages and word of an ended
+  process are off until you set them, are never sent in Bypass, and have a limit
+  for each chat and for the day (protocol
+  [section 12](docs/protocol.md#12-messages-galamay-sends-by-itself)).
+- **A second chat with no more rights than the first.** One chat can ask another
+  only after you switched it on for both. The question asks in every mode but
+  Bypass, and until you write in the second chat yourself it works at the lower
+  access level of the two (protocol
+  [section 13](docs/protocol.md#13-a-second-chat-given-part-of-the-work)).
+- **Web requests stay off your own network.** The web tools refuse addresses on
+  this computer or your network unless you allow them, and then each call asks
+  (Bypass aside).
+- **The clipboard and the screen ask every time,** in every mode, and are off
+  until you turn them on.
 - **A control server that gives nothing away.** A developer can let their own
   agent look at what Galamay does, through a small local MCP server. It is
   off by default and only the desktop app turns it on. While it runs, its

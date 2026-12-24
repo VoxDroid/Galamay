@@ -18,7 +18,10 @@ text goes to the AI provider, like anything you type there yourself, and the
 provider's own privacy terms apply to it. It is:
 
 - **The instruction block**, put in front of your message in a chat: what
-  Galamay is, the tools, and the paths of the folders you granted.
+  Galamay is, the tools, and the paths of the folders you granted. Your own
+  words go with it when there are any: your instructions for every chat, the
+  notes of your folders (unless you turn that off) and the words of the role
+  you gave the chat.
 - **Results**, after each batch of tool calls: what the calls returned. That
   includes folder listings (names, sizes and times), the content of files
   the AI asked to read, and error messages that name paths. When you turn
@@ -73,7 +76,8 @@ first; what you allow goes to the provider.
 **Instructions and skills in your folders.** A `GALAMAY.md`, `AGENTS.md` or
 `.galamay/instructions.md` file in a granted folder goes to the provider with
 the instruction block at the start of a chat, and the skills found are named
-there. You can switch this off under Settings, Skills.
+there. Instruction files are switched off under Settings, Privacy and web, and each
+skill under Settings, Skills.
 
 **Files attached to the chat.** When a server you connected returns an image
 or another file from a call, the extension attaches it to the results
@@ -104,6 +108,19 @@ it over the network, and what it prints goes to the provider in the results.
 Commands are off until you turn them on for a folder, and each one asks for
 your approval (except in Bypass mode, and in Auto mode where a rule you made
 allows it).
+
+**A second chat.** If you let one chat ask another, the question goes to the
+second chat's site, and the answer goes back to the first chat's site. This is
+off until you switch it on for both chats.
+
+**Your hooks.** A hook is a program of yours that Galamay runs before or after a
+tool. It gets the call with its arguments whole, not masked. What it prints can
+go to the provider with the result.
+
+**Other programs on this computer.** A program you connect to the tool server or
+the control server gets what they return, masked as results for a chat are. What
+it does with that, sending it on included, is up to that program. Both servers
+are off until you turn them on.
 
 **Pages you attach.** "Attach a page" in the side panel puts the text of tabs
 you choose, as far as Galamay can tell it is visible, into the chat's message
@@ -151,7 +168,7 @@ keep a portable copy where only you can open it.
 | A journal of every change: paths, file hashes, what was done, and who let it run (you, or the approval mode) | `journal.db` in the data folder | Undo, recovery after a crash, and History |
 | The old content of files that were overwritten | `blobs` in the data folder | Undo of an overwrite |
 | Files and folders that Galamay deleted | `trash` in the data folder | Undo of a delete |
-| What closing the desktop app's window does (ask, keep running in the tray, or quit), whether it starts in the tray when Windows starts it, whether it notifies while the window is closed, how the window looks, whether it looks for updates, and whether the approval mode is Bypass | `desktop-prefs.json` in the data folder | The desktop app's own settings, changed in its Settings; the Bypass flag lets the next start say that the mode is back to Manual |
+| What closing the desktop app's window does (ask, keep running in the tray, or quit), whether it starts in the tray when Windows starts it, whether it notifies while the window is closed, how the window looks, its language, whether it looks for updates, and whether the approval mode is Bypass | `desktop-prefs.json` in the data folder | The desktop app's own settings, changed in its Settings; the Bypass flag lets the next start say that the mode is back to Manual |
 | The approval mode (Manual, Accept edits or Auto; Bypass is never kept) | `engine-mode.json` in the data folder | So Galamay starts in the mode you chose, changed in the desktop app's Settings |
 | When you turn on "Start Galamay when you sign in to Windows": the program to start and, if one was given, its data folder | a value named `Galamay` in your Windows registry, under `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run` | So Windows starts Galamay; turning the setting off removes it |
 | For each command the AI ran: the program, its arguments, the folder, its process id, when it started and how it ended | `journal.db` in the data folder | History, and listing after a restart the commands left running |
@@ -164,6 +181,8 @@ keep a portable copy where only you can open it.
 | The attachment settings: whether long results go as an attached text file, and whether the AI may attach files | `attachment-settings.json` in the data folder | Your settings, changed in the desktop app |
 | Files a server returned, waiting for the extension to attach them | the engine's memory only, at most 64 MiB, oldest dropped first | Attaching them to the results message; gone when Galamay quits |
 | Your choices for safety, the web (the hosts you listed), commands allowed without asking, the chat sites, the extra tools, project instructions and skills, and the control server | `safety-settings.json`, `web-settings.json`, `command-rules.json`, `site-settings.json`, `extra-tools.json`, `workstyle-settings.json` and `control-settings.json` in the data folder | Your settings, changed in the desktop app |
+| What you wrote yourself: instructions for every chat, saved prompts, your own commands, roles, hooks and skills. Stored unprotected, so put no password in a command's or hook's arguments | `instructions.md`, `prompts.json`, `commands.json`, `roles.json`, `hooks.json` and `skills` in the data folder | Your settings, changed in the desktop app |
+| Which replies were handled and which calls accepted, by chat id, turn, a hash and call ids (never the text) | `engine-calls.jsonl` in the data folder, the newest 100,000 | So no call runs twice, also after a restart |
 | The access level you chose for a chat | `chat-access.json` in the data folder | So a chat keeps its level after a restart |
 | Your scheduled messages (name, text, chat title, time, last result), the chats whose ended processes the AI is told of, and when Galamay sent messages by itself in the last day | `unattended.json` in the data folder | So schedules and limits hold after a restart; changed only in the desktop app |
 | Changes you made to a tool server's rule and to the web settings: when and what, never a token | `settings-log.jsonl` in the data folder, the newest 500 to 1,000 lines | So such a change can be seen later |
@@ -173,9 +192,9 @@ keep a portable copy where only you can open it.
 | The process settings: what happens to background processes when Galamay quits, whether results carry the local time, how long logs are kept, and the longest wait of a command | `process-settings.json` in the data folder | Your settings, changed in the desktop app |
 | While "Attach a page" holds a permission: what it asked for, with the chosen sites, and what you had allowed before | the extension's `chrome.storage.local` | So it is given back also after a closed panel or a restart; deleted then |
 | The link key, and records of what was typed into which chat as hashes and numbers (never the text) | the extension's `chrome.storage.local` | Pairing, and never typing the same text twice |
-| The side panel's settings: where Galamay works (every chat, only when you ask, or off), the chat sites (by name) it is off on, and whether Galamay's text is collapsed in the chat | the extension's `chrome.storage.local` | Your setting, kept after the browser closes |
+| The side panel's settings: where Galamay works (every chat, only when you ask, or off), the chat sites (by name) it is off on, whether Galamay's text is collapsed in the chat, whether it presses Skip on a site's "which reply is better" question, the shortest time between its messages, and the language the app named | the extension's `chrome.storage.local` | Your setting, kept after the browser closes |
 | The chats you chose with "Use Galamay in this chat", as the chat site's id for each chat (at most 500) | the extension's `chrome.storage.session` | Kept in memory; cleared when the browser closes |
-| The side panel's tasks, cards and approvals | the extension's `chrome.storage.session` | Kept in memory; cleared when the browser closes |
+| The side panel's tasks, cards and approvals, and messages waiting for the app while it is away, which can hold your messages and the AI's replies | the extension's `chrome.storage.session` | Kept in memory; cleared when the browser closes |
 
 The desktop app's **Copy** buttons put the text you chose (a pairing code, a
 path, a reason) on the Windows clipboard, where any program can read it until
