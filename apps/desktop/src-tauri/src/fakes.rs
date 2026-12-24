@@ -1,6 +1,10 @@
 //! Stand-ins for the calls to the system, for tests: each writes down what was
 //! asked and answers as the test set it. Nothing is shown, started or ended.
 
+use std::cell::RefCell;
+#[cfg(target_os = "linux")]
+use std::ffi::OsString;
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -16,7 +20,7 @@ use crate::error::AppError;
 use crate::model::UiEvent;
 use crate::notify::Notified;
 use crate::shell::StartHidden;
-use crate::system::{Opened, System, TrayAsk, WindowAsk};
+use crate::system::{DesktopWindow, Opened, System, TrayAsk, WindowAsk};
 use crate::updates::Updates;
 
 /// One thing asked of the system.
@@ -47,6 +51,9 @@ pub struct Answers {
     pub tray_fails: bool,
     /// Ending the app takes its main window away, so that a run of it ends.
     pub exit_closes: bool,
+    /// The AppImage this program says it was started from.
+    #[cfg(target_os = "linux")]
+    pub appimage: Option<OsString>,
 }
 
 #[derive(Default)]
@@ -154,6 +161,72 @@ pub fn system<R: Runtime>() -> System<R> {
             }
         },
         restart: |app| of(app).note(Asked::Restart),
+        // Not portable, unless a test sets another.
+        portable: || None,
+        // Never the AppImage the tests may be run from: that one would be
+        // started when a run of a test app ends.
+        #[cfg(target_os = "linux")]
+        env: |app| {
+            let mut env = tauri::Env::default();
+            env.appimage = of(app).answers().appimage.clone();
+            env
+        },
+    }
+}
+
+/// The folder a portable copy of a test says it is in.
+pub fn portable_folder() -> Option<PathBuf> {
+    Some(PathBuf::from("a-portable-copy"))
+}
+
+/// A window that only writes down which of its calls were made.
+#[derive(Default)]
+pub struct Recorded(RefCell<Vec<&'static str>>);
+
+impl Recorded {
+    pub fn calls(&self) -> Vec<&'static str> {
+        self.0.borrow().clone()
+    }
+
+    fn note(&self, call: &'static str) -> tauri::Result<()> {
+        self.0.borrow_mut().push(call);
+        Ok(())
+    }
+}
+
+impl DesktopWindow for Recorded {
+    fn show(&self) -> tauri::Result<()> {
+        self.note("show")
+    }
+    fn unminimize(&self) -> tauri::Result<()> {
+        self.note("unminimize")
+    }
+    fn set_focus(&self) -> tauri::Result<()> {
+        self.note("set_focus")
+    }
+    fn hide(&self) -> tauri::Result<()> {
+        self.note("hide")
+    }
+    fn flash(&self) -> tauri::Result<()> {
+        self.note("flash")
+    }
+    fn move_away(&self) -> tauri::Result<()> {
+        self.note("move_away")
+    }
+    fn minimize(&self) -> tauri::Result<()> {
+        self.note("minimize")
+    }
+    fn maximize(&self) -> tauri::Result<()> {
+        self.note("maximize")
+    }
+    fn unmaximize(&self) -> tauri::Result<()> {
+        self.note("unmaximize")
+    }
+    fn start_dragging(&self) -> tauri::Result<()> {
+        self.note("start_dragging")
+    }
+    fn close(&self) -> tauri::Result<()> {
+        self.note("close")
     }
 }
 

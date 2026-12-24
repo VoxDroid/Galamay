@@ -90,6 +90,9 @@ pub struct Updates {
     view: Mutex<UpdateView>,
     found: Mutex<Option<Update>>,
     busy: AtomicBool,
+    /// Set when Galamay starts again as it ends.
+    #[cfg(target_os = "linux")]
+    again: AtomicBool,
 }
 
 impl Updates {
@@ -103,6 +106,8 @@ impl Updates {
             }),
             found: Mutex::new(None),
             busy: AtomicBool::new(false),
+            #[cfg(target_os = "linux")]
+            again: AtomicBool::new(false),
         }
     }
 
@@ -198,7 +203,7 @@ pub async fn look<R: Runtime>(app: &AppHandle<R>, quiet: bool) -> Result<(), App
             let view = UpdateView::Available {
                 version: update.version.clone(),
                 notes: notes(update.body.as_deref()),
-                by_hand: crate::portable::folder().is_some(),
+                by_hand: (app.state::<System<R>>().portable)().is_some(),
             };
             *lock(&updates.found) = Some(update);
             show(app, view);
@@ -223,7 +228,7 @@ pub async fn look<R: Runtime>(app: &AppHandle<R>, quiet: bool) -> Result<(), App
 /// Downloads the version that was offered, checks its signature, stops the
 /// engine and hands over to the installer, which opens Galamay again.
 pub async fn install<R: Runtime>(app: &AppHandle<R>, version: &str) -> Result<(), AppError> {
-    let portable = crate::portable::folder().is_some();
+    let portable = (app.state::<System<R>>().portable)().is_some();
     install_as(app, version, portable).await
 }
 
@@ -289,9 +294,7 @@ async fn install_as<R: Runtime>(
         #[cfg(not(windows))]
         {
             // The new version is in place: stop the engine, then start it.
-            let closing = app.clone();
-            let _ =
-                tauri::async_runtime::spawn_blocking(move || stop_for_installer(&closing)).await;
+            let _ = tauri::async_runtime::spawn_blocking(before_exit(app)).await;
             start_again(app);
             return Ok(());
         }
@@ -324,17 +327,18 @@ fn by_hand(portable: bool) -> Result<(), AppError> {
 }
 
 /// What the updater runs once the installer is unpacked, right before it
-/// starts.
+/// starts. It holds the engine's core itself, so an update on offer keeps
+/// hold of what has to stop before its installer runs.
 fn before_exit<R: Runtime>(app: &AppHandle<R>) -> impl Fn() + Send + Sync + 'static {
     let closing = app.clone();
-    move || stop_for_installer(&closing)
+    let core = app.state::<Arc<AppCore>>().inner().clone();
+    move || stop_for_installer(&closing, &core)
 }
 
 /// What quitting does, waited for: the installer replaces this program next.
 /// Called from the blocking thread that `install` uses.
-fn stop_for_installer<R: Runtime>(app: &AppHandle<R>) {
+fn stop_for_installer<R: Runtime>(app: &AppHandle<R>, core: &AppCore) {
     hide_main(app);
-    let core = app.state::<Arc<AppCore>>().inner().clone();
     tauri::async_runtime::block_on(async move {
         let _ = tokio::time::timeout(STOP_TIMEOUT, core.shutdown()).await;
     });
@@ -384,10 +388,6 @@ async fn keep_looking_every<R: Runtime>(app: AppHandle<R>, first: Duration, ever
     }
 }
 
-/// Set when Galamay starts again as it ends.
-#[cfg(target_os = "linux")]
-static AGAIN: AtomicBool = AtomicBool::new(false);
-
 /// Ends Galamay and starts it again.
 #[cfg(not(target_os = "linux"))]
 fn start_again<R: Runtime>(app: &AppHandle<R>) {
@@ -397,14 +397,15 @@ fn start_again<R: Runtime>(app: &AppHandle<R>) {
 /// Ends Galamay and starts it again.
 #[cfg(target_os = "linux")]
 fn start_again<R: Runtime>(app: &AppHandle<R>) {
-    start_again_as(app, app.env().appimage.is_some());
+    let env = (app.state::<System<R>>().env)(app);
+    start_again_as(app, env.appimage.is_some());
 }
 
 /// An AppImage is started again by [`on_exit`], once this one has ended.
 #[cfg(target_os = "linux")]
 fn start_again_as<R: Runtime>(app: &AppHandle<R>, appimage: bool) {
     if appimage {
-        AGAIN.store(true, Ordering::SeqCst);
+        app.state::<Updates>().again.store(true, Ordering::SeqCst);
         (app.state::<System<R>>().exit)(app);
     } else {
         (app.state::<System<R>>().restart)(app);
@@ -416,8 +417,9 @@ fn start_again_as<R: Runtime>(app: &AppHandle<R>, appimage: bool) {
 /// otherwise leave its folder in those that say where libraries are.
 #[cfg(target_os = "linux")]
 pub fn on_exit<R: Runtime>(app: &AppHandle<R>) {
-    if AGAIN.swap(false, Ordering::SeqCst) {
-        run_again(app.env(), std::env::var_os("HOME"));
+    if app.state::<Updates>().again.swap(false, Ordering::SeqCst) {
+        let env = (app.state::<System<R>>().env)(app);
+        run_again(env, std::env::var_os("HOME"));
     }
 }
 

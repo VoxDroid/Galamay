@@ -733,17 +733,58 @@ fn keeps_running(code: Option<i32>, quitting: bool) -> bool {
     code.is_none() && !quitting
 }
 
+/// What the system tells the running app of that one system or another has to
+/// act on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Happened {
+    /// A click on the Dock icon.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Reopen,
+    /// The run has ended.
+    Exit,
+}
+
+fn happened(event: &RunEvent) -> Option<Happened> {
+    match event {
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => Some(Happened::Reopen),
+        RunEvent::Exit => Some(Happened::Exit),
+        _ => None,
+    }
+}
+
+/// What is done about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Duty {
+    /// Bring back the window that was closed.
+    ShowMain,
+    /// Start an AppImage again, when it ended to be replaced.
+    StartAgain,
+    Nothing,
+}
+
+fn duty(happened: Option<Happened>, os: &str) -> Duty {
+    match (happened, os) {
+        (Some(Happened::Reopen), "macos") => Duty::ShowMain,
+        (Some(Happened::Exit), "linux") => Duty::StartAgain,
+        _ => Duty::Nothing,
+    }
+}
+
+fn perform<R: Runtime>(app: &AppHandle<R>, duty: Duty) {
+    match duty {
+        Duty::ShowMain => show_main(app),
+        Duty::StartAgain => {
+            #[cfg(target_os = "linux")]
+            updates::on_exit(app);
+        }
+        Duty::Nothing => {}
+    }
+}
+
 /// What the running app is told by the system.
-fn on_run_event<R: Runtime>(app: &AppHandle<R>, event: RunEvent) {
-    // A click on the Dock icon while the window is closed.
-    #[cfg(target_os = "macos")]
-    if let RunEvent::Reopen { .. } = event {
-        show_main(app);
-    }
-    #[cfg(target_os = "linux")]
-    if matches!(event, RunEvent::Exit) {
-        updates::on_exit(app);
-    }
+pub(crate) fn on_run_event<R: Runtime>(app: &AppHandle<R>, event: RunEvent) {
+    perform(app, duty(happened(&event), std::env::consts::OS));
     if let RunEvent::ExitRequested { api, code, .. } = event {
         // Closing the last window does not quit; only Quit does.
         if keeps_running(code, app.state::<Arc<AppCore>>().is_quitting()) {
@@ -987,11 +1028,19 @@ fn assemble<R: Runtime>(
 #[path = "shell_tests.rs"]
 mod tests;
 
+/// The data folder this run is handed, if any. A portable copy's own folder
+/// comes before the argument and the variable: it keeps the program guarded.
+fn handed_folder(
+    portable: Option<PathBuf>,
+    given: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    portable.or_else(given)
+}
+
 /// Starts the app. Returns when the app exits.
 pub fn run() {
     let context = tauri::generate_context!();
-    // A portable copy's own folder comes first: it keeps the program guarded.
-    let given = portable::folder().or_else(given_data_dir);
+    let given = handed_folder(portable::folder(), given_data_dir);
     let builder = tauri::Builder::default()
         // Must come first: a second launch only brings this window forward.
         .plugin(tauri_plugin_single_instance::init(second_start))

@@ -122,15 +122,18 @@ fn a_window_the_page_never_asks_for_is_shown_after_a_while() {
             tauri::async_runtime::block_on(m.core.shutdown());
         }
         let app = m.app.handle();
-        let waiting = tauri::async_runtime::block_on(async {
-            build_window(app, None, Duration::from_millis(200))
-        })
-        .unwrap();
+        // The page listens before there is a window, so that the wait cannot
+        // end before it does. It is told to stay hidden, or listening alone
+        // would show it.
         if listening {
             let channel = tauri::ipc::Channel::<UiEvent>::new(|_| Ok(()));
             app.state::<StartHidden>().0.store(true, Ordering::SeqCst);
             commands::subscribe(app.clone(), app.state(), channel);
         }
+        let waiting = tauri::async_runtime::block_on(async {
+            build_window(app, None, Duration::from_millis(20))
+        })
+        .unwrap();
         tauri::async_runtime::block_on(waiting).unwrap();
         let want = if shown { show() } else { vec![] };
         assert_eq!(m.fakes.take(), want, "{visible:?} {listening} {quitting}");
@@ -788,4 +791,66 @@ fn the_app_stays_in_the_tray_when_its_windows_are_gone_and_ends_on_quit() {
     });
     driver.join().unwrap();
     assert_eq!(*exits.lock().unwrap(), ["asked", "asked", "exit"]);
+}
+
+#[test]
+fn a_portable_copys_folder_comes_before_any_that_is_given() {
+    let own = || Some(PathBuf::from("beside-the-program"));
+    let given = || Some(PathBuf::from("from-the-argument"));
+    assert_eq!(handed_folder(own(), given), own());
+    assert_eq!(handed_folder(own(), || None), own());
+    assert_eq!(handed_folder(None, given), given());
+    assert_eq!(handed_folder(None, || None), None);
+}
+
+/// The window in memory never calls what listens to window events, and there
+/// is no tray to click, so what is registered is read from the source.
+#[test]
+fn the_app_listens_to_its_window_and_to_the_tray() {
+    let source = include_str!("shell.rs");
+    let assemble = source.split("fn assemble<").nth(1).unwrap();
+    let body = assemble.split("\n}").next().unwrap();
+    for registered in [
+        ".on_window_event(on_window_event)",
+        ".on_tray_icon_event(on_tray)",
+    ] {
+        assert!(
+            body.lines().any(|line| line.trim() == registered),
+            "{registered}"
+        );
+    }
+}
+
+#[test]
+fn each_system_is_given_only_its_own_duty() {
+    use Happened::{Exit, Reopen};
+    for os in ["windows", "linux", "macos"] {
+        let reopened = if os == "macos" {
+            Duty::ShowMain
+        } else {
+            Duty::Nothing
+        };
+        let ended = if os == "linux" {
+            Duty::StartAgain
+        } else {
+            Duty::Nothing
+        };
+        assert_eq!(duty(Some(Reopen), os), reopened, "{os}");
+        assert_eq!(duty(Some(Exit), os), ended, "{os}");
+        assert_eq!(duty(None, os), Duty::Nothing, "{os}");
+    }
+    assert_eq!(happened(&RunEvent::Exit), Some(Exit));
+    assert_eq!(happened(&RunEvent::Ready), None);
+}
+
+#[test]
+fn a_duty_to_show_the_window_brings_it_back() {
+    let m = Mock::new();
+    let _view = m.window();
+    let app = m.app.handle();
+    perform(app, Duty::Nothing);
+    perform(app, Duty::StartAgain);
+    assert_eq!(m.fakes.take(), []);
+    perform(app, Duty::ShowMain);
+    assert_eq!(m.fakes.take(), show());
 }

@@ -3,8 +3,10 @@
 //! decides whether to make such a call, and with what, is elsewhere. The
 //! program has one set, [`System::real`], in place before the window exists
 //! and out of the window's reach; tests give their own, which only write down
-//! what was asked.
+//! what was asked. The two facts about this copy that decide how it is
+//! replaced by a new one are asked here too.
 
+use std::path::PathBuf;
 use std::process::Command;
 
 use tauri::{AppHandle, Manager as _, Runtime, UserAttentionType, WebviewWindow};
@@ -30,6 +32,57 @@ pub enum WindowAsk {
     Attention,
     /// Far outside every monitor, for a test run.
     MoveAway,
+}
+
+/// The calls Galamay makes on its window, under the window's own names.
+pub(crate) trait DesktopWindow {
+    fn show(&self) -> tauri::Result<()>;
+    fn unminimize(&self) -> tauri::Result<()>;
+    fn set_focus(&self) -> tauri::Result<()>;
+    fn hide(&self) -> tauri::Result<()>;
+    fn flash(&self) -> tauri::Result<()>;
+    fn move_away(&self) -> tauri::Result<()>;
+    fn minimize(&self) -> tauri::Result<()>;
+    fn maximize(&self) -> tauri::Result<()>;
+    fn unmaximize(&self) -> tauri::Result<()>;
+    fn start_dragging(&self) -> tauri::Result<()>;
+    fn close(&self) -> tauri::Result<()>;
+}
+
+impl<R: Runtime> DesktopWindow for WebviewWindow<R> {
+    fn show(&self) -> tauri::Result<()> {
+        WebviewWindow::show(self)
+    }
+    fn unminimize(&self) -> tauri::Result<()> {
+        WebviewWindow::unminimize(self)
+    }
+    fn set_focus(&self) -> tauri::Result<()> {
+        WebviewWindow::set_focus(self)
+    }
+    fn hide(&self) -> tauri::Result<()> {
+        WebviewWindow::hide(self)
+    }
+    fn flash(&self) -> tauri::Result<()> {
+        self.request_user_attention(Some(UserAttentionType::Informational))
+    }
+    fn move_away(&self) -> tauri::Result<()> {
+        self.set_position(tauri::LogicalPosition::new(AWAY, AWAY))
+    }
+    fn minimize(&self) -> tauri::Result<()> {
+        WebviewWindow::minimize(self)
+    }
+    fn maximize(&self) -> tauri::Result<()> {
+        WebviewWindow::maximize(self)
+    }
+    fn unmaximize(&self) -> tauri::Result<()> {
+        WebviewWindow::unmaximize(self)
+    }
+    fn start_dragging(&self) -> tauri::Result<()> {
+        WebviewWindow::start_dragging(self)
+    }
+    fn close(&self) -> tauri::Result<()> {
+        WebviewWindow::close(self)
+    }
 }
 
 /// What is asked of the tray icon.
@@ -72,6 +125,11 @@ pub struct System<R: Runtime> {
     pub install: fn(&AppHandle<R>, &Update, Vec<u8>) -> bool,
     pub exit: fn(&AppHandle<R>),
     pub restart: fn(&AppHandle<R>),
+    /// The folder of a portable copy, when this one is portable.
+    pub portable: fn() -> Option<PathBuf>,
+    /// What the program was started with and from.
+    #[cfg(target_os = "linux")]
+    pub env: fn(&AppHandle<R>) -> tauri::Env,
 }
 
 impl<R: Runtime> System<R> {
@@ -79,7 +137,7 @@ impl<R: Runtime> System<R> {
     pub fn real(offscreen: bool) -> Self {
         Self {
             offscreen,
-            window,
+            window: |w, ask| window(w, ask),
             visible,
             focused,
             build_tray: shell::build_tray,
@@ -90,19 +148,22 @@ impl<R: Runtime> System<R> {
             install,
             exit,
             restart,
+            portable: crate::portable::folder,
+            #[cfg(target_os = "linux")]
+            env: |app| app.env(),
         }
     }
 }
 
-fn window<R: Runtime>(w: &WebviewWindow<R>, ask: WindowAsk) {
+fn window(w: &impl DesktopWindow, ask: WindowAsk) {
     // A window the system no longer has is nothing to tell the user.
     let _ = match ask {
         WindowAsk::Show => w.show(),
         WindowAsk::Unminimize => w.unminimize(),
         WindowAsk::Focus => w.set_focus(),
         WindowAsk::Hide => w.hide(),
-        WindowAsk::Attention => w.request_user_attention(Some(UserAttentionType::Informational)),
-        WindowAsk::MoveAway => w.set_position(tauri::LogicalPosition::new(AWAY, AWAY)),
+        WindowAsk::Attention => w.flash(),
+        WindowAsk::MoveAway => w.move_away(),
     };
 }
 
@@ -161,7 +222,23 @@ mod tests {
     use tauri::test::MockRuntime;
 
     use super::*;
-    use crate::fakes::Mock;
+    use crate::fakes::{Mock, Recorded};
+
+    #[test]
+    fn each_thing_asked_of_the_window_is_the_call_of_that_name() {
+        for (ask, call) in [
+            (WindowAsk::Show, "show"),
+            (WindowAsk::Unminimize, "unminimize"),
+            (WindowAsk::Focus, "set_focus"),
+            (WindowAsk::Hide, "hide"),
+            (WindowAsk::Attention, "flash"),
+            (WindowAsk::MoveAway, "move_away"),
+        ] {
+            let w = Recorded::default();
+            window(&w, ask);
+            assert_eq!(w.calls(), [call], "{ask:?}");
+        }
+    }
 
     #[test]
     fn the_windows_calls_reach_a_window_and_say_what_it_says() {

@@ -1800,17 +1800,20 @@ impl AppCore {
             .and_then(|p| p.log)
             .ok_or_else(|| AppError::Refused("This process has no log.".into()))?;
         let folder = self.data_dir.join(PROCESS_LOG_FOLDER);
-        let checked = tokio::task::spawn_blocking(move || {
-            let file = std::fs::canonicalize(&log).ok()?;
-            let inside = std::fs::canonicalize(&folder).is_ok_and(|f| file.starts_with(f));
-            (inside && file.is_file()).then_some(file)
-        })
-        .await
-        .ok()
-        .flatten();
+        let checked = tokio::task::spawn_blocking(move || file_inside(Path::new(&log), &folder))
+            .await
+            .ok()
+            .flatten();
         checked
             .ok_or_else(|| AppError::Refused("The log of this process is no longer there.".into()))
     }
+}
+
+/// Where `file` really is, when that is a file inside `folder`.
+fn file_inside(file: &Path, folder: &Path) -> Option<PathBuf> {
+    let file = std::fs::canonicalize(file).ok()?;
+    let inside = std::fs::canonicalize(folder).is_ok_and(|f| file.starts_with(f));
+    (inside && file.is_file()).then_some(file)
 }
 
 /// A task's journal; a task that never changed a file has none yet.
@@ -1871,6 +1874,37 @@ async fn forward(core: Weak<AppCore>, mut rx: broadcast::Receiver<EngineEvent>) 
 mod tests {
     use super::*;
     use galamay_engine::TaskState;
+
+    #[test]
+    fn only_a_file_inside_the_log_folder_is_given_out() {
+        let logs = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let own = logs.path().join("p1.log");
+        let outside = other.path().join("p1.log");
+        for file in [&own, &outside] {
+            std::fs::write(file, "text").unwrap();
+        }
+        assert_eq!(
+            file_inside(&own, logs.path()),
+            Some(std::fs::canonicalize(&own).unwrap())
+        );
+        // A real file, but somewhere else, also when the name goes up and out.
+        assert_eq!(file_inside(&outside, logs.path()), None);
+        let up = logs
+            .path()
+            .join("..")
+            .join(other.path().file_name().unwrap())
+            .join("p1.log");
+        assert_eq!(file_inside(&up, logs.path()), None);
+        // Inside, but not a file; and nothing at all.
+        std::fs::create_dir(logs.path().join("folder")).unwrap();
+        assert_eq!(file_inside(&logs.path().join("folder"), logs.path()), None);
+        assert_eq!(
+            file_inside(&logs.path().join("gone.log"), logs.path()),
+            None
+        );
+        assert_eq!(file_inside(&own, &logs.path().join("no-folder")), None);
+    }
 
     fn task(id: &str, started_at: i64) -> TaskSummary {
         TaskSummary {

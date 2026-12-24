@@ -215,6 +215,41 @@ fn a_look_says_whether_a_newer_version_exists() {
 }
 
 #[test]
+fn a_portable_copy_is_shown_the_version_to_fetch_by_hand_and_installs_nothing() {
+    let r = rig_on(System {
+        portable: fakes::portable_folder,
+        ..fakes::system()
+    });
+    r.offered();
+    let offered = r.view();
+    assert!(
+        matches!(offered, UpdateView::Available { by_hand: true, .. }),
+        "{offered:?}"
+    );
+    let asked = r.server.asked.load(Ordering::SeqCst);
+    let why = r.install("9.9.9").unwrap_err().to_string();
+    assert!(why.contains("portable"), "{why}");
+    assert_eq!(r.server.asked.load(Ordering::SeqCst), asked);
+    assert_eq!(r.states(), []);
+    assert_eq!(r.fakes.asked(), []);
+}
+
+/// The plugin runs what `before_exit` makes, and only on Windows, so it cannot
+/// be run here with a real installer. What shows that an offered update carries
+/// it is that the engine's core is held for as long as the update is on offer.
+#[test]
+fn an_offered_update_holds_on_to_the_engine_it_has_to_stop() {
+    let r = rig();
+    let before = Arc::strong_count(&r.core);
+    r.offered();
+    assert_eq!(Arc::strong_count(&r.core), before + 1);
+    // Nothing newer any more, so nothing is kept to run.
+    r.server.offers("0.0.1", &r.server.base);
+    r.look(false).unwrap();
+    assert_eq!(Arc::strong_count(&r.core), before);
+}
+
+#[test]
 fn an_installer_offered_from_another_place_is_not_taken() {
     let r = rig();
     let elsewhere = r.server.base.replace("127.0.0.1", "localhost");
@@ -433,14 +468,20 @@ fn a_build_that_cannot_look_does_not_try() {
 #[test]
 fn an_appimage_ends_first_and_any_other_copy_is_restarted() {
     let r = rig();
-    start_again_as(r.app.handle(), true);
-    assert_eq!(r.fakes.take(), [Asked::Exit]);
-    // The end of the run takes the note with it; this program is no AppImage,
-    // so nothing is started.
-    on_exit(r.app.handle());
-    assert!(!AGAIN.load(Ordering::SeqCst));
-    start_again_as(r.app.handle(), false);
+    let again = |r: &Rig| r.app.state::<Updates>().again.load(Ordering::SeqCst);
+    // A copy that is no AppImage.
+    start_again(r.app.handle());
     assert_eq!(r.fakes.take(), [Asked::Restart]);
+    assert!(!again(&r));
+    // One that is: it ends, and notes that it has to be started.
+    r.fakes.answers().appimage = Some("/no/such/galamay.AppImage".into());
+    start_again(r.app.handle());
+    assert_eq!(r.fakes.take(), [Asked::Exit]);
+    assert!(again(&r));
+    // The end of the run takes the note with it. The file named is not there,
+    // so nothing is started.
+    crate::shell::on_run_event(r.app.handle(), tauri::RunEvent::Exit);
+    assert!(!again(&r));
 }
 
 #[cfg(target_os = "linux")]

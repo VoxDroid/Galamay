@@ -30,7 +30,7 @@ use crate::notify::NativeWords;
 use crate::opener;
 use crate::shell;
 use crate::store::{CloseWindow, Look};
-use crate::system::{self, System};
+use crate::system::{self, DesktopWindow, System};
 use crate::updates::{self, UpdateView, Updates};
 use crate::validate::{self, MAX_PATH_CHARS};
 
@@ -456,7 +456,7 @@ fn step(action: WindowAction, full: bool) -> Step {
     }
 }
 
-fn act<R: Runtime>(window: &tauri::WebviewWindow<R>, step: Step) -> tauri::Result<()> {
+fn act(window: &impl DesktopWindow, step: Step) -> tauri::Result<()> {
     match step {
         Step::Minimize => window.minimize(),
         Step::Maximize => window.maximize(),
@@ -1104,16 +1104,16 @@ mod tests {
 
     #[test]
     fn the_window_takes_each_step_and_a_refusal_is_told_in_words() {
-        let m = crate::fakes::Mock::new();
-        let view = m.window();
-        for s in [
-            Step::Minimize,
-            Step::Maximize,
-            Step::Unmaximize,
-            Step::Drag,
-            Step::Close,
+        for (s, call) in [
+            (Step::Minimize, "minimize"),
+            (Step::Maximize, "maximize"),
+            (Step::Unmaximize, "unmaximize"),
+            (Step::Drag, "start_dragging"),
+            (Step::Close, "close"),
         ] {
-            assert!(act(&view, s).is_ok(), "{s:?}");
+            let window = crate::fakes::Recorded::default();
+            assert!(act(&window, s).is_ok(), "{s:?}");
+            assert_eq!(window.calls(), [call], "{s:?}");
         }
         assert_eq!(
             refused(tauri::Error::FailedToReceiveMessage).to_string(),
