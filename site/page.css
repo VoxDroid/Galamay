@@ -75,6 +75,12 @@ button.yes:hover { background: var(--gm-accent-strong); border-color: var(--gm-a
 @keyframes fresh { from { background: var(--gm-accent-tint); } }
 
 /* What you write */
+.film { padding-top: clamp(56px, 8vw, 104px); }
+.film > p { margin-top: 14px; max-width: 44em; }
+.film video { display: block; width: 100%; height: auto; margin-top: 28px; border: 1.5px solid var(--gm-keyline); border-radius: 10px; box-shadow: 0 5px 0 var(--gm-plate); background: var(--gm-sunk); }
+.film details { margin-top: 20px; max-width: 44em; }
+.film summary { cursor: pointer; font-weight: var(--gm-weight-strong); }
+.film details ol { margin-top: 12px; padding-left: 1.4em; display: grid; gap: 8px; }
 .asks { padding-block: clamp(56px, 8vw, 104px); }
 .asks dl { margin-top: 28px; }
 .asks dl div { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 6px clamp(24px, 5vw, 72px); align-items: baseline; padding-block: 20px; border-top: 1px solid var(--gm-line); }

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; font-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; media-src 'self'; font-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
 <title>Galamay: your AI chat, working on your computer</title>
 <meta name="description" content="Galamay lets the AI chat in your browser edit files, run commands and use programs such as Blender on your computer. No API key. It asks you first, and file changes can be undone. Free and open source.">
 <meta name="color-scheme" content="light dark">
@@ -25,6 +25,7 @@
 <header class="top wrap">
   <a class="mark" href="#main"><img src="images/icon-64.png" width="32" height="32" alt="">Galamay</a>
   <nav aria-label="On this page">
+    <a href="#film">Film</a>
     <a href="#how">How it works</a>
     <a href="#sites">Chat sites</a>
     <a href="#tools">Tools</a>
@@ -74,6 +75,22 @@
     </div>
     <p class="hear" id="hear" aria-live="polite"></p>
   </div>
+</section>
+
+<section class="wrap film" id="film" aria-labelledby="film-h">
+  <h2 id="film-h">Watch it sort a folder</h2>
+  <p>One request to Gemini, seven changes to allow, and one press to take them all back. A real recording of version 0.4.0, one minute long. The waiting is cut out, and the voice is computer-made.</p>
+  <video controls playsinline preload="none" width="1920" height="1080" poster="images/demo-poster.png" aria-describedby="film-text"><source src="images/demo.mp4" type="video/mp4"><track kind="captions" src="images/demo.vtt" srclang="en" label="English"><a href="images/demo.mp4">Download the film</a></video>
+  <details id="film-text"><summary>What the film shows, in words</summary>
+    <ol>
+      <li>Gemini is open in the browser, with Galamay's side panel beside it. "Use Galamay in this chat" is pressed.</li>
+      <li>The request is typed into Gemini: "Sort my Downloads folder: photos into Photos, PDFs into Documents. Leave the rest where it is."</li>
+      <li>Gemini asks for a list of the folder, gets it, and asks for seven changes: two new folders and five moves.</li>
+      <li>In the app the arm holds up "7 questions are waiting". The Approvals page shows each change with its full path, and "Allow all 7 changes" is pressed.</li>
+      <li>Gemini hears that all seven are done and says what went where.</li>
+      <li>In History, "Undo all 7 changes" is pressed and confirmed. The app answers "Restored 7 changes".</li>
+    </ol>
+  </details>
 </section>
 
 <section class="wrap asks" aria-labelledby="asks-h">

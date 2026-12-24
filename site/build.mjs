@@ -37,11 +37,12 @@ for (const [dir, file] of [['fraunces', 'Fraunces-VF'], ['atkinson-hyperlegible-
   copy(`design/fonts/${dir}/OFL.txt`, `fonts/${file}-OFL.txt`);
 }
 copy('design/icon/out/galamay-64.png', 'images/icon-64.png');
-for (const n of ['app-approvals-light', 'app-approvals-dark', 'app-history-light', 'app-history-dark', 'footer', 'social-preview']) copy(`docs/images/${n}.png`, `images/${n}.png`);
+for (const n of ['app-approvals-light', 'app-approvals-dark', 'app-history-light', 'app-history-dark', 'footer', 'social-preview', 'demo-poster']) copy(`docs/images/${n}.png`, `images/${n}.png`);
+for (const n of ['demo.mp4', 'demo.vtt']) copy(`docs/images/${n}`, `images/${n}`);
 
 // Every file the page names must be there, and every link inside the page must lead somewhere.
 const html = read('site/index.html');
-const used = [...html.matchAll(/(?:src|srcset|href)="([^"#:]+)"/g)].map((m) => m[1]);
+const used = [...html.matchAll(/(?:src|srcset|href|poster)="([^"#:]+)"/g)].map((m) => m[1]);
 for (const f of [...used, ...[...read('site/page.css').matchAll(/url\(([^)]+)\)/g)].map((m) => m[1])]) readFileSync(path.join(out, f));
 for (const [, id] of html.matchAll(/href="#([^"]+)"/g)) if (!html.includes(`id="${id}"`)) throw new Error(`The page has no place named ${id}.`);
 console.log(`The page is in ${path.relative(process.cwd(), out)}.`);

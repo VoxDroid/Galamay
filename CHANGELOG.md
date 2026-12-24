@@ -8,7 +8,8 @@ All notable changes to Galamay. The format follows
 
 ### Added
 
-- A project page, with a question to answer for trying out how Galamay asks.
+- A project page, with a question to answer for trying out how Galamay asks,
+  and a narrated film of a real task with Gemini.
 
 ### Changed
 
