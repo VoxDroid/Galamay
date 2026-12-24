@@ -363,6 +363,15 @@ fn the_real_screen_and_its_windows_are_captured() -> Result<(), String> {
     real_desktop()?;
     let screen = backends().screen;
     assert!(screen.screen_count()? >= 1);
+    // With one screen there is nothing to sort, so the main one is asked for
+    // itself.
+    #[cfg(windows)]
+    assert!(
+        Xcap.screens()?
+            .iter()
+            .any(|m| m.main_screen() == Some(true)),
+        "no screen says it is the main one"
+    );
     let picture = screen.capture_screen(1)?;
     assert!(picture.width > 0 && picture.height > 0);
     assert_eq!(

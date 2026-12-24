@@ -1098,18 +1098,10 @@ pub(crate) fn end_together(
     mark: &str,
     ended: bool,
 ) {
-    // Once the first process was waited for, its number is free; a process
-    // that has it now is not of this group.
     #[cfg(unix)]
-    let group = !ended
-        || i32::try_from(child.id())
-            .ok()
-            .and_then(rustix::process::Pid::from_raw)
-            .is_some_and(|p| rustix::process::test_kill_process(p).is_err());
-    #[cfg(unix)]
-    if group {
+    end_group(Some(child.id()), ended, &mut || {
         let _ = child.start_kill();
-    }
+    });
     #[cfg(not(unix))]
     let _ = child.start_kill();
     #[cfg(unix)]
@@ -1121,15 +1113,29 @@ pub(crate) fn end_together(
 #[cfg(unix)]
 const MARK: &str = "GALAMAY_STARTED_BY";
 
+/// Ends the process group named after `first` with `end`. `waited` says that
+/// the first process has ended and was waited for: its number is then free,
+/// and a process that has it now is not of this group, so nothing is ended.
+#[cfg(unix)]
+fn end_group(first: Option<u32>, waited: bool, end: &mut dyn FnMut()) {
+    let free = || {
+        first
+            .and_then(|p| i32::try_from(p).ok())
+            .and_then(rustix::process::Pid::from_raw)
+            .is_some_and(|p| rustix::process::test_kill_process(p).is_err())
+    };
+    if !waited || free() {
+        end();
+    }
+}
+
 /// Ends every process that carries `mark`, also one started meanwhile.
 #[cfg(unix)]
 fn end_marked(mark: &str) {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
     let wanted = format!("{MARK}={mark}");
-    for _ in 0..5 {
-        let Ok(mut sys) = System::new() else {
-            return;
-        };
+    // Ends also where the list of processes cannot be read.
+    for mut sys in (0..5).map_while(|_| System::new().ok()) {
         let _ = sys.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
@@ -1189,19 +1195,10 @@ impl Together {
 
     /// Ends the program and everything it started.
     pub(crate) fn end_all(&mut self) {
-        // Once the first process has ended and was waited for, its number is
-        // free; a process that has it now is not of this group.
         #[cfg(unix)]
-        let group = self.child.id().is_some()
-            || self
-                .first
-                .and_then(|p| i32::try_from(p).ok())
-                .and_then(rustix::process::Pid::from_raw)
-                .is_some_and(|p| rustix::process::test_kill_process(p).is_err());
-        #[cfg(unix)]
-        if group {
+        end_group(self.first, self.child.id().is_none(), &mut || {
             let _ = self.child.start_kill();
-        }
+        });
         #[cfg(not(unix))]
         let _ = self.child.start_kill();
         #[cfg(unix)]

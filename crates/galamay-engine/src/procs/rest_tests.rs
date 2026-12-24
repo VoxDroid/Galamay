@@ -1791,3 +1791,51 @@ fn clear_now_keeps_the_log_of_a_process_that_starts_while_it_clears() {
         assert!(f.exists(), "{}", f.display());
     }
 }
+
+/// A process that has ended and was waited for leaves its number free, and
+/// the system may give it to anything.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_group_whose_number_now_belongs_to_another_process_is_not_signalled() {
+    use process_wrap::tokio::CommandWrap;
+    use std::process::Stdio;
+    use tokio::io::AsyncReadExt;
+
+    let start = |line: &'static str| {
+        let mut cmd = CommandWrap::with_new("/bin/sh", |c| {
+            c.args(["-c", line])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped());
+        });
+        together(&mut cmd);
+        cmd.spawn().unwrap()
+    };
+    // The first one ends at once and leaves a process in its group, which
+    // holds the pipe for as long as it lives.
+    let mut child = start("sleep 30 &");
+    let number = child.id();
+    let mut out = child.stdout().take().unwrap();
+    child.inner_mut().wait().await.unwrap();
+    // A process of this test's own stands for the one the number went to.
+    let mut other = start("exec sleep 30");
+    // A mark that nothing carries, so that only the group is looked at.
+    let mut left = Together::new(child, false, "no-such-command".into());
+    left.first = other.id();
+    left.end_all();
+    let mut rest = Vec::new();
+    let held = tokio::time::timeout(Duration::from_millis(500), out.read_to_end(&mut rest)).await;
+    assert!(held.is_err(), "the group was signalled");
+    assert!(
+        other.inner_mut().try_wait().unwrap().is_none(),
+        "the other process was signalled"
+    );
+    // With the number free, the same call ends what was left.
+    left.first = number;
+    left.end_all();
+    tokio::time::timeout(Duration::from_secs(20), out.read_to_end(&mut rest))
+        .await
+        .expect("the group is ended")
+        .unwrap();
+    other.start_kill().unwrap();
+    other.inner_mut().wait().await.unwrap();
+}
