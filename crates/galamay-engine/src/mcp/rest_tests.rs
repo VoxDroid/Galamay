@@ -808,19 +808,33 @@ async fn a_server_that_does_not_list_its_tools_or_answer_in_time_has_failed() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_connection_that_is_replaced_while_it_is_made_changes_nothing() {
-    let url = web(|body| {
-        let mut answer = greeting(body, json!({"tools": {}}))
-            .unwrap_or_else(|| result(body, json!({"tools": [{"name": "t"}]})));
-        answer[0].0 = Duration::from_millis(200);
-        answer
+    let (asked, mut was_asked) = mpsc::unbounded_channel();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    // The list is the last thing a connection asks for: it is held back until
+    // the connection has been replaced.
+    let url = serving(json!({"tools": {}}), move |body| {
+        let _ = asked.send(());
+        tokio::task::block_in_place(|| hold(&held));
+        result(body, json!({"tools": [{"name": "t"}]}))
     })
     .await;
     let (rig, _rx) = Rig::new();
+    let at_rest = Arc::strong_count(&rig.mcp.inner);
     rig.set(vec![at(&url)]);
+    within(was_asked.recv()).await.unwrap();
+    assert_eq!(rig.status().state, "connecting");
     let mut off = at(&url);
     off.enabled = false;
     rig.set(vec![off]);
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    release.send(()).unwrap();
+    // Until the task that was making the old connection has ended.
+    within(async {
+        while Arc::strong_count(&rig.mcp.inner) != at_rest {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
     let s = rig.status();
     assert_eq!(s.state, "off");
     assert!(s.tools.is_empty());
@@ -857,6 +871,18 @@ async fn a_server_is_asked_for_what_it_says_it_has() {
     }
 }
 
+/// Keeps an answer of the stand-in server back until it is released.
+fn hold(held: &Mutex<std::sync::mpsc::Receiver<()>>) {
+    let _ = lock(held).recv_timeout(Duration::from_secs(30));
+}
+
+/// What `what` gives, which must not take for ever.
+async fn within<T>(what: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(30), what)
+        .await
+        .expect("in time")
+}
+
 /// Hands `note` to the watcher of `name` as its connection would.
 async fn noted(mcp: &Mcp, name: &str, note: Note) {
     let generation = lock(&mcp.inner.live).get(name).map_or(0, |l| l.generation);
@@ -870,16 +896,17 @@ async fn noted(mcp: &Mcp, name: &str, note: Note) {
 async fn a_changed_list_that_cannot_be_taken_leaves_the_tools_as_they_are() {
     let lists = Arc::new(AtomicUsize::new(0));
     let count = lists.clone();
-    // The second list is refused, the third comes late, the fourth asks for
+    // The second list is refused, the third is held back, the fourth asks for
     // a sign-in.
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
     let url = serving(json!({"tools": {}}), move |body| {
         match count.fetch_add(1, Ordering::SeqCst) {
             0 => result(body, json!({"tools": [{"name": "first"}]})),
             1 => refusal(body, "busy"),
             2 => {
-                let mut late = result(body, json!({"tools": [{"name": "late"}]}));
-                late[0].0 = Duration::from_millis(600);
-                late
+                tokio::task::block_in_place(|| hold(&held));
+                result(body, json!({"tools": [{"name": "late"}]}))
             }
             _ => whole("401 Unauthorized", "text/plain", ""),
         }
@@ -896,8 +923,15 @@ async fn a_changed_list_that_cannot_be_taken_leaves_the_tools_as_they_are() {
     // The connection is another one by the time the list is there.
     let late = noted(&rig.mcp, "web", Note::ListChanged);
     let replaced = async {
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // Once the third list was asked for, and before it is answered.
+        within(async {
+            while lists.load(Ordering::SeqCst) < 3 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
         lock(&rig.mcp.inner.live).get_mut("web").unwrap().generation += 1;
+        release.send(()).unwrap();
     };
     tokio::join!(late, replaced);
     assert_eq!(names(), ["first"]);
@@ -926,20 +960,24 @@ async fn a_changed_list_that_cannot_be_taken_leaves_the_tools_as_they_are() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_on_a_connection_that_ended_under_it_says_so() {
-    let url = serving(json!({"tools": {}}), |body| {
+    let (asked, mut called) = mpsc::unbounded_channel();
+    let url = serving(json!({"tools": {}}), move |body| {
         match body["method"].as_str().unwrap() {
             "tools/list" => result(body, json!({"tools": [{"name": "slow"}]})),
-            _ => vec![(Duration::from_secs(20), Vec::new())],
+            _ => {
+                let _ = asked.send(body["id"].as_u64().unwrap());
+                vec![(Duration::from_secs(20), Vec::new())]
+            }
         }
     })
     .await;
     let (rig, _rx) = Rig::new();
     rig.ready(&url, json!({})).await;
     let client = lock(&rig.mcp.inner.live)["web"].client.clone().unwrap();
-    // The greeting and the list were requests 1 and 2.
+    // Given up once the server has the call.
     let cancel = async {
-        tokio::time::sleep(Duration::from_millis(400)).await;
-        client.cancel(3, "dropped");
+        let id = within(called.recv()).await.unwrap();
+        client.cancel(id, "dropped");
     };
     let ((out, _), ()) = tokio::join!(rig.call("slow", json!({}), None), cancel);
     assert_eq!(

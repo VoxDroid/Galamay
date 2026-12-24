@@ -336,9 +336,9 @@ fn copy_whole(src: &Path, dst: &Path, on_chunk: &dyn Fn()) -> io::Result<String>
     fs::copy(src, dst)?;
     #[cfg(not(windows))]
     {
-        if let Ok(t) = before.modified() {
-            File::open(dst)?.set_modified(t)?;
-        }
+        fault::at("durable.time", dst)
+            .and_then(|()| before.modified())
+            .and_then(|t| File::open(dst).and_then(|f| f.set_modified(t)))?;
     }
     // Read the copy back (reporting progress), then the original again.
     let mut f = fault::at("durable.open", dst).and_then(|()| File::open(dst))?;
@@ -386,7 +386,7 @@ pub(crate) fn flush_file(p: &Path) -> io::Result<()> {
     }
     #[cfg(not(windows))]
     {
-        File::open(p)?.sync_all()
+        File::open(p).and_then(|f| f.sync_all())
     }
 }
 
@@ -1329,6 +1329,30 @@ mod refusal_tests {
         fs::write(src.join("a"), "a").unwrap();
         fs::write(src.join("sub").join("b"), "b").unwrap();
         src
+    }
+
+    #[test]
+    fn a_folder_that_is_gone_is_neither_flushed_nor_placed() {
+        let d = tempfile::tempdir().unwrap();
+        let (gone, to) = (d.path().join("gone"), d.path().join("to"));
+        sync_dir(&gone);
+        let e = place_dir_no_clobber(&gone, &to).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::NotFound, "{e}");
+        // The name taken for it is free again.
+        assert!(fs::symlink_metadata(&to).is_err());
+    }
+
+    /// Windows copies the time with the content.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_copy_that_cannot_get_the_time_of_the_file_is_not_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let src = tree(d.path()).join("a");
+        let dst = d.path().join("copy");
+        let _no = fault::arm("durable.time", d.path(), 0, StorageFull);
+        refused(copy_file_verified(&src, &dst, true, &|| ()), "durable.time");
+        assert!(!dst.exists());
+        assert_eq!(fs::read(&src).unwrap(), b"a");
     }
 
     #[test]

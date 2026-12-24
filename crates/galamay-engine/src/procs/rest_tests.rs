@@ -81,6 +81,27 @@ impl Rig {
     }
 }
 
+/// Waits until `seen` holds of process `n`.
+async fn until(r: &Rig, n: u64, mut seen: impl FnMut(&mut Proc) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !r.with(n, &mut seen) {
+        assert!(Instant::now() < deadline, "p{n}: it never came");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Waits until the process behind `told` is told to end.
+fn told_to_end(told: &mut tokio::sync::mpsc::UnboundedReceiver<Control>) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        match told.try_recv() {
+            Ok(control) => return assert_eq!(control, Control::Kill),
+            Err(e) => assert!(Instant::now() < deadline, "never told to end: {e}"),
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// A background process of `chat` that runs.
 fn proc(n: u64, chat: &str) -> Proc {
     let now = Instant::now();
@@ -497,9 +518,10 @@ async fn a_line_without_its_end_is_shown_after_a_pause() {
     let (mut near, far) = tokio::io::duplex(64);
     let procs = r.procs.clone();
     let reading = tokio::spawn(async move { procs.read_stream(1, false, far).await });
+    let wrote = Instant::now();
     near.write_all(b"Password: ").await.unwrap();
-    tokio::time::sleep(PARTIAL_AFTER + Duration::from_secs(1)).await;
-    assert_eq!(r.with(1, |p| p.out.lines), 1);
+    until(&r, 1, |p| p.out.lines == 1).await;
+    assert!(wrote.elapsed() >= PARTIAL_AFTER, "shown before the pause");
     drop(near);
     reading.await.unwrap();
     assert_eq!(r.with(1, |p| (p.out.lines, p.streams_open)), (1, 0));
@@ -522,10 +544,13 @@ async fn the_output_file_of_a_left_running_process_is_followed_to_its_end() {
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert_eq!(r.with(1, |p| p.out.lines), 0);
     std::fs::write(&file, "one\ntwo").unwrap();
-    tokio::time::sleep(PARTIAL_AFTER + Duration::from_millis(900)).await;
-    assert_eq!(r.with(1, |p| p.out.lines), 2);
+    // The line with no end too, while the process still runs.
+    until(&r, 1, |p| p.out.lines == 2).await;
     r.with(1, |p| p.ended = Some(Instant::now()));
-    following.await.unwrap();
+    tokio::time::timeout(Duration::from_secs(30), following)
+        .await
+        .expect("the following ends with the process")
+        .unwrap();
     assert_eq!(r.with(1, |p| p.streams_open), 0);
 
     // When Galamay quits, the following ends and the process goes on.
@@ -823,32 +848,63 @@ fn what_is_typed_is_answered_by_a_line_or_the_wait_ends() {
         stdin: Some(to),
         ..proc(1, "c")
     });
+    let lines = || r.with(1, |p| p.out.lines);
     std::thread::scope(|s| {
-        s.spawn(|| {
+        // A program that answers every line but "quiet?".
+        let program = s.spawn(|| {
+            let mut taken = Vec::new();
             while let Some(t) = from.blocking_recv() {
                 let _ = t.taken.send(Ok(()));
+                let text = String::from_utf8_lossy(&t.bytes).into_owned();
+                let answers = !t.end && text != "quiet?";
+                taken.push((text, t.end));
                 if t.end {
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(150));
-                r.lines(1, &["yes, done"]);
+                if answers {
+                    std::thread::sleep(Duration::from_millis(150));
+                    r.lines(1, &["yes, done"]);
+                }
             }
+            taken
         });
         let go = AtomicBool::new(false);
         let began = Instant::now();
-        // Output that came and stopped answers it.
+        // Output that came and stopped answers it: the call is back only
+        // with the line, and long before its wait is over.
         r.procs
             .type_text(1, "a", false, false, Some(30), None, &go)
             .unwrap();
+        assert_eq!(lines(), 1);
         r.procs
             .type_text(1, "b", true, false, Some(30), Some("done"), &go)
             .unwrap();
+        assert_eq!(lines(), 2);
         assert!(began.elapsed() < Duration::from_secs(20));
         assert_eq!(r.with(1, |p| p.unended.clone()), "");
+        // With no answer the wait ends at its own time.
+        let asked = Instant::now();
+        r.procs
+            .type_text(1, "quiet?", false, false, Some(1), None, &go)
+            .unwrap();
+        assert!(asked.elapsed() >= Duration::from_secs(1));
+        assert!(asked.elapsed() < Duration::from_secs(20));
+        assert_eq!(lines(), 2);
         // The end of the input: it is closed afterwards.
         r.procs
             .type_text(1, "c", false, true, Some(0), None, &go)
             .unwrap();
+        let taken = program.join().unwrap();
+        let text = |t: &str, end| (t.to_owned(), end);
+        assert_eq!(
+            taken,
+            [
+                text("a", false),
+                text("b\n", false),
+                text("quiet?", false),
+                text("c", true)
+            ]
+        );
     });
     assert!(r.with(1, |p| p.stdin.is_none()));
 }
@@ -1342,27 +1398,45 @@ fn rights_that_cannot_be_checked_count_as_administrator_rights() {
 fn a_process_that_left_the_table_while_it_was_waited_for_is_said_to_be_unknown() {
     let r = rig();
     let go = AtomicBool::new(false);
-    let gone_later = |n: u64| {
-        let procs = r.procs.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
-            procs.lock().procs.remove(&n);
-        })
-    };
     let unknown = "The process is no longer known.".to_owned();
 
-    r.put(proc(1, "c"));
-    let t = gone_later(1);
-    let read = r
-        .procs
-        .ai_read("p1", "c", &ReadForm::New, 20, None, &go, None);
-    assert_eq!(read.unwrap_err(), unknown);
-    t.join().unwrap();
+    // Nothing shows that a read waits, so the process is taken away after a
+    // pause. A computer so busy that the call has not found it by then gets
+    // the call again, with a longer pause.
+    let mut pause = Duration::from_millis(100);
+    let why = loop {
+        r.put(proc(1, "c"));
+        let procs = r.procs.clone();
+        let gone = std::thread::spawn(move || {
+            std::thread::sleep(pause);
+            procs.lock().procs.remove(&1);
+        });
+        let read = r
+            .procs
+            .ai_read("p1", "c", &ReadForm::New, 30, None, &go, None);
+        gone.join().unwrap();
+        let why = read.unwrap_err();
+        if !why.starts_with("No process p1") {
+            break why;
+        }
+        pause *= 4;
+        assert!(pause < Duration::from_secs(20), "{why}");
+    };
+    assert_eq!(why, unknown);
 
-    r.put(proc(2, "c"));
-    let t = gone_later(2);
+    // A stop tells the program before it waits: taken away from then on.
+    let (control, mut told) = unbounded_channel();
+    r.put(Proc {
+        control: Some(control),
+        ..proc(2, "c")
+    });
+    let procs = r.procs.clone();
+    let gone = std::thread::spawn(move || {
+        told_to_end(&mut told);
+        procs.lock().procs.remove(&2);
+    });
     assert_eq!(r.procs.ai_stop("p2", "c", None).unwrap_err(), unknown);
-    t.join().unwrap();
+    gone.join().unwrap();
 
     // While an answer to typed text is waited for, and before the failed
     // write is noted.
@@ -1443,9 +1517,20 @@ fn a_wait_limit_with_nothing_to_stop_the_command_with_still_ends_the_wait() {
         ..proc(1, "c")
     });
     let procs = r.procs.clone();
+    // It ends once the wait has noted that its time is over.
     let ends = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(400));
-        procs.lock().procs.get_mut(&1).unwrap().ended = Some(Instant::now());
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let mut st = procs.lock();
+            let p = st.procs.get_mut(&1).unwrap();
+            if p.stop_by.is_some() {
+                p.ended = Some(Instant::now());
+                return;
+            }
+            drop(st);
+            assert!(Instant::now() < deadline, "the wait never ended");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     });
     let waited = r
         .procs
@@ -1562,14 +1647,14 @@ fn a_port_shared_with_others_is_left_to_them() {
         child: false,
     };
     let procs = r.procs.clone();
+    // It ends when it is told to.
     let ends = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(300));
+        told_to_end(&mut told);
         procs.lock().procs.get_mut(&1).unwrap().ended = Some(Instant::now());
     });
     let rows = [row(Some(("p1", "c"))), row(None), row(Some(("p7", "d")))];
     let text = r.procs.ports_told(&rows, "c", Some(80), None).unwrap();
     ends.join().unwrap();
-    assert_eq!(told.try_recv(), Ok(Control::Kill));
     assert!(
         text.contains("Port 80 is also held by another program: "),
         "{text}"
@@ -1748,4 +1833,159 @@ fn a_restart_the_node_cannot_record_is_said() {
     );
     let why = r.procs.restart_by_user("p1").unwrap_err();
     assert!(why.contains("procs.user_run"), "{why}");
+}
+
+#[test]
+fn clear_now_leaves_the_state_file_of_a_line_that_runs() {
+    let r = rig();
+    let live = r.procs.state_file().unwrap();
+    crate::terminal::make_state_file(&live).unwrap();
+    let left_over = r
+        .dir()
+        .join(format!("20000101-000000-1.{}", crate::terminal::STATE_EXT));
+    old_file(&left_over, 1);
+    assert_eq!(r.procs.clear_logs(), 1, "only what an earlier run left");
+    assert!(live.exists(), "the line still saves its folder to it");
+    assert!(!left_over.exists());
+}
+
+#[test]
+fn clear_now_keeps_the_log_of_a_process_that_starts_while_it_clears() {
+    let r = rig();
+    let dir = r.dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    // Enough that the clearing is still under way when the process starts.
+    for i in 0..3000 {
+        std::fs::write(dir.join(format!("a{i:04}.log")), b"x").unwrap();
+    }
+    let procs = r.procs.clone();
+    let clearing = std::thread::spawn(move || procs.clear_logs());
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while dir.join("a0000.log").exists() {
+        assert!(Instant::now() < deadline, "nothing was cleared");
+        std::thread::yield_now();
+    }
+    r.put(proc(1, "c"));
+    let new = r.with(1, |p| {
+        p.log = Some(Log::create(dir.join("zz-new"), Vec::new()));
+        p.log.as_ref().map(Log::files).unwrap()
+    });
+    assert_eq!(clearing.join().unwrap(), 3000);
+    assert!(!new.is_empty());
+    for f in new {
+        assert!(f.exists(), "{}", f.display());
+    }
+}
+
+/// A process that has ended and was waited for leaves its number free, and
+/// the system may give it to anything.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_group_whose_number_now_belongs_to_another_process_is_not_signalled() {
+    use process_wrap::tokio::CommandWrap;
+    use std::process::Stdio;
+    use tokio::io::AsyncReadExt;
+
+    let start = |line: &'static str| {
+        let mut cmd = CommandWrap::with_new("/bin/sh", |c| {
+            c.args(["-c", line])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped());
+        });
+        together(&mut cmd);
+        cmd.spawn().unwrap()
+    };
+    // The first one ends at once and leaves a process in its group, which
+    // holds the pipe for as long as it lives.
+    let mut child = start("sleep 30 &");
+    let number = child.id();
+    let mut out = child.stdout().take().unwrap();
+    child.inner_mut().wait().await.unwrap();
+    // A process of this test's own stands for the one the number went to.
+    let mut other = start("exec sleep 30");
+    // A mark that nothing carries, so that only the group is looked at.
+    let mut left = Together::new(child, false, "no-such-command".into());
+    left.first = other.id();
+    left.end_all();
+    let mut rest = Vec::new();
+    let held = tokio::time::timeout(Duration::from_millis(500), out.read_to_end(&mut rest)).await;
+    assert!(held.is_err(), "the group was signalled");
+    assert!(
+        other.inner_mut().try_wait().unwrap().is_none(),
+        "the other process was signalled"
+    );
+    // With the number free, the same call ends what was left.
+    left.first = number;
+    left.end_all();
+    tokio::time::timeout(Duration::from_secs(20), out.read_to_end(&mut rest))
+        .await
+        .expect("the group is ended")
+        .unwrap();
+    other.start_kill().unwrap();
+    other.inner_mut().wait().await.unwrap();
+}
+
+/// The system takes a moment to start a program, and Stop, Quit and the end of
+/// its task can come in that moment.
+#[test]
+fn an_end_asked_for_while_a_process_was_being_started_is_told_once_it_runs() {
+    type Ask = fn(&Rig);
+    let asks: [(&str, Ask); 4] = [
+        ("the user's Stop", |r| r.procs.stop("p1").unwrap()),
+        ("the Stop of its task", |r| r.procs.stop_task("t")),
+        ("a call that ends", |r| r.procs.stop_run(1)),
+        ("Quit", |r| r.procs.shutdown()),
+    ];
+    for (name, ask) in asks {
+        let r = rig();
+        r.put(proc(1, "c"));
+        std::thread::scope(|s| {
+            // Quitting waits for the end, so the start goes on beside it.
+            let asked = s.spawn(|| ask(&r));
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while r.with(1, |p| p.stop_by.is_none()) {
+                assert!(Instant::now() < deadline, "{name}: never asked");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let (control, mut told) = unbounded_channel();
+            let closed = r.procs.lock().closed;
+            r.with(1, |p| p.take_hold(control, closed));
+            assert_eq!(told.try_recv(), Ok(Control::Kill), "{name}");
+            r.with(1, |p| p.ended = Some(Instant::now()));
+            asked.join().unwrap();
+        });
+    }
+    // Nobody asked: it runs, and can be ended later.
+    let r = rig();
+    r.put(proc(1, "c"));
+    let (control, mut told) = unbounded_channel();
+    r.with(1, |p| p.take_hold(control, false));
+    assert!(told.try_recv().is_err());
+    r.procs.stop("p1").unwrap();
+    assert_eq!(told.try_recv(), Ok(Control::Kill));
+}
+
+/// Set to go on after Galamay, and started just as Galamay quits.
+#[test]
+fn a_process_left_running_while_it_was_being_started_is_let_go_of() {
+    use tokio::sync::mpsc::error::TryRecvError::Disconnected;
+    let r = rig();
+    r.put(Proc {
+        detached: true,
+        ..proc(1, "c")
+    });
+    r.procs.shutdown();
+    let (control, mut told) = unbounded_channel();
+    r.with(1, |p| p.take_hold(control, true));
+    // Not told to end, and nothing keeps the one that watches over it.
+    assert_eq!(told.try_recv(), Err(Disconnected));
+    // While Galamay goes on, it stays in hand like any other.
+    r.put(Proc {
+        detached: true,
+        ..proc(2, "c")
+    });
+    let (control, mut told) = unbounded_channel();
+    r.with(2, |p| p.take_hold(control, false));
+    r.procs.stop("p2").unwrap();
+    assert_eq!(told.try_recv(), Ok(Control::Kill));
 }

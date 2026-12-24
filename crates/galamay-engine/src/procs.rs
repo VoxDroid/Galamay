@@ -842,6 +842,17 @@ impl Proc {
         self.ended.is_none()
     }
 
+    /// Keeps `control`, the way to end the process, now that the system has
+    /// started it. It counted as running before that, so its end may have been
+    /// asked for with nobody there to hear it: it is told now. One that Galamay
+    /// left running because it quits meanwhile (`closed`) is not held on to.
+    fn take_hold(&mut self, control: tokio::sync::mpsc::UnboundedSender<Control>, closed: bool) {
+        if self.stop_by.is_some() {
+            let _ = control.send(Control::Kill);
+        }
+        self.control = (!(closed && self.detached)).then_some(control);
+    }
+
     fn short_command(&self, max: usize) -> String {
         let name = self
             .program
@@ -1041,13 +1052,7 @@ pub(crate) fn child_env(c: &mut std::process::Command) {
 /// With `KillOnDrop` Windows also ends them all when Galamay itself is ended
 /// or crashes, for the job is then closed.
 pub(crate) fn together(cmd: &mut process_wrap::tokio::CommandWrap) -> String {
-    static STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let mark = format!(
-        "{}-{}-{}",
-        std::process::id(),
-        wall_ms(SystemTime::now()),
-        STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    );
+    let mark = new_mark();
     #[cfg(windows)]
     {
         use process_wrap::tokio::{CreationFlags, JobObject};
@@ -1065,19 +1070,83 @@ pub(crate) fn together(cmd: &mut process_wrap::tokio::CommandWrap) -> String {
     mark
 }
 
+/// [`together`] for a command that is waited for on the thread that started
+/// it; [`end_together`] ends them all.
+pub(crate) fn together_std(cmd: &mut process_wrap::std::CommandWrap) -> String {
+    let mark = new_mark();
+    #[cfg(windows)]
+    {
+        use process_wrap::std::{CreationFlags, JobObject};
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.wrap(JobObject);
+        cmd.wrap(CreationFlags(CREATE_NO_WINDOW));
+    }
+    #[cfg(unix)]
+    {
+        cmd.command_mut().env(MARK, &mark);
+        cmd.wrap(process_wrap::std::ProcessGroup::leader());
+    }
+    mark
+}
+
+/// A name for one started command, unlike any other.
+fn new_mark() -> String {
+    static STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    format!(
+        "{}-{}-{}",
+        std::process::id(),
+        wall_ms(SystemTime::now()),
+        STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
+}
+
+/// Ends a program started with [`together_std`] and everything it started,
+/// and waits for the first process. `ended` says that the first one had
+/// ended and was waited for already.
+#[cfg_attr(windows, allow(unused_variables))]
+pub(crate) fn end_together(
+    child: &mut dyn process_wrap::std::ChildWrapper,
+    mark: &str,
+    ended: bool,
+) {
+    #[cfg(unix)]
+    end_group(Some(child.id()), ended, &mut || {
+        let _ = child.start_kill();
+    });
+    #[cfg(not(unix))]
+    let _ = child.start_kill();
+    #[cfg(unix)]
+    end_marked(mark);
+    let _ = child.inner_mut().wait();
+}
+
 /// The variable that names the command a process belongs to.
 #[cfg(unix)]
 const MARK: &str = "GALAMAY_STARTED_BY";
+
+/// Ends the process group named after `first` with `end`. `waited` says that
+/// the first process has ended and was waited for: its number is then free,
+/// and a process that has it now is not of this group, so nothing is ended.
+#[cfg(unix)]
+fn end_group(first: Option<u32>, waited: bool, end: &mut dyn FnMut()) {
+    let free = || {
+        first
+            .and_then(|p| i32::try_from(p).ok())
+            .and_then(rustix::process::Pid::from_raw)
+            .is_some_and(|p| rustix::process::test_kill_process(p).is_err())
+    };
+    if !waited || free() {
+        end();
+    }
+}
 
 /// Ends every process that carries `mark`, also one started meanwhile.
 #[cfg(unix)]
 fn end_marked(mark: &str) {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
     let wanted = format!("{MARK}={mark}");
-    for _ in 0..5 {
-        let Ok(mut sys) = System::new() else {
-            return;
-        };
+    // Ends also where the list of processes cannot be read.
+    for mut sys in (0..5).map_while(|_| System::new().ok()) {
         let _ = sys.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
@@ -1137,19 +1206,10 @@ impl Together {
 
     /// Ends the program and everything it started.
     pub(crate) fn end_all(&mut self) {
-        // Once the first process has ended and was waited for, its number is
-        // free; a process that has it now is not of this group.
         #[cfg(unix)]
-        let group = self.child.id().is_some()
-            || self
-                .first
-                .and_then(|p| i32::try_from(p).ok())
-                .and_then(rustix::process::Pid::from_raw)
-                .is_some_and(|p| rustix::process::test_kill_process(p).is_err());
-        #[cfg(unix)]
-        if group {
+        end_group(self.first, self.child.id().is_none(), &mut || {
             let _ = self.child.start_kill();
-        }
+        });
         #[cfg(not(unix))]
         let _ = self.child.start_kill();
         #[cfg(unix)]
@@ -1777,8 +1837,9 @@ impl Procs {
         }
         {
             let mut st = self.lock();
+            let closed = st.closed;
             st.procs.get_mut(&n).into_iter().for_each(|p| {
-                p.control = Some(tx.clone());
+                p.take_hold(tx.clone(), closed);
                 p.streams_open = streams;
                 p.stdin = stdin.clone();
                 if let Some(s) = shell {
@@ -3492,6 +3553,18 @@ impl Procs {
 
     // ---- logs ---------------------------------------------------------------
 
+    /// `None` when `path` is no file a terminal line saves its state to.
+    /// Else whether the line is of this run of Galamay: then it may still
+    /// run and write it. The one rule both ways of deleting logs keep to.
+    fn state_of_this_run(&self, path: &Path) -> Option<bool> {
+        path.extension()
+            .filter(|x| *x == crate::terminal::STATE_EXT)?;
+        Some(
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(&self.inner.run_tag)),
+        )
+    }
+
     /// Deletes logs as the retention setting and the caps say. Logs of
     /// running processes are kept.
     pub(crate) fn sweep_logs(&self) {
@@ -3524,14 +3597,10 @@ impl Procs {
                 // The state of a terminal is no log: it is deleted when its
                 // line ends, and here when Galamay ended before the line.
                 let path = e.path();
-                if path
-                    .extension()
-                    .is_none_or(|x| x != crate::terminal::STATE_EXT)
-                {
+                let Some(this_run) = self.state_of_this_run(&path) else {
                     return true;
-                }
-                let name = e.file_name().to_string_lossy().into_owned();
-                if !name.starts_with(&self.inner.run_tag) {
+                };
+                if !this_run {
                     let _ = fs::remove_file(&path);
                 }
                 false
@@ -3576,33 +3645,37 @@ impl Procs {
     /// "Clear now": deletes every log of a process that is not running.
     /// Returns how many files were deleted.
     pub(crate) fn clear_logs(&self) -> usize {
-        let keep: Vec<PathBuf> = {
-            let st = self.lock();
-            st.procs
-                .values()
-                .filter(|p| p.running())
-                .flat_map(|p| {
-                    let mut v = p.log.as_ref().map(Log::files).unwrap_or_default();
-                    v.push(
-                        self.inner
-                            .dir
-                            .join(format!("{}-p{}.out", self.inner.run_tag, p.n)),
-                    );
-                    v
-                })
-                .collect()
-        };
+        // Held to the end: a process that starts meanwhile would have a new
+        // log that is not among those to keep.
+        let mut st = self.lock();
+        let keep: Vec<PathBuf> = st
+            .procs
+            .values()
+            .filter(|p| p.running())
+            .flat_map(|p| {
+                let mut v = p.log.as_ref().map(Log::files).unwrap_or_default();
+                v.push(
+                    self.inner
+                        .dir
+                        .join(format!("{}-p{}.out", self.inner.run_tag, p.n)),
+                );
+                v
+            })
+            .collect();
         let Ok(rd) = fs::read_dir(&self.inner.dir) else {
             return 0;
         };
         let mut n = 0;
         for e in rd.filter_map(Result::ok) {
             let p = e.path();
-            if !keep.contains(&p) && p.is_file() && remove_log(&p).is_ok() {
+            if self.state_of_this_run(&p) != Some(true)
+                && !keep.contains(&p)
+                && p.is_file()
+                && remove_log(&p).is_ok()
+            {
                 n += 1;
             }
         }
-        let mut st = self.lock();
         for p in st.procs.values_mut().filter(|p| !p.running()) {
             if let Some(l) = p.log.as_mut() {
                 l.problem = Some("Log cleared.".into());

@@ -9,6 +9,8 @@ use std::ffi::OsString;
 use std::sync::Mutex;
 
 use super::*;
+#[cfg(windows)]
+use std::process::Command;
 
 /// What a stand-in clipboard answers, and what was put on it.
 #[derive(Clone, Default)]
@@ -237,16 +239,77 @@ fn the_version_is_the_first_line_of_the_output_or_of_the_errors() {
     );
 }
 
+/// Whether a process runs whose command line holds `marker`.
+fn runs(marker: &str) -> bool {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let mut sys = System::new().unwrap();
+    let _ = sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+    );
+    sys.processes().values().any(|p| {
+        let line: Vec<_> = p.cmd().iter().map(|a| a.to_string_lossy()).collect();
+        line.join(" ").contains(marker)
+    })
+}
+
+/// Waits until `runs(marker)` is `want`. The programs below run for longer
+/// than the wait, so one that is gone in it was ended.
+fn wait_for(marker: &str, want: bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while runs(marker) != want {
+        assert!(Instant::now() < deadline, "{marker}: still not {want}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A wait of a minute with a command line no other process has: the words
+/// that find it, and the commands for Windows and elsewhere.
+fn long_wait(n: u32) -> (String, String) {
+    let n = std::process::id() % 10_000 + n;
+    if cfg!(windows) {
+        let marker = format!("-w {n}");
+        (marker.clone(), format!("ping -n 60 {marker} 127.0.0.1"))
+    } else {
+        let marker = format!("60.{n}");
+        (marker.clone(), format!("sleep {marker}"))
+    }
+}
+
 #[test]
 fn a_program_that_takes_too_long_for_its_version_is_ended() {
+    let (marker, wait) = long_wait(20_000);
+    let (windows, unix) = (
+        format!("{wait} >nul& echo late"),
+        format!("{wait}; echo late"),
+    );
+    let started = Instant::now();
+    // Long enough for the program to be seen on a computer that is busy.
+    let lookup = std::thread::spawn(move || line_of(&windows, &unix, Duration::from_secs(15)));
+    wait_for(&marker, true);
+    assert_eq!(lookup.join().unwrap(), None);
+    assert!(started.elapsed() < Duration::from_secs(35));
+    wait_for(&marker, false);
+}
+
+/// A helper it leaves running holds the pipes its line is read from.
+#[test]
+fn what_a_program_leaves_running_is_ended_and_does_not_hold_up_the_lookup() {
+    let (marker, wait) = long_wait(30_000);
     let started = Instant::now();
     let got = line_of(
-        "ping -n 8 127.0.0.1 >nul& echo late",
-        "sleep 8; echo late",
-        Duration::from_millis(300),
+        &format!("echo v1& start /b {wait}"),
+        &format!("echo v1; {wait} &"),
+        Duration::from_secs(10),
     );
-    assert_eq!(got, None);
-    assert!(started.elapsed() < Duration::from_secs(6));
+    assert_eq!(got.as_deref(), Some("v1"));
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+    wait_for(&marker, false);
 }
 
 #[test]
@@ -301,6 +364,15 @@ fn the_real_screen_and_its_windows_are_captured() -> Result<(), String> {
     real_desktop()?;
     let screen = backends().screen;
     assert!(screen.screen_count()? >= 1);
+    // With one screen there is nothing to sort, so the main one is asked for
+    // itself.
+    #[cfg(windows)]
+    assert!(
+        Xcap.screens()?
+            .iter()
+            .any(|m| m.main_screen() == Some(true)),
+        "no screen says it is the main one"
+    );
     let picture = screen.capture_screen(1)?;
     assert!(picture.width > 0 && picture.height > 0);
     assert_eq!(

@@ -611,16 +611,31 @@ async fn a_hook_that_does_not_read_its_input_is_not_waited_for() {
 /// ended first.
 fn slow(dir: &Path, name: &str) -> (SavedHook, PathBuf) {
     let marker = dir.join(format!("{name}.done"));
+    let started = marker.with_extension("started");
     let h = script(
         dir,
         name,
         &format!(
-            "ping -n 5 127.0.0.1 >nul\necho x > \"{}\"",
+            "echo x > \"{}\"\nping -n 5 127.0.0.1 >nul\necho x > \"{}\"",
+            started.display(),
             marker.display()
         ),
-        &format!("sleep 4\necho x > '{}'", marker.display()),
+        &format!(
+            "echo x > '{}'\nsleep 4\necho x > '{}'",
+            started.display(),
+            marker.display()
+        ),
     );
     (h, marker)
+}
+
+/// Waits until `file` is there.
+async fn there(file: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !file.exists() {
+        assert!(Instant::now() < deadline, "{} never came", file.display());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 #[tokio::test]
@@ -655,8 +670,9 @@ async fn a_stop_ends_a_running_hook() {
     let (h, marker) = slow(dir.path(), "a");
     let stop = Arc::new(AtomicBool::new(false));
     let stops = Stops(vec![stop.clone()]);
+    let started = marker.with_extension("started");
     let press = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        there(&started).await;
         stop.store(true, Ordering::SeqCst);
     });
     let ran = run_one(&h, b"{}".to_vec(), &[], &stops).await;
@@ -823,9 +839,12 @@ async fn a_guard_that_is_slow_broken_or_stopped_refuses_the_call() {
     runner.begin("t", during);
     let running = runner.clone();
     let asked = request.clone();
+    // Left by the run that took too long, above.
+    let started = marker.with_extension("started");
+    let _ = fs::remove_file(&started);
     let answer =
         tokio::task::spawn_blocking(move || running.before("t", &asked, &CallPlace::default()));
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    there(&started).await;
     stop.store(true, Ordering::SeqCst);
     let answer = answer.await.unwrap();
     let why = answer.refusal.clone().unwrap();
@@ -1041,14 +1060,49 @@ fn runner_with(dir: &Path, hooks: Vec<SavedHook>) -> HookRunner {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hook_that_is_off_or_a_batch_that_is_unknown_runs_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let mut off = hook("off", &shell());
-    off.enabled = false;
-    let runner = runner_with(dir.path(), vec![off.clone()]);
-    let request = Request::new("c", "fs.write", json!({"path": "/work/a"}));
-    assert_eq!(
-        runner.before("t", &request, &CallPlace::default()),
-        BeforeAnswer::default()
+    let ran_file = dir.path().join("ran.txt");
+    let on = script(
+        dir.path(),
+        "mark",
+        &format!("echo x > \"{}\"", ran_file.display()),
+        &format!("echo x > '{}'", ran_file.display()),
     );
+    let mut off = on.clone();
+    off.enabled = false;
+    let request = Request::new("c", "fs.write", json!({"path": "/work/a"}));
+    let before = |runner: HookRunner, task: &'static str| {
+        let request = request.clone();
+        tokio::task::spawn_blocking(move || runner.before(task, &request, &CallPlace::default()))
+    };
+
+    // Off: the call goes on as if there were no hook.
+    let data = tempfile::tempdir().unwrap();
+    let answer = before(runner_with(data.path(), vec![off.clone()]), "t")
+        .await
+        .unwrap();
+    assert_eq!(answer, BeforeAnswer::default());
+    assert!(!ran_file.exists(), "a hook that is off ran");
+
+    // A batch nobody told the runner of: the guard cannot look at the call.
+    let data = tempfile::tempdir().unwrap();
+    let answer = before(runner_with(data.path(), vec![on.clone()]), "other")
+        .await
+        .unwrap();
+    let why = answer.refusal.unwrap();
+    assert!(why.contains("Nothing was run"), "{why}");
+    assert!(!ran_file.exists(), "a hook ran for an unknown batch");
+
+    // The same hook, on and in a batch that is known, does run.
+    let data = tempfile::tempdir().unwrap();
+    let answer = before(runner_with(data.path(), vec![on]), "t")
+        .await
+        .unwrap();
+    assert_eq!(answer.refusal, None, "{answer:?}");
+    assert!(ran_file.exists());
+
+    // Nor is a hook run by itself without a batch.
+    let data = tempfile::tempdir().unwrap();
+    let runner = runner_with(data.path(), Vec::new());
     let ran =
         tokio::task::spawn_blocking(move || runner.run(&off, Vec::new(), None, &Stops::default()))
             .await
