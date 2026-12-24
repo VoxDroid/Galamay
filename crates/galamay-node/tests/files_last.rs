@@ -241,3 +241,29 @@ fn a_long_extension_is_not_given_to_the_attached_file() {
         assert_eq!(files[0].ext.as_deref(), ext, "{name}");
     }
 }
+
+#[test]
+fn a_read_from_the_very_end_of_a_pdfs_text_gives_nothing_more() {
+    let e = Env::new();
+    fs::write(e.sp("a.pdf"), two_pages("some words")).unwrap();
+    let whole = e.ok1("t", "fs.read", json!({"path": e.p("a.pdf")})).body;
+    let total: usize = whole
+        .split(" of its text (")
+        .nth(1)
+        .and_then(|rest| rest.split(' ').next())
+        .unwrap()
+        .parse()
+        .unwrap();
+    let end = e
+        .ok1(
+            "t",
+            "fs.read",
+            json!({"path": e.p("a.pdf"), "offset": total}),
+        )
+        .body;
+    assert!(
+        end.contains(&format!("This is bytes {total} to {total} of its text")),
+        "{end}"
+    );
+    assert!(end.ends_with("the end of the text.\n"), "{end}");
+}
