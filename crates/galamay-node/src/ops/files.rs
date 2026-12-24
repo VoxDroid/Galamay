@@ -181,7 +181,7 @@ impl Inner {
         let need = usize::try_from(offset.saturating_add(max_bytes).saturating_add(1))
             .unwrap_or(usize::MAX);
         // A hostile file must never take the node down: a panic is an error.
-        let read = std::panic::catch_unwind(|| pdf::extract(&data, need));
+        let read = std::panic::catch_unwind(|| pdf::extract(&data, need, path));
         let r = match read {
             Ok(Ok(r)) => r,
             Ok(Err(PdfError::Encrypted)) => {

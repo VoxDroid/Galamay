@@ -656,7 +656,7 @@ pub(crate) fn schema(
     let mut late = false;
     for (name, kind) in &objects {
         // Views on views take long to look at, before a query runs.
-        late = Instant::now() >= o.deadline;
+        late = Instant::now() >= o.deadline || crate::fault::at("sqlite.describe", path).is_err();
         if late {
             break;
         }
@@ -1017,15 +1017,15 @@ mod tests {
         }
         c.execute_batch(&sql).unwrap();
         drop(c);
-        let limits = QueryLimits {
-            time: Duration::from_millis(500),
-        };
-        let start = Instant::now();
-        let out = schema(data.path(), &p, None, limits).unwrap();
-        assert!(start.elapsed() < Duration::from_secs(20));
+        // The time runs out after two of them.
+        let late = crate::fault::arm("sqlite.describe", d.path(), 2, std::io::ErrorKind::TimedOut);
+        let out = schema(data.path(), &p, None, QueryLimits::default()).unwrap();
+        assert_eq!(late.fired(), 1);
         assert!(out.contains("1 tables and 314 views"), "{out}");
         assert!(out.contains("table a (1 columns)"), "{out}");
+        assert!(!out.contains("view w7"), "{out}");
         assert!(out.contains("looking at the rest took too long"), "{out}");
+        drop(late);
         // One of them alone is shown.
         let one = schema(data.path(), &p, Some("w7"), QueryLimits::default()).unwrap();
         assert!(one.contains("view w7 (1 columns)"), "{one}");

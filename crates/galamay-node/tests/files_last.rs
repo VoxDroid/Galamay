@@ -5,9 +5,10 @@
 mod common;
 
 use std::fs;
+use std::io::ErrorKind;
 
 use common::*;
-use galamay_node::{Node, Status};
+use galamay_node::{Node, Status, fault};
 use rusqlite::Connection;
 use serde_json::json;
 
@@ -16,52 +17,28 @@ fn define(data: &mut Vec<u8>, num: u32, body: &str) {
     data.extend_from_slice(format!("{num} 0 obj\n{body}\nendobj\n").as_bytes());
 }
 
-/// A PDF of very many pages that share a large list of resources, so that
-/// reading it is stopped by the time limit. Only the first page shows `text`.
-fn slow_pdf(text: &str) -> Vec<u8> {
-    let pages = 4_000;
-    let kids: String = (0..pages).map(|i| format!("{} 0 R ", i + 10)).collect();
+/// A PDF of two pages, the first of which shows `text`.
+fn two_pages(text: &str) -> Vec<u8> {
     let mut data = b"%PDF-1.5\n".to_vec();
     define(&mut data, 1, "<< /Type /Catalog /Pages 2 0 R >>");
-    define(&mut data, 2, &format!("<< /Kids [{kids}] >>"));
+    define(&mut data, 2, "<< /Kids [3 0 R 6 0 R] >>");
     define(
         &mut data,
         3,
-        &format!(
-            "<< /Font << /F1 5 0 R >> /Pad [{}] >>",
-            "0 ".repeat(199_000)
-        ),
+        "<< /Type /Page /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
     );
     let show = format!("BT /F1 12 Tf ({text}) Tj ET");
-    define(
-        &mut data,
-        5,
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-    );
     define(
         &mut data,
         4,
         &format!("<< /Length {} >>\nstream\n{show}\nendstream", show.len()),
     );
-    // Much to read through on every other page, and no text in it.
-    let busy = "q Q ".repeat(100_000);
     define(
         &mut data,
-        6,
-        &format!("<< /Length {} >>\nstream\n{busy}\nendstream", busy.len()),
+        5,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
     );
-    for i in 0..pages {
-        let contents = if i == 0 {
-            "/Contents 4 0 R"
-        } else {
-            "/Contents 6 0 R"
-        };
-        define(
-            &mut data,
-            i + 10,
-            &format!("<< /Type /Page /Resources 3 0 R {contents} >>"),
-        );
-    }
+    define(&mut data, 6, "<< /Type /Page >>");
     data.extend_from_slice(b"trailer\n<< /Root 1 0 R >>\n");
     data
 }
@@ -107,21 +84,31 @@ fn a_file_that_cannot_be_opened_is_not_attached() {
 #[test]
 fn a_pdf_that_takes_too_long_to_index_is_given_up() {
     let e = Env::new();
-    let mut data = b"%PDF-1.5\n".to_vec();
-    data.extend_from_slice("%trailer<<\n".repeat(60_000).as_bytes());
-    fs::write(e.sp("slow.pdf"), data).unwrap();
+    fs::write(e.sp("slow.pdf"), two_pages("never read")).unwrap();
+    let late = fault::arm(
+        "pdf.late",
+        &fs::canonicalize(e.base()).unwrap(),
+        0,
+        ErrorKind::TimedOut,
+    );
     let o = e.run1("t", "fs.read", json!({"path": e.p("slow.pdf")}));
     assert_eq!(o.status, Status::Error, "{}", o.body);
     assert!(o.body.contains("takes too long"), "{}", o.body);
+    assert!(late.fired() > 0);
 }
 
 #[test]
 fn a_pdf_stopped_by_the_time_limit_says_so_with_and_without_text() {
     let e = Env::new();
-    fs::write(e.sp("blank.pdf"), slow_pdf("")).unwrap();
-    let body = e
-        .ok1("t", "fs.read", json!({"path": e.p("blank.pdf")}))
-        .body;
+    fs::write(e.sp("blank.pdf"), two_pages("")).unwrap();
+    fs::write(e.sp("first.pdf"), two_pages("hello")).unwrap();
+    // The first page is read, and the time runs out before the second.
+    let folder = fs::canonicalize(e.base()).unwrap();
+    let read = |name: &str| {
+        let _late = fault::arm("pdf.page", &folder, 1, ErrorKind::TimedOut);
+        e.ok1("t", "fs.read", json!({"path": e.p(name)})).body
+    };
+    let body = read("blank.pdf");
     assert!(
         body.contains("No text was found in the pages read so far"),
         "{body}"
@@ -131,10 +118,7 @@ fn a_pdf_stopped_by_the_time_limit_says_so_with_and_without_text() {
         "{body}"
     );
 
-    fs::write(e.sp("first.pdf"), slow_pdf("hello")).unwrap();
-    let body = e
-        .ok1("t", "fs.read", json!({"path": e.p("first.pdf")}))
-        .body;
+    let body = read("first.pdf");
     assert!(body.contains("hello"), "{body}");
     assert!(
         body.contains("Reading stopped early: reading took too long"),

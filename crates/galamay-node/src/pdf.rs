@@ -11,6 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
+use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -564,6 +565,9 @@ struct Entry {
 
 struct Doc<'a> {
     d: &'a [u8],
+    /// The file that is read, by which a test names it to say that the time
+    /// ran out.
+    from: &'a Path,
     objs: HashMap<u32, Entry>,
     unpacked: usize,
     /// Something was left out because no more may be unpacked.
@@ -605,14 +609,16 @@ impl Trailer {
 impl<'a> Doc<'a> {
     /// Whether the time ran out. Who asks leaves something out when it did.
     fn late(&mut self) -> bool {
-        self.cut |= Instant::now() >= self.deadline;
+        self.cut |=
+            Instant::now() >= self.deadline || crate::fault::at("pdf.late", self.from).is_err();
         self.cut
     }
 
     /// Finds every `N G obj` and the data of the streams that follow.
-    fn index(d: &'a [u8], deadline: Instant) -> (Doc<'a>, Vec<u32>, Trailer) {
+    fn index(d: &'a [u8], from: &'a Path, deadline: Instant) -> (Doc<'a>, Vec<u32>, Trailer) {
         let mut doc = Doc {
             d,
+            from,
             objs: HashMap::new(),
             unpacked: 0,
             full: false,
@@ -1619,13 +1625,19 @@ fn tidy(text: &str) -> String {
 }
 
 /// Reads the text of `data` page by page until at least `need` bytes of text
-/// are held (or the PDF ends, or a limit is reached).
-pub(crate) fn extract(data: &[u8], need: usize) -> Result<PdfText, PdfError> {
-    extract_until(data, need, Instant::now() + TIME_MAX)
+/// are held (or the PDF ends, or a limit is reached). `from` is the file the
+/// bytes are from.
+pub(crate) fn extract(data: &[u8], need: usize, from: &Path) -> Result<PdfText, PdfError> {
+    extract_until(data, need, from, Instant::now() + TIME_MAX)
 }
 
-fn extract_until(data: &[u8], need: usize, deadline: Instant) -> Result<PdfText, PdfError> {
-    let (mut doc, object_streams, trailer) = Doc::index(data, deadline);
+fn extract_until(
+    data: &[u8],
+    need: usize,
+    from: &Path,
+    deadline: Instant,
+) -> Result<PdfText, PdfError> {
+    let (mut doc, object_streams, trailer) = Doc::index(data, from, deadline);
     if trailer.encrypted {
         return Err(PdfError::Encrypted);
     }
@@ -1674,6 +1686,8 @@ fn extract_until(data: &[u8], need: usize, deadline: Instant) -> Result<PdfText,
             }
             break;
         }
+        // A test can say that the time ran out before a chosen page.
+        reader.doc.cut |= crate::fault::at("pdf.page", from).is_err();
         if reader.doc.late() {
             result.done = false;
             result.stopped = Some(STOPPED_LATE);
@@ -1774,6 +1788,11 @@ impl Doc<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As the program reads it, a file no failure is armed for.
+    fn extract(data: &[u8], need: usize) -> Result<PdfText, PdfError> {
+        super::extract(data, need, Path::new(""))
+    }
 
     /// A one-font PDF whose pages say `texts`, written by hand.
     pub(crate) fn make(texts: &[&str]) -> Vec<u8> {
@@ -1952,6 +1971,11 @@ mod tests {
 #[cfg(test)]
 mod feature_tests {
     use super::*;
+
+    /// As the program reads it, a file no failure is armed for.
+    fn extract(data: &[u8], need: usize) -> Result<PdfText, PdfError> {
+        super::extract(data, need, Path::new(""))
+    }
     use std::io::Write as _;
 
     /// A PDF of the given objects, numbered from 1, with object 1 the
@@ -2770,10 +2794,10 @@ mod feature_tests {
         let mut data = one_page(SHOW);
         define(&mut data, 10, &object_stream(&[(20, "<< /Type /Page >>")]));
         let past = Instant::now();
-        let (doc, streams, _) = Doc::index(&data, past);
+        let (doc, streams, _) = Doc::index(&data, Path::new(""), past);
         assert!(doc.objs.is_empty() && streams.is_empty());
 
-        let (mut doc, streams, trailers) = Doc::index(&data, far());
+        let (mut doc, streams, trailers) = Doc::index(&data, Path::new(""), far());
         assert_eq!(streams, [10]);
         doc.deadline = past;
         doc.open_object_streams(&streams);
@@ -2784,7 +2808,7 @@ mod feature_tests {
         assert!(doc.cut);
 
         // A page's content is left in the middle.
-        let font = Doc::index(&data, far()).0.font(&Obj::Ref(5));
+        let font = Doc::index(&data, Path::new(""), far()).0.font(&Obj::Ref(5));
         let mut reader = Reader {
             doc: &mut doc,
             out: String::new(),
@@ -2804,7 +2828,7 @@ mod feature_tests {
             data.extend_from_slice(format!("{} 0 obj 1 endobj\n", n + 100).as_bytes());
         }
         define(&mut data, 4, &stream("", b"BT /F1 9 Tf (too late) Tj ET"));
-        let (mut doc, _, _) = Doc::index(&data, far());
+        let (mut doc, _, _) = Doc::index(&data, Path::new(""), far());
         // Five objects of the page and the filler up to the limit.
         assert_eq!(doc.objs.len(), MAX_OBJECTS);
         let text = doc.stream_of(&Obj::Ref(4)).unwrap();
@@ -2825,7 +2849,7 @@ mod feature_tests {
             ],
             "",
         );
-        let (mut doc, _, trailers) = Doc::index(&data, far());
+        let (mut doc, _, trailers) = Doc::index(&data, Path::new(""), far());
         let (pages, capped) = doc.page_list(&trailers);
         let numbers: Vec<u32> = pages.iter().map(|p| p.0).collect();
         assert_eq!(numbers, [3]);
@@ -2847,7 +2871,7 @@ mod feature_tests {
             for i in 0..many {
                 define(&mut data, i + 3, b"<</Type/Page>>");
             }
-            let (mut doc, _, trailers) = Doc::index(&data, far());
+            let (mut doc, _, trailers) = Doc::index(&data, Path::new(""), far());
             let (pages, capped) = doc.page_list(&trailers);
             assert_eq!(pages.len(), MAX_PAGES, "tree: {tree}");
             assert!(capped, "tree: {tree}");
@@ -2896,7 +2920,7 @@ mod feature_tests {
         for n in 1..=20_001 {
             define(&mut data, n, b"<< /Type /Font >>");
         }
-        let (mut doc, _, _) = Doc::index(&data, far());
+        let (mut doc, _, _) = Doc::index(&data, Path::new(""), far());
         for n in 1..=20_001 {
             assert!(doc.font(&Obj::Ref(n)).is_some(), "{n}");
         }
@@ -2981,7 +3005,7 @@ mod feature_tests {
             "",
             vec![stream("", SHOW)],
         );
-        let (mut doc, _, _) = Doc::index(&data, far());
+        let (mut doc, _, _) = Doc::index(&data, Path::new(""), far());
         for n in [4, 6] {
             doc.unpacked = 0;
             assert!(doc.stream_of(&Obj::Ref(n)).is_some(), "{n}");
@@ -3020,36 +3044,30 @@ mod feature_tests {
 
     #[test]
     fn a_reading_that_takes_too_long_is_stopped_and_said() {
-        // Every page names resources that take long to read.
-        let pages = 4_000;
-        let kids: String = (0..pages).map(|i| format!("{} 0 R ", i + 10)).collect();
-        let mut data = b"%PDF-1.5\n".to_vec();
-        define(&mut data, 1, b"<< /Type /Catalog /Pages 2 0 R >>");
-        define(&mut data, 2, format!("<< /Kids [{kids}] >>").as_bytes());
-        define(
-            &mut data,
-            3,
-            format!("<< /Pad [{}] >>", "0 ".repeat(199_000)).as_bytes(),
-        );
-        for i in 0..pages {
-            define(&mut data, i + 10, b"<< /Type /Page /Resources 3 0 R >>");
-        }
-        data.extend_from_slice(b"trailer\n<< /Root 1 0 R >>\n");
-        let r = extract(&data, usize::MAX).unwrap();
-        assert_eq!(r.pages, pages as usize);
+        let data = super::tests::make(&["one", "two", "three"]);
+        let from = Path::new("pdf-reading-too-long");
+        let _late = crate::fault::arm("pdf.page", from, 1, std::io::ErrorKind::TimedOut);
+        let r = super::extract(&data, usize::MAX, from).unwrap();
+        assert_eq!(r.pages, 3);
         assert!(!r.done);
         assert_eq!(r.stopped, Some("reading took too long and was stopped"));
         assert!(r.text.starts_with("--- page 1 ---\n"), "{}", r.text);
+        assert!(!r.text.contains("two"), "{}", r.text);
     }
 
     #[test]
     fn the_time_limit_holds_for_trailers_too() {
         let mut data = one_page(SHOW);
-        data.extend_from_slice("%trailer<<\n".repeat(60_000).as_bytes());
-        let started = Instant::now();
-        assert_eq!(extract(&data, usize::MAX).unwrap_err(), PdfError::TooLong);
-        let took = started.elapsed();
-        assert!(took < TIME_MAX + Duration::from_secs(4), "{took:?}");
+        data.extend_from_slice("%trailer<<\n".repeat(2_000).as_bytes());
+        let from = Path::new("pdf-trailers");
+        // Far more looks at the clock than the few objects of the file take,
+        // so only the trailers can have used them up.
+        let late = crate::fault::arm("pdf.late", from, 1_000, std::io::ErrorKind::TimedOut);
+        assert_eq!(
+            super::extract(&data, usize::MAX, from).unwrap_err(),
+            PdfError::TooLong
+        );
+        assert!(late.fired() > 0);
     }
 
     #[test]
@@ -3082,12 +3100,13 @@ mod feature_tests {
             ],
             "",
         );
-        let soon = Instant::now() + Duration::from_secs(2);
-        let r = extract_until(&data, usize::MAX, soon).unwrap();
+        let from = Path::new("pdf-late-on-its-page");
+        // The time runs out while the page draws.
+        let _late = crate::fault::arm("pdf.late", from, 100, std::io::ErrorKind::TimedOut);
+        let r = extract_until(&data, usize::MAX, from, far()).unwrap();
         assert!(r.text.contains("first"), "{}", r.text);
         assert!(!r.done);
         assert_eq!(r.stopped, Some(STOPPED_LATE));
-        assert!(soon.elapsed() < Duration::from_secs(4));
     }
 
     #[test]
@@ -3107,7 +3126,7 @@ mod feature_tests {
             define(&mut data, 11 + 2 * i, &packed);
         }
         data.extend_from_slice(b"trailer\n<< /Root 1 0 R >>\n");
-        let r = extract_until(&data, usize::MAX, far()).unwrap();
+        let r = extract_until(&data, usize::MAX, Path::new(""), far()).unwrap();
         // Eight times 15 MiB fit; the ninth page is not said to be empty
         // without a word of why.
         assert_eq!(r.text.matches("word").count(), 8);
@@ -3132,10 +3151,12 @@ mod feature_tests {
             1,
             &stream(&dict, format!("{pairs}{object}").as_bytes()),
         );
-        let (mut doc, streams, trailer) = Doc::index(&data, far());
+        let from = Path::new("pdf-objects-at-one-place");
+        let (mut doc, streams, trailer) = Doc::index(&data, from, far());
         doc.open_object_streams(&streams);
         assert_eq!(doc.objs.len(), 90_001);
-        doc.deadline = Instant::now() + Duration::from_secs(2);
+        // A few of the objects are looked at before the time runs out.
+        let _late = crate::fault::arm("pdf.late", from, 20, std::io::ErrorKind::TimedOut);
         let (pages, _) = doc.page_list(&trailer);
         assert!(!pages.is_empty());
         assert!(pages.iter().all(|p| p.1.is_none()));
@@ -3152,7 +3173,7 @@ mod feature_tests {
         for i in 0..5 {
             define(&mut data, i + 1, &part(100 + 99_000 * i as usize));
         }
-        let (mut doc, streams, _) = Doc::index(&data, far());
+        let (mut doc, streams, _) = Doc::index(&data, Path::new(""), far());
         doc.open_object_streams(&streams);
         assert_eq!(doc.objs.len(), MAX_OBJECTS);
     }
@@ -3279,7 +3300,7 @@ mod feature_tests {
             9,
             &stream("/Type /ObjStm /N 1 /First 4", b"8 0 (held)"),
         );
-        let (mut doc, streams, _) = Doc::index(&data, far());
+        let (mut doc, streams, _) = Doc::index(&data, Path::new(""), far());
         doc.open_object_streams(&streams);
         assert!(!doc.objs.contains_key(&8));
     }
@@ -3287,7 +3308,7 @@ mod feature_tests {
     #[test]
     fn past_its_time_nothing_is_unpacked_and_no_page_is_visited() {
         let data = one_page(SHOW);
-        let (mut doc, _, trailer) = Doc::index(&data, far());
+        let (mut doc, _, trailer) = Doc::index(&data, Path::new(""), far());
         doc.deadline = Instant::now();
         assert!(doc.decode(&Dict::new(), Some((0, 4))).is_none());
         let (pages, _) = doc.page_list(&trailer);
@@ -3308,7 +3329,7 @@ mod feature_tests {
             ],
             "",
         );
-        let (mut doc, _, trailer) = Doc::index(&data, far());
+        let (mut doc, _, trailer) = Doc::index(&data, Path::new(""), far());
         let (pages, capped) = doc.page_list(&trailer);
         assert!(pages.is_empty());
         assert!(capped);
@@ -3346,9 +3367,9 @@ mod feature_tests {
         // The catalog is written in the trailer itself, so nothing has to be
         // loaded before the walk.
         let data = b"%PDF-1.5\n2 0 obj\n<< /Type /Page >>\nendobj\ntrailer\n<< /Root << /Pages 2 0 R >> >>\n";
-        let (mut doc, _, trailer) = Doc::index(data, far());
+        let (mut doc, _, trailer) = Doc::index(data, Path::new(""), far());
         assert_eq!(doc.page_list(&trailer).0.len(), 1);
-        let (mut doc, _, trailer) = Doc::index(data, far());
+        let (mut doc, _, trailer) = Doc::index(data, Path::new(""), far());
         doc.deadline = Instant::now();
         assert!(doc.page_list(&trailer).0.is_empty());
         assert!(doc.cut);
