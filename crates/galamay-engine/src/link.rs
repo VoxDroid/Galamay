@@ -211,6 +211,16 @@ async fn read_head(tcp: &mut TcpStream) -> Option<(Vec<u8>, Vec<u8>)> {
     }
 }
 
+/// Only this computer is served: a peer that is not the loopback cannot
+/// arrive on a 127.0.0.1 socket, and is refused all the same.
+fn local_only(peer: std::net::SocketAddr) -> std::io::Result<()> {
+    if peer.ip().is_loopback() {
+        Ok(())
+    } else {
+        Err(std::io::ErrorKind::PermissionDenied.into())
+    }
+}
+
 /// Accepts connections until `shutdown` turns true.
 pub(crate) async fn accept_loop(
     shared: Arc<Shared>,
@@ -223,15 +233,17 @@ pub(crate) async fn accept_loop(
             r = listener.accept() => r,
             _ = shutdown.changed() => break,
         };
-        let Ok((tcp, peer)) = accepted else {
+        let taken = accepted.and_then(|(tcp, peer)| {
+            local_only(peer)
+                .and_then(|()| galamay_node::fault::at("link.accept", &shared.home))
+                .map(|()| tcp)
+        });
+        let Ok(tcp) = taken else {
             // Accept errors (for example too many open files) are transient;
             // pause briefly so a persistent error does not spin.
             tokio::time::sleep(Duration::from_millis(20)).await;
             continue;
         };
-        if !peer.ip().is_loopback() {
-            continue; // cannot happen on a 127.0.0.1 socket; refuse anyway
-        }
         let admitted =
             shared
                 .conns()
@@ -338,10 +350,12 @@ async fn upgrade(shared: &Shared, tcp: &mut TcpStream) -> Option<(String, Vec<u8
     );
     let wrote =
         tokio::time::timeout(Duration::from_secs(5), tcp.write_all(response.as_bytes())).await;
-    if !matches!(wrote, Ok(Ok(()))) {
-        return None;
-    }
-    Some((accepted.origin, rest))
+    wrote
+        .map_err(std::io::Error::from)
+        .and_then(std::convert::identity)
+        .and_then(|()| galamay_node::fault::at("link.upgrade", &shared.home))
+        .ok()
+        .map(|()| (accepted.origin, rest))
 }
 
 /// Removes the connection from the table when its task ends, however it
@@ -475,20 +489,20 @@ impl Conn {
     }
 
     fn send(&self, message: EngineMessage) -> bool {
-        let Some(id) = self.shared.msg_id() else {
-            return true;
-        };
         let kind = message.type_name();
-        match crate::frames::encode_checked(Envelope::new(id, message)) {
-            Ok(text) => self.push(Outbound::Text(text)),
-            Err(len) => {
-                // Ruled out by the limits of section 3, "Frame size".
-                self.shared.emit(crate::events::EngineEvent::Warning {
-                    message: crate::frames::too_large_warning(kind, len),
-                });
-                true
+        // An id is "e" and a number, which is always within the length rule.
+        self.shared.msg_id().is_none_or(|id| {
+            match crate::frames::encode_checked(Envelope::new(id, message)) {
+                Ok(text) => self.push(Outbound::Text(text)),
+                Err(len) => {
+                    // Ruled out by the limits of section 3, "Frame size".
+                    self.shared.emit(crate::events::EngineEvent::Warning {
+                        message: crate::frames::too_large_warning(kind, len),
+                    });
+                    true
+                }
             }
-        }
+        })
     }
 
     fn error(&self, re: Option<MessageId>, code: ErrorCode, message: impl Into<String>) -> bool {
@@ -747,43 +761,19 @@ impl Conn {
         // From here the attempt ends exactly once: failed below, by the tag,
         // or when the connection ends.
         self.attempt.serial = Some(attempt.serial);
-        // The engine makes its own codes, always six digits; the check keeps
-        // the draw below from looping on anything else.
-        if !is_code(&attempt.code) {
-            let _ = self.attempt.fail();
-            let _ = self.error(
-                Some(id),
-                ErrorCode::Internal,
-                "Pairing did not finish: the pairing code is not six digits.",
-            );
-            return Flow::Close(INTERNAL);
-        }
-        // A scalar of zero is drawn again (section 2). With 64 random bytes
-        // reduced modulo the group order that happens once in about 2^252
-        // draws, so the loop runs once.
-        let party = loop {
-            let seed = match new_scalar_seed(&self.shared.home) {
-                Ok(s) => s,
-                Err(e) => {
-                    let _ = self.attempt.fail();
-                    let _ = self.error(
-                        Some(id),
-                        ErrorCode::Internal,
-                        format!("Pairing did not finish: {e}"),
-                    );
-                    return Flow::Close(INTERNAL);
-                }
-            };
-            if let Some(p) = Party::new(
-                PairRole::Engine,
-                &attempt.code,
-                &self.origin,
-                ex.port,
-                &ex.ne,
-                &ex.ng,
-                &seed,
-            ) {
-                break p;
+        let drawn = engine_party(&attempt.code, &self.origin, ex, || {
+            new_scalar_seed(&self.shared.home).map_err(|e| e.to_string())
+        });
+        let party = match drawn {
+            Ok(party) => party,
+            Err(why) => {
+                let _ = self.attempt.fail();
+                let _ = self.error(
+                    Some(id),
+                    ErrorCode::Internal,
+                    format!("Pairing did not finish: {why}"),
+                );
+                return Flow::Close(INTERNAL);
             }
         };
         let Some(keys) = party.finish(share) else {
@@ -960,29 +950,22 @@ impl Conn {
             }
         }
         let now = self.shared.now();
-        let ok = {
-            let pairing = self.shared.pairing();
-            if pending {
-                pairing.check_pending_proof(self.id, proof, ex, &self.origin, now)
-            } else {
-                pairing.check_extension_proof(proof, ex, &self.origin)
-            }
-        };
-        if ok && pending {
-            let promoted = self.shared.pairing().promote(self.id, now);
-            self.attempt.pending = None;
-            match promoted {
-                Ok(Some(p)) => {
+        let ok = if pending {
+            // The proof is checked and the pairing stored under one lock, so
+            // nothing can drop it in between.
+            let confirmed = self
+                .shared
+                .pairing()
+                .confirm(self.id, proof, ex, &self.origin, now);
+            match confirmed {
+                Some(Ok(p)) => {
+                    self.attempt.pending = None;
                     self.shared.emit(EngineEvent::Paired { origin: p.origin });
                     self.shared.report_pairing_ends();
+                    true
                 }
-                Ok(None) => {
-                    // Dropped in the meantime (its 10 seconds ran out).
-                    self.shared.report_pairing_ends();
-                    let _ = self.closed(id, ClosedWhy::Unfinished);
-                    return Flow::Close(PAIRING_FAILED);
-                }
-                Err(e) => {
+                Some(Err(e)) => {
+                    self.attempt.pending = None;
                     self.shared.report_pairing_ends();
                     let _ = self.error(
                         Some(id),
@@ -991,8 +974,13 @@ impl Conn {
                     );
                     return Flow::Close(INTERNAL);
                 }
+                None => false,
             }
-        }
+        } else {
+            self.shared
+                .pairing()
+                .check_extension_proof(proof, ex, &self.origin)
+        };
         if !ok {
             // A pending pairing whose session proof is wrong is dropped.
             self.attempt.drop_pending();
@@ -1034,6 +1022,36 @@ impl Conn {
     }
 }
 
+/// The engine's side of one pairing exchange. A scalar of zero is drawn
+/// again (section 2): with 64 random bytes reduced modulo the group order
+/// that happens once in about 2^252 draws.
+fn engine_party(
+    code: &str,
+    origin: &str,
+    ex: &Exchange,
+    mut seed: impl FnMut() -> Result<[u8; 64], String>,
+) -> Result<Party, String> {
+    // The engine makes its own codes, always six digits; the check keeps
+    // the draw below from looping on anything else.
+    if !is_code(code) {
+        return Err("the pairing code is not six digits.".into());
+    }
+    loop {
+        let drawn = Party::new(
+            PairRole::Engine,
+            code,
+            origin,
+            ex.port,
+            &ex.ne,
+            &ex.ng,
+            &seed()?,
+        );
+        if let Some(party) = drawn {
+            return Ok(party);
+        }
+    }
+}
+
 fn ws_config() -> WebSocketConfig {
     WebSocketConfig::default()
         .max_message_size(Some(MAX_FRAME_BYTES))
@@ -1061,41 +1079,10 @@ async fn serve(
         return;
     };
     let ws = WebSocketStream::from_partially_read(tcp, rest, Role::Server, Some(ws_config())).await;
-    let (mut sink, mut stream) = ws.split();
+    let (sink, mut stream) = ws.split();
 
-    let (out_tx, mut out_rx) = mpsc::channel::<Outbound>(shared.limits.outbound_queue.max(8));
-    let writer = tokio::spawn(async move {
-        while let Some(o) = out_rx.recv().await {
-            match o {
-                Outbound::Text(t) => {
-                    if sink.send(Message::text(t)).await.is_err() {
-                        break;
-                    }
-                }
-                Outbound::Batch(frames) => {
-                    let mut ok = true;
-                    for t in frames {
-                        if sink.send(Message::text(t)).await.is_err() {
-                            ok = false;
-                            break;
-                        }
-                    }
-                    if !ok {
-                        break;
-                    }
-                }
-                Outbound::Close(k) => {
-                    let frame = CloseFrame {
-                        code: k.code.into(),
-                        reason: k.reason.into(),
-                    };
-                    let _ = sink.send(Message::Close(Some(frame))).await;
-                    let _ = sink.close().await;
-                    break;
-                }
-            }
-        }
-    });
+    let (out_tx, out_rx) = mpsc::channel::<Outbound>(shared.limits.outbound_queue.max(8));
+    let writer = tokio::spawn(write_out(sink, out_rx));
 
     let mut conn = Conn {
         shared: shared.clone(),
@@ -1119,13 +1106,15 @@ async fn serve(
     let close: Option<Kill> = loop {
         let next = tokio::select! {
             m = stream.next() => m,
-            changed = kill.changed() => {
-                let k = if changed.is_ok() { *kill.borrow() } else { None };
+            _ = kill.changed() => {
+                // Without a reason (the table is gone) it is the engine
+                // that is stopping.
+                let k = *kill.borrow();
                 break Some(k.unwrap_or(KILL_SHUTDOWN));
             }
         };
         match next {
-            None => break None,
+            None | Some(Ok(Message::Close(_))) => break None,
             Some(Err(e)) => {
                 use tokio_tungstenite::tungstenite::Error as WsError;
                 break match e {
@@ -1163,7 +1152,6 @@ async fn serve(
                     reason: "binary frames are not accepted",
                 });
             }
-            Some(Ok(Message::Close(_))) => break None,
             Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
         }
     };
@@ -1179,14 +1167,52 @@ async fn serve(
     }
     drop(conn.out);
     let _ = core_tx.send(CoreMsg::ConnClosed { conn: id }).await;
-    let mut writer = writer;
-    if tokio::time::timeout(Duration::from_secs(2), &mut writer)
-        .await
-        .is_err()
-    {
+    finish(writer, Duration::from_secs(2)).await;
+}
+
+/// Writes the queued frames until a close frame, a failed write or the end
+/// of the queue.
+async fn write_out<S>(mut sink: S, mut queued: mpsc::Receiver<Outbound>)
+where
+    S: futures_util::Sink<Message> + Unpin,
+{
+    while let Some(o) = queued.recv().await {
+        match o {
+            Outbound::Text(t) => {
+                if sink.send(Message::text(t)).await.is_err() {
+                    return;
+                }
+            }
+            Outbound::Batch(frames) => {
+                for t in frames {
+                    if sink.send(Message::text(t)).await.is_err() {
+                        return;
+                    }
+                }
+            }
+            Outbound::Close(k) => {
+                let frame = CloseFrame {
+                    code: k.code.into(),
+                    reason: k.reason.into(),
+                };
+                let _ = sink.send(Message::Close(Some(frame))).await;
+                let _ = sink.close().await;
+                return;
+            }
+        }
+    }
+}
+
+/// Gives the writer `grace` to finish, then ends it: a peer that does not
+/// read must not keep the connection's task.
+async fn finish(mut writer: tokio::task::JoinHandle<()>, grace: Duration) {
+    if tokio::time::timeout(grace, &mut writer).await.is_err() {
         writer.abort();
     }
 }
+
+#[cfg(test)]
+mod rest_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

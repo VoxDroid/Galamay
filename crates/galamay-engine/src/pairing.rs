@@ -763,6 +763,22 @@ impl Pairing {
         Ok(Some(Promoted { origin }))
     }
 
+    /// [`Self::promote`] when `proof` is the extension's session proof under
+    /// the pending `K`. `None` when it is not, or nothing is pending.
+    pub(crate) fn confirm(
+        &mut self,
+        conn: u64,
+        proof: &[u8; 32],
+        ex: &Exchange,
+        origin: &str,
+        now: Duration,
+    ) -> Option<Result<Promoted, EngineError>> {
+        if !self.check_pending_proof(conn, proof, ex, origin, now) {
+            return None;
+        }
+        self.promote(conn, now).transpose()
+    }
+
     /// Connection `conn` ended, or its session exchange failed, while it
     /// held a pending pairing: the pending `K` is dropped, the stored
     /// pairing stays, and the code ends (`unfinished`).
