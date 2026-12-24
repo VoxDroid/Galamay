@@ -10,9 +10,11 @@
 use std::ffi::OsStr;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+use process_wrap::std::{CommandWrap, KillOnDrop};
 
 use super::report::{DiskFact, SystemFacts, plain};
 use super::{Clipboard, ExtraBackends, ScreenSource, SystemSource};
@@ -21,6 +23,7 @@ use super::{
     RawImage,
     desktop::{Desktop, Screens, ShownScreen, ShownWindow, raw, words},
 };
+use crate::procs::{end_together, together_std};
 
 pub(super) fn backends() -> ExtraBackends {
     ExtraBackends {
@@ -261,39 +264,41 @@ fn some_of(pipe: Option<impl Read>) -> String {
 }
 
 /// The first line of what the program prints for `args`, with no shell, no
-/// input and at most `limit` to run.
+/// input and at most `limit` to run. What it started is ended with it.
 fn first_line_of(program: &Path, args: &[&str], limit: Duration) -> Option<String> {
-    let mut cmd = Command::new(program);
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    crate::clean_env(&mut cmd);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // No console window.
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    let mut cmd = CommandWrap::with_new(program, |c| {
+        c.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        crate::clean_env(c);
+    });
+    // Windows also ends them when Galamay is ended meanwhile. Wrapped first,
+    // so that `inner_mut` below is the first process and not all of them.
+    cmd.wrap(KillOnDrop);
+    // No console window on Windows, and one call that ends them all.
+    let mark = together_std(&mut cmd);
     let mut child = cmd.spawn().ok()?;
     let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
+    let ended = loop {
+        // The first process only: what it started is not waited for.
+        match child.inner_mut().try_wait() {
+            Ok(Some(_)) => break true,
             Ok(None) if started.elapsed() < limit => {
                 std::thread::sleep(Duration::from_millis(20));
             }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
+            _ => break false,
         }
+    };
+    // What it left running holds the pipes, and the reading below would wait
+    // for as long as that lives.
+    end_together(&mut *child, &mark, ended);
+    if !ended {
+        return None;
     }
-    let mut text = some_of(child.stdout.take());
+    let mut text = some_of(child.stdout().take());
     if text.trim().is_empty() {
-        text = some_of(child.stderr.take());
+        text = some_of(child.stderr().take());
     }
     let line = plain(text.trim(), 100);
     (!line.is_empty()).then_some(line)

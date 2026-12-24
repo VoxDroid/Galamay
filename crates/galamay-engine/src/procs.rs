@@ -1041,13 +1041,7 @@ pub(crate) fn child_env(c: &mut std::process::Command) {
 /// With `KillOnDrop` Windows also ends them all when Galamay itself is ended
 /// or crashes, for the job is then closed.
 pub(crate) fn together(cmd: &mut process_wrap::tokio::CommandWrap) -> String {
-    static STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let mark = format!(
-        "{}-{}-{}",
-        std::process::id(),
-        wall_ms(SystemTime::now()),
-        STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    );
+    let mark = new_mark();
     #[cfg(windows)]
     {
         use process_wrap::tokio::{CreationFlags, JobObject};
@@ -1063,6 +1057,64 @@ pub(crate) fn together(cmd: &mut process_wrap::tokio::CommandWrap) -> String {
         cmd.wrap(process_wrap::tokio::ProcessGroup::leader());
     }
     mark
+}
+
+/// [`together`] for a command that is waited for on the thread that started
+/// it; [`end_together`] ends them all.
+pub(crate) fn together_std(cmd: &mut process_wrap::std::CommandWrap) -> String {
+    let mark = new_mark();
+    #[cfg(windows)]
+    {
+        use process_wrap::std::{CreationFlags, JobObject};
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.wrap(JobObject);
+        cmd.wrap(CreationFlags(CREATE_NO_WINDOW));
+    }
+    #[cfg(unix)]
+    {
+        cmd.command_mut().env(MARK, &mark);
+        cmd.wrap(process_wrap::std::ProcessGroup::leader());
+    }
+    mark
+}
+
+/// A name for one started command, unlike any other.
+fn new_mark() -> String {
+    static STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    format!(
+        "{}-{}-{}",
+        std::process::id(),
+        wall_ms(SystemTime::now()),
+        STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
+}
+
+/// Ends a program started with [`together_std`] and everything it started,
+/// and waits for the first process. `ended` says that the first one had
+/// ended and was waited for already.
+#[cfg_attr(windows, allow(unused_variables))]
+pub(crate) fn end_together(
+    child: &mut dyn process_wrap::std::ChildWrapper,
+    mark: &str,
+    ended: bool,
+) {
+    // Once the first process was waited for, its number is free; a process
+    // that has it now is not of this group.
+    #[cfg(unix)]
+    let group = !ended
+        || i32::try_from(child.id())
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+            .is_some_and(|p| rustix::process::test_kill_process(p).is_err());
+    #[cfg(unix)]
+    if group {
+        let _ = child.start_kill();
+    }
+    #[cfg(not(unix))]
+    let _ = child.start_kill();
+    #[cfg(unix)]
+    end_marked(mark);
+    let _ = child.inner_mut().wait();
 }
 
 /// The variable that names the command a process belongs to.

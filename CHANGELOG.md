@@ -34,6 +34,9 @@ All notable changes to Galamay. The format follows
 - "Clear now" for process logs no longer deletes the file a running terminal
   line saves its folder and variables to, or the log of a program that starts
   while the logs are being deleted.
+- Asking for the facts of the system could wait far past its time limit when a
+  program asked for its version left a helper running. What such a program
+  starts is now ended with it.
 
 ## [0.4.0] - 2026-12-23
 
