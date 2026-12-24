@@ -65,6 +65,28 @@ impl std::fmt::Display for ConnectError {
 
 impl std::error::Error for ConnectError {}
 
+/// Waits for the connection to `addr`, at most `wait`.
+async fn reach<T>(
+    addr: SocketAddr,
+    wait: Duration,
+    connecting: impl Future<Output = io::Result<T>>,
+) -> Result<T, String> {
+    match tokio::time::timeout(wait, connecting).await {
+        Ok(Ok(stream)) => Ok(stream),
+        Ok(Err(e)) => Err(format!("{addr}: {e}")),
+        Err(_) => Err(format!("{addr}: no answer in time")),
+    }
+}
+
+/// The connection must be to the address that was checked.
+fn arrived(peer: io::Result<SocketAddr>, checked: IpAddr) -> Result<(), String> {
+    let peer = peer.map_err(|e| e.to_string())?;
+    if peer.ip() != checked {
+        return Err("the connection went to another address".into());
+    }
+    Ok(())
+}
+
 /// Makes the connections of one hop. It resolves a name itself, checks every
 /// address, and connects to the addresses it checked.
 #[derive(Clone)]
@@ -118,13 +140,9 @@ impl Pinned {
         let mut last = String::from("no address");
         for ip in ips.into_iter().take(MAX_ADDRESSES) {
             let addr = SocketAddr::new(ip, port);
-            match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
-                Ok(Ok(stream)) => {
-                    // The connection must be to the address that was checked.
-                    let peer = stream.peer_addr().map_err(|e| fail(e.to_string()))?;
-                    if peer.ip() != ip {
-                        return Err(fail("the connection went to another address".into()));
-                    }
+            match reach(addr, CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
+                Ok(stream) => {
+                    arrived(stream.peer_addr(), ip).map_err(fail)?;
                     let _ = stream.set_nodelay(true);
                     self.connected
                         .lock()
@@ -132,8 +150,7 @@ impl Pinned {
                         .push(addr);
                     return Ok(TokioIo::new(stream));
                 }
-                Ok(Err(e)) => last = format!("{addr}: {e}"),
-                Err(_) => last = format!("{addr}: no answer in time"),
+                Err(why) => last = why,
             }
         }
         Err(fail(format!("could not connect to {host} ({last})")))
@@ -241,9 +258,9 @@ pub(crate) struct HopRequest<'a> {
 type HttpsClient =
     hyper_util::client::legacy::Client<hyper_rustls::HttpsConnector<Pinned>, Full<Bytes>>;
 
-fn client(pinned: Pinned) -> Result<HttpsClient, String> {
+fn client(pinned: Pinned, provider: rustls::crypto::CryptoProvider) -> Result<HttpsClient, String> {
     let tls = hyper_rustls::HttpsConnectorBuilder::new()
-        .with_provider_and_webpki_roots(rustls::crypto::ring::default_provider())
+        .with_provider_and_webpki_roots(provider)
         .map_err(|e| format!("secure connections could not be set up ({e})"))?
         .https_or_http()
         .enable_http1()
@@ -258,6 +275,15 @@ fn client(pinned: Pinned) -> Result<HttpsClient, String> {
 /// Sends one request over a new connection and reads the answer, at most
 /// `max_body` bytes of body. An answer with a content encoding is refused.
 pub(crate) async fn send(pinned: Pinned, r: &HopRequest<'_>) -> Result<Hop, String> {
+    send_over(pinned, r, rustls::crypto::ring::default_provider()).await
+}
+
+/// [`send`] with the given ciphers for a secure connection.
+async fn send_over(
+    pinned: Pinned,
+    r: &HopRequest<'_>,
+    provider: rustls::crypto::CryptoProvider,
+) -> Result<Hop, String> {
     let uri: hyper::Uri = r
         .url
         .as_str()
@@ -296,7 +322,7 @@ pub(crate) async fn send(pinned: Pinned, r: &HopRequest<'_>) -> Result<Hop, Stri
     let req = b
         .body(body)
         .map_err(|e| format!("the request could not be built ({e})"))?;
-    let resp = client(pinned)?
+    let resp = client(pinned, provider)?
         .request(req)
         .await
         .map_err(|e| describe(&e))?;
@@ -349,10 +375,7 @@ fn describe(e: &hyper_util::client::legacy::Error) -> String {
     }
     let text = e.to_string();
     if e.is_connect() {
-        let deep = e
-            .source()
-            .map(ToString::to_string)
-            .unwrap_or_else(|| text.clone());
+        let deep = e.source().map_or(text.clone(), ToString::to_string);
         return format!("the connection failed ({deep})");
     }
     format!("the request failed ({text})")
@@ -640,5 +663,100 @@ mod tests {
             .await
             .unwrap();
         assert_eq!((hop.body.as_slice(), hop.more), (&b"abcdefgh"[..], true));
+    }
+
+    #[tokio::test]
+    async fn an_address_that_does_not_answer_is_given_up_on() {
+        let addr = SocketAddr::from(([127, 0, 0, 1], 9));
+        let wait = Duration::from_millis(20);
+        let never = std::future::pending::<io::Result<()>>();
+        assert_eq!(
+            reach(addr, wait, never).await,
+            Err("127.0.0.1:9: no answer in time".into())
+        );
+        let refused = async { Err::<(), _>(io::Error::other("refused")) };
+        assert_eq!(
+            reach(addr, wait, refused).await,
+            Err("127.0.0.1:9: refused".into())
+        );
+        assert_eq!(reach(addr, wait, async { Ok(7) }).await, Ok(7));
+    }
+
+    #[test]
+    fn a_connection_that_is_not_to_the_address_that_was_checked_is_refused() {
+        let checked = IpAddr::from([93, 184, 216, 34]);
+        let to = |ip: [u8; 4]| Ok(SocketAddr::from((ip, 443)));
+        assert_eq!(arrived(to([93, 184, 216, 34]), checked), Ok(()));
+        assert_eq!(
+            arrived(to([127, 0, 0, 1]), checked),
+            Err("the connection went to another address".into())
+        );
+        // A connection that cannot say where it went is not used.
+        assert_eq!(
+            arrived(Err(io::Error::other("gone")), checked),
+            Err("gone".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn without_usable_ciphers_nothing_is_sent() {
+        let url = Url::parse("https://example.test/").unwrap();
+        let mut provider = rustls::crypto::ring::default_provider();
+        provider.cipher_suites.clear();
+        let names = here();
+        let connections = Arc::<Mutex<Vec<SocketAddr>>>::default();
+        let mut through = pinned(names);
+        through.connected = connections.clone();
+        let want_body = |_: &HeaderMap, _: u16| true;
+        let request = HopRequest {
+            method: "GET",
+            url: &url,
+            headers: &[],
+            body: None,
+            accept: "*/*",
+            user_agent: "test",
+            max_body: 100,
+            want_body: &want_body,
+        };
+        let why = send_over(through, &request, provider)
+            .await
+            .map(|h| h.status)
+            .unwrap_err();
+        assert!(
+            why.starts_with("secure connections could not be set up ("),
+            "{why}"
+        );
+        assert!(connections.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_address_that_could_be_read_in_two_ways_is_not_sent_to() {
+        // The address is written one way in the URL and another way when it
+        // is judged.
+        assert_eq!(
+            why(here(), "http://[::ffff:93.184.216.34]/").await,
+            "the address was read in two ways, so Galamay did not send it"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_with_more_headers_than_can_be_held_is_not_sent() {
+        let names: Vec<String> = (0..40_000).map(|i| format!("x-{i}")).collect();
+        let headers: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "1")).collect();
+        let why = ask(here(), "http://site.invalid:9/", "GET", &headers)
+            .await
+            .map(|h| h.status)
+            .unwrap_err();
+        assert!(why.starts_with("the request could not be built ("), "{why}");
+    }
+
+    #[tokio::test]
+    async fn an_empty_content_encoding_is_taken_as_none() {
+        let port =
+            answering(b"HTTP/1.1 200 OK\r\nContent-Encoding: \r\nContent-Length: 2\r\n\r\nok")
+                .await;
+        let url = format!("http://site.invalid:{port}/");
+        let hop = ask(here(), &url, "GET", &[]).await.unwrap();
+        assert_eq!(hop.body, b"ok");
     }
 }

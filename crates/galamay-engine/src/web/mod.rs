@@ -279,17 +279,7 @@ impl Web {
         let mut was_local: Option<bool> = None;
         let mut hops = 0usize;
         loop {
-            let target = match check_target(&url, settings.allow_local) {
-                Ok(t) => t,
-                Err(e) => return Err(failed(format!("Nothing was sent: {e}."))),
-            };
-            let local = target.local.is_some();
-            if was_local == Some(false) && local {
-                return Err(failed(format!(
-                    "Nothing was sent: the page redirects to {}, an address on this computer or network, and a redirect from the internet to there is never followed.",
-                    shown_url(&url)
-                )));
-            }
+            let local = judge_hop(&url, settings.allow_local, was_local)?;
             was_local = Some(local);
             let pinned = Pinned {
                 resolver: self.inner.resolver.clone(),
@@ -471,7 +461,7 @@ impl Web {
         let Some(_) = read_kind(&hop.headers) else {
             return failed(format!(
                 "{shown} is of type {}, {}. web.fetch reads text pages, JSON and plain text only.",
-                if ctype.is_empty() { "unknown" } else { &ctype },
+                ctype,
                 size_words(&hop.headers)
             ));
         };
@@ -516,10 +506,33 @@ fn reason(status: u16) -> &'static str {
         .unwrap_or("")
 }
 
+/// Judges the address of one hop before anything of it is sent, and says
+/// whether it is on this computer or network. `was_local` says that of the
+/// hop before.
+fn judge_hop(url: &Url, allow_local: bool, was_local: Option<bool>) -> Result<bool, WebOutput> {
+    let target = match check_target(url, allow_local) {
+        Ok(t) => t,
+        Err(e) => return Err(failed(format!("Nothing was sent: {e}."))),
+    };
+    let local = target.local.is_some();
+    if was_local == Some(false) && local {
+        return Err(failed(format!(
+            "Nothing was sent: the page redirects to {}, an address on this computer or network, and a redirect from the internet to there is never followed.",
+            shown_url(url)
+        )));
+    }
+    Ok(local)
+}
+
 /// The media type of an answer, lower case, without parameters.
 fn media_type(h: &HeaderMap) -> Option<String> {
     let v = h.get(CONTENT_TYPE)?.to_str().ok()?;
-    let t = v.split(';').next()?.trim().to_ascii_lowercase();
+    let t = v
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
     (!t.is_empty()).then_some(t)
 }
 
@@ -803,5 +816,106 @@ mod tests {
             "caf\u{e9}"
         );
         assert_eq!(decode_body(&h("text/plain"), &[0x63, 0xff]), "c\u{fffd}");
+    }
+
+    fn hop(headers: &[(&str, &[u8])], body: &[u8], more: bool) -> Hop {
+        let mut map = HeaderMap::new();
+        for (name, value) in headers {
+            map.insert(
+                hyper::header::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                hyper::header::HeaderValue::from_bytes(value).unwrap(),
+            );
+        }
+        Hop {
+            status: 200,
+            headers: map,
+            body: body.to_vec(),
+            more,
+        }
+    }
+
+    fn get(url: &str) -> (Url, WebCall) {
+        let url = Url::parse(url).unwrap();
+        let call = WebCall {
+            fetch: false,
+            method: "GET".into(),
+            url: url.clone(),
+            headers: Vec::new(),
+            body: None,
+            offset: 0,
+        };
+        (url, call)
+    }
+
+    #[test]
+    fn a_redirect_from_the_internet_to_this_computer_is_refused_even_when_allowed() {
+        let local = Url::parse("http://127.0.0.1:8080/x").unwrap();
+        let why = judge_hop(&local, true, Some(false)).unwrap_err().text;
+        assert!(why.contains("is never followed"), "{why}");
+        // Asked for by name, or after another local address, it is allowed.
+        assert!(judge_hop(&local, true, None).is_ok_and(|is_local| is_local));
+        assert!(judge_hop(&local, true, Some(true)).is_ok_and(|is_local| is_local));
+        assert!(judge_hop(&local, false, None).is_err());
+    }
+
+    #[test]
+    fn what_a_request_shows_says_when_the_rest_of_the_body_was_not_read() {
+        let (url, call) = get("https://site.example/data");
+        let text = [("content-type", &b"text/plain"[..])];
+        let short = present_request(&url, &call, &hop(&text, b"beginning", true));
+        assert!(
+            short.text.ends_with(
+                "beginning\n[The body is larger than the limit; the rest was not read.]"
+            ),
+            "{}",
+            short.text
+        );
+        let long = vec![b'a'; BODY_CHARS * 2];
+        for (more, words) in [(true, " or more characters"), (false, " characters")] {
+            let out = present_request(&url, &call, &hop(&text, &long, more));
+            let total = format!("the body has {}{words}; only the first ", long.len());
+            assert!(out.text.contains(&total), "{}", out.text);
+        }
+    }
+
+    #[test]
+    fn a_content_type_that_is_not_text_is_read_as_if_there_were_none() {
+        let odd = hop(&[("content-type", &b"text/html\xff"[..])], b"x", false);
+        assert_eq!(media_type(&odd.headers), None);
+        assert_eq!(read_kind(&odd.headers), Some(Kind::Text));
+    }
+
+    #[tokio::test]
+    async fn a_page_kept_too_long_is_gone_when_another_is_kept() {
+        let web = Web::new(WebSettings::default(), "1");
+        let old = Instant::now()
+            .checked_sub(KEEP_FOR + Duration::from_secs(1))
+            .unwrap();
+        lock(&web.inner.kept).push_back(Kept {
+            key: "old".into(),
+            at: old,
+            head: "h".into(),
+            text: "t".into(),
+        });
+        web.keep("new".into(), "h".into(), "t".into());
+        let keys: Vec<String> = lock(&web.inner.kept)
+            .iter()
+            .map(|k| k.key.clone())
+            .collect();
+        assert_eq!(keys, ["new"]);
+    }
+
+    #[test]
+    fn a_call_made_as_galamay_closes_says_that_no_answer_came() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let web = runtime.block_on(async { Web::new(WebSettings::default(), "1") });
+        drop(runtime);
+        let out = web.call(
+            "web.fetch",
+            &serde_json::json!({"url": "https://example.com/"}),
+            &[],
+        );
+        assert!(!out.ok);
+        assert_eq!(out.text, "The request ended without an answer.");
     }
 }
