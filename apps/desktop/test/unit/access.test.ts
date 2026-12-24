@@ -281,6 +281,22 @@ describe('plans, in Approvals', () => {
     expect(backend.answerPlan).toHaveBeenLastCalledWith('chat1', 1, false, null);
   });
 
+  it('does not carry a note written for one plan over to the next one of the chat', async () => {
+    const { app, backend } = await started(snapshot({ pending_plans: [plan()] }));
+    const { target } = render(ApprovalsScreen, { app });
+    wait();
+    const note = byTestId<HTMLTextAreaElement>(target, 'plan-note');
+    note.value = 'Leave the tests alone.';
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+    app.pendingPlans = [plan({ seq: 2 })];
+    flushSync();
+    wait();
+    expect(byTestId<HTMLTextAreaElement>(target, 'plan-note').value).toBe('');
+    click(byTestId(target, 'plan-reject'));
+    await settle();
+    expect(backend.answerPlan).toHaveBeenLastCalledWith('chat1', 2, false, null);
+  });
+
   it('says why an answer did not arrive, keeps the note, and can be put away', async () => {
     const { app, backend } = await started(snapshot({ pending_plans: [plan()] }));
     const { target } = render(ApprovalsScreen, { app });
