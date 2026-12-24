@@ -2518,11 +2518,9 @@ impl Procs {
         let call_id = format!("restart-{id}");
         let req = self.restart_request(id, None, &call_id)?;
         let (outcome, start) = galamay_node::fault::at("procs.user_run", &self.inner.data_dir)
-            .map_err(|e| e.to_string())
-            .and_then(|()| {
-                let run = self.inner.node.execute_run_by_user(&task, &req);
-                run.map_err(|e| e.to_string())
-            })?;
+            .map_err(|e| galamay_node::NodeError::Database(e.to_string()))
+            .and_then(|()| self.inner.node.execute_run_by_user(&task, &req))
+            .map_err(|e| e.to_string())?;
         let Some(start) = start else {
             return Err(outcome.body);
         };

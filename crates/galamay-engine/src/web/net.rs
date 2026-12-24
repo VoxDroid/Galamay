@@ -142,7 +142,10 @@ impl Pinned {
             let addr = SocketAddr::new(ip, port);
             match reach(addr, CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
                 Ok(stream) => {
-                    arrived(stream.peer_addr(), ip).map_err(fail)?;
+                    let here = std::path::PathBuf::from(addr.to_string());
+                    let peer = galamay_node::fault::at("web.peer", &here)
+                        .and_then(|()| stream.peer_addr());
+                    arrived(peer, ip).map_err(fail)?;
                     let _ = stream.set_nodelay(true);
                     self.connected
                         .lock()
@@ -758,5 +761,14 @@ mod tests {
         let url = format!("http://site.invalid:{port}/");
         let hop = ask(here(), &url, "GET", &[]).await.unwrap();
         assert_eq!(hop.body, b"ok");
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_cannot_say_where_it_went_is_not_used() {
+        let port = answering(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await;
+        let at = std::path::PathBuf::from(format!("127.0.0.1:{port}"));
+        let _armed = galamay_node::fault::arm("web.peer", &at, 0, io::ErrorKind::Other);
+        let url = format!("http://site.invalid:{port}/");
+        assert_eq!(why(here(), &url).await, "web.peer failed (test)");
     }
 }

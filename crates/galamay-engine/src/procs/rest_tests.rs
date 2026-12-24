@@ -1625,17 +1625,11 @@ fn a_range_read_from_the_log_stops_at_its_last_line() {
     let long = "w".repeat(2000);
     let lines: Vec<&str> = std::iter::repeat_n(long.as_str(), 300).collect();
     r.lines(1, &lines);
-    // Neither among the first lines nor the last ones: both come from the
-    // log.
-    let body = read(
-        &r,
-        &ReadForm::Range {
-            line: 150,
-            lines: 2,
-        },
-    );
-    assert!(body.contains("lines: 150 to 151 of 300"), "{body}");
-    let page = r.procs.output("p1", 150, 2).unwrap();
+    // Neither among the first lines nor the last ones that are held: both
+    // come from the log.
+    let body = read(&r, &ReadForm::Range { line: 20, lines: 2 });
+    assert!(body.contains("lines: 20 to 21 of 300"), "{body}");
+    let page = r.procs.output("p1", 20, 2).unwrap();
     assert_eq!(page.lines.len(), 2);
     assert_eq!(page.gap, None);
 }

@@ -856,6 +856,8 @@ mod tests {
         assert!(judge_hop(&local, true, None).is_ok_and(|is_local| is_local));
         assert!(judge_hop(&local, true, Some(true)).is_ok_and(|is_local| is_local));
         assert!(judge_hop(&local, false, None).is_err());
+        let public = Url::parse("https://example.com/y").unwrap();
+        assert!(judge_hop(&public, false, Some(false)).is_ok_and(|is_local| !is_local));
     }
 
     #[test]
@@ -898,6 +900,8 @@ mod tests {
             text: "t".into(),
         });
         web.keep("new".into(), "h".into(), "t".into());
+        // Kept again under the same key, it takes the place of the first.
+        web.keep("new".into(), "h".into(), "u".into());
         let keys: Vec<String> = lock(&web.inner.kept)
             .iter()
             .map(|k| k.key.clone())

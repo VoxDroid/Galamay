@@ -378,8 +378,8 @@ async fn history(ctx: &ControlCtx, args: &Value) -> Res {
                 .and_then(|()| node.newest_steps(most))
         })
     })
-    .await?
-    .map_err(|e| sentence(&EngineError::Node(e)))?;
+    .await
+    .and_then(|rows| rows.map_err(|e| sentence(&EngineError::Node(e))))?;
     let out: Vec<Value> = rows
         .iter()
         .map(|(task, e)| {
@@ -403,7 +403,12 @@ async fn history(ctx: &ControlCtx, args: &Value) -> Res {
 
 async fn processes(ctx: &ControlCtx) -> Res {
     let p = ctx.procs.clone();
-    let list = blocking(move || p.list()).await?;
+    blocking(move || p.list())
+        .await
+        .map(|list| listed_processes(ctx, &list))
+}
+
+fn listed_processes(ctx: &ControlCtx, list: &[crate::procs::ProcessInfo]) -> Value {
     let out: Vec<Value> = list
         .iter()
         .map(|p| {
@@ -427,7 +432,7 @@ async fn processes(ctx: &ControlCtx) -> Res {
             })
         })
         .collect();
-    Ok(json!({ "processes": out }))
+    json!({ "processes": out })
 }
 
 async fn process_output(ctx: &ControlCtx, args: &Value) -> Res {
@@ -439,8 +444,8 @@ async fn process_output(ctx: &ControlCtx, args: &Value) -> Res {
         let from = total.saturating_sub(lines) + 1;
         p.output(&id, from, lines)
     })
-    .await?
-    .map_err(|e| sentence(&EngineError::Refused(e)))?;
+    .await
+    .and_then(|page| page.map_err(|e| sentence(&EngineError::Refused(e))))?;
     Ok(json!({
         "from": page.from,
         "to": page.to,
