@@ -4,7 +4,7 @@ The desktop engine of Galamay. It runs the local link server that the browser
 extension connects to (`docs/protocol.md` section 2), the harness loop that
 turns the AI's replies into tool calls and results (sections 4, 5 and 9), and
 the node that runs file tools under the scope rules and keeps the journal
-(`galamay-node`, sections 6 to 8), and, on Windows, the processes the AI
+(`galamay-node`, sections 6 to 8), and the processes the AI
 starts with `proc.run` (section 6, "Commands").
 
 The crate has two faces:
@@ -191,6 +191,9 @@ are refused.
 | `set_mcp_config` | `config`: an `McpConfig` | `null` |
 | `mcp_servers` | | a list of `ServerStatus` |
 | `reconnect_mcp_server` | `name` | `null` |
+| `roles`, `my_commands`, `prompts` | | the user's roles, own commands and saved prompts |
+| `set_roles`, `set_my_commands`, `set_prompts` | `roles`, `commands` or `prompts`: the whole new list | `null`, or an error that says what is wrong with it |
+| `set_chat_role` | `chat`, `role` (optional; absent takes the role away) | a sentence for the user when something about it needs saying, else `null` |
 | `attachment_settings` | | the `AttachmentSettings` |
 | `set_attachment_settings` | `settings`: an `AttachmentSettings` | the settings now in force |
 | `would_run_without_asking` | `mode` | how many waiting calls a raise to `mode` would let run; changes nothing |

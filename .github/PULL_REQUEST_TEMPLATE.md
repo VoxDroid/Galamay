@@ -7,6 +7,7 @@
 - [ ] `cargo test --workspace` passes, and `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --all --check` are clean
 - [ ] `pnpm typecheck`, `pnpm lint` and `pnpm test` pass in `apps/extension` (for extension changes)
 - [ ] `pnpm check` passes in `apps/desktop` (for desktop app changes)
+- [ ] `pnpm check --complete` passes in `i18n` (for new or changed texts)
 - [ ] `pnpm e2e` passes in `apps/extension` or `tests/e2e` (for changes to the link, the loop or the panel)
 - [ ] Tried by hand on Windows
 

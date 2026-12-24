@@ -10,21 +10,22 @@ but a high number is still no promise.
 
 ## The numbers
 
-Measured on Windows on 2026-12-24, on the branch of version 0.4. Test code is
+Measured on Windows on 2026-12-24, on the code of version 0.4.0. Test code is
 left out of the count. Code that is compiled twice, for two test programs, counts
 once.
 
-| Part | Lines | Branches | Functions |
-| --- | --- | --- | --- |
-| `crates/galamay-protocol`: the messages and the calls in a chat's reply | 99.6 % | 99.8 % | 99.4 % |
-| `crates/galamay-node`: files, commands, rules, undo | 97.5 % | 97.2 % | 97.7 % |
-| `crates/galamay-engine`: tasks, approvals, tool servers, the link | 96.7 % | 93.2 % | 96.3 % |
-| `apps/desktop/src-tauri`: the desktop app's own Rust code | 77.3 % | 74.7 % | 84.1 % |
-| `apps/desktop/src`: the window | 99.9 % | 96.8 % | 100 % |
-| `apps/extension`: the browser extension | 99.7 % | 98.3 % | 99.9 % |
-| `i18n/src`: the languages | 100 % | 100 % | 100 % |
+| Part | Lines | Branches | Regions | Functions |
+| --- | --- | --- | --- | --- |
+| `crates/galamay-protocol`: the messages and the calls in a chat's reply | 99.6 % | 99.8 % | 99.6 % | 99.4 % |
+| `crates/galamay-node`: files, commands, rules, undo | 97.5 % | 97.2 % | 97.6 % | 97.7 % |
+| `crates/galamay-engine`: tasks, approvals, tool servers, the link | 96.7 % | 93.2 % | 96.4 % | 96.3 % |
+| `apps/desktop/src-tauri`: the desktop app's own Rust code | 77.3 % | 74.7 % | 82.2 % | 84.1 % |
+| `apps/desktop/src`: the window | 99.9 % | 96.8 % | | 100 % |
+| `apps/extension`: the browser extension | 99.7 % | 98.3 % | | 99.9 % |
+| `i18n/src`: the languages | 100 % | 100 % | | 100 % |
 
-For the window and the extension, "lines" are statements. Not measured: the
+A region is a piece of a line that can run by itself; only the Rust tools count
+them. For the window and the extension, "lines" are statements. Not measured: the
 scripts in `i18n/scripts` and `scripts`, and what the real-window and browser
 suites reach on top of the unit tests.
 

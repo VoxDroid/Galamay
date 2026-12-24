@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; font-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Galamay: your AI chat, working on your computer</title>
+<meta name="description" content="Galamay lets the AI chat in your browser edit files, run commands and use programs such as Blender on your computer. No API key. It asks you first, and file changes can be undone. Free and open source.">
+<meta name="color-scheme" content="light dark">
+<link rel="canonical" href="https://voxdroid.github.io/Galamay/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Galamay">
+<meta property="og:description" content="Turn web AI chats like ChatGPT and Gemini into agents on your computer. No API key, and it asks you first.">
+<meta property="og:url" content="https://voxdroid.github.io/Galamay/">
+<meta property="og:image" content="https://voxdroid.github.io/Galamay/images/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="images/icon-64.png" type="image/png">
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="page.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="top wrap">
+  <a class="mark" href="#main"><img src="images/icon-64.png" width="32" height="32" alt="">Galamay</a>
+  <nav aria-label="On this page">
+    <a href="#how">How it works</a>
+    <a href="#sites">Chat sites</a>
+    <a href="#tools">Tools</a>
+    <a href="#install">Install</a>
+    <a href="https://github.com/VoxDroid/Galamay">Source</a>
+  </nav>
+</header>
+
+<main id="main">
+<section class="hero" id="hero">
+  <div class="wrap hero-in">
+    <div class="pitch">
+      <h1>Your AI chat, working on your computer</h1>
+      <p class="lead">Galamay turns ChatGPT, Gemini, claude.ai and eleven other chats into agents that edit files, run commands and use programs such as Blender. You need no API key. It asks you first.</p>
+      <p class="go"><a class="btn solid" id="get" href="https://github.com/VoxDroid/Galamay/releases/latest">Download Galamay</a> <a class="btn" href="#install">How to install it</a></p>
+      <p class="small">Free and open source, for Windows, Linux and macOS, with Chrome, Edge or Firefox.</p>
+    </div>
+    <div class="perch" id="perch"></div>
+  </div>
+  <div class="stage" id="stage" hidden>
+    <canvas id="back" aria-hidden="true"></canvas>
+    <div class="tag" id="tag" role="group" aria-label="A question from Galamay" hidden>
+      <svg class="shape" aria-hidden="true"><path class="shade" id="shade"/><path class="body" id="body"/><g id="eyelet"><circle class="ring" r="7.5"/><circle class="hole" r="2.6"/></g></svg>
+      <div class="label" id="label">
+        <span id="glyph" aria-hidden="true"></span>
+        <strong id="words"></strong>
+        <span class="keys"><button type="button" class="yes" id="allow">Allow</button><button type="button" id="deny">Deny</button></span>
+      </div>
+    </div>
+    <canvas id="front" aria-hidden="true"></canvas>
+  </div>
+</section>
+
+<section class="try" id="try" hidden aria-labelledby="try-h">
+  <div class="wrap">
+    <h2 id="try-h" class="said">Try it: answer the question. Nothing here touches your files.</h2>
+    <div class="desk">
+      <div class="folder">
+        <h3>Downloads</h3>
+        <ul id="files"></ul>
+      </div>
+      <div class="log">
+        <h3 id="log-h" tabindex="-1">History</h3>
+        <ul id="log"></ul>
+        <p id="log-none">Nothing has changed yet.</p>
+      </div>
+    </div>
+    <p class="hear" id="hear" aria-live="polite"></p>
+  </div>
+</section>
+
+<section class="wrap asks" aria-labelledby="asks-h">
+  <h2 id="asks-h">You write it in the chat</h2>
+  <dl>
+    <div><dt>Sort my Downloads folder by kind</dt><dd>It lists the folder and moves the files. One button puts them all back.</dd></div>
+    <div><dt>Run the tests, find out why they fail and fix it</dt><dd>It runs the command, reads what it prints, edits the code and runs it again.</dd></div>
+    <div><dt>Build a small wooden house in my Blender scene</dt><dd>It works in the Blender you have open.</dd></div>
+    <div><dt>Make the door in my Roblox game open when someone touches it</dt><dd>It writes the script in Roblox Studio.</dd></div>
+    <div><dt>Commit this with a short message</dt><dd>It shows you the commit, and makes it when you allow it.</dd></div>
+  </dl>
+</section>
+
+<section class="halves" id="how" aria-label="How it works">
+  <div class="half">
+    <h2>In your browser</h2>
+    <p>A small extension reads the AI's reply on the chat's own page and types the results back. The chat stays in its own tab, with the account you already have.</p>
+    <p class="big">It decides nothing.</p>
+  </div>
+  <div class="half ink">
+    <h2>On your computer</h2>
+    <p>The app checks every request against the folders you granted and asks you. It writes each file change down before making it, so it can be undone.</p>
+    <p class="big">It decides everything.</p>
+  </div>
+</section>
+
+<section class="wrap look" aria-labelledby="look-h">
+  <h2 id="look-h">You see it before it happens</h2>
+  <figure>
+    <picture><source media="(prefers-color-scheme: dark)" srcset="images/app-approvals-dark.png"><img src="images/app-approvals-light.png" width="1120" height="1040" loading="lazy" alt="The Approvals page: a request to edit plan.md, with the old line in red and the new line in green"></picture>
+    <figcaption><strong>What will change, line by line.</strong> Deleting and replacing take a press that you hold, so a stray click does nothing.</figcaption>
+  </figure>
+  <figure>
+    <picture><source media="(prefers-color-scheme: dark)" srcset="images/app-history-dark.png"><img src="images/app-history-light.png" width="1120" height="780" loading="lazy" alt="The History page: a finished task with its four steps, each with its own Undo, and one button that undoes all of them"></picture>
+    <figcaption><strong>Every file change can be taken back.</strong> One step or the whole task, also after a restart. A command cannot be undone, so you see its exact line and its risk first.</figcaption>
+  </figure>
+</section>
+
+<section class="sites" id="sites" aria-labelledby="sites-h">
+  <div class="wrap">
+    <h2 id="sites-h">Fourteen chat sites</h2>
+    <p class="intro">The long test is ten files one step at a time, a 600-line read, five requests in one reply, an exact copy, and an edit with its undo.</p>
+    <div class="groups">
+      <div><h3>Passed the long test</h3><ul><li>Gemini</li><li>Google AI Studio</li><li>claude.ai</li><li>T3 Chat</li></ul></div>
+      <div><h3>Ran until the site's limit for free use</h3><ul><li>DeepSeek</li><li>Kimi</li><li>Mistral Le Chat</li><li>OpenRouter</li><li>Perplexity</li><li>Z.ai</li><li>Duck.ai</li></ul></div>
+      <div><h3>Tried by hand or in part</h3><ul><li>ChatGPT</li><li>Grok</li><li>Qwen</li></ul></div>
+    </div>
+    <p class="note">A site can change its page at any time. Galamay checks the page and says when something is not where it expects it. <a href="https://github.com/VoxDroid/Galamay/blob/main/docs/providers.md">What is known about each site</a></p>
+  </div>
+</section>
+
+<section class="wrap tools" id="tools" aria-labelledby="tools-h">
+  <h2 id="tools-h">What it can do</h2>
+  <dl>
+    <div><dt>Files</dt><dd>List, search, read, write, edit, move, delete, zip, compare, and put back an earlier version.</dd></div>
+    <div><dt>Commands</dt><dd>Run programs in folders where you allow it, keep them running, and stop them.</dd></div>
+    <div><dt>Git</dt><dd>Status, differences, log, commits that ask in every mode but Bypass, and a separate worktree for a task.</dd></div>
+    <div><dt>Other programs</dt><dd>Blender, Roblox Studio, a web browser, GitHub, Figma, and any other MCP server.</dd></div>
+    <div><dt>The web</dt><dd>Web search, pages and requests, and the text of a tab you attach.</dd></div>
+    <div><dt>A second chat</dt><dd>The AI in one chat can ask the AI in another for part of the work. Off until you allow it for both.</dd></div>
+    <div><dt>Your own editor or agent</dt><dd>Programs that speak MCP can use Galamay's tools, with the same approvals and undo. Off by default.</dd></div>
+    <div><dt>Rules</dt><dd>Four approval modes, an access level for each chat, a plan mode, and hooks of your own that can stop a call.</dd></div>
+    <div><dt>Your language</dt><dd>The app and the extension speak fifteen languages. All but English were translated by a computer.</dd></div>
+  </dl>
+</section>
+
+<section class="wrap plain" id="limits" aria-labelledby="limits-h">
+  <h2 id="limits-h">Know this first</h2>
+  <ul>
+    <li>Galamay is early, and you may run into bugs. Try it first on a folder you have a copy of.</li>
+    <li>An allowed command or connected program can reach beyond your granted folders.</li>
+    <li>It is made and used on Windows. Linux and macOS are tested, but nobody has used it on a Mac for a day's work yet.</li>
+    <li>The link between the extension and the app is built from established libraries. No one outside the project has audited it.</li>
+    <li>Some chat sites do not allow automatic use. Their terms are yours to check.</li>
+  </ul>
+</section>
+
+<section class="install" id="install" aria-labelledby="install-h">
+  <div class="wrap">
+    <h2 id="install-h">Install</h2>
+    <ol>
+      <li><h3>Get the app</h3>
+        <p>From the <a href="https://github.com/VoxDroid/Galamay/releases/latest">newest release</a>, take the file for your system:</p>
+        <ul class="files">
+          <li><strong>Windows 10 or 11</strong> the setup program, <code>windows-setup.exe</code></li>
+          <li><strong>macOS 12 or newer</strong> the disk image, <code>macos.dmg</code></li>
+          <li><strong>Linux</strong> <code>linux.deb</code>, <code>linux.rpm</code> or <code>linux.AppImage</code></li>
+        </ul>
+        <p>Windows and macOS warn about it the first time, because the files have no paid signing certificate. The <a href="https://github.com/VoxDroid/Galamay#install">full steps</a> say what to press.</p></li>
+      <li><h3>Add the extension</h3>
+        <p>Chrome and Edge: unpack <code>chrome-edge.zip</code> into a folder that stays, open the extensions page, turn on developer mode, and choose "Load unpacked". Firefox has an add-on signed by Mozilla in the same release.</p></li>
+      <li><h3>Pair them</h3>
+        <p>Start Galamay. Its Home page leads you through pairing the extension and granting the first folder.</p></li>
+    </ol>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap foot">
+    <p>The name is Filipino for tentacles. One of them brings you each question.</p>
+    <ul>
+      <li><a href="https://github.com/VoxDroid/Galamay">Source code</a></li>
+      <li><a href="https://github.com/VoxDroid/Galamay/blob/main/CHANGELOG.md">What is new</a></li>
+      <li><a href="https://github.com/VoxDroid/Galamay/blob/main/PRIVACY.md">Privacy</a></li>
+      <li><a href="https://github.com/VoxDroid/Galamay/blob/main/SECURITY.md">Security</a></li>
+      <li><a href="https://github.com/VoxDroid/Galamay/issues">Report a bug</a></li>
+    </ul>
+    <p class="small">MIT or Apache 2.0. This page sets no cookies and loads nothing from other sites.</p>
+  </div>
+  <img src="images/footer.png" width="1000" height="168" alt="" loading="lazy">
+</footer>
+<script type="module" src="page.js"></script>
+</body>
+</html>

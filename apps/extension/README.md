@@ -1,6 +1,6 @@
 # Galamay browser extension
 
-A Manifest V3 extension for Chrome and Edge (116 or later) and, in a separate build, Firefox (128 or later; nothing has been run in a real Firefox yet, see "Firefox" below). It connects a
+A Manifest V3 extension for Chrome and Edge (116 or later) and, in a separate build, Firefox (128 or later, see "Firefox" below). It connects a
 chat page to the Galamay desktop app over the local link
 (`ws://127.0.0.1`, ports 47615 to 47624, `docs/protocol.md`): it passes the
 user's messages and the AI's replies to the app, types the app's results
@@ -26,10 +26,10 @@ browser tests that serve the copies at the site's real address. Galamay has
 been run on the first ten live sites: on 2026-12-15 Gemini, Google AI Studio,
 claude.ai and T3 Chat passed the long test in full, and DeepSeek, Kimi,
 Mistral Le Chat and OpenRouter ran until the site's own limit for free use;
-ChatGPT and Grok were run by hand on 2026-12-09. On Z.ai, Perplexity,
-Qwen and Duck.ai only first tasks have gone through (2026-12-22), not the long
-test. The tools added after those runs have been
-tested with the mock chat only. On DeepSeek and Perplexity the side panel
+ChatGPT and Grok were run by hand on 2026-12-09. On Z.ai, Perplexity
+and Duck.ai the long test ran on 2026-12-23 until the site's own limit; on Qwen
+most of it passed. Most tools added after those runs have been tested with the
+mock chat only. On DeepSeek and Perplexity the side panel
 says while the site's own web search is on. The sites can change at any
 time. What each site does, what is not confirmed yet, the sites' terms and a checklist for
 trying them by hand are in `docs/providers.md`.
@@ -39,6 +39,9 @@ design it does not know, it finds no message box and the side panel says so;
 it reads and types nothing there. On ChatGPT, project chats and GPT chats (addresses
 `/g/<name>/c/<id>`) were not recorded and are left off. On ChatGPT and Grok,
 Galamay works on the start page and on `/c/<id>` chats only.
+
+The side panel and the chip follow the app's language (`src/shared/language.ts`);
+before the first connection they use the browser's.
 
 The development build also has the mock chat the tests use.
 
@@ -53,6 +56,8 @@ The development build also has the mock chat the tests use.
 | `pnpm typecheck` | TypeScript and svelte-check, failing on any warning. |
 | `pnpm lint` | ESLint, failing on any warning. |
 | `pnpm test` | The unit tests and the build tests (Vitest). The build tests make both builds in a temporary folder and check them. |
+| `pnpm coverage` | The unit tests, with how much of the code they go through. |
+| `pnpm firefox:check` | The development build in the Firefox installed here, once the whole way against a fake app and the mock chat. |
 | `pnpm e2e` | The development build, then the browser tests (Playwright, headless Chromium, one test at a time). |
 | `pnpm mock-chat` | Serves the mock chat on `http://127.0.0.1:47690` for trying the development build by hand. |
 
@@ -81,7 +86,7 @@ can connect to Galamay.
 
 ## Firefox
 
-`pnpm build:firefox` makes `dist/firefox` from the same sources as the production build (the same sites, the same content script, the same side panel page). **Nothing of it has been run in a real Firefox**: it is built and its manifest and files are tested, nothing more. Do the manual check below before trusting it.
+`pnpm build:firefox` makes `dist/firefox` from the same sources as the production build (the same sites, the same content script, the same side panel page). The checks on GitHub run the development build in a real Firefox against the mock chat (`pnpm firefox:check`): install, pairing, instructions, a call, its approval and the result, also after Firefox stopped the idle background page. Of the real sites, only Gemini has been tried in Firefox, by hand; do the manual check below on another one before trusting it.
 
 What differs, and where it is kept: the manifest is made from the Chrome one by `buildFirefoxManifest` (`src/manifest.ts`), and every difference in what the code calls is in one small module, `src/shared/browser.ts`, tested with both shapes of the API mocked. The rest of the code uses `chrome.*`, which Firefox also has in Manifest V3, with promises.
 
@@ -97,7 +102,7 @@ What differs, and where it is kept: the manifest is made from the Chrome one by 
 - **Oldest Firefox: 128.** Event pages that are modules (112), `storage.session` (115), `sidebarAction.toggle` (109), host permissions shown and grantable at install (127), constructable style sheets (101). 128 is the extended support release of 2024.
 - **The add-on id is `galamay@voxdroid`** and never changes: storage, and so the pairing, belongs to the id, and Firefox matches updates by it. `GALAMAY_FIREFOX_ID` sets another one at build time, for a copy published by someone else.
 - **The link to the app** is the same WebSocket to `127.0.0.1`, and the content security policy is the same. Firefox sends `Origin: moz-extension://<uuid>`, so the engine accepts that form too (`docs/protocol.md` section 2): a UUID of lower-case hexadecimal digits. The uuid is different on each install, so a reinstalled Firefox extension is unpaired in the app and paired again. The app pairs with one origin at a time, so Chrome and Firefox are not paired together.
-- **The event page can be stopped by Firefox** when it has been idle for a while; unlike Chrome, an open WebSocket may not keep it alive. The state is kept in `storage.session` and `storage.local` as in Chrome, and the once-a-minute alarm and the pings connect again, so the effect is a short gap, not a lost task. Not verified.
+- **The event page can be stopped by Firefox** when it has been idle for a while; unlike Chrome, an open WebSocket may not keep it alive. The state is kept in `storage.session` and `storage.local` as in Chrome, and the once-a-minute alarm and the pings connect again, so the effect is a short gap, not a lost task. `pnpm firefox:check` goes through such a stop on the mock chat.
 - **Content script.** The same code. The things most likely to differ, and so to look at first when trying a site: text insertion with `execCommand` and `beforeinput` in a rich editor, attaching files with `DataTransfer`, and the chip's and the collapsed text's styles (a constructed style sheet in a shadow root, with a `<style>` element as the fallback the code already has, which a site's own content security policy can block). The status chip's font and mark come from `moz-extension://` addresses, which a site's policy can also block.
 - **The browser name** sent to the app (`client_info`) is "Firefox" with its major version.
 
@@ -182,7 +187,7 @@ requires, what you had allowed before and what another window's panel is using
 stay. A site that access you gave earlier already covers is left as it is.
 
 The text is not masked: the masking is in the desktop app, and the page does
-not go through it. Not yet tried on real sites or in a real browser; a text
+not go through it. Tried on one real site (Brave with Qwen, 2026-12-22); a text
 file is taken only where the site's recorded or usual ways take one.
 
 ## Where Galamay works: every chat, only when asked, or off
@@ -350,6 +355,9 @@ the development build, the two mock chat origins):
     instruction block in front of a message the user sends, and the text the
     app sends. It does not listen to `window.postMessage` or custom DOM
     events, and it ignores events that were not made by the user.
+  - On Qwen only, a second small script (`page-code.js`) runs in the page's own
+    world and hands over the exact text of a code box when the content script
+    asks for one. It is told nothing else.
   - A status chip in a closed shadow root, showing the Galamay mark and one
     of ten words (idle, working, needs approval, paused, not sent, off, not
     in use, not connected, needs you, file waiting) with its glyph, never a
@@ -609,8 +617,8 @@ selectors, a spec can say:
   model's name (the picker's label). Read only. A name counts once the page
   has settled and it holds (`src/content/model.ts`), and is told as
   `chat_page.model`; the side panel and the app show it and say when it
-  changes while a task runs. Mistral Le Chat, Qwen, Z.ai and Duck.ai have
-  it; no saved page of another site shows the name of the chosen model. Where the
+  changes while a task runs. Ten sites have
+  it; ChatGPT, DeepSeek, OpenRouter and Perplexity showed no name. Where the
   element says more under the name, `modelFirstLine` keeps the first line.
 - **What is never pressed** (`neverPress`): a selector for the site's own
   permission card, or any other part of the site that is the user's to answer
@@ -722,9 +730,11 @@ sinks.
   - the side panel's settings: where Galamay works (every chat, only when
     asked, or off), the providers (by id) it is off on, and whether
     Galamay's text is collapsed in the chat, and whether Galamay presses Skip
-    on a site's "which reply is better" question (on by default). Absent in what older versions
+    on a site's "which reply is better" question (on by default), and the
+    shortest time between Galamay's messages on a site. Absent in what older versions
     stored, which means "Only when I ask"; an older on/off switch is read as
     "Every chat" or "Off".
+- **`chrome.storage.local`, key `language`**: the language the app last named.
 - **`chrome.storage.local`, key `galamay.pairing`**: the pairing key
   (`{ version: 3, link_key }`), plus up to 4 unconfirmed keys while a pairing
   whose last step was cut off is being checked (`docs/protocol.md`

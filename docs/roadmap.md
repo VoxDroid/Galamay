@@ -8,7 +8,7 @@ Status words: `now` (being built), `next` (ordered, not started), `later` (agree
 
 Order of work: A, B, then C to I in the order written, J, K. Items inside a group are in build order.
 
-## Built on the night of 2026-12-15
+## What is not seen working yet
 
 Marked `done` below means built and covered by the quick checks (Rust, extension and desktop unit and
 integration tests) and, since then, by the window and browser suites. What was not used on a live chat
@@ -129,7 +129,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Clipboard read and write, asks every time | done |
 | Commands of the user's own, called by name with values the AI fills in; made only in the app, approved like any command (a script of several steps is such a command) | done |
 | Code navigation: an outline of a file or folder, and where a name is defined, for the common languages (by patterns, not a parser) | done |
-| Attach open tabs or a page capture to the chat: "Attach a page" in the side panel, used by the user only, puts the text of up to 5 chosen tabs that is visible as far as Galamay can tell into the message box as a text file, with optional permissions given back afterwards. Galamay sends nothing of its own on that page while the file may still be in the box. Text only, no pictures of pages. The text is not masked. Tried against small page samples only: not on real sites, nor the permission questions in a real Chrome, Edge or Firefox | done |
+| Attach open tabs or a page capture to the chat: "Attach a page" in the side panel, used by the user only, puts the text of up to 5 chosen tabs that is visible as far as Galamay can tell into the message box as a text file, with optional permissions given back afterwards. Galamay sends nothing of its own on that page while the file may still be in the box. Text only, no pictures of pages. The text is not masked. Tried on one real site (Brave with Qwen, 2026-12-22) | done |
 | Scheduled runs: messages the user sets in the app, into a chat that is already open. Tested against the engine with a stand-in extension and a moved clock; not yet tried with a real chat site, a chat in a background tab, a real sleep of the computer or a real change to summer time | done |
 | Browser automation and DevTools (own switch, off by default) | later |
 | Desktop control with screen reading (own switch, off by default) | later |
@@ -160,7 +160,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Git worktree per task: `git.worktree_add` makes a branch `galamay/<name>` with its own copy under `.galamay/worktrees`, and `git.worktree_remove` takes a clean one away, keeping the branch. A repository with Git LFS or another checkout filter, a submodule and a partial clone are refused | done (tested with real git in temporary folders on Windows; not tried in a real chat, on Linux or macOS, or with a large repository) |
 | Hooks: the user's own script before or after a tool (made only in the app, under Settings, Skills; a folder limit goes by the paths a call names, so it does not cover what a command reaches by itself; other chats wait while a hook runs before a call; tested on Windows against a mock chat, not yet on Linux or macOS, on a real chat site, or by hand in the running app) | done |
 | A second chat given part of the work: `chat.ask` and `chat.answer`, switched on per chat in the app only, one level deep, with the second chat held to the lower access level until the user writes there. Tested against the engine with a stand-in extension, and by hand with two Qwen chats on 2026-12-22 | done |
-| Model switch awareness: the chosen model shown with the chat, in History and in the side panel, a note when it changes while a task runs, and an optional pause. Read only. On ten sites; ChatGPT, DeepSeek, OpenRouter and Perplexity showed no name. Not tried in a real chat | done |
+| Model switch awareness: the chosen model shown with the chat, in History and in the side panel, a note when it changes while a task runs, and an optional pause. Read only. On ten sites; ChatGPT, DeepSeek, OpenRouter and Perplexity showed no name. The name was seen in real chats; a change of model was tested on small page samples only | done |
 
 ## I. Sites and reach
 
@@ -168,7 +168,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | --- | --- |
 | Firefox build (add-on id `galamay@voxdroid`), checked in a real Firefox: pairing, the instructions, an approval, a result after Firefox stopped the idle background page | done |
 | Firefox used on the real chat sites | next |
-| Firefox release: the release workflow sends the build to Mozilla for signing and publishes the signed file (0.1.0 and 0.2.0 were signed) | done |
+| Firefox release: the release workflow sends the build to Mozilla for signing and publishes the signed file (every release so far was signed) | done |
 | Site-change detection and a health check | done |
 | The site check confirmed on each real site (Gemini and AI Studio done; an empty chat no longer warns) | now |
 | Work in a background tab: a site that does nothing until its tab is shown no longer pauses the task; the message goes out once when the tab is shown. Seen live on Qwen and Z.ai. Both also stop drawing a reply there, so it is read once the tab is shown; other sites were not checked for that. Galamay does not keep a site awake | done |

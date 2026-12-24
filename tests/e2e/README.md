@@ -278,6 +278,6 @@ plainly; the assertion's message says what is wrong.
 - Moves and deletes that cross volumes: the suite only writes under its own
   root on the system drive.
 - Cloud-synced placeholder files, hard links, alternate data streams on
-  folders, symbolic links (which need developer mode to create), and
-  platforms other than Windows (several tests use junctions, `attrib`,
-  `fsutil` and Windows share modes).
+  folders, and symbolic links on Windows (which need developer mode to create).
+- macOS, and on Linux what only Windows has (junctions, `attrib`, `fsutil` and
+  Windows share modes).

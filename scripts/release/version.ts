@@ -17,6 +17,7 @@ export const PLACES: readonly [file: string, at: RegExp][] = [
   ['apps/desktop/package.json', /("version": ")([^"]+)(")/],
   ['apps/extension/package.json', /("version": ")([^"]+)(")/],
   ['tests/e2e/package.json', /("version": ")([^"]+)(")/],
+  ['i18n/package.json', /("version": ")([^"]+)(")/],
 ];
 /** The workspace's own crates in Cargo.lock, so `--locked` builds accept the new version. */
 const LOCKED = /(name = "(?:galamay[\w-]*|galamayd)"\r?\nversion = ")([^"]+)(")/g;

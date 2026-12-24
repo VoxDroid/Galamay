@@ -151,6 +151,8 @@ Text pairs need 4.5:1. Control borders, glyphs and spines need 3:1. Decorative h
 
 The fallbacks are only there for a broken install. The bundled faces are the design.
 
+They cannot write every language: Russian, Vietnamese, Chinese, Japanese and Korean use faces of the system, set by the page's `lang` at the end of `design/tokens.css`. A text is never put together letter by letter from two faces of the same script.
+
 | Token (size / leading) | Value | Face, weight | Use |
 | --- | --- | --- | --- |
 | `--gm-size-xs` / `--gm-leading-xs` | 14px / 18px | Text 600 | chips, counts, timestamps |
@@ -244,8 +246,9 @@ The desktop app's Look page (Settings, Look) sets how the window looks. Each cho
 | Text size | Medium, Large, Larger | the type sizes, the hit target and the chips |
 | Colours | Same as your system, Light, Dark | the theme; the half-inked disc in the title bar changes it too |
 | Spacing | Roomy, Compact | the larger steps of the space grid and the height of the menu |
+| Language | Same as your system, or one of fifteen | the texts of the window, which opens again; the side panel and the chip follow it |
 
-They are the attributes `data-motion`, `data-text`, `data-theme` and `data-spacing` on the page's root; `design/tokens.css` holds their values. Reduced motion in the system's settings wins over Lively.
+All but the language are the attributes `data-motion`, `data-text`, `data-theme` and `data-spacing` on the page's root; `design/tokens.css` holds their values. Reduced motion in the system's settings wins over Lively.
 
 ## Components
 

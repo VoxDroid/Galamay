@@ -34,8 +34,8 @@ unpacked inside a repository is not committed with it.
 - `desktop-prefs.json`: what closing the window does, whether Galamay
   starts in the tray when it starts at sign-in, and whether it notifies while
   the window is closed, as
-  `{"close_window":"ask","start_in_tray":false,"notify_when_hidden":true,"bypass_on":false,"look":{"style":"lively","text":"medium","theme":"system","spacing":"roomy"},"look_for_updates":true}`
-  (`close_window` is `"ask"`, `"tray"` or `"quit"`; see Closing the window,
+  `{"close_window":"ask","start_in_tray":false,"notify_when_hidden":true,"bypass_on":false,"look":{"style":"lively","text":"medium","theme":"system","spacing":"roomy"},"language":"en","look_for_updates":true}`
+  (`language` is `null` when it follows the system; `close_window` is `"ask"`, `"tray"` or `"quit"`; see Closing the window,
   Starting at sign-in, Notification and Approval mode below). A missing
   field reads as `"ask"`, `false`, `true` and `false`. A file that cannot be
   read is renamed to `desktop-prefs.json.damaged` and the app starts from
@@ -56,7 +56,21 @@ History, Folders and Settings. Everything else is a page behind Settings.
 The arm on Home and the tag it holds are `src/lib/components/Stage.svelte`
 (when it moves: `src/lib/stage.ts`; its shape: `design/arm`). Settings, Look
 sets the movement (lively, still, or simple without the arm), the text size,
-the colours and the spacing; see the Look section of `docs/design.md`.
+the colours, the spacing and the language; see the Look section of
+`docs/design.md` and `docs/translating.md`.
+
+Pages behind Settings that the sections below do not describe:
+
+- **Scheduled messages**: messages sent into an open chat at a set time
+  (protocol section 12).
+- **Skills**: the skills, saved prompts, your own commands, roles and hooks.
+- **Privacy and web**: masking, the access of new chats, folder notes,
+  instruction files and the web tools.
+- **For developers**: the extra tools, the tool server for other programs and
+  the control server (protocol sections 10 and 11).
+
+On Home, each chat has switches for asking other chats and for taking work from
+them (protocol section 13).
 
 ## Updates
 
