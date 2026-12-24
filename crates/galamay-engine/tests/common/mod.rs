@@ -709,8 +709,15 @@ impl Client {
     }
 
     pub async fn send_text(&mut self, tab: i64) -> Value {
-        self.expect("send_text", |v| v["type"] == "send_text" && v["tab"] == tab)
-            .await
+        self.send_text_within(WAIT, tab).await
+    }
+
+    /// [`Self::send_text`] for work that takes long on a busy computer.
+    pub async fn send_text_within(&mut self, wait: Duration, tab: i64) -> Value {
+        self.expect_within(wait, "send_text", |v| {
+            v["type"] == "send_text" && v["tab"] == tab
+        })
+        .await
     }
 
     pub async fn approval(&mut self, tab: i64) -> Value {
@@ -765,7 +772,9 @@ impl Client {
     /// Returns the results message.
     pub async fn step(&mut self, tab: i64, turn: u64, calls: Value) -> Value {
         self.calls(tab, turn, calls).await;
-        let st = self.send_text(tab).await;
+        // A command may be in it: the first start of a shell takes long on a
+        // computer that never ran it.
+        let st = self.send_text_within(WAIT * 4, tab).await;
         self.deliver(&st).await;
         st
     }
