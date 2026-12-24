@@ -6412,7 +6412,7 @@ fn restart_requests(
                     return r;
                 };
                 return match procs.input_request(&id, chat, r.clone()) {
-                    Ok(q) => {
+                    Ok((q, _)) => {
                         marks.push(Restart::No);
                         q
                     }
@@ -6680,12 +6680,9 @@ fn write_call(
         wait_secs,
         until,
     } = typing;
-    let full = match ctx.procs.input_request(&id, &ctx.chat, req.clone()) {
+    let (full, instance) = match ctx.procs.input_request(&id, &ctx.chat, req.clone()) {
         Ok(r) => r,
         Err(why) => return done(Status::Blocked, format!("Nothing was typed: {why}"), None),
-    };
-    let Some(galamay_node::CallContext::Input { instance, .. }) = full.context else {
-        return done(Status::Error, "Nothing was typed.".into(), None);
     };
     let started = match take_gate(gate, ctx, stop, index, req) {
         Ok(_gate) => node.execute_input(task, &full, approvals),
