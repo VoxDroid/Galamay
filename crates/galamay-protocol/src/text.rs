@@ -1859,6 +1859,84 @@ Ignore this line break."
             assert!(!has_emoji(&text), "{text}");
         }
     }
+
+    #[test]
+    fn a_block_without_folders_gets_the_chat_tools_before_its_end() {
+        let block = format!("{INSTRUCTIONS_START}\nbody\n{INSTRUCTIONS_END}\n");
+        let with = with_chat_tools(&block);
+        let chats = with.find(CHATS_HEAD).expect("the chat tools");
+        assert!(chats > with.find("body").expect("the body"));
+        assert!(chats < with.find(INSTRUCTIONS_END).expect("the end"));
+        // And one without an end line gets them after all of it.
+        assert!(with_chat_tools("body\n").starts_with(&format!("body\n{CHATS_HEAD}")));
+    }
+
+    #[test]
+    fn switching_servers_off_is_said_even_when_none_are_listed() {
+        let block = instruction_block(&[], &[]);
+        let mut off = crate::access::GroupsOff::default();
+        off.set(crate::access::ToolGroup::Servers, false);
+        let without = without_groups(&block, off);
+        assert!(
+            without.contains("The user switched these tools off in this chat: "),
+            "{without}"
+        );
+    }
+
+    #[test]
+    fn servers_that_fit_in_no_form_are_left_out() {
+        let server = |n: usize| ServerCatalogue {
+            name: format!("server{n}"),
+            tools: vec![ToolSpec {
+                name: format!("mcp.server{n}.get"),
+                params: Vec::new(),
+                description: "d".repeat(SERVER_DESCRIPTION_CHARS),
+            }],
+        };
+        let plain = instruction_block(&[], &[]);
+        let servers = |n: usize| (0..n).map(server).collect::<Vec<ServerCatalogue>>();
+        let max = crate::wire::MAX_INSTRUCTIONS_CHARS;
+        let chars = |n: usize, summed_up: bool| {
+            add_servers(&plain, &servers_part(&servers(n), summed_up))
+                .chars()
+                .count()
+        };
+        // Too long with their tools listed, short enough summed up.
+        let n = (100..2_000)
+            .step_by(10)
+            .find(|&n| chars(n, false) > max)
+            .unwrap();
+        assert!(chars(n, true) <= max);
+        let summed = instruction_block_with(&[], &[], &servers(n));
+        assert!(summed.contains("- mcp.server0: 1 tools, such as"), "{n}");
+        assert_eq!(instruction_block_with(&[], &[], &servers(2_000)), plain);
+    }
+
+    #[test]
+    fn the_time_and_the_process_news_stand_before_the_first_result() {
+        assert_eq!(ResultStatus::Running.as_str(), "running");
+        let results = [ToolResult {
+            id: "c1",
+            tool: "proc.run",
+            status: ResultStatus::Running,
+            body: "b",
+            more_hint: None,
+        }];
+        let both = results_message_with(&results, "Local time: noon\n", "p1 ended\n");
+        assert!(
+            both.contains(&format!(
+                "{DATA_NOTICE}\nLocal time: noon\n[processes]\np1 ended\n[/processes]\n\n[result id=c1 tool=proc.run status=running]\n"
+            )),
+            "{both}"
+        );
+        let news = results_message_with(&results, "", "p1 ended");
+        assert!(
+            news.contains(&format!(
+                "{DATA_NOTICE}\n[processes]\np1 ended\n[/processes]\n\n[result "
+            )),
+            "{news}"
+        );
+    }
 }
 
 #[cfg(test)]

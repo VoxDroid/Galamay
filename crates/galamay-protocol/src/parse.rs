@@ -403,16 +403,13 @@ fn parse_open_fence(line: &str) -> Option<(Fence, &str)> {
     if ch != b'`' && ch != b'~' {
         return None;
     }
-    let len = bytes
-        .get(indent..)?
-        .iter()
-        .take_while(|&&b| b == ch)
-        .count();
+    let len = bytes.iter().skip(indent).take_while(|&&b| b == ch).count();
     if len < 3 {
         return None;
     }
     // `indent + len` follows ASCII bytes, so it is a char boundary.
-    let info = line.get(indent + len..)?.trim_matches([' ', '\t']);
+    let info = line.get(indent + len..).unwrap_or_default();
+    let info = info.trim_matches([' ', '\t']);
     if ch == b'`' && info.contains('`') {
         return None;
     }
@@ -717,10 +714,10 @@ fn read_json(content: &str) -> Result<Read, String> {
 
 fn without_position(error: &serde_json::Error) -> String {
     let text = error.to_string();
-    match text.rfind(" at line ") {
-        Some(at) => text.get(..at).unwrap_or(&text).to_owned(),
-        None => text,
-    }
+    text.rfind(" at line ")
+        .and_then(|at| text.get(..at))
+        .unwrap_or(&text)
+        .to_owned()
 }
 
 /// Strict JSON (RFC 8259) that also rejects an object with a repeated key.
@@ -1762,5 +1759,39 @@ mod tests {
             &format!(r#"{{"tool":"x","{long}":1,"{long}":2}}"#),
         ));
         assert!(m.to_string().len() < 300, "{m}");
+    }
+
+    #[test]
+    fn a_fence_open_at_the_very_end_of_a_line_has_no_info() {
+        let (fence, info) = parse_open_fence("  ```").expect("a fence");
+        assert_eq!((fence.len, fence.indent, info), (3, 2, ""));
+        assert!(parse_open_fence("   ").is_none());
+    }
+
+    #[test]
+    fn only_an_object_can_be_a_call() {
+        for not in [json!([{"tool": "fs.list"}]), json!("tool"), json!(null)] {
+            assert!(!is_call_object(&not), "{not}");
+        }
+    }
+
+    /// JSON never gives the reader these, but it says what it takes if a
+    /// reader did.
+    #[test]
+    fn what_is_no_json_value_is_refused_by_name() {
+        use serde::de::value::{BytesDeserializer, Error, F64Deserializer};
+        let bytes = UniqueKeys.deserialize(BytesDeserializer::<Error>::new(b"x"));
+        assert_eq!(
+            bytes.unwrap_err().to_string(),
+            "invalid type: byte array, expected a JSON value"
+        );
+        let endless = UniqueKeys.deserialize(F64Deserializer::<Error>::new(f64::INFINITY));
+        assert_eq!(endless.unwrap_err().to_string(), "a number is out of range");
+    }
+
+    #[test]
+    fn a_reason_without_a_position_is_kept_whole() {
+        let without = <serde_json::Error as de::Error>::custom("no position");
+        assert_eq!(without_position(&without), "no position");
     }
 }
