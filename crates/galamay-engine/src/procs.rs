@@ -1006,18 +1006,27 @@ fn names_a_high_level(groups: &str) -> bool {
     groups.contains("S-1-16-12288") || groups.contains("S-1-16-16384")
 }
 
-/// The environment a program Galamay starts for the user gets: Galamay's
-/// own variables left out, no colours, nothing that asks a question in a
-/// console nobody sees. Commands and hooks start with the same one.
-pub(crate) fn child_env(c: &mut std::process::Command) {
-    crate::clean_env(c);
-    for (k, _) in std::env::vars_os() {
+/// Takes out of `c`'s environment the variables of `names` that are
+/// Galamay's own, those of its app shell and of the app's web view.
+pub(crate) fn without_own_variables(
+    c: &mut std::process::Command,
+    names: impl Iterator<Item = std::ffi::OsString>,
+) {
+    for k in names {
         let key = k.to_string_lossy().to_ascii_uppercase();
         if key.starts_with("GALAMAY_") || key.starts_with("TAURI_") || key.starts_with("WEBVIEW2_")
         {
             c.env_remove(&k);
         }
     }
+}
+
+/// The environment a program Galamay starts for the user gets: Galamay's
+/// own variables left out, no colours, nothing that asks a question in a
+/// console nobody sees. Commands and hooks start with the same one.
+pub(crate) fn child_env(c: &mut std::process::Command) {
+    crate::clean_env(c);
+    without_own_variables(c, std::env::vars_os().map(|(k, _)| k));
     c.env("NO_COLOR", "1");
     c.env("GIT_TERMINAL_PROMPT", "0");
     c.env("GCM_INTERACTIVE", "never");

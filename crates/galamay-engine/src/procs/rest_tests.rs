@@ -1691,3 +1691,20 @@ fn output_that_still_comes_after_the_end_does_not_stop_anything() {
     r.lines(1, &["late"]);
     assert_eq!(r.with(1, |p| p.stop_by), None);
 }
+
+#[test]
+fn the_variables_of_galamay_its_shell_and_its_web_view_are_taken_out() {
+    let mut c = std::process::Command::new("never-started");
+    let names = ["GALAMAY_X", "Tauri_y", "webview2_z", "PATH", "PLAIN"];
+    without_own_variables(&mut c, names.iter().map(|n| (*n).into()));
+    let removed: Vec<_> = c
+        .get_envs()
+        .filter(|(_, v)| v.is_none())
+        .map(|(k, _)| k.to_string_lossy().into_owned())
+        .collect();
+    let mut expected = ["GALAMAY_X", "Tauri_y", "webview2_z"];
+    let mut removed: Vec<&str> = removed.iter().map(String::as_str).collect();
+    removed.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(removed, expected);
+}

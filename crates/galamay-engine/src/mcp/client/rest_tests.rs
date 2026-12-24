@@ -825,3 +825,315 @@ async fn words_without_a_line_end_are_no_answer() {
     let why = refused(&program(script)).await;
     assert!(why.contains("ended") || why.contains("closed"), "{why}");
 }
+
+#[test]
+fn progress_below_nothing_is_ignored() {
+    let p = |v: Value| progress_note(Some(&json!({"progressToken": 1, "progress": v})));
+    assert!(p(json!(-1)).is_none());
+    assert!(p(json!(3)).is_some());
+}
+
+#[tokio::test]
+async fn a_request_that_is_cancelled_stops_waiting() {
+    let binary = || Some(Message::binary(vec![0u8]));
+    let (client, tx, _rx) = open(&socket(binary).await).await.unwrap();
+    let asked = client.request("ping", json!({}), &tx);
+    let cancel = async {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        // The first request was `initialize`.
+        client.cancel(2, "stopped");
+    };
+    let (answer, ()) = tokio::join!(asked, cancel);
+    assert_eq!(answer, Err("the connection to the server ended".to_owned()));
+}
+
+#[tokio::test]
+async fn a_program_that_takes_no_more_requests_is_said_with_its_last_words() {
+    let stderr = Arc::new(Mutex::new(VecDeque::new()));
+    let (outbox, gone) = mpsc::unbounded_channel();
+    drop(gone);
+    let client = Client {
+        conn: Conn::Stdio {
+            _child: Mutex::new(None),
+            stderr: stderr.clone(),
+        },
+        waiting: Waiting::default(),
+        next: AtomicU64::new(1),
+        outbox,
+        stream: None,
+    };
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let why = client.request("ping", json!({}), &tx).await;
+    assert_eq!(why, Err("the server closed the connection".to_owned()));
+    lock(&stderr).extend(["out of memory".to_owned(), "bye".to_owned()]);
+    let why = client.request("ping", json!({}), &tx).await.unwrap_err();
+    assert_eq!(
+        why,
+        "the server closed the connection. Its last error output: out of memory | bye"
+    );
+    assert!(lock(&client.waiting).open.is_empty());
+}
+
+#[test]
+fn a_windows_program_path_is_written_with_backslashes() {
+    assert_eq!(
+        program_path("C:/tools/server.exe", true),
+        r"C:\tools\server.exe"
+    );
+    assert_eq!(
+        program_path("/opt/tools/server", false),
+        "/opt/tools/server"
+    );
+}
+
+#[tokio::test]
+async fn writing_to_a_program_that_is_gone_ends_the_writer() {
+    let (near, far) = tokio::io::duplex(8);
+    drop(far);
+    let (tx, rx) = mpsc::unbounded_channel();
+    tx.send(json!({"id": 1})).unwrap();
+    // Returns although the channel stays open.
+    write_lines(near, rx).await;
+    drop(tx);
+}
+
+/// Output of a program that cannot be read.
+struct Broken;
+
+impl tokio::io::AsyncRead for Broken {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        _: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Err(std::io::Error::other("the pipe broke")))
+    }
+}
+
+#[tokio::test]
+async fn output_that_cannot_be_read_ends_the_connection_with_the_reason() {
+    let waiting = Waiting::default();
+    let (tx, rx) = oneshot::channel();
+    lock(&waiting).open.insert(1, tx);
+    let (outbox, _outbox_rx) = mpsc::unbounded_channel();
+    let (notes, mut told) = mpsc::unbounded_channel();
+    let stderr = Arc::new(Mutex::new(VecDeque::new()));
+    read_lines(Broken, waiting, outbox, notes, stderr).await;
+    let why = "the server's output could not be read (the pipe broke)".to_owned();
+    assert_eq!(rx.await.unwrap(), Err(why.clone()));
+    assert_eq!(told.recv().await, Some(Note::Closed(why)));
+}
+
+fn ciphers() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
+fn no_ciphers() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::CryptoProvider {
+        cipher_suites: Vec::new(),
+        ..ciphers()
+    }
+}
+
+#[tokio::test]
+async fn a_request_that_cannot_be_built_or_secured_is_not_sent() {
+    let bad = hyper::Request::get("http://127.0.0.1:9/").header("a header", "x");
+    let why = built(bad, Bytes::new()).unwrap_err();
+    assert!(why.starts_with("the request could not be built ("), "{why}");
+
+    let http = Http::new(
+        "http://127.0.0.1:9/",
+        &BTreeMap::new(),
+        Auth::none(),
+        ciphers(),
+    )
+    .unwrap();
+    let why = http.authorized(|_| Err("no request".into())).await;
+    assert_eq!(why.err(), Some("no request".to_owned()));
+
+    let why = Http::new(
+        "https://example.com/",
+        &BTreeMap::new(),
+        Auth::none(),
+        no_ciphers(),
+    )
+    .err()
+    .unwrap();
+    assert!(
+        why.starts_with("secure connections could not be set up"),
+        "{why}"
+    );
+
+    let words = |r: Result<Socket, SocketFailure>| match r {
+        Err(SocketFailure::Words(w)) => w,
+        _ => panic!("no words"),
+    };
+    let uri = |u: &str| u.parse::<hyper::Uri>().unwrap();
+    let why = words(socket_once(&uri("/no/host"), Vec::new(), ciphers()).await);
+    assert!(why.starts_with("the request could not be built ("), "{why}");
+    let why = words(socket_once(&uri("wss://127.0.0.1:9/"), Vec::new(), no_ciphers()).await);
+    assert!(
+        why.starts_with("secure connections could not be set up"),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_socket_already_closed_is_said_to_be_closed() {
+    use tokio_tungstenite::tungstenite::Error;
+    for e in [Error::ConnectionClosed, Error::AlreadyClosed] {
+        assert_eq!(socket_error(&e), "the server closed the connection");
+    }
+}
+
+/// A WebSocket to a server on this computer that does `then` with it.
+async fn connected<F, Fut>(then: F) -> Socket
+where
+    F: FnOnce(tokio_tungstenite::WebSocketStream<TcpStream>) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let (sock, _) = listener.accept().await.unwrap();
+        #[allow(clippy::result_large_err)]
+        let answer =
+            |_: &tokio_tungstenite::tungstenite::handshake::server::Request,
+             mut res: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                res.headers_mut()
+                    .insert("sec-websocket-protocol", "mcp".parse().unwrap());
+                Ok(res)
+            };
+        let ws = tokio_tungstenite::accept_hdr_async(sock, answer)
+            .await
+            .unwrap();
+        then(ws).await;
+    });
+    let uri = format!("ws://127.0.0.1:{port}/").parse().unwrap();
+    match socket_once(&uri, Vec::new(), ciphers()).await {
+        Ok(s) => s,
+        Err(_) => panic!("not connected"),
+    }
+}
+
+/// What `run_socket` notes when it ends.
+async fn socket_end(socket: Socket, send: Vec<Value>, wait: u64) -> String {
+    let (outbox, outbox_rx) = mpsc::unbounded_channel::<Value>();
+    let (replies, _replies_rx) = mpsc::unbounded_channel();
+    let (notes, mut told) = mpsc::unbounded_channel();
+    // With nothing to send, the queue is closed from the start.
+    let keep = (!send.is_empty()).then(|| {
+        for m in send {
+            outbox.send(m).unwrap();
+        }
+        outbox
+    });
+    tokio::spawn(run_socket(
+        socket,
+        Auth::none(),
+        outbox_rx,
+        Waiting::default(),
+        replies,
+        notes,
+        std::time::Duration::from_millis(wait),
+    ));
+    let end = tokio::time::timeout(std::time::Duration::from_secs(30), told.recv()).await;
+    drop(keep);
+    match end {
+        Ok(Some(Note::Closed(why))) => why,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_socket_ends_when_nothing_can_be_sent_or_received_any_more() {
+    let idle = |ws: tokio_tungstenite::WebSocketStream<TcpStream>| async move {
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        drop(ws);
+    };
+    // Nothing will ever be queued for it.
+    let why = socket_end(connected(idle).await, Vec::new(), 1_000).await;
+    assert_eq!(why, "the connection was closed");
+    // The server does not read, so large messages cannot all be written.
+    let big = json!("x".repeat(4 * 1024 * 1024));
+    let why = socket_end(connected(idle).await, vec![big; 4], 500).await;
+    assert_eq!(why, "the server did not take a message within 30 seconds");
+    // It is closed already: there is nothing more to read.
+    let mut socket = connected(|mut ws| async move {
+        let _ = ws.close(None).await;
+        while ws.next().await.is_some() {}
+    })
+    .await;
+    while socket.next().await.is_some() {}
+    let (outbox, outbox_rx) = mpsc::unbounded_channel::<Value>();
+    let (notes, mut told) = mpsc::unbounded_channel();
+    run_socket(
+        socket,
+        Auth::none(),
+        outbox_rx,
+        Waiting::default(),
+        outbox.clone(),
+        notes,
+        SEND_WAIT,
+    )
+    .await;
+    assert_eq!(
+        told.recv().await,
+        Some(Note::Closed("the server ended the connection".into()))
+    );
+}
+
+#[tokio::test]
+async fn a_session_that_cannot_be_started_again_fails_the_request_with_the_reason() {
+    let broken_stream = || {
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 99\r\n\r\ndata"
+            .to_vec()
+    };
+    for (case, expected) in [(0, "could not be read"), (1, "no thanks"), (2, "HTTP 500")] {
+        let started = Arc::new(AtomicU64::new(0));
+        let url = server(move |req| {
+            let id = &req.body["id"];
+            match req.body["method"].as_str() {
+                Some("initialize") if started.fetch_add(1, Ordering::Relaxed) == 0 => http(
+                    "200 OK",
+                    "Content-Type: application/json\r\nMcp-Session-Id: one\r\n",
+                    &hello(id, PROTOCOL_VERSION).to_string(),
+                ),
+                Some("initialize") => match case {
+                    0 => broken_stream(),
+                    1 => as_json(&json!({"jsonrpc": "2.0", "id": 0,
+                        "error": {"code": 1, "message": "no thanks"}})),
+                    _ => as_json(&hello(&json!(0), PROTOCOL_VERSION)),
+                },
+                // The first one is taken; the one after a new session is not.
+                Some("notifications/initialized") if started.load(Ordering::Relaxed) > 1 => {
+                    http("500 Broken", "", "")
+                }
+                Some(m) if m.starts_with("notifications/") => accepted(),
+                _ => http("404 Not Found", "", ""),
+            }
+        })
+        .await;
+        let (client, tx, _rx) = open(&web(url)).await.unwrap();
+        // The notification of the first session is sent in the background.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let why = client.request("ping", json!({}), &tx).await.unwrap_err();
+        assert!(why.contains("gave no other one"), "{case}: {why}");
+        assert!(why.contains(expected), "{case}: {why}");
+    }
+}
+
+#[tokio::test]
+async fn an_older_server_whose_event_stream_cannot_be_reached_is_said_as_it_answered() {
+    let url = server(|req| {
+        if req.body == Value::Null {
+            // The stream's request gets no answer at all.
+            Vec::new()
+        } else {
+            http("405 Method Not Allowed", "", "")
+        }
+    })
+    .await;
+    let why = refused(&web(url)).await;
+    assert!(why.contains("HTTP 405"), "{why}");
+}
