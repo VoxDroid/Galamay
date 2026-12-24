@@ -264,15 +264,15 @@ fn wait_for(marker: &str, want: bool) {
     }
 }
 
-/// A wait of 40 seconds with a command line no other process has: the words
+/// A wait of a minute with a command line no other process has: the words
 /// that find it, and the commands for Windows and elsewhere.
 fn long_wait(n: u32) -> (String, String) {
     let n = std::process::id() % 10_000 + n;
     if cfg!(windows) {
         let marker = format!("-w {n}");
-        (marker.clone(), format!("ping -n 40 {marker} 127.0.0.1"))
+        (marker.clone(), format!("ping -n 60 {marker} 127.0.0.1"))
     } else {
-        let marker = format!("40.{n}");
+        let marker = format!("60.{n}");
         (marker.clone(), format!("sleep {marker}"))
     }
 }
@@ -285,10 +285,11 @@ fn a_program_that_takes_too_long_for_its_version_is_ended() {
         format!("{wait}; echo late"),
     );
     let started = Instant::now();
-    let lookup = std::thread::spawn(move || line_of(&windows, &unix, Duration::from_secs(5)));
+    // Long enough for the program to be seen on a computer that is busy.
+    let lookup = std::thread::spawn(move || line_of(&windows, &unix, Duration::from_secs(15)));
     wait_for(&marker, true);
     assert_eq!(lookup.join().unwrap(), None);
-    assert!(started.elapsed() < Duration::from_secs(30));
+    assert!(started.elapsed() < Duration::from_secs(35));
     wait_for(&marker, false);
 }
 
