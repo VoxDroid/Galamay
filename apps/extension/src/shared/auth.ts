@@ -43,12 +43,11 @@ function sextet(c: number): number {
 export function encodeB64(bytes: Uint8Array): string {
   let out = '';
   for (let i = 0; i < bytes.length; i += 3) {
-    const b0 = bytes[i] ?? 0;
-    const b1 = bytes[i + 1] ?? 0;
-    const b2 = bytes[i + 2] ?? 0;
-    const n = (b0 << 16) | (b1 << 8) | b2;
+    // Three bytes make four characters; at the end, what is missing counts as zero.
+    let n = 0;
+    for (let j = i; j < i + 3; j++) n = (n << 8) | (bytes[j] ?? 0);
     const chars = Math.min(3, bytes.length - i) + 1;
-    for (let k = 0; k < chars; k++) out += ALPHABET[(n >> (18 - 6 * k)) & 63] ?? '';
+    for (let k = 0; k < chars; k++) out += ALPHABET.charAt((n >> (18 - 6 * k)) & 63);
   }
   return out;
 }
@@ -65,6 +64,7 @@ export const TAG_B64_LEN = 86;
  */
 export function decodeB64Exact(text: string, n: number): Bytes | null {
   if (text.length !== Math.ceil((n * 8) / 6)) return null;
+  // With that length the last chunk has two, three or four characters and the bytes come out at exactly `n`.
   const out = new Uint8Array(n);
   let at = 0;
   for (let i = 0; i < text.length; i += 4) {
@@ -75,21 +75,15 @@ export function decodeB64Exact(text: string, n: number): Bytes | null {
       if (s < 0) return null;
       v = (v << 6) | s;
     }
-    let bytes = 3;
-    if (chunk.length === 3) {
-      // The final 3 characters carry 2 bytes and 2 spare bits, which must be zero.
-      if ((v & 3) !== 0) return null;
-      v >>= 2;
-      bytes = 2;
-    } else if (chunk.length === 2) {
-      // The final 2 characters carry 1 byte and 4 spare bits, which must be zero.
-      if ((v & 15) !== 0) return null;
-      v >>= 4;
-      bytes = 1;
-    } else if (chunk.length === 1) return null;
+    // Four characters carry 3 bytes; the final 3 carry 2 bytes and 2 spare bits, the
+    // final 2 carry 1 byte and 4 spare bits. Spare bits must be zero.
+    const bytes = chunk.length - 1;
+    const spare = chunk.length * 6 - bytes * 8;
+    if ((v & ((1 << spare) - 1)) !== 0) return null;
+    v >>= spare;
     for (let k = bytes - 1; k >= 0; k--) out[at++] = (v >> (8 * k)) & 0xff;
   }
-  return at === n ? out : null;
+  return out;
 }
 
 /** Reads exactly 43 base64url characters without padding into 32 bytes, or null. */

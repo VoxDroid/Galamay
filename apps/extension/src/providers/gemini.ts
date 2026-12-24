@@ -97,6 +97,8 @@ import type { ProviderSpec } from './spec.ts';
 
 /** The Task design's composer. */
 const COMPOSER_TASK = 'div[data-test-id="prompt-input"][data-lexical-editor="true"]';
+/** "Sign in to keep chatting", over a guest's chat after a few messages. The "Sign in" banner is another element (`sign-in-nudge`). */
+const GUEST_LIMIT = 'sign-in-nudge-dialog';
 /** The site's own permission card: never pressed. */
 const CARD = '[data-test-id="confirmation-action-card"]';
 
@@ -144,6 +146,8 @@ export const geminiProvider: ProviderSpec = {
   states: {
     // Unconfirmed: the second design was never recorded.
     unsupported: '[data-lexical-editor]',
+    // 2026-12-24, read live as a guest.
+    signedOut: `${GUEST_LIMIT} [data-test-id="gem-dialog-title"]`,
   },
   // The Task design marks the end of a reply with an attribute (see the variant).
   observe: ['data-turn-status'],
@@ -154,8 +158,8 @@ export const geminiProvider: ProviderSpec = {
     task: 'gem-segmented-button[data-value="40"] button.gem-segmented-button-action',
     pressed: 'aria-pressed',
   },
-  // The site's own permission card (Task design): never pressed, whatever else is decided.
-  neverPress: CARD,
+  // The site's own permission card (Task design) and a guest's sign-in dialog: never pressed, whatever else is decided.
+  neverPress: `${CARD}, ${GUEST_LIMIT}`,
   extract: 'markdown',
   settleMs: 1000,
   stallMs: 90_000,

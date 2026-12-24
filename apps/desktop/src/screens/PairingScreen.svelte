@@ -86,9 +86,9 @@
   let confirmUnpair = $state(false);
   let unpairButton = $state<HTMLButtonElement | null>(null);
 
-  const left = $derived(pairing ? pairing.expires_in_ms - (now - app.pairingAt) : 0);
+  const left = $derived(pairing ? pairing.expires_in_ms - (now - app.pairingAt) : null);
   const lock = $derived(s?.pairing_lock ?? null);
-  const lockLeft = $derived(lock ? lock.remaining_secs * 1000 - (now - app.lockAt) : 0);
+  const lockLeft = $derived(lock ? lock.remaining_secs * 1000 - (now - app.lockAt) : null);
 
   $effect(() => {
     if (!pairing && !lock) return;
@@ -100,11 +100,11 @@
   });
 
   $effect(() => {
-    if (pairing && left <= 0) app.pairingExpired();
+    if (left !== null && left <= 0) app.pairingExpired();
   });
 
   $effect(() => {
-    if (lock && lockLeft <= 0) app.pairingLockEnded();
+    if (lockLeft !== null && lockLeft <= 0) app.pairingLockEnded();
   });
 
   async function unlock(): Promise<void> {
@@ -127,8 +127,6 @@
     if (r.ok) confirmUnpair = false;
     else if (r.error.code !== 'busy') error = r.error.message;
   }
-
-  const fraction = $derived(pairing ? Math.max(0, Math.min(1, left / pairing.lifetime_ms)) : 0);
 </script>
 
 <section aria-labelledby="pairing-title" class="screen">
@@ -139,7 +137,7 @@
 
   {#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} />{/if}
 
-  {#if lock && lockLeft > 0}
+  {#if lockLeft !== null && lockLeft > 0}
     <div class="state" data-testid="pairing-lock">
       <p class="strong">{tr('Pairing is locked after several wrong codes')}</p>
       <p data-testid="pairing-lock-left">
@@ -156,7 +154,8 @@
 
   {#if !s}
     <p class="muted">{tr('Galamay is starting.')}</p>
-  {:else if pairing && left > 0}
+  {:else if pairing && left !== null && left > 0}
+    {@const fraction = Math.max(0, Math.min(1, left / pairing.lifetime_ms))}
     <div class="code-panel" data-testid="pairing-code-panel">
       <p class="lg">{tr('In your browser, open the Galamay side panel and choose Pair with the app. Type this code on the page that opens:')}</p>
       <p class="code" data-testid="pairing-code" aria-label={tr('Pairing code {code}', { code: pairing.code.split('').join(' ') })}>
@@ -300,7 +299,7 @@
       {#if pageError}<Alert kind="failed" text={say(pageError)} ondismiss={() => (pageError = null)} testid="pairing-page-error" />{/if}
     </div>
     <div>
-      <button type="button" class="btn btn-ink" data-testid="start-pairing" disabled={app.busy.has('pairing') || (lock !== null && lockLeft > 0)} onclick={start}
+      <button type="button" class="btn btn-ink" data-testid="start-pairing" disabled={app.busy.has('pairing') || (lockLeft !== null && lockLeft > 0)} onclick={start}
         ><Glyph name="pair" size={16} /> {tr('Start pairing')}</button
       >
     </div>

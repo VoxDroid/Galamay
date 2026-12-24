@@ -22,7 +22,7 @@ export default defineConfig({
     coverage: {
       provider: 'v8',
       include: ['src/**/*.{ts,svelte}'],
-      // `src/generated` is a copy made by the build (i18n/src): it is measured there.
+      // `src/generated` is a copy made by the build (i18n/src): measured there, `Tr.svelte` with the window.
       exclude: ['**/*.d.ts', 'src/generated/**'],
       reporter: ['text-summary', 'json-summary', 'json'],
       reportsDirectory: 'coverage',

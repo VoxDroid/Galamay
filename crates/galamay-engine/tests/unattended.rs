@@ -108,10 +108,23 @@ async fn hidden(c: &mut Client, hidden: bool) {
     c.sync().await;
 }
 
+/// Waits until the engine has had what the page sent before, and a whole
+/// tick after it.
+async fn heard(env: &Env, c: &mut Client) {
+    c.sync().await;
+    ticked(env).await;
+}
+
+/// The page's answer to `say`, heard by the engine.
+async fn delivered(env: &Env, c: &mut Client, say: &Value, error: Option<&str>) {
+    c.send(delivery(say, error)).await;
+    heard(env, c).await;
+}
+
 /// The next `say`, delivered.
-async fn take(c: &mut Client) -> Value {
+async fn take(env: &Env, c: &mut Client) -> Value {
     let say = c.expect_type("say").await;
-    c.send(delivery(&say, None)).await;
+    delivered(env, c, &say, None).await;
     settle().await;
     say
 }
@@ -144,7 +157,7 @@ async fn run_now(env: &Env, c: &mut Client, id: &str) -> Result<(), String> {
         tokio::select! {
             r = &mut call => return r.map_err(|e| e.to_string()),
             say = c.expect_type("say") => {
-                c.send(delivery(&say, None)).await;
+                delivered(env, c, &say, None).await;
             }
         }
     }
@@ -175,7 +188,7 @@ async fn a_schedule_sends_at_its_time_with_a_line_before_the_users_text() {
     set(&env, utc("2027-01-04T08:59:59")).await;
     nothing_sent(&mut c).await;
     set(&env, utc("2027-01-04T09:00:00")).await;
-    let say = take(&mut c).await;
+    let say = take(&env, &mut c).await;
     assert_eq!(say["tab"], 1);
     assert_eq!(say["chat"], "chat1");
     assert_eq!(
@@ -206,7 +219,7 @@ async fn a_schedule_sends_at_its_time_with_a_line_before_the_users_text() {
         .await
         .unwrap();
     set(&env, utc("2027-01-04T10:00:00")).await;
-    take(&mut c).await;
+    take(&env, &mut c).await;
     let s = one(&env, &once).await;
     assert_eq!(s.next, None);
     set(&env, utc("2027-01-06T10:00:00")).await;
@@ -233,7 +246,7 @@ async fn it_waits_until_the_chat_can_take_it() {
     waits(&env, &id, "still writing").await;
     later(&env, 14 * 60).await;
     state(&mut c, "ready").await;
-    take(&mut c).await;
+    take(&env, &mut c).await;
     assert_eq!(one(&env, &id).await.waiting, None);
 
     // The page needs the user.
@@ -241,7 +254,7 @@ async fn it_waits_until_the_chat_can_take_it() {
     set(&env, day(5)).await;
     waits(&env, &id, "not ready").await;
     state(&mut c, "ready").await;
-    take(&mut c).await;
+    take(&env, &mut c).await;
 
     // The tab shows another chat: none is opened for it.
     c.new_chat(1, "another").await;
@@ -250,14 +263,14 @@ async fn it_waits_until_the_chat_can_take_it() {
     nothing_sent(&mut c).await;
     waits(&env, &id, "not open").await;
     c.new_chat(1, "chat1").await;
-    take(&mut c).await;
+    take(&env, &mut c).await;
 
     // No extension.
     c.close().await;
     set(&env, day(7)).await;
     waits(&env, &id, "not connected").await;
     let mut c = env.ready(1).await;
-    take(&mut c).await;
+    take(&env, &mut c).await;
 
     // Calls wait for approval. Once answered, and the results are in, the
     // task waits for the AI's next reply, and the message may go.
@@ -278,7 +291,7 @@ async fn it_waits_until_the_chat_can_take_it() {
     nothing_sent(&mut c).await;
     waits(&env, &id, "working").await;
     c.deliver(&results).await;
-    take(&mut c).await;
+    take(&env, &mut c).await;
 
     // A paused task stays paused.
     c.calls(
@@ -289,11 +302,12 @@ async fn it_waits_until_the_chat_can_take_it() {
     .await;
     let results = c.send_text(1).await;
     c.fail_delivery(&results, "page_left_during_send").await;
+    heard(&env, &mut c).await;
     set(&env, day(9)).await;
     nothing_sent(&mut c).await;
     waits(&env, &id, "paused").await;
     env.engine().stop_task(&task).await.unwrap();
-    take(&mut c).await;
+    take(&env, &mut c).await;
     env.stop().await;
 }
 
@@ -308,12 +322,12 @@ async fn a_background_tab_is_used_and_a_tab_in_front_is_taken_first() {
 
     hidden(&mut c, true).await;
     set(&env, utc("2027-01-04T09:00:00")).await;
-    assert_eq!(take(&mut c).await["tab"], 1);
+    assert_eq!(take(&env, &mut c).await["tab"], 1);
 
     // The page took it but draws nothing until it is shown: sent.
     set(&env, utc("2027-01-05T09:00:00")).await;
     let say = c.expect_type("say").await;
-    c.send(delivery(&say, Some("taken_tab_hidden"))).await;
+    delivered(&env, &mut c, &say, Some("taken_tab_hidden")).await;
     settle().await;
     let s = one(&env, &id).await;
     assert_eq!(s.failures, 0);
@@ -324,7 +338,7 @@ async fn a_background_tab_is_used_and_a_tab_in_front_is_taken_first() {
     // Typed and not seen sent: failed, and not typed again.
     set(&env, utc("2027-01-06T09:00:00")).await;
     let say = c.expect_type("say").await;
-    c.send(delivery(&say, Some("not_sent"))).await;
+    delivered(&env, &mut c, &say, Some("not_sent")).await;
     later(&env, 120).await;
     nothing_sent(&mut c).await;
     let s = one(&env, &id).await;
@@ -335,7 +349,7 @@ async fn a_background_tab_is_used_and_a_tab_in_front_is_taken_first() {
     c.new_chat(2, "chat1").await;
     c.sync().await;
     set(&env, utc("2027-01-07T09:00:00")).await;
-    assert_eq!(take(&mut c).await["tab"], 2);
+    assert_eq!(take(&env, &mut c).await["tab"], 2);
     env.stop().await;
 }
 
@@ -417,7 +431,7 @@ async fn a_restart_or_a_sleep_sends_at_most_the_latest_time() {
     env.clock.set_wall_ms(utc("2027-01-04T09:10:00"));
     env.restart().await;
     let mut c = env.ready(1).await;
-    take(&mut c).await;
+    take(&env, &mut c).await;
 
     // What was sent is not sent again after another restart.
     c.close().await;
@@ -434,7 +448,7 @@ async fn a_restart_or_a_sleep_sends_at_most_the_latest_time() {
 
     // Waking within the 15 minutes sends the latest only.
     set(&env, utc("2027-01-25T09:14:00")).await;
-    take(&mut c).await;
+    take(&env, &mut c).await;
     nothing_sent(&mut c).await;
     assert_eq!(one(&env, &id).await.failures, 0);
 
@@ -450,7 +464,7 @@ async fn a_restart_or_a_sleep_sends_at_most_the_latest_time() {
         Some(utc("2027-01-25T12:14:00"))
     );
     set(&env, utc("2027-01-25T18:20:00")).await;
-    take(&mut c).await;
+    take(&env, &mut c).await;
     nothing_sent(&mut c).await;
     assert_eq!(
         one(&env, &every).await.next,
@@ -485,12 +499,12 @@ async fn summer_time_skips_no_day_and_sends_no_day_twice() {
     set(&env, at("Europe/Berlin", "2027-03-28T01:59:00")).await;
     nothing_sent(&mut c).await;
     set(&env, at("Europe/Berlin", "2027-03-28T03:00:00")).await;
-    take(&mut c).await;
+    take(&env, &mut c).await;
 
     // 02:30 comes twice on the 31st of October.
     let first = at("Europe/Berlin", "2027-10-31T02:30:00");
     set(&env, first).await;
-    take(&mut c).await;
+    take(&env, &mut c).await;
     set(&env, first + 3600 * 1000).await;
     nothing_sent(&mut c).await;
     assert_eq!(
@@ -521,7 +535,7 @@ async fn nothing_is_sent_in_bypass() {
     later(&env, 60).await;
     nothing_sent(&mut c).await;
     set(&env, utc("2027-01-05T09:00:00")).await;
-    take(&mut c).await;
+    take(&env, &mut c).await;
     env.stop().await;
 }
 
@@ -588,18 +602,18 @@ async fn what_the_page_answers_decides_the_result() {
     // The page found the AI writing: nothing was typed, so it is tried again.
     set(&env, utc("2027-01-04T09:00:00")).await;
     let say = c.expect_type("say").await;
-    c.send(delivery(&say, Some("chat_busy"))).await;
+    delivered(&env, &mut c, &say, Some("chat_busy")).await;
     settle().await;
     nothing_sent(&mut c).await;
     assert_eq!(one(&env, &id).await.failures, 0);
     env.advance(Duration::from_secs(31)).await;
-    take(&mut c).await;
+    take(&env, &mut c).await;
     assert_eq!(one(&env, &id).await.last.unwrap().result, RunResult::Sent);
 
     // Another error: failed, and not tried again.
     set(&env, utc("2027-01-05T09:00:00")).await;
     let say = c.expect_type("say").await;
-    c.send(delivery(&say, Some("not_inserted"))).await;
+    delivered(&env, &mut c, &say, Some("not_inserted")).await;
     later(&env, 120).await;
     nothing_sent(&mut c).await;
     let s = one(&env, &id).await;
@@ -620,7 +634,7 @@ async fn what_the_page_answers_decides_the_result() {
     // does not count against the schedule, and one that goes out clears it.
     set(&env, utc("2027-01-07T09:00:00")).await;
     let say = c.expect_type("say").await;
-    c.send(delivery(&say, Some("taken_tab_hidden"))).await;
+    delivered(&env, &mut c, &say, Some("taken_tab_hidden")).await;
     settle().await;
     let s = one(&env, &id).await;
     assert_eq!(s.failures, 0);
@@ -713,7 +727,7 @@ async fn saving_keeps_to_the_rules_and_a_saved_prompt_is_read_at_its_time() {
     let call = engine.run_schedule_now(&id);
     let answer = async {
         let say = c.expect_type("say").await;
-        c.send(delivery(&say, None)).await;
+        delivered(&env, &mut c, &say, None).await;
         say
     };
     let (r, say) = tokio::join!(call, answer);
@@ -822,7 +836,7 @@ async fn processes_that_ended_are_told_in_one_message_after_30_seconds() {
     all_ended(&env).await;
     nothing_sent(&mut c).await;
     later(&env, 31).await;
-    let say = take(&mut c).await;
+    let say = take(&env, &mut c).await;
     let name = if cfg!(windows) { "cmd.exe" } else { "sh" };
     let text = say["text"].as_str().unwrap().replace("CMD.EXE", "cmd.exe");
     assert_eq!(
@@ -846,7 +860,7 @@ async fn processes_that_ended_are_told_in_one_message_after_30_seconds() {
             json!([{"id": "l", "tool": "fs.list", "args": {"path": env.dir()}}]),
         )
         .await;
-    assert!(!st["text"].as_str().unwrap().contains("p1"), "{st}");
+    assert!(!st["text"].as_str().unwrap().contains("p1 ended"), "{st}");
     later(&env, 3600).await;
     nothing_sent(&mut c).await;
     env.stop().await;
@@ -911,7 +925,7 @@ async fn an_update_waits_15_minutes_for_the_chat_and_is_then_dropped() {
     later(&env, 10 * 60).await;
     nothing_sent(&mut c).await;
     state(&mut c, "ready").await;
-    take(&mut c).await;
+    take(&env, &mut c).await;
 
     start_process(&mut env, &mut c, 2).await;
     state(&mut c, "busy").await;
@@ -993,14 +1007,14 @@ async fn after_five_in_a_row_it_rests_until_the_user_does_something() {
         start_process(&mut env, &mut c, turn).await;
         all_ended(&env).await;
         later(&env, 61).await;
-        let say = take(&mut c).await;
+        let say = take(&env, &mut c).await;
         // The page reports it as a message of the chat; it is not the user.
         echo(&mut c, &say).await;
         settle().await;
         assert_eq!(resting(&env).await, Some(i == 5));
     }
     // Nor is a control client the user.
-    let (_, say) = tokio::join!(control_send(&env, "Go on."), take(&mut c));
+    let (_, say) = tokio::join!(control_send(&env, "Go on."), take(&env, &mut c));
     c.user(1, say["text"].as_str().unwrap()).await;
     settle().await;
     assert_eq!(resting(&env).await, Some(true));
@@ -1011,7 +1025,7 @@ async fn after_five_in_a_row_it_rests_until_the_user_does_something() {
 
     // The user writes: what still waits goes.
     c.user(1, "What happened?").await;
-    take(&mut c).await;
+    take(&env, &mut c).await;
     assert_eq!(resting(&env).await, Some(false));
 
     // An answer to an approval starts a new row too.
@@ -1019,7 +1033,7 @@ async fn after_five_in_a_row_it_rests_until_the_user_does_something() {
         start_process(&mut env, &mut c, turn).await;
         all_ended(&env).await;
         later(&env, 61).await;
-        take(&mut c).await;
+        take(&env, &mut c).await;
     }
     assert_eq!(resting(&env).await, Some(true));
     c.calls(
@@ -1091,7 +1105,7 @@ async fn a_say_of_its_own_asks_to_be_typed_at_once() {
         .await
         .unwrap();
     set(&env, utc("2027-01-04T09:00:00")).await;
-    assert_eq!(take(&mut c).await["now"], true);
+    assert_eq!(take(&env, &mut c).await["now"], true);
     later(&env, 61).await;
     {
         let engine = env.engine();
@@ -1102,7 +1116,7 @@ async fn a_say_of_its_own_asks_to_be_typed_at_once() {
                 r = &mut call => { r.unwrap(); break; }
                 say = c.expect_type("say") => {
                     assert_eq!(say["now"], true);
-                    c.send(delivery(&say, None)).await;
+                    delivered(&env, &mut c, &say, None).await;
                 }
             }
         }
@@ -1117,7 +1131,7 @@ async fn a_say_of_its_own_asks_to_be_typed_at_once() {
         })
         .await
         .unwrap();
-    let (_, say) = tokio::join!(control_send(&env, "by hand"), take(&mut c));
+    let (_, say) = tokio::join!(control_send(&env, "by hand"), take(&env, &mut c));
     assert!(say.get("now").is_none(), "{say}");
     env.stop().await;
 }
@@ -1145,7 +1159,7 @@ async fn an_extension_that_does_not_know_now_gets_no_message_of_its_own() {
     // The new one is taken up where the old one left.
     c.close().await;
     let mut c = env.ready(1).await;
-    take(&mut c).await;
+    take(&env, &mut c).await;
     assert!(!env.engine().unattended().await.unwrap().update_extension);
     env.stop().await;
 }
@@ -1192,7 +1206,7 @@ async fn any_tab_of_the_chat_can_hold_a_message_back() {
     nothing_sent(&mut c).await;
 
     state(&mut c, "ready").await;
-    take(&mut c).await;
+    take(&env, &mut c).await;
 
     // Calls in tab 1 wait for approval.
     let task = ask_to_write(&env, &mut c).await;
@@ -1206,11 +1220,12 @@ async fn any_tab_of_the_chat_can_hold_a_message_back() {
     later(&env, 1).await;
     waits(&env, &id, "working").await;
     c.fail_delivery(&results, "page_left_during_send").await;
+    heard(&env, &mut c).await;
     later(&env, 1).await;
     waits(&env, &id, "paused").await;
     nothing_sent(&mut c).await;
     env.engine().stop_task(&task).await.unwrap();
-    take(&mut c).await;
+    take(&env, &mut c).await;
     env.stop().await;
 }
 
@@ -1227,7 +1242,7 @@ async fn what_may_have_gone_is_counted_and_never_sent_again() {
             .unwrap();
         set(&env, utc("2027-01-04T09:00:00")).await;
         let say = c.expect_type("say").await;
-        c.send(delivery(&say, Some(error))).await;
+        delivered(&env, &mut c, &say, Some(error)).await;
         settle().await;
         let last = one(&env, &id).await.last.unwrap();
         assert!(last.why.unwrap().contains("not known"), "{error}");
@@ -1251,7 +1266,7 @@ async fn what_may_have_gone_is_counted_and_never_sent_again() {
                 tokio::select! {
                     r = &mut call => break r.unwrap_err().to_string(),
                     say = c.expect_type("say") => {
-                        c.send(delivery(&say, Some(error))).await;
+                        delivered(&env, &mut c, &say, Some(error)).await;
                     }
                 }
             }
@@ -1284,7 +1299,7 @@ async fn only_what_was_refused_before_typing_leaves_the_count() {
             .unwrap();
         set(&env, utc("2027-01-04T09:00:00")).await;
         let say = c.expect_type("say").await;
-        c.send(delivery(&say, Some(error))).await;
+        delivered(&env, &mut c, &say, Some(error)).await;
         settle().await;
         // Within the minute: refused by the limit only when it counted.
         match run_now(&env, &mut c, &id).await {
@@ -1343,7 +1358,7 @@ async fn a_saved_entry_that_is_not_valid_is_left_out_and_kept() {
     assert_eq!(ids, ["s1"]);
     let mut c = env.ready(1).await;
     set(&env, utc("2027-01-04T09:00:00")).await;
-    take(&mut c).await;
+    take(&env, &mut c).await;
     assert_eq!(
         std::fs::read(env.data.path().join("unattended.damaged.json")).unwrap(),
         written
@@ -1424,7 +1439,7 @@ async fn a_task_after_a_schedule_asks_as_a_tainted_one_does() {
         .await
         .unwrap();
     set(&env, utc("2027-01-04T09:00:00")).await;
-    let say = take(&mut c).await;
+    let say = take(&env, &mut c).await;
     echo(&mut c, &say).await;
     c.calls(1, 1, delete(&env, "a.txt")).await;
     let ask = c.approval(1).await;
@@ -1465,7 +1480,7 @@ async fn a_task_the_user_began_is_tainted_by_a_reply_to_a_schedule() {
     )
     .await;
     set(&env, utc("2027-01-04T09:00:00")).await;
-    let say = take(&mut c).await;
+    let say = take(&env, &mut c).await;
     echo(&mut c, &say).await;
     c.calls(1, 2, delete(&env, "a.txt")).await;
     let ask = c.approval(1).await;
@@ -1484,7 +1499,7 @@ async fn a_task_after_an_update_asks_as_a_tainted_one_does() {
     all_ended(&env).await;
     env.engine().set_mode(ApprovalMode::Auto).await.unwrap();
     later(&env, 31).await;
-    let say = take(&mut c).await;
+    let say = take(&env, &mut c).await;
     echo(&mut c, &say).await;
     c.calls(1, 3, delete(&env, "a.txt")).await;
     let ask = c.approval(1).await;
@@ -1504,7 +1519,7 @@ async fn a_restart_between_the_message_and_the_reply_changes_nothing() {
         .await
         .unwrap();
     set(&env, utc("2027-01-04T09:00:00")).await;
-    take(&mut c).await;
+    take(&env, &mut c).await;
     c.close().await;
     env.restart().await;
     let mut c = env.ready(1).await;
@@ -1524,7 +1539,7 @@ async fn a_message_that_was_never_typed_taints_nothing() {
         .unwrap();
     set(&env, utc("2027-01-04T09:00:00")).await;
     let say = c.expect_type("say").await;
-    c.send(delivery(&say, Some("chat_busy"))).await;
+    delivered(&env, &mut c, &say, Some("chat_busy")).await;
     settle().await;
     let st = c.step(1, 1, delete(&env, "a.txt")).await;
     assert!(st["text"].as_str().unwrap().contains("status=ok"), "{st}");
@@ -1539,7 +1554,7 @@ async fn a_line_copied_by_the_user_is_the_users_message() {
         .await
         .unwrap();
     set(&env, utc("2027-01-04T09:00:00")).await;
-    let say = take(&mut c).await;
+    let say = take(&env, &mut c).await;
     let sent = say["text"].as_str().unwrap();
     echo(&mut c, &say).await;
     c.calls(1, 1, delete(&env, "a.txt")).await;
@@ -1568,7 +1583,7 @@ async fn a_busy_chat_does_not_bring_back_the_old_time_of_a_changed_schedule() {
     let mut d = draft("often", 1, When::Hours { hours: 5 });
     d.id = Some(id.clone());
     env.engine().save_schedule(d).await.unwrap();
-    c.send(delivery(&say, Some("chat_busy"))).await;
+    delivered(&env, &mut c, &say, Some("chat_busy")).await;
     settle().await;
     env.advance(Duration::from_secs(31)).await;
     nothing_sent(&mut c).await;
@@ -1589,8 +1604,7 @@ async fn a_schedule_typed_after_the_users_message_still_asks() {
     let say = c.expect_type("say").await;
     c.user(1, "thanks").await;
     echo(&mut c, &say).await;
-    c.send(delivery(&say, None)).await;
-    c.sync().await;
+    delivered(&env, &mut c, &say, None).await;
     c.calls(1, 1, delete(&env, "a.txt")).await;
     let ask = c.approval(1).await;
     assert!(env.path("a.txt").exists());

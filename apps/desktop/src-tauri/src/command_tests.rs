@@ -3,12 +3,12 @@
 //! runtime (no window is made) and a real engine over a temporary data
 //! folder.
 //!
-//! Left out on purpose: the commands that open a browser, a folder or a file
-//! and that write the sign-in entry. Those that are listed here are only
-//! called where they stop before doing so.
+//! What would open a browser, a folder or a file, or show the folder picker,
+//! is only written down (see `fakes`). The command that writes the sign-in
+//! entry is left out here; it is tried in `autostart`.
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tauri::Manager as _;
@@ -16,20 +16,25 @@ use tauri::test::{
     INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder, mock_context, noop_assets,
 };
 use tauri::webview::InvokeRequest;
+use tauri_plugin_dialog::FilePath;
 use tempfile::TempDir;
 
 use crate::autostart::Autostart;
 use crate::commands::{self, Hub};
+use crate::common::Env;
 use crate::core::{AppCore, CoreOptions};
-use crate::model::{EngineView, UiEvent};
+use crate::fakes::{self, Asked, Fakes, until};
+use crate::model::{DecideInput, EngineView, ShownCall, UiEvent};
 use crate::notify::Notified;
 use crate::shell::{self, StartHidden};
 use crate::store::CloseWindow;
+use crate::system::WindowAsk;
 use crate::updates::Updates;
 
 struct Window {
     view: tauri::WebviewWindow<MockRuntime>,
     core: Arc<AppCore>,
+    fakes: Fakes,
     _data: TempDir,
     _app: tauri::App<MockRuntime>,
 }
@@ -55,128 +60,23 @@ impl Window {
                 ..CoreOptions::default()
             },
         );
+        Window::around(core, data)
+    }
+
+    /// The window over an engine a test already has.
+    fn around(core: Arc<AppCore>, data: TempDir) -> Window {
+        let fakes = Fakes::default();
         let app = mock_builder()
             .manage(core.clone())
+            .manage(fakes.clone())
+            .manage(fakes::system::<MockRuntime>())
             .manage(Hub::default())
             .manage(Updates::new(false))
             .manage(Notified::default())
             .manage(StartHidden::default())
             // A name no sign-in entry has; it is only ever asked about.
             .manage(Autostart::new("Galamay (no entry has this name)", &[]))
-            .invoke_handler(tauri::generate_handler![
-                commands::snapshot,
-                commands::status,
-                commands::scopes,
-                commands::approvals,
-                commands::history,
-                commands::journal,
-                commands::start_pairing,
-                commands::cancel_pairing,
-                commands::unlock_pairing,
-                commands::unpair,
-                commands::add_folder,
-                commands::set_folder_access,
-                commands::remove_folder,
-                commands::folder_removal,
-                commands::decide,
-                commands::undo,
-                commands::stop_task,
-                commands::retry_start,
-                commands::set_close_window,
-                commands::set_start_in_tray,
-                commands::set_look,
-                commands::language,
-                commands::set_language,
-                commands::update_state,
-                commands::set_look_for_updates,
-                commands::set_mode,
-                commands::mode_would_run,
-                commands::dismiss_bypass_ended,
-                commands::set_notify_when_hidden,
-                commands::set_commands,
-                commands::processes,
-                commands::process_output,
-                commands::stop_process,
-                commands::restart_process,
-                commands::tell_about_process,
-                commands::more_time,
-                commands::to_background,
-                commands::set_process_limit,
-                commands::set_process_settings,
-                commands::clear_process_logs,
-                commands::open_process_log,
-                commands::mcp_config,
-                commands::set_mcp_config,
-                commands::mcp_servers,
-                commands::reconnect_mcp_server,
-                commands::prepare_sign_in,
-                commands::start_sign_in,
-                commands::cancel_sign_in,
-                commands::sign_out_server,
-                commands::set_attachment_settings,
-                commands::web_settings,
-                commands::set_web_settings,
-                commands::set_safety_settings,
-                commands::command_rules,
-                commands::add_command_rule,
-                commands::remove_command_rule,
-                commands::allow_command_always,
-                commands::set_extra_tools,
-                commands::capture_windows,
-                commands::choose_window,
-                commands::set_control_settings,
-                commands::tool_server,
-                commands::set_tool_server,
-                commands::new_tool_server_port,
-                commands::tool_server_token,
-                commands::new_tool_server_token,
-                commands::disconnect_program,
-                commands::set_workstyle_settings,
-                commands::roles,
-                commands::set_roles,
-                commands::set_chat_role,
-                commands::my_commands,
-                commands::set_my_commands,
-                commands::hooks,
-                commands::set_hooks,
-                commands::prompts,
-                commands::set_prompts,
-                commands::unattended,
-                commands::save_schedule,
-                commands::remove_schedule,
-                commands::pause_schedule,
-                commands::run_schedule_now,
-                commands::set_away_updates,
-                commands::set_may_ask,
-                commands::set_takes_work,
-                commands::skills,
-                commands::open_skills_folder,
-                commands::open_skill_folder,
-                commands::user_instructions,
-                commands::set_user_instructions,
-                commands::open_user_instructions,
-                commands::instruction_uses,
-                commands::chat_access,
-                commands::pending_plans,
-                commands::site_sizes,
-                commands::set_default_access,
-                commands::set_chat_access,
-                commands::set_chat_tools,
-                commands::set_plan_mode,
-                commands::answer_plan,
-                commands::set_site_result_chars,
-                commands::self_check,
-                commands::probe_chat,
-                crate::sites::sites_overview,
-                crate::sites::open_site,
-                commands::rename_pairing,
-                commands::todo_lists,
-                commands::watches,
-                commands::stop_watch,
-                commands::resume_task,
-                commands::stop_call,
-                commands::find_program,
-            ])
+            .invoke_handler(shell::handler())
             .build(mock_context(noop_assets()))
             .unwrap();
         let view = tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default())
@@ -185,6 +85,7 @@ impl Window {
         Window {
             view,
             core,
+            fakes,
             _data: data,
             _app: app,
         }
@@ -370,8 +271,6 @@ fn engine_commands(settings: &Value) -> Vec<(&'static str, Value)> {
         ("set_may_ask", json!({"chat": "chat1", "on": true})),
         ("set_takes_work", json!({"chat": "chat1", "on": true})),
         ("skills", json!({})),
-        // These three open a folder or a file when they work. They are called
-        // here only, where there is no engine to name one.
         ("open_skills_folder", json!({})),
         ("open_skill_folder", json!({"folder": "none"})),
         ("open_user_instructions", json!({})),
@@ -456,6 +355,178 @@ fn a_call_that_leaves_out_what_a_command_needs_runs_nothing() {
             other => panic!("{cmd}: {other:?}"),
         }
     }
+}
+
+/// Every command the window has, as `shell` registers them.
+fn every_command() -> Vec<&'static str> {
+    let source = include_str!("shell.rs");
+    let from = source.split("tauri::generate_handler![").nth(1).unwrap();
+    from.split(']')
+        .next()
+        .unwrap()
+        .split(',')
+        .filter_map(|name| name.trim().rsplit("::").next())
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
+#[test]
+fn a_command_asked_for_before_the_program_is_set_up_is_refused_and_does_nothing() {
+    let fakes = Fakes::default();
+    // Only what stands for the system, so that nothing outside can happen.
+    let app = mock_builder()
+        .manage(fakes.clone())
+        .manage(fakes::system::<MockRuntime>())
+        .manage(Updates::new(false))
+        .invoke_handler(shell::handler())
+        .build(mock_context(noop_assets()))
+        .unwrap();
+    let view = tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default())
+        .build()
+        .unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let core = AppCore::new(data.path(), fakes::options());
+    let w = Window {
+        view,
+        core,
+        fakes,
+        _data: data,
+        _app: app,
+    };
+    let names = every_command();
+    assert!(names.len() > 100, "{names:?}");
+    let mut ran = Vec::new();
+    for cmd in names {
+        // Quitting is the one command that takes the engine's presence for
+        // granted: the window that sends it exists only once that is there.
+        if cmd == "quit_app" {
+            continue;
+        }
+        match w.call(cmd, json!({})) {
+            Err(Value::String(why)) => assert!(why.contains(cmd), "{cmd}: {why}"),
+            _ => ran.push(cmd),
+        }
+    }
+    // These need nothing of the program but the system, or what is known of updates.
+    assert_eq!(
+        ran,
+        ["update_state", "open_project_page", "open_newest_release"]
+    );
+    assert!(
+        matches!(&w.fakes.asked()[..], [Asked::Start(..), Asked::Start(..)]),
+        "{:?}",
+        w.fakes.asked()
+    );
+}
+
+#[test]
+fn a_call_that_leaves_out_any_one_thing_a_command_needs_runs_nothing() {
+    let settings = settings_of(&Window::open());
+    let w = Window::without_engine();
+    let mut optional = Vec::new();
+    for (cmd, args) in engine_commands(&settings) {
+        for key in args.as_object().unwrap().keys() {
+            let mut short = args.clone();
+            short.as_object_mut().unwrap().remove(key);
+            match w.call(cmd, short) {
+                Err(Value::String(why)) => {
+                    assert!(why.contains(cmd) && why.contains(key), "{cmd}: {why}");
+                }
+                // One that may be left out: the command went on without it.
+                Err(e) if e["code"] == "engine_down" => optional.push(format!("{cmd} {key}")),
+                other => panic!("{cmd} without {key}: {other:?}"),
+            }
+            // Nor does one that gives it something of another kind.
+            let mut odd = args.clone();
+            odd[key.as_str()] = json!([[null]]);
+            match w.call(cmd, odd) {
+                Err(Value::String(why)) => {
+                    assert!(why.contains(cmd) && why.contains(key), "{cmd}: {why}");
+                }
+                other => panic!("{cmd} with an odd {key}: {other:?}"),
+            }
+        }
+    }
+    assert_eq!(
+        optional,
+        [
+            "rename_pairing name",
+            "undo step",
+            "set_process_limit secs",
+            "start_sign_in client_id",
+            "start_sign_in client_secret",
+            "set_chat_role role",
+            "answer_plan note",
+            "set_site_result_chars chars",
+        ]
+    );
+    assert_eq!(w.fakes.asked(), []);
+}
+
+#[test]
+fn the_commands_of_the_program_itself_need_their_arguments_too() {
+    let w = Window::without_engine();
+    let whole = [
+        ("answer_close", json!({"choice": "hide", "remember": true})),
+        ("set_start_at_login", json!({"on": false})),
+        ("use_language", json!({"code": "de", "words": null})),
+        ("subscribe", json!({"on_event": "__CHANNEL__:7"})),
+    ];
+    for (cmd, args) in whole {
+        for key in args.as_object().unwrap().keys() {
+            let mut short = args.clone();
+            short.as_object_mut().unwrap().remove(key);
+            match w.call(cmd, short) {
+                Err(Value::String(why)) => {
+                    assert!(why.contains(cmd) && why.contains(key), "{cmd}: {why}");
+                }
+                // The words of a language that has none may be left out.
+                Ok(Value::Null) if key == "words" => {}
+                other => panic!("{cmd} without {key}: {other:?}"),
+            }
+            let mut odd = args.clone();
+            odd[key.as_str()] = json!([[null]]);
+            match w.call(cmd, odd) {
+                Err(Value::String(why)) => {
+                    assert!(why.contains(cmd) && why.contains(key), "{cmd}: {why}");
+                }
+                other => panic!("{cmd} with an odd {key}: {other:?}"),
+            }
+        }
+    }
+    // Only the call that went on did anything: the tray took the language.
+    assert!(
+        matches!(&w.fakes.asked()[..], [Asked::Tray(_), Asked::Tray(_)]),
+        "{:?}",
+        w.fakes.asked()
+    );
+}
+
+#[test]
+fn the_snapshot_is_refused_while_the_sign_in_entry_is_not_set_up() {
+    let data = tempfile::tempdir().unwrap();
+    let app = mock_builder()
+        .manage(AppCore::new(data.path(), fakes::options()))
+        .invoke_handler(shell::handler())
+        .build(mock_context(noop_assets()))
+        .unwrap();
+    let view = tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default())
+        .build()
+        .unwrap();
+    let core = app.state::<Arc<AppCore>>().inner().clone();
+    let w = Window {
+        view,
+        core,
+        fakes: Fakes::default(),
+        _data: data,
+        _app: app,
+    };
+    let why = w.call("snapshot", json!({})).unwrap_err();
+    let why = why.as_str().unwrap();
+    assert!(
+        why.contains("snapshot") && why.contains("autostart"),
+        "{why}"
+    );
 }
 
 #[test]
@@ -745,6 +816,7 @@ fn try_again_starts_the_engine_and_says_where_it_stands() {
     let w = Window {
         view,
         core,
+        fakes: Fakes::default(),
         _data: dir,
         _app: app,
     };
@@ -792,17 +864,6 @@ impl Window {
     fn quits(&self) -> bool {
         until(|| self.core.is_quitting() && !self.core.engine_may_be_running())
     }
-}
-
-fn until(done: impl Fn() -> bool) -> bool {
-    let end = Instant::now() + Duration::from_secs(20);
-    while !done() {
-        if Instant::now() > end {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    true
 }
 
 fn has(told: &Told, what: &str) -> bool {
@@ -934,9 +995,334 @@ fn the_window_says_which_language_it_shows() {
 #[test]
 fn the_title_bars_buttons_say_whether_the_window_fills_the_screen() {
     let w = Window::without_engine();
-    let press = |a| commands::window_control(w.view.clone(), a).unwrap();
     // The window in memory never fills the screen.
-    assert!(!press(commands::WindowAction::Minimize));
-    assert!(press(commands::WindowAction::Maximize));
-    assert!(!press(commands::WindowAction::Drag));
+    let press = |a: &str| w.get("window_control", json!({"action": a}));
+    assert_eq!(press("minimize"), false);
+    assert_eq!(press("maximize"), true);
+    assert_eq!(press("drag"), false);
+    // Last: the window goes away with it.
+    assert_eq!(press("close"), false);
+}
+
+#[test]
+fn the_folder_the_user_picks_is_given_back_and_grants_nothing() {
+    let w = Window::without_engine();
+    // Nothing chosen, and a picker that goes without a word.
+    for picks in [Some(None), None] {
+        w.fakes.answers().picks = picks;
+        assert_eq!(w.get("pick_folder", json!({})), Value::Null);
+    }
+    let folder = std::env::temp_dir();
+    w.fakes.answers().picks = Some(Some(FilePath::Path(folder.clone())));
+    let shown = folder.to_str().unwrap().replace('\\', "/");
+    assert_eq!(w.get("pick_folder", json!({})), shown.as_str());
+    // A place that is no folder on this computer.
+    let url = "https://example.org/folder".parse().unwrap();
+    w.fakes.answers().picks = Some(Some(FilePath::Url(url)));
+    assert_eq!(w.code("pick_folder", json!({})), "invalid");
+    // A name that is not valid text could not be sent back unchanged.
+    w.fakes.answers().picks = Some(Some(FilePath::Path(not_text())));
+    let why = w.call("pick_folder", json!({})).unwrap_err();
+    assert_eq!(why["code"], "invalid");
+    assert!(why["message"].as_str().unwrap().contains("not valid text"));
+    assert_eq!(w.fakes.take(), vec![Asked::PickFolder; 5]);
+}
+
+fn not_text() -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt as _;
+        // Half of a surrogate pair.
+        std::ffi::OsString::from_wide(&[0x61, 0xd800]).into()
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::ffi::OsStringExt as _;
+        std::ffi::OsString::from_vec(vec![b'a', 0xff]).into()
+    }
+}
+
+#[test]
+fn a_second_folder_picker_is_not_opened_over_the_first() {
+    let w = Window::without_engine();
+    let app = w.view.app_handle().clone();
+    app.state::<Hub>().picking.store(true, Ordering::SeqCst);
+    assert_eq!(w.code("pick_folder", json!({})), "busy");
+    assert_eq!(w.fakes.asked(), []);
+    app.state::<Hub>().picking.store(false, Ordering::SeqCst);
+    w.fakes.answers().picks = Some(None);
+    assert_eq!(w.get("pick_folder", json!({})), Value::Null);
+}
+
+#[test]
+fn without_the_updaters_key_nothing_is_looked_for_or_installed() {
+    let w = Window::without_engine();
+    assert_eq!(w.code("look_for_update", json!({})), "refused");
+    assert_eq!(
+        w.code("install_update", json!({"version": "9.9.9"})),
+        "changed"
+    );
+}
+
+/// What the system was asked to start, without the program's name.
+fn opened(w: &Window) -> (String, String) {
+    match w.fakes.take().as_slice() {
+        [Asked::Start(parts, name)] => (parts.last().unwrap().clone(), name.clone()),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_projects_pages_are_the_only_ones_about_opens() {
+    let w = Window::without_engine();
+    w.get("open_project_page", json!({}));
+    let page = commands::PROJECT_PAGE.to_owned();
+    assert_eq!(opened(&w), (page.clone(), "the page".to_owned()));
+    // The window has no say in the address.
+    w.get(
+        "open_newest_release",
+        json!({"address": "https://evil.example/"}),
+    );
+    assert_eq!(
+        opened(&w),
+        (format!("{page}/releases/latest"), "the page".to_owned())
+    );
+    w.fakes.answers().start_fails = true;
+    assert_eq!(w.code("open_project_page", json!({})), "failed");
+}
+
+#[test]
+fn folders_and_files_of_galamays_own_are_opened_by_the_system() {
+    let w = Window::open();
+    w.get("open_skills_folder", json!({}));
+    let (skills, name) = opened(&w);
+    assert_eq!(name, "the folder");
+    assert!(
+        std::path::Path::new(&skills).is_dir(),
+        "made first: {skills}"
+    );
+
+    let one = std::path::Path::new(&skills).join("tidy");
+    std::fs::create_dir(&one).unwrap();
+    std::fs::write(
+        one.join("SKILL.md"),
+        "---\nname: tidy\ndescription: Tidies.\n---\nTidy.\n",
+    )
+    .unwrap();
+    let listed = w.get("skills", json!({}))[0]["folder"].clone();
+    w.get("open_skill_folder", json!({"folder": listed}));
+    let (folder, name) = opened(&w);
+    assert_eq!(name, "the folder");
+    assert_eq!(std::path::Path::new(&folder).file_name().unwrap(), "tidy");
+
+    w.get("open_user_instructions", json!({}));
+    let (file, name) = opened(&w);
+    assert_eq!(name, "the file");
+    assert!(std::path::Path::new(&file).is_file(), "made first: {file}");
+}
+
+#[test]
+fn a_site_is_opened_at_the_address_the_extension_listed_for_it() {
+    let mut env = tauri::async_runtime::block_on(Env::new());
+    let client = tauri::async_runtime::block_on(async {
+        let mut c = env.session().await;
+        c.chat_ready(1).await;
+        c.send(json!({"type": "sites", "sites": [
+            {"id": "chatgpt", "name": "ChatGPT", "origins": ["https://chatgpt.com"], "new_chat_url": "https://chatgpt.com/"}
+        ]}))
+        .await;
+        c.send(json!({"type": "ping"})).await;
+        c.expect_type("pong").await;
+        c
+    });
+    let w = Window::around(env.core.clone(), tempfile::tempdir().unwrap());
+    // The window names the site; an address of its own is not looked at.
+    w.get(
+        "open_site",
+        json!({"site": "chatgpt", "address": "https://evil.example/"}),
+    );
+    assert_eq!(
+        opened(&w),
+        ("https://chatgpt.com/".to_owned(), "the page".to_owned())
+    );
+    assert_eq!(w.code("open_site", json!({"site": "evil"})), "invalid");
+    assert_eq!(w.fakes.asked(), []);
+    tauri::async_runtime::block_on(client.close());
+}
+
+/// A tool server on this computer that only says where to sign in.
+fn sign_in_service() -> String {
+    use std::io::{Read as _, Write as _};
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let at = base.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0];
+            while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
+                head.push(byte[0]);
+            }
+            let head = String::from_utf8_lossy(&head).into_owned();
+            let length = head
+                .lines()
+                .filter_map(|l| l.split_once(':'))
+                .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+                .map_or(0, |(_, v)| v.trim().parse().unwrap());
+            let mut body = vec![0; length];
+            let _ = stream.read_exact(&mut body);
+            let path = head.split(' ').nth(1).unwrap_or("");
+            let (status, answer) = match path {
+                "/.well-known/oauth-protected-resource/mcp" => (
+                    200,
+                    json!({"resource": format!("{at}/mcp"), "authorization_servers": [at]}),
+                ),
+                "/.well-known/oauth-authorization-server" => (
+                    200,
+                    json!({
+                        "issuer": at,
+                        "authorization_endpoint": format!("{at}/authorize"),
+                        "token_endpoint": format!("{at}/token"),
+                        "registration_endpoint": format!("{at}/register"),
+                        "code_challenge_methods_supported": ["S256"],
+                    }),
+                ),
+                "/register" => (201, json!({"client_id": "galamay-test"})),
+                _ => (404, json!({})),
+            };
+            let answer = answer.to_string();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                answer.len()
+            );
+        }
+    });
+    base
+}
+
+#[test]
+fn a_sign_in_goes_to_the_browser_and_never_to_the_window() {
+    let w = Window::open();
+    let base = sign_in_service();
+    w.get(
+        "set_mcp_config",
+        json!({"config": {"servers": [
+            {"name": "docs", "transport": {"kind": "http", "url": format!("{base}/mcp")}}
+        ]}}),
+    );
+    w.get("prepare_sign_in", json!({"name": "docs"}));
+    let start =
+        json!({"name": "docs", "client_id": null, "client_secret": null, "accept_apart": false});
+    assert_eq!(w.get("start_sign_in", start.clone()), Value::Null);
+    let (address, name) = opened(&w);
+    assert!(
+        address
+            .trim_matches('"')
+            .starts_with(&format!("{base}/authorize?")),
+        "{address}"
+    );
+    assert_eq!(name, "the page");
+    let waiting = |w: &Window| {
+        let servers = w.get("mcp_servers", json!({}));
+        servers[0]["sign_in"]["state"].clone()
+    };
+    assert_eq!(waiting(&w), "waiting");
+    // A browser that cannot be opened leaves no sign-in waiting for it.
+    w.get("cancel_sign_in", json!({"name": "docs"}));
+    w.get("prepare_sign_in", json!({"name": "docs"}));
+    w.fakes.answers().start_fails = true;
+    assert_eq!(w.code("start_sign_in", start), "failed");
+    assert!(until(|| waiting(&w) != "waiting"));
+}
+
+/// Puts at `at` a link to something in the folder `outside`: a junction on
+/// Windows, which needs no special right.
+fn link_out(at: &std::path::Path, outside: &std::path::Path) {
+    #[cfg(windows)]
+    {
+        // The command line takes no `\\?\` form of a path.
+        let plain = |p: &std::path::Path| p.display().to_string().replace(r"\\?\", "");
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J", &plain(at), &plain(outside)])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+    #[cfg(not(windows))]
+    {
+        let file = outside.join("elsewhere");
+        std::fs::write(&file, "not a log").unwrap();
+        std::os::unix::fs::symlink(file, at).unwrap();
+    }
+}
+
+#[test]
+fn the_log_of_one_of_the_ais_commands_is_opened_as_text() {
+    let mut env = tauri::async_runtime::block_on(Env::new());
+    let (client, process) = tauri::async_runtime::block_on(async {
+        env.grant(galamay_engine::Access::ReadWrite).await;
+        env.core.set_commands(&env.dir(), true).await.unwrap();
+        let mut c = env.session().await;
+        c.chat_ready(1).await;
+        c.user(1, "Run it").await;
+        let (program, args) = if cfg!(windows) {
+            ("cmd", vec!["/c", "echo ready"])
+        } else {
+            ("sh", vec!["-c", "echo ready"])
+        };
+        let call = json!({"id": "r", "tool": "proc.run", "args": {
+            "program": program, "args": args, "cwd": env.dir()
+        }});
+        c.calls(1, 1, json!([call])).await;
+        env.pending_task().await;
+        let pending = env.core.approvals().await.unwrap().remove(0);
+        let call = &pending.calls[0];
+        env.core
+            .decide(DecideInput {
+                task: pending.task.clone(),
+                calls: vec![ShownCall {
+                    call_id: call.call_id.clone(),
+                    preview: call.preview.to_text(),
+                    risk: call.risk,
+                    effects: Vec::new(),
+                    contents: None,
+                }],
+                allow: true,
+                remember: galamay_engine::Remember::Once,
+            })
+            .await
+            .unwrap();
+        c.deliver_next(1).await;
+        let process = env.core.processes().await.unwrap().remove(0);
+        (c, process)
+    });
+    let w = Window::around(env.core.clone(), tempfile::tempdir().unwrap());
+    let which = json!({"task": process.task, "step": process.step});
+    w.get("open_process_log", which);
+    let (file, name) = opened(&w);
+    assert_eq!(name, "the log");
+    let log = std::fs::canonicalize(process.log.unwrap()).unwrap();
+    assert_eq!(std::path::Path::new(&file), log);
+    // Something else in the log's place is not handed to the text program.
+    std::fs::remove_file(&log).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    let which = json!({"task": process.task, "step": process.step});
+    assert_eq!(w.code("open_process_log", which.clone()), "refused");
+    // Nor is a link that leads out of the folder of the logs.
+    std::fs::remove_dir(&log).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    link_out(&log, outside.path());
+    assert_eq!(w.code("open_process_log", which), "refused");
+    assert_eq!(w.fakes.asked(), []);
+    tauri::async_runtime::block_on(client.close());
+}
+
+#[test]
+fn closing_from_the_window_is_carried_out_on_the_window() {
+    let w = Window::open();
+    let app = w.view.app_handle();
+    commands::answer_close(app.clone(), app.state(), commands::CloseChoice::Hide, false);
+    assert_eq!(w.fakes.take(), [Asked::Window(WindowAsk::Hide)]);
 }

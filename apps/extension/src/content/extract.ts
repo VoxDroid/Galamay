@@ -61,6 +61,10 @@ function languageFrom(block: Element, src: LanguageSource): string {
   return cleanLanguage(re ? v.replace(re, '') : v);
 }
 
+// By the node's type number, which holds for a node of any window.
+const isElement = (node: Node): node is Element => node.nodeType === 1;
+const isText = (node: Node): node is Text => node.nodeType === 3;
+
 /**
  * The code of an element that holds one element per line with no line break
  * between them (`CodeBlockRule.linePerElement`). Each element is a line, and
@@ -70,9 +74,8 @@ function languageFrom(block: Element, src: LanguageSource): string {
 function elementLines(code: Element): string {
   const lines: string[] = [];
   for (const node of Array.from(code.childNodes)) {
-    const text = node.textContent ?? '';
-    if (node.nodeType === 1) lines.push(text.replace(/\r?\n$/, ''));
-    else if (node.nodeType === 3 && /[^\r\n]/.test(text)) lines.push(text);
+    if (isElement(node)) lines.push(node.textContent.replace(/\r?\n$/, ''));
+    else if (isText(node) && /[^\r\n]/.test(node.data)) lines.push(node.data);
   }
   return lines.join('\n');
 }
@@ -343,9 +346,9 @@ export function toMarkdown(root: Element, ignore?: string, codeRule?: CodeBlockR
   // The last thing written was a <br>: a line break character right after it draws nothing.
   let afterBr = false;
   const walk = (node: Node, listDepth: number): void => {
-    if (node.nodeType === 3) {
+    if (isText(node)) {
       // U+E000 marks code block placeholders below; it is removed from page text.
-      let text = (node.nodeValue ?? '').replace(/\uE000/g, '');
+      let text = node.data.replace(/\uE000/g, '');
       if (afterBr) text = text.replace(/^\r?\n/, '');
       if (text !== '') afterBr = false;
       out.push(text);
@@ -356,7 +359,7 @@ export function toMarkdown(root: Element, ignore?: string, codeRule?: CodeBlockR
     const el = node as Element;
     if (matchesSafe(el, ignore)) return;
     if (inlineCode && matchesSafe(el, inlineCode)) {
-      out.push(inlineCodeText(el.textContent));
+      out.push(inlineCodeText(el.textContent.replace(/\uE000/g, '')));
       return;
     }
     if (codeRule && matchesSafe(el, codeRule.block)) {
@@ -467,7 +470,10 @@ export function toMarkdown(root: Element, ignore?: string, codeRule?: CodeBlockR
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
-    .replace(/\uE000(\d+)\uE000/g, (_m, i: string) => blocks[Number(i)] ?? '');
+    // Every other part is the number of a code block; the block goes back in its place.
+    .split(/\uE000(\d+)\uE000/)
+    .map((part, i) => (i % 2 === 0 ? part : blocks[Number(part)]))
+    .join('');
 }
 
 const EDITOR_BLOCKS = new Set(['P', 'DIV', 'LI', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'PRE', 'BLOCKQUOTE', 'UL', 'OL']);
@@ -485,8 +491,8 @@ export function readEditable(root: Element): string {
   const current = (): string | null => cur;
   const isBlock = (n: Node): boolean => n.nodeType === 1 && EDITOR_BLOCKS.has((n as Element).tagName.toUpperCase());
   const walk = (node: Node): void => {
-    if (node.nodeType === 3) {
-      cur = (cur ?? '') + (node.nodeValue ?? '');
+    if (isText(node)) {
+      cur = (cur ?? '') + node.data;
       return;
     }
     if (node.nodeType !== 1) return;
@@ -569,8 +575,8 @@ function several(el: Element, sel: string | undefined): Element[] {
 export function firstTextLine(el: Element): string {
   for (const node of Array.from(el.childNodes)) {
     let line = '';
-    if (node.nodeType === 1) line = firstTextLine(node as Element);
-    else if (node.nodeType === 3) line = (node.nodeValue ?? '').split('\n').map((l) => l.trim()).find((l) => l !== '') ?? '';
+    if (isElement(node)) line = firstTextLine(node);
+    else if (isText(node)) line = node.data.split('\n').map((l) => l.trim()).find((l) => l !== '') ?? '';
     if (line !== '') return line;
   }
   return '';
@@ -580,8 +586,8 @@ export function toPlainText(root: Element, ignore?: string): string {
   if (!ignore) return root.textContent.trim();
   const out: string[] = [];
   const walk = (node: Node): void => {
-    if (node.nodeType === 3) out.push(node.nodeValue ?? '');
-    else if (node.nodeType === 1 && !matchesSafe(node as Element, ignore)) node.childNodes.forEach(walk);
+    if (isText(node)) out.push(node.data);
+    else if (isElement(node) && !matchesSafe(node, ignore)) node.childNodes.forEach(walk);
   };
   root.childNodes.forEach(walk);
   return out.join('').trim();

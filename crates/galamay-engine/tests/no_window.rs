@@ -31,7 +31,8 @@ fn every_spawn_in_the_engine_hides_its_window() {
         // Each Windows build of a command sets the flag once, by itself or
         // through the `together` of its file or of `procs`, checked below.
         let flagged = text.matches(".creation_flags(CREATE_NO_WINDOW)").count()
-            + text.matches("together(&mut cmd);").count();
+            + text.matches("together(&mut cmd);").count()
+            + text.matches("together_std(&mut cmd);").count();
         assert!(
             flagged >= builds,
             "{} starts {builds} program(s) on Windows but sets CREATE_NO_WINDOW {flagged} time(s)",

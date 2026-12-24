@@ -541,6 +541,15 @@ describe('what is sent is what is shown', () => {
     expect(decisions(b)).toEqual([answer([call('a'), own], false)]);
   });
 
+  it("a script in a server tool's call is shown as its own lines, with their spaces", async () => {
+    const code = 'if ready:\n    remove("old")\n\n\nbuild()';
+    await panel([request([call('s', { tool: 'mcp.studio.run', risk: 'external', effects: [], external: { server: 'studio', tool: 'run', arguments: JSON.stringify({ code, wait: true }, null, 2), complete: true, read_only: false, destructive: true } })])]);
+    expect(all('argument').map((e) => [...e.children].map((x) => x.textContent))).toEqual([
+      ['code', code],
+      ['wait', 'true'],
+    ]);
+  });
+
   it('Galamay’s own tools are not called another program’s', async () => {
     const own = call('s', { tool: 'clipboard.write', risk: 'external', effects: [], external: { server: 'Galamay', tool: 'clipboard.write', arguments: '{"text":"x"}', complete: true, read_only: false, destructive: true } });
     await panel([request([own])]);

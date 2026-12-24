@@ -22,16 +22,16 @@ export function fillPrompt(prompt: SavedPrompt, input: string): string {
  * site's own stays the site's).
  */
 export function expandPrompt(message: string, prompts: readonly SavedPrompt[]): string {
-  const m = CALLED.exec(message);
-  if (m === null) return message;
-  const name = (m[1] ?? '').toLowerCase();
-  const prompt = prompts.find((p) => p.name === name);
-  return prompt === undefined ? message : fillPrompt(prompt, m[2] ?? '');
+  // The pattern takes the whole message or nothing.
+  return message.replace(CALLED, (whole, name: string, said: string | undefined) => {
+    const prompt = prompts.find((p) => p.name === name.toLowerCase());
+    return prompt === undefined ? whole : fillPrompt(prompt, said ?? '');
+  });
 }
 
 /** One line saying what a prompt asks, for a list. */
 export function promptLine(text: string): string {
-  const line = text.split(INPUT).join('').trim().split('\n', 1)[0]?.trim() ?? '';
+  const line = text.split(INPUT).join('').trim().replace(/\n.*$/s, '').trim();
   const chars = Array.from(line);
   return chars.length > 120 ? `${chars.slice(0, 119).join('').trimEnd()}…` : line;
 }

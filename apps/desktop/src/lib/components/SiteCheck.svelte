@@ -14,8 +14,8 @@
 
   let { app, tab, place }: { app: AppState; tab: number | null; place: 'status' | 'detail' } = $props();
 
-  const report = $derived(tab === null ? undefined : app.probes[tab]);
-  const failing = $derived(report !== undefined && !report.ok);
+  // No report is kept under "null", so a chat without a tab is never failing.
+  const failing = $derived(Object.entries(app.probes).some(([at, report]) => at === String(tab) && !report.ok));
   const checking = $derived(tab !== null && app.busy.has(`probe:${String(tab)}`));
 
   /** What the last check here found: the page is fine, still looks wrong, or no answer came. */
@@ -24,12 +24,11 @@
   let timer: ReturnType<typeof setTimeout> | undefined;
   $effect(() => () => clearTimeout(timer));
 
-  async function check(): Promise<void> {
-    if (tab === null) return;
+  async function check(of: number): Promise<void> {
     clearTimeout(timer);
     answer = null;
     error = null;
-    const r = await app.checkSite(tab);
+    const r = await app.checkSite(of);
     if (!r.ok) {
       if (r.error.code !== 'busy') error = r.error.message;
       return;
@@ -54,7 +53,7 @@
     {/if}
     {#if failing || place === 'detail'}
       <div>
-        <button type="button" class="text-btn sm" data-testid="site-check-run" disabled={checking} onclick={() => void check()}
+        <button type="button" class="text-btn sm" data-testid="site-check-run" disabled={checking} onclick={() => void check(tab)}
           >{failing ? SITE_CHECK_WORDS.again : SITE_CHECK_WORDS.start}</button
         >
       </div>

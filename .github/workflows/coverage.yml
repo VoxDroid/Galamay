@@ -1,0 +1,174 @@
+# What the tests go through, measured on all three systems and counted as one:
+# the parts for Linux and macOS run only there. It fails unless every line,
+# region, branch and function of the program's own code ran (docs/testing.md).
+name: Coverage
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coverage-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  rust:
+    name: Rust (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows, os: windows-latest }
+          - { name: Linux, os: ubuntu-22.04 }
+          - { name: macOS, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.30.1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 25
+          cache: pnpm
+
+      # Branches are counted by the nightly compiler only.
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: llvm-tools
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: coverage
+
+      - name: Libraries of the desktop app
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+
+      - name: Install packages
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the desktop web files
+        working-directory: apps/desktop
+        run: pnpm build:web
+
+      - name: Tests
+        run: cargo +nightly llvm-cov --branch --workspace --no-fail-fast --no-report
+
+      # The clipboard, the screen, the tray, a notification, the folder dialog and
+      # the program itself, on a machine that is thrown away afterwards.
+      - name: Tests that need a real desktop
+        if: runner.os == 'Windows' && !cancelled()
+        shell: bash
+        env:
+          GALAMAY_REAL_DESKTOP: "1"
+        run: |
+          cargo +nightly llvm-cov --branch --no-report -p galamay-engine --lib -- --ignored extras::real
+          cargo +nightly llvm-cov --branch --no-report -p galamay-desktop --lib --test real_start -- --ignored
+
+      # A notification; and the Dock icon, which only a real start on macOS has.
+      - name: Tests that need a real desktop (macOS)
+        if: runner.os == 'macOS' && !cancelled()
+        env:
+          GALAMAY_REAL_DESKTOP: "1"
+        run: |
+          cargo +nightly llvm-cov --branch --no-report -p galamay-desktop --lib -- --ignored a_notification_is_shown
+          cargo +nightly llvm-cov --branch --no-report -p galamay-desktop --test real_start -- --ignored
+
+      # Notifications go over D-Bus: to a stand-in, on a bus of its own.
+      - name: Tests that need a real desktop (Linux)
+        if: runner.os == 'Linux' && !cancelled()
+        env:
+          GALAMAY_REAL_DESKTOP: "1"
+        run: |
+          sudo apt-get install -y dbus python3-dbusmock libglib2.0-bin
+          dbus-run-session -- cargo +nightly llvm-cov --branch --no-report -p galamay-desktop --lib -- --ignored a_click_on_a_notification_is_told
+
+      # Also when a test failed: the numbers of the rest help to find the cause.
+      - name: Put the measurement together
+        if: ${{ !cancelled() }}
+        run: cargo +nightly llvm-cov report --branch --json --output-path rust-${{ runner.os }}.json
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: rust-${{ runner.os }}
+          path: rust-${{ runner.os }}.json
+          retention-days: 7
+
+  web:
+    name: Window, extension and languages
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.30.1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 25
+          cache: pnpm
+
+      - name: Install packages
+        run: pnpm install --frozen-lockfile
+
+      - name: Tests
+        run: |
+          mkdir measured
+          for part in apps/desktop apps/extension i18n; do
+            (cd "$part" && pnpm coverage)
+            cp "$part/coverage/coverage-final.json" "measured/web-$(basename "$part").json"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: measured
+          retention-days: 7
+
+  together:
+    name: Everything ran
+    needs: [rust, web]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 25
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: measured
+          merge-multiple: true
+
+      - name: Count
+        run: node scripts/coverage/gaps.ts --list --full measured/*.json

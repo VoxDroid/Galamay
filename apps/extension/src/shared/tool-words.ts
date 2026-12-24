@@ -75,7 +75,7 @@ const SERVER_TOOL = /^mcp\.([a-z][a-z0-9_-]*)\.(.+)$/;
 export function toolWords(tool: string): string | null {
   const own = Object.hasOwn(TOOL_WORDS, tool) ? TOOL_WORDS[tool] : undefined;
   if (own !== undefined) return trKey(own);
-  const m = /^[A-Za-z0-9._-]{1,64}$/.test(tool) ? SERVER_TOOL.exec(tool) : null;
-  const name = m?.[2]?.replace(/[._-]+/g, ' ').trim();
-  return m && name ? `${m[1] ?? ''}: ${name}` : null;
+  const [, server, called] = (/^[A-Za-z0-9._-]{1,64}$/.test(tool) ? SERVER_TOOL.exec(tool) : null) ?? [];
+  const name = called?.replace(/[._-]+/g, ' ').trim();
+  return server !== undefined && name ? `${server}: ${name}` : null;
 }

@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use galamay_engine::{ChatView, ProbeReport, SiteEntry};
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, Runtime, State};
 
 use crate::core::AppCore;
 use crate::error::AppError;
@@ -47,13 +47,12 @@ pub struct SitesView {
 pub fn new_chat_address(sites: &[SiteEntry], id: &str) -> Result<String, AppError> {
     let unknown = || AppError::Invalid("That is not a site Galamay knows.".into());
     let site = sites.iter().find(|s| s.id == id).ok_or_else(unknown)?;
-    if !site.new_chat_url.starts_with("https://")
-        || site.check().is_err()
-        || site
-            .new_chat_url
-            .chars()
-            .any(|c| !c.is_ascii() || c.is_control())
-    {
+    // Printable ASCII alone, from the space to the tilde.
+    let printable = site
+        .new_chat_url
+        .bytes()
+        .all(|b| (b' '..=b'~').contains(&b));
+    if !site.new_chat_url.starts_with("https://") || site.check().is_err() | !printable {
         return Err(AppError::Refused(
             "Galamay will not open the address the extension gave for this site.".into(),
         ));
@@ -73,16 +72,17 @@ impl AppCore {
                 name: s.name,
             })
             .collect();
-        let chats = engine.chats().await?;
-        let probes = chats
-            .iter()
-            .filter_map(|c| engine.last_probe(c.tab))
-            .collect();
-        Ok(SitesView {
-            sites,
-            chats,
-            probes,
-        })
+        let chats = engine.chats().await;
+        chats
+            .map(|chats| SitesView {
+                probes: chats
+                    .iter()
+                    .filter_map(|c| engine.last_probe(c.tab))
+                    .collect(),
+                sites,
+                chats,
+            })
+            .map_err(Into::into)
     }
 
     /// The address to open for a site (see [`new_chat_address`]).
@@ -94,8 +94,9 @@ impl AppCore {
 }
 
 /// Opens `address` in the default browser, as the project page is. Only an address from [`new_chat_address`] is given.
-fn open_https(address: &str) -> Result<(), AppError> {
-    crate::opener::open(address, "the page")
+fn open_https<R: Runtime>(app: &AppHandle<R>, address: &str) -> Result<(), AppError> {
+    let cmd = crate::opener::open(std::env::consts::OS, address);
+    crate::system::start_program(app, cmd, "the page")
 }
 
 /// The sites the extension supports and the chats open on them.
@@ -107,9 +108,13 @@ pub async fn sites_overview(core: State<'_, Arc<AppCore>>) -> Result<SitesView, 
 /// Opens a new chat of a site in the user's default browser. The window
 /// sends only the site's id.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn open_site(core: State<'_, Arc<AppCore>>, site: String) -> Result<(), AppError> {
+pub async fn open_site<R: Runtime>(
+    app: AppHandle<R>,
+    core: State<'_, Arc<AppCore>>,
+    site: String,
+) -> Result<(), AppError> {
     let address = core.site_address(&site).await?;
-    open_https(&address)
+    open_https(&app, &address)
 }
 
 #[cfg(test)]

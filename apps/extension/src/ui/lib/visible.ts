@@ -16,7 +16,7 @@ export interface Piece {
   escape: boolean;
 }
 
-export const hex = (c: string): string => `\\u{${(c.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`;
+export const hex = (c: string): string => `\\u{${Number(c.codePointAt(0)).toString(16).toUpperCase()}}`;
 
 /**
  * Never shown as themselves, whatever the text (protocol section 7 item 11,
@@ -148,7 +148,6 @@ function units(s: string, mode: Mode): Piece[] {
       out.push({ text: c, escape: false });
       return;
     }
-    if (mode === 'prose' && c === '\r' && !fromEngine) return;
     if (fromEngine || (HIDDEN.test(c) && !keepsForm(plain(i - 1), c, plain(i + 1)))) {
       marks = 0;
       out.push({ text: hex(c), escape: true });
@@ -206,6 +205,35 @@ const TRAILING_SPACE = /[\n\t\p{Zs}]+$/u;
  */
 export function rawParts(s: string): Piece[] {
   return merge(units(s, 'raw'));
+}
+
+/** One argument of a call as it is shown: a text of several lines as those lines, anything else as JSON. */
+export interface ShownArgument {
+  name: string;
+  value: string;
+  lines: boolean;
+}
+
+/**
+ * The arguments of a call with each text of several lines (a script, a
+ * letter) as real lines, so it can be read before it is allowed. Null when
+ * there is no such text, or when that would not be exact: the JSON is cut,
+ * carries the engine's marks for hidden characters, or does not come out
+ * the same when written again (a number too large to hold, an order that
+ * changes). Then the JSON itself is shown.
+ */
+export function shownArguments(json: string): ShownArgument[] | null {
+  let v: unknown;
+  try {
+    v = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  if (typeof v !== 'object' || v === null || JSON.stringify(v, null, 2) !== json) return null;
+  const all = Object.entries(v).map(([name, x]: [string, unknown]) =>
+    typeof x === 'string' && x.includes('\n') ? { name, value: x, lines: true } : { name, value: JSON.stringify(x, null, 2), lines: false },
+  );
+  return !Array.isArray(v) && all.some((a) => a.lines) ? all : null;
 }
 
 /** How this system writes paths; set when the engine reports its system. */
@@ -335,7 +363,7 @@ export function nativePathsIn(text: string, paths: readonly (string | null | und
 function windowsSeparators(path: string, after: string): string {
   let out = '';
   for (let i = 0; i < path.length; i++) {
-    const c = path[i] ?? '';
+    const c = path.charAt(i);
     if (c !== '/') {
       out += c;
       continue;

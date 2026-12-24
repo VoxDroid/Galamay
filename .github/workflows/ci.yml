@@ -59,6 +59,9 @@ jobs:
         working-directory: apps/desktop
         run: pnpm build:web
 
+      - name: No failures on demand in what is shipped
+        run: node scripts/release/no-faults.ts
+
       - name: Rust format
         run: cargo fmt --all -- --check
 

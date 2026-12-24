@@ -36,6 +36,8 @@ mod db;
 mod durable;
 mod error;
 mod extras;
+#[doc(hidden)]
+pub mod fault;
 mod find;
 mod git;
 mod hash;
@@ -56,6 +58,10 @@ mod recovery;
 pub mod risk;
 mod seen;
 mod sqlite;
+/// The links the unit tests make, with the integration tests' helper.
+#[cfg(test)]
+#[path = "../tests/common/link.rs"]
+mod test_link;
 mod text;
 mod tools;
 mod types;

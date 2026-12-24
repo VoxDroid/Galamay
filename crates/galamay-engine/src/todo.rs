@@ -94,12 +94,12 @@ impl Todos {
             g.chats.iter().map(|(c, _)| c.clone()).collect();
         g.labels.retain(|c, _| kept.contains(c));
         if let Some(f) = &self.file {
-            if let Ok(data) = serde_json::to_vec(&*g) {
-                let tmp = f.with_extension("json.tmp");
-                if std::fs::write(&tmp, data).is_ok() {
-                    let _ = std::fs::rename(&tmp, f);
-                }
-            }
+            let tmp = f.with_extension("json.tmp");
+            // A list that cannot be kept is still shown and held.
+            let _ = serde_json::to_vec(&*g)
+                .map_err(std::io::Error::from)
+                .and_then(|data| std::fs::write(&tmp, data))
+                .and_then(|()| std::fs::rename(&tmp, f));
         }
         format!("The task list now reads:\n{}", shown(&items))
     }

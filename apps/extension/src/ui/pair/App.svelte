@@ -126,7 +126,7 @@
           disabled={busy}
         />
         <button class="btn btn-ink" type="submit" data-testid="pair-submit" disabled={!valid || busy}
-          ><Glyph name="pair" size={16} /> {busy ? trc('while pairing runs', 'Pairing') : tr('Pair')}</button
+          ><Glyph name="pair" size={16} />{` ${busy ? trc('while pairing runs', 'Pairing') : tr('Pair')}`}</button
         >
       </div>
       <p class="sm muted">{tr('The code works once, for two minutes.')}</p>

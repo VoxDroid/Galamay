@@ -87,11 +87,9 @@
     box.checked = app.hooks?.find((h) => h.name === hook.name)?.enabled ?? false;
   }
 
-  async function move(at: number, by: -1 | 1): Promise<void> {
-    const list = [...hooks];
-    const [one] = list.splice(at, 1);
-    if (!one) return;
-    list.splice(at + by, 0, one);
+  async function move(hook: SavedHook, at: number, by: -1 | 1): Promise<void> {
+    const list = hooks.filter((h) => h.name !== hook.name);
+    list.splice(at + by, 0, hook);
     await keep(list);
   }
 
@@ -113,7 +111,7 @@
   <p class="sm explain" data-testid="hooks-trust">{HOOK_WORDS.trust}</p>
   {#if app.hooksError}<Alert kind="failed" text={say(app.hooksError)} testid="hooks-load-error" />{/if}
   {#if app.hooksLost !== null}
-    <Alert kind="failed" text="{HOOK_WORDS.lost} {app.hooksLost}" testid="hooks-lost" />
+    <Alert kind="failed" text={`${HOOK_WORDS.lost} ${app.hooksLost}`} testid="hooks-lost" />
     <div><button type="button" class="btn btn-outline" data-testid="hooks-go-on" disabled={busy} onclick={() => void keep([])}>{HOOK_WORDS.goOn}</button></div>
   {/if}
   {#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} testid="hooks-error" />{/if}
@@ -128,15 +126,18 @@
             <span class="mono strong">{h.name}</span>
             <span class="sm text" data-testid="hook-for"><SafeText value={hookLine(h)} max={300} /></span>
             <code class="mono sm text" data-testid="hook-command"><SafeText value={commandLine(h)} max={260} /></code>
-            {#if h.folder}<span class="sm muted text"><Tr text={'only for {folder}'}>{#snippet folder()}<SafeText value={h.folder ?? ''} max={160} />{/snippet}</Tr></span>{/if}
+            {#if h.folder}
+              {@const only = h.folder}
+              <span class="sm muted text"><Tr text={'only for {folder}'}>{#snippet folder()}<SafeText value={only} max={160} />{/snippet}</Tr></span>
+            {/if}
           </div>
           <div class="actions">
             <label class="box sm">
-              <input type="checkbox" data-testid="hook-on" aria-label="{HOOK_WORDS.on}: {h.name}" checked={h.enabled} disabled={busy} onchange={(e) => void turn(e, h)} />
+              <input type="checkbox" data-testid="hook-on" aria-label={`${HOOK_WORDS.on}: ${h.name}`} checked={h.enabled} disabled={busy} onchange={(e) => void turn(e, h)} />
               <span>{HOOK_WORDS.on}</span>
             </label>
-            <button type="button" class="text-btn sm" data-testid="hook-up" aria-label={tr('Move {name} up', { name: h.name })} disabled={busy || i === 0} onclick={() => void move(i, -1)}>{tr('Up')}</button>
-            <button type="button" class="text-btn sm" data-testid="hook-down" aria-label={tr('Move {name} down', { name: h.name })} disabled={busy || i === hooks.length - 1} onclick={() => void move(i, 1)}>{tr('Down')}</button>
+            <button type="button" class="text-btn sm" data-testid="hook-up" aria-label={tr('Move {name} up', { name: h.name })} disabled={busy || i === 0} onclick={() => void move(h, i, -1)}>{tr('Up')}</button>
+            <button type="button" class="text-btn sm" data-testid="hook-down" aria-label={tr('Move {name} down', { name: h.name })} disabled={busy || i === hooks.length - 1} onclick={() => void move(h, i, 1)}>{tr('Down')}</button>
             <button type="button" class="text-btn sm" data-testid="hook-edit" aria-label={tr('Edit {name}', { name: h.name })} disabled={busy} onclick={() => void edit(h)}>{tr('Edit')}</button>
             <button type="button" class="text-btn sm" data-testid="hook-delete" aria-label={deleting === h.name ? `${HOOK_WORDS.sure} ${h.name}` : tr('Delete {name}', { name: h.name })} disabled={busy} onclick={() => void remove(h)}
               >{deleting === h.name ? HOOK_WORDS.sure : tr('Delete')}</button
@@ -172,7 +173,7 @@
         <span class="strong">{tr('Only in a folder')}</span>
         <select bind:value={form.folder} data-testid="hook-folder">
           <option value="">{HOOK_WORDS.anyFolder}</option>
-          {#each folders as f (f)}<option value={f}>{f}</option>{/each}
+          {#each folders as f (f)}<option {...{ value: f }}>{f}</option>{/each}
         </select>
         <span class="sm muted">{HOOK_WORDS.folderHelp}</span>
       </label>

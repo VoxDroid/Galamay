@@ -16,6 +16,9 @@ use sha2::{Digest, Sha256};
 
 /// Most bytes held for all tasks together.
 pub(crate) const MAX_HELD_BYTES: usize = 64 * 1024 * 1024;
+// One file alone is never more than all that is held, so the file just
+// added is never the one that goes.
+const _: () = assert!(MAX_ATTACHMENT_BYTES <= MAX_HELD_BYTES as u64);
 /// The settings file in the data folder.
 pub const ATTACHMENT_SETTINGS_FILE: &str = "attachment-settings.json";
 
@@ -57,8 +60,9 @@ impl AttachmentSettings {
     /// Writes the settings: a temporary file, then a rename.
     pub(crate) fn save(&self, dir: &Path) -> Result<(), String> {
         let tmp = dir.join(format!("{ATTACHMENT_SETTINGS_FILE}.tmp"));
-        let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(&tmp, bytes)
+        serde_json::to_vec_pretty(self)
+            .map_err(std::io::Error::from)
+            .and_then(|bytes| std::fs::write(&tmp, bytes))
             .and_then(|()| std::fs::rename(&tmp, dir.join(ATTACHMENT_SETTINGS_FILE)))
             .map_err(|e| format!("the attachment settings could not be saved ({e})"))
     }
@@ -212,10 +216,9 @@ impl AttachStore {
             info: info.clone(),
             bytes: Arc::new(file.bytes),
         });
-        while g.total > MAX_HELD_BYTES && g.held.len() > 1 {
-            if let Some(old) = g.held.pop_front() {
-                g.total -= old.bytes.len();
-            }
+        while g.total > MAX_HELD_BYTES {
+            let total = g.total;
+            g.total = g.held.pop_front().map_or(0, |old| total - old.bytes.len());
         }
         Ok(info)
     }
@@ -261,7 +264,8 @@ impl AttachStore {
                 .find(|h| h.task == task && h.info.id == id)
                 .map(|h| h.bytes.clone())?
         };
-        let start = usize::try_from(offset).ok()?;
+        // An offset past what a `usize` holds is past every file.
+        let start = usize::try_from(offset).unwrap_or(usize::MAX);
         if start % ATTACHMENT_PART_BYTES != 0 || (start >= bytes.len() && start != 0) {
             return None;
         }

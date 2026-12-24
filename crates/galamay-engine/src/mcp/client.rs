@@ -163,11 +163,7 @@ fn progress_note(params: Option<&Value>) -> Option<Note> {
         Value::Number(n) => n.to_string(),
         _ => return None,
     };
-    let whole = |v: &Value| {
-        v.as_f64()
-            .filter(|f| f.is_finite() && *f >= 0.0)
-            .map(|f| f.min(1e15) as u64)
-    };
+    let whole = |v: &Value| v.as_f64().filter(|f| *f >= 0.0).map(|f| f.min(1e15) as u64);
     let done = whole(p.get("progress")?)?;
     let total = p.get("total").and_then(whole);
     let message = p
@@ -310,7 +306,8 @@ impl Client {
                 }
             }
             Transport::Http { url, headers } => {
-                let http = Arc::new(Http::new(url, headers, auth.clone())?);
+                let provider = rustls::crypto::ring::default_provider();
+                let http = Arc::new(Http::new(url, headers, auth.clone(), provider)?);
                 tokio::spawn(post_outbox(http.clone(), outbox_rx));
                 Conn::Http(http)
             }
@@ -323,6 +320,7 @@ impl Client {
                     waiting.clone(),
                     outbox.clone(),
                     notes.clone(),
+                    SEND_WAIT,
                 ));
                 socket_task = Some(Reader(task.abort_handle()));
                 Conn::WebSocket
@@ -532,28 +530,15 @@ fn spawn(
     use process_wrap::tokio::{CommandWrap, KillOnDrop};
     use std::process::Stdio;
 
-    // The path is also the first word of the command line, and `cmd.exe` takes
-    // the `/c` of `System32/cmd.exe` there for its own switch.
-    let program = if cfg!(windows) {
-        program.replace('/', "\\")
-    } else {
-        program.to_owned()
-    };
+    let program = program_path(program, cfg!(windows));
     let mut cmd = CommandWrap::with_new(&program, |c| {
         c.args(args);
         if let Some(d) = cwd {
             c.current_dir(d);
         }
         crate::clean_env(c.as_std_mut());
-        for (k, _) in std::env::vars_os() {
-            let key = k.to_string_lossy().to_ascii_uppercase();
-            if key.starts_with("GALAMAY_")
-                || key.starts_with("TAURI_")
-                || key.starts_with("WEBVIEW2_")
-            {
-                c.env_remove(&k);
-            }
-        }
+        let names = std::env::vars_os().map(|(k, _)| k);
+        crate::procs::without_own_variables(c.as_std_mut(), names);
         c.envs(env);
         c.stdin(Stdio::piped());
         c.stdout(Stdio::piped());
@@ -567,32 +552,49 @@ fn spawn(
     let stdin = child.stdin().take();
     let stdout = child.stdout().take();
     let stderr = child.stderr().take();
-    match (stdin, stdout, stderr) {
-        (Some(i), Some(o), Some(e)) => Ok((
-            Box::new(crate::procs::Together::new(child, true, mark)),
-            i,
-            o,
-            e,
-        )),
-        _ => Err("the server program's input and output could not be opened".into()),
+    // All three are pipes; a child without one is ended when dropped here.
+    stdin
+        .zip(stdout)
+        .zip(stderr)
+        .map(move |((i, o), e)| {
+            let program: Box<dyn std::any::Any + Send> =
+                Box::new(crate::procs::Together::new(child, true, mark));
+            (program, i, o, e)
+        })
+        .ok_or("the server program's input and output could not be opened")
+        .map_err(str::to_owned)
+}
+
+/// The path is also the first word of the command line, and `cmd.exe` takes
+/// the `/c` of `System32/cmd.exe` there for its own switch: on Windows it is
+/// written with backslashes.
+fn program_path(program: &str, windows: bool) -> String {
+    if windows {
+        program.replace('/', "\\")
+    } else {
+        program.to_owned()
     }
 }
 
 async fn write_lines(
-    mut stdin: tokio::process::ChildStdin,
+    mut stdin: impl tokio::io::AsyncWrite + Unpin,
     mut rx: mpsc::UnboundedReceiver<Value>,
 ) {
     while let Some(msg) = rx.recv().await {
         let mut line = msg.to_string().into_bytes();
         line.push(b'\n');
-        if stdin.write_all(&line).await.is_err() || stdin.flush().await.is_err() {
+        let sent = async {
+            stdin.write_all(&line).await?;
+            stdin.flush().await
+        };
+        if sent.await.is_err() {
             return;
         }
     }
 }
 
 async fn read_lines(
-    stdout: tokio::process::ChildStdout,
+    stdout: impl tokio::io::AsyncRead + Unpin,
     waiting: Waiting,
     outbox: mpsc::UnboundedSender<Value>,
     notes: mpsc::UnboundedSender<Note>,
@@ -679,8 +681,7 @@ async fn open_stream(
             for (k, v) in &with_token(&http.headers, token) {
                 b = b.header(k, v);
             }
-            b.body(Full::new(Bytes::new()))
-                .map_err(|e| format!("the request could not be built ({e})"))
+            built(b, Bytes::new())
         })
         .await?;
     let is_stream = resp
@@ -702,10 +703,8 @@ async fn open_stream(
             let data = match body.frame().await {
                 None => break "the server ended its event stream".to_string(),
                 Some(Err(e)) => break format!("the event stream broke off ({e})"),
-                Some(Ok(f)) => match f.into_data() {
-                    Ok(d) => d,
-                    Err(_) => continue,
-                },
+                // Anything but data (trailers) adds nothing.
+                Some(Ok(f)) => f.into_data().unwrap_or_default(),
             };
             let list = match events.push(&data) {
                 Ok(l) => l,
@@ -876,7 +875,13 @@ pub(crate) fn check_ws_url(url: &str) -> Result<hyper::Uri, String> {
 pub(crate) fn check_ws_headers(
     headers: &std::collections::BTreeMap<String, String>,
 ) -> Result<(), String> {
-    for (name, _) in parse_headers(headers)? {
+    ws_headers(headers).map(drop)
+}
+
+/// The headers of the opening request, checked.
+fn ws_headers(headers: &std::collections::BTreeMap<String, String>) -> Result<HeaderList, String> {
+    let list = parse_headers(headers)?;
+    for (name, _) in &list {
         let n = name.as_str();
         if n.starts_with("sec-websocket-")
             || matches!(
@@ -887,7 +892,7 @@ pub(crate) fn check_ws_headers(
             return Err(format!("the header {n} is set by Galamay"));
         }
     }
-    Ok(())
+    Ok(list)
 }
 
 /// The longest wait for one message to be written to a WebSocket.
@@ -916,13 +921,13 @@ async fn open_socket(
     use tokio_tungstenite::tungstenite::Error as E;
 
     let uri = check_ws_url(url)?;
-    check_ws_headers(headers)?;
-    let list = parse_headers(headers)?;
+    let list = ws_headers(headers)?;
     let token = auth.bearer().await;
-    let mut got = socket_once(&uri, with_token(&list, token.as_deref())).await;
+    let provider = rustls::crypto::ring::default_provider;
+    let mut got = socket_once(&uri, with_token(&list, token.as_deref()), provider()).await;
     if matches!(&got, Err(SocketFailure::Socket(E::Http(r))) if r.status().as_u16() == 401) {
         if let Some(new) = auth.rejected(token.as_deref()).await {
-            got = socket_once(&uri, with_token(&list, Some(&new))).await;
+            got = socket_once(&uri, with_token(&list, Some(&new)), provider()).await;
         }
     }
     got.map_err(|e| match e {
@@ -944,36 +949,17 @@ enum SocketFailure {
     Socket(tokio_tungstenite::tungstenite::Error),
 }
 
-/// One attempt to open a WebSocket with the headers in `list`.
-async fn socket_once(uri: &hyper::Uri, list: HeaderList) -> Result<Socket, SocketFailure> {
-    use SocketFailure::Words;
+/// The opening request of a WebSocket with the headers in `list`.
+fn upgrade_request(
+    uri: &hyper::Uri,
+    list: HeaderList,
+) -> Result<tokio_tungstenite::tungstenite::handshake::client::Request, String> {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-    use tower_service::Service;
 
-    let secure = uri.scheme_str() == Some("wss");
-    let authority = uri
-        .authority()
-        .ok_or_else(|| Words("the address has no host".to_string()))?;
-    let to: hyper::Uri = format!("{}://{authority}/", if secure { "https" } else { "http" })
-        .parse()
-        .map_err(|_| Words("the address is not a valid URL".to_string()))?;
-    let mut tls = hyper_rustls::HttpsConnectorBuilder::new()
-        .with_provider_and_webpki_roots(rustls::crypto::ring::default_provider())
-        .map_err(|e| Words(format!("secure connections could not be set up ({e})")))?
-        .https_or_http()
-        .enable_http1()
-        .build();
-    std::future::poll_fn(|cx| tls.poll_ready(cx))
-        .await
-        .map_err(|e| Words(format!("the server could not be reached ({e})")))?;
-    let stream = tls
-        .call(to)
-        .await
-        .map_err(|e| Words(format!("the server could not be reached ({e})")))?;
     let mut req = uri
         .clone()
         .into_client_request()
-        .map_err(|e| Words(format!("the request could not be built ({e})")))?;
+        .map_err(|e| format!("the request could not be built ({e})"))?;
     req.headers_mut().insert(
         hyper::header::SEC_WEBSOCKET_PROTOCOL,
         hyper::header::HeaderValue::from_static("mcp"),
@@ -981,6 +967,31 @@ async fn socket_once(uri: &hyper::Uri, list: HeaderList) -> Result<Socket, Socke
     for (k, v) in list {
         req.headers_mut().insert(k, v);
     }
+    Ok(req)
+}
+
+/// One attempt to open a WebSocket with the headers in `list`, with the
+/// ciphers of `provider`.
+async fn socket_once(
+    uri: &hyper::Uri,
+    list: HeaderList,
+    provider: rustls::crypto::CryptoProvider,
+) -> Result<Socket, SocketFailure> {
+    use SocketFailure::Words;
+    use futures_util::TryFutureExt;
+    use tower_service::Service;
+
+    let req = upgrade_request(uri, list).map_err(Words)?;
+    let secure = uri.scheme_str() == Some("wss");
+    let authority = uri.authority().map_or("", |a| a.as_str());
+    let to = format!("{}://{authority}/", if secure { "https" } else { "http" });
+    let mut tls = connector(provider).map_err(Words)?;
+    let ready = std::future::poll_fn(|cx| tls.poll_ready(cx)).await;
+    let to = ready.and_then(|()| to.parse::<hyper::Uri>().map_err(Into::into));
+    let stream = futures_util::future::ready(to)
+        .and_then(|to| tls.call(to))
+        .await
+        .map_err(|e| Words(format!("the server could not be reached ({e})")))?;
     let (socket, _) = tokio_tungstenite::client_async_with_config(
         req,
         hyper_util::rt::TokioIo::new(stream),
@@ -1026,6 +1037,7 @@ async fn run_socket(
     waiting: Waiting,
     outbox: mpsc::UnboundedSender<Value>,
     notes: mpsc::UnboundedSender<Note>,
+    send_wait: std::time::Duration,
 ) {
     use tokio_tungstenite::tungstenite::Message;
     let why = loop {
@@ -1037,7 +1049,7 @@ async fn run_socket(
                 None => break "the connection was closed".to_string(),
                 Some(msg) => {
                     let sent = tokio::time::timeout(
-                        SEND_WAIT,
+                        send_wait,
                         socket.send(Message::text(msg.to_string())),
                     )
                     .await;
@@ -1100,20 +1112,36 @@ fn answered(
     ))
 }
 
+/// What connects by HTTP, and by TLS with the ciphers of `provider`.
+fn connector(
+    provider: rustls::crypto::CryptoProvider,
+) -> Result<hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>, String>
+{
+    hyper_rustls::HttpsConnectorBuilder::new()
+        .with_provider_and_webpki_roots(provider)
+        .map(|b| b.https_or_http().enable_http1().build())
+        .map_err(|e| format!("secure connections could not be set up ({e})"))
+}
+
+/// The request `b` makes with `body`.
+fn built(
+    b: hyper::http::request::Builder,
+    body: Bytes,
+) -> Result<hyper::Request<Full<Bytes>>, String> {
+    b.body(Full::new(body))
+        .map_err(|e| format!("the request could not be built ({e})"))
+}
+
 impl Http {
     fn new(
         url: &str,
         headers: &std::collections::BTreeMap<String, String>,
         auth: Arc<Auth>,
+        provider: rustls::crypto::CryptoProvider,
     ) -> Result<Http, String> {
         let url = check_url(url)?;
         let list = parse_headers(headers)?;
-        let tls = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_provider_and_webpki_roots(rustls::crypto::ring::default_provider())
-            .map_err(|e| format!("secure connections could not be set up ({e})"))?
-            .https_or_http()
-            .enable_http1()
-            .build();
+        let tls = connector(provider)?;
         let client =
             hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
                 .build(tls);
@@ -1152,8 +1180,7 @@ impl Http {
         if let Some(v) = lock(&self.version).clone() {
             b = b.header("mcp-protocol-version", v);
         }
-        b.body(Full::new(Bytes::from(msg.to_string())))
-            .map_err(|e| format!("the request could not be built ({e})"))
+        built(b, Bytes::from(msg.to_string()))
     }
 
     /// Sends what `request` builds with the sign-in's token. A 401 is
@@ -1162,19 +1189,23 @@ impl Http {
         &self,
         request: impl Fn(Option<&str>) -> Result<hyper::Request<Full<Bytes>>, String>,
     ) -> Result<hyper::Response<hyper::body::Incoming>, String> {
-        let send = |req| async {
+        let send = |req: Result<hyper::Request<Full<Bytes>>, String>| async {
             self.client
-                .request(req)
+                .request(req?)
                 .await
                 .map_err(|e| format!("the server could not be reached ({e})"))
         };
         let token = self.auth.bearer().await;
-        let mut resp = send(request(token.as_deref())?).await?;
-        if resp.status() == hyper::StatusCode::UNAUTHORIZED {
+        let mut resp = send(request(token.as_deref())).await;
+        let unauthorized = resp
+            .as_ref()
+            .is_ok_and(|r| r.status() == hyper::StatusCode::UNAUTHORIZED);
+        if unauthorized {
             if let Some(new) = self.auth.rejected(token.as_deref()).await {
-                resp = send(request(Some(&new))?).await?;
+                resp = send(request(Some(&new))).await;
             }
         }
+        let resp = resp?;
         if resp.status() == hyper::StatusCode::UNAUTHORIZED {
             self.auth.note_refused(resp.headers());
         } else if resp.status().is_success() {
@@ -1227,7 +1258,8 @@ impl Http {
         self.read_answer(resp, &hello, &waiting, &outbox, &notes)
             .await?;
         end_waits(&waiting, "the server ended its answer without a result");
-        rx.await.map_err(|e| e.to_string())??;
+        // The wait was answered or failed just above.
+        rx.await.unwrap_or(Err("channel closed".to_string()))?;
         let ready = json!({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}});
         answered(self.send_once(&ready).await?).map(drop)
     }
@@ -1298,9 +1330,8 @@ impl Http {
             let mut total = 0usize;
             while let Some(frame) = body.frame().await {
                 let frame = frame.map_err(|e| format!("the answer could not be read ({e})"))?;
-                let Ok(data) = frame.into_data() else {
-                    continue;
-                };
+                // Anything but data (trailers) adds nothing.
+                let data = frame.into_data().unwrap_or_default();
                 total += data.len();
                 if total > 4 * MAX_MESSAGE_BYTES {
                     return Err("the server's answer is larger than 64 MB".into());

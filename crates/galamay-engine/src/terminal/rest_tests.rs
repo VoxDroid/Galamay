@@ -81,3 +81,9 @@ fn a_variable_taken_off_the_command_is_not_given_to_the_line() {
         "{out:?}"
     );
 }
+
+#[test]
+fn a_name_is_compared_without_case_only_on_windows() {
+    assert_eq!(folded_on(true, "Path"), "PATH");
+    assert_eq!(folded_on(false, "Path"), "Path");
+}

@@ -42,7 +42,7 @@
       ><select data-testid="language" aria-labelledby="language-title" disabled={app.busy.has('language')} onchange={speak}>
         <option value="" selected={app.language === null}>{tr('Same as your system')}</option>
         {#each LANGUAGES as l (l.code)}
-          <option value={l.code} lang={l.code} selected={app.language === l.code}>{l.name}</option>
+          <option {...{ value: l.code }} lang={l.code} selected={app.language === l.code}>{l.name}</option>
         {/each}
       </select></span
     >

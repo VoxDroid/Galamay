@@ -20,11 +20,12 @@ const WEBVIEW: &str = "webview";
 /// The portable copy's folder, or `None` for an installed copy, which on macOS
 /// is every one: there is no portable copy for it.
 pub fn folder() -> Option<PathBuf> {
+    folder_for(bundle_type().is_some(), std::env::current_exe().ok())
+}
+
+fn folder_for(installed: bool, exe: Option<PathBuf>) -> Option<PathBuf> {
     // Both installers mark the program they carry.
-    if bundle_type().is_some() {
-        return None;
-    }
-    folder_of(&std::env::current_exe().ok()?)
+    exe.filter(|_| !installed).and_then(|exe| folder_of(&exe))
 }
 
 /// Where the window keeps its browser data in a portable copy.
@@ -56,6 +57,18 @@ mod tests {
     #[test]
     fn a_path_with_no_folder_above_it_is_not_portable() {
         assert_eq!(folder_of(Path::new("")), None);
+    }
+
+    /// An installed copy never becomes portable, or the file beside it could
+    /// send it to an empty data folder.
+    #[test]
+    fn an_installed_copy_is_not_portable_whatever_lies_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(MARKER), "").unwrap();
+        let exe = dir.path().join("galamay.exe");
+        assert_eq!(folder_for(true, Some(exe.clone())), None);
+        assert_eq!(folder_for(false, Some(exe)).as_deref(), Some(dir.path()));
+        assert_eq!(folder_for(false, None), None);
     }
 
     const COPY: &str = "GALAMAY_TEST_PORTABLE_COPY";

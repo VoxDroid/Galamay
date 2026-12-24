@@ -13,11 +13,11 @@ use std::time::Instant;
 
 use galamay_engine::{
     Access, ApprovalMode, AttachmentSettings, Bytes32, Card, CardStatus, CommandRule,
-    ControlSettings, DecidedCall, Engine, EngineConfig, EngineError, EngineEvent, JournalEntry,
-    LiveTask, McpConfig, NodeError, NodeOptions, OutputPage, PAIRING_CODE_TTL, PROCESS_LOG_FOLDER,
-    PathStyle, PendingApproval, ProbeReport, ProcessInfo, ProcessSettings, RecoveryReport,
-    Remember, Risk, RuleDraft, SafetySettings, ScopeRemoval, ServerStatus, SignInPlan, TabId,
-    TaskSummary, TodoList, WatchInfo,
+    ControlSettings, DecidedCall, Engine, EngineConfig, EngineError, EngineEvent, EngineStatus,
+    JournalEntry, LiveTask, McpConfig, NodeError, NodeOptions, OutputPage, PAIRING_CODE_TTL,
+    PROCESS_LOG_FOLDER, PathStyle, PendingApproval, ProbeReport, ProcessInfo, ProcessSettings,
+    RecoveryReport, Remember, Risk, RuleDraft, SafetySettings, ScopeRemoval, ServerStatus,
+    SignInPlan, TabId, TaskSummary, TodoList, WatchInfo,
 };
 use galamay_engine::{AccessLevel, ChatAccess, PendingPlan, SiteSize, ToolGroup};
 use galamay_engine::{ChatInstructions, SkillInfo, USER_FILE_MAX_CHARS, WorkStyleSettings};
@@ -386,7 +386,13 @@ impl AppCore {
     /// Connection and pairing.
     pub async fn status(&self) -> Result<StatusView, AppError> {
         let engine = self.engine().await?;
-        let s = engine.status().await?;
+        let status = engine.status().await;
+        status.map(|s| self.status_view(s)).map_err(Into::into)
+    }
+
+    /// The engine's status as the window shows it, with the pairing code
+    /// while it is still the one on screen.
+    fn status_view(&self, s: EngineStatus) -> StatusView {
         let pairing = {
             let mut p = lock(&self.pairing);
             let now = Instant::now();
@@ -403,7 +409,7 @@ impl AppCore {
                 lifetime_ms: u64::try_from(PAIRING_CODE_TTL.as_millis()).unwrap_or(u64::MAX),
             })
         };
-        Ok(StatusView {
+        StatusView {
             port: s.port,
             connected: s.connected,
             ext_version: s.ext_version,
@@ -416,57 +422,59 @@ impl AppCore {
             mode: s.mode,
             default_access: s.default_access,
             plans_on: s.plans_on,
-        })
+        }
     }
 
     /// Granted folders, each with whether it is still there.
     pub async fn scopes(&self) -> Result<Vec<ScopeView>, AppError> {
         let engine = self.engine().await?;
-        let scopes = engine.scopes().await?;
-        let views = tokio::task::spawn_blocking(move || {
-            scopes
-                .into_iter()
-                .map(|s| ScopeView {
-                    exists: Path::new(&s.path).is_dir(),
-                    path: s.path,
-                    access: s.access,
-                    added_at: s.added_at,
-                    commands: s.commands,
-                })
-                .collect::<Vec<_>>()
+        let scopes = engine.scopes().await;
+        tokio::task::spawn_blocking(move || {
+            scopes.map(|scopes| {
+                scopes
+                    .into_iter()
+                    .map(|s| ScopeView {
+                        exists: Path::new(&s.path).is_dir(),
+                        path: s.path,
+                        access: s.access,
+                        added_at: s.added_at,
+                        commands: s.commands,
+                    })
+                    .collect::<Vec<_>>()
+            })
         })
         .await
-        .map_err(|_| AppError::Failed("The folder list could not be read.".into()))?;
-        Ok(views)
+        .ok()
+        .ok_or(AppError::Failed(
+            "The folder list could not be read.".into(),
+        ))
+        .and_then(|views| views.map_err(Into::into))
     }
 
     /// Calls waiting for approval.
     pub async fn approvals(&self) -> Result<Vec<PendingApproval>, AppError> {
         let engine = self.engine().await?;
-        Ok(engine.pending_approvals().await?)
+        engine.pending_approvals().await.map_err(Into::into)
     }
 
     /// Every task the engine knows, newest first: its goal, state and
     /// reason from the engine's task record, its steps from the journal.
     pub async fn history(&self) -> Result<Vec<HistoryRow>, AppError> {
         let engine = self.engine().await?;
-        let tasks = engine.tasks().await?;
-        let live = engine.live_tasks().await?;
+        let tasks = engine.tasks().await;
+        let live = engine.live_tasks().await;
         let recovered: HashSet<String> = engine.recovery().tasks().into_iter().collect();
         drop(engine);
-        Ok(history_rows(tasks, &live, &recovered))
+        tasks
+            .and_then(|tasks| live.map(|live| history_rows(tasks, &live, &recovered)))
+            .map_err(Into::into)
     }
 
     /// One task's steps.
     pub async fn journal(&self, task: &str) -> Result<Vec<JournalEntry>, AppError> {
         let task = validate::task_id(task)?;
         let engine = self.engine().await?;
-        match engine.journal(task).await {
-            Ok(j) => Ok(j),
-            // A task that never changed a file has no journal yet.
-            Err(EngineError::Node(NodeError::UnknownTask(_))) => Ok(Vec::new()),
-            Err(e) => Err(e.into()),
-        }
+        journal_of(engine.journal(task).await)
     }
 
     /// What recovery found at start.
@@ -654,7 +662,7 @@ impl AppCore {
         }
         let result = async {
             let engine = self.engine().await?;
-            Ok(engine.unpair().await?)
+            engine.unpair().await.map_err(Into::into)
         }
         .await;
         self.unpairing.store(false, Ordering::SeqCst);
@@ -666,13 +674,18 @@ impl AppCore {
     pub async fn rename_pairing(&self, name: Option<&str>) -> Result<Option<String>, AppError> {
         let name = validate::pairing_name(name)?;
         let engine = self.engine().await?;
-        if engine.rename_pairing(name)? {
-            Ok(name.map(str::to_owned))
-        } else {
-            Err(AppError::Changed(
-                "No browser is paired any more, so there is nothing to name.".into(),
-            ))
-        }
+        engine
+            .rename_pairing(name)
+            .map_err(AppError::from)
+            .and_then(|named| {
+                if named {
+                    Ok(name.map(str::to_owned))
+                } else {
+                    Err(AppError::Changed(
+                        "No browser is paired any more, so there is nothing to name.".into(),
+                    ))
+                }
+            })
     }
 
     // ------------------------------------------------------------------
@@ -693,14 +706,17 @@ impl AppCore {
     }
 
     async fn listed(&self, engine: &Engine, path: &str) -> Result<(), AppError> {
-        let scopes = engine.scopes().await?;
-        if scopes.iter().any(|s| s.path == path) {
-            Ok(())
-        } else {
-            Err(AppError::Changed(
-                "This folder is no longer in the list. It may have been removed already.".into(),
-            ))
-        }
+        let scopes = engine.scopes().await.map_err(AppError::from);
+        scopes.and_then(|scopes| {
+            if scopes.iter().any(|s| s.path == path) {
+                Ok(())
+            } else {
+                Err(AppError::Changed(
+                    "This folder is no longer in the list. It may have been removed already."
+                        .into(),
+                ))
+            }
+        })
     }
 
     /// Changes a granted folder between read only and read and write.
@@ -716,14 +732,16 @@ impl AppCore {
                 "This folder is no longer there, so its access cannot be changed. Remove it from the list, or put the folder back and try again.".into(),
             ));
         }
-        let s = engine.add_scope(path, access).await?;
-        Ok(ScopeView {
-            exists: true,
-            path: s.path,
-            access: s.access,
-            added_at: s.added_at,
-            commands: s.commands,
-        })
+        let added = engine.add_scope(path, access).await;
+        added
+            .map(|s| ScopeView {
+                exists: true,
+                path: s.path,
+                access: s.access,
+                added_at: s.added_at,
+                commands: s.commands,
+            })
+            .map_err(Into::into)
     }
 
     /// What removing a granted folder would change, in plain words, for the
@@ -731,7 +749,7 @@ impl AppCore {
     pub async fn folder_removal(&self, path: &str) -> Result<ScopeRemoval, AppError> {
         let engine = self.engine().await?;
         self.listed(&engine, path).await?;
-        Ok(engine.scope_removal(path).await?)
+        engine.scope_removal(path).await.map_err(Into::into)
     }
 
     /// Removes a granted folder and says what is true now. `changes` is
@@ -739,7 +757,7 @@ impl AppCore {
     pub async fn remove_folder(&self, path: &str) -> Result<ScopeRemoval, AppError> {
         let engine = self.engine().await?;
         self.listed(&engine, path).await?;
-        Ok(engine.remove_scope_report(path).await?)
+        engine.remove_scope_report(path).await.map_err(Into::into)
     }
 
     // ------------------------------------------------------------------
@@ -787,13 +805,7 @@ impl AppCore {
         engine
             .decide(&task, calls, input.allow, remember)
             .await
-            .map_err(|e| match e {
-                EngineError::PreviewMismatch { .. } => AppError::request_changed(),
-                EngineError::Refused(_) | EngineError::UnknownTask(_) => {
-                    AppError::approval_changed()
-                }
-                other => other.into(),
-            })
+            .map_err(decision_refused)
     }
 
     // ------------------------------------------------------------------
@@ -803,7 +815,7 @@ impl AppCore {
 
     /// Every chat with a tab or with a level or plan switch of its own.
     pub async fn chat_access(&self) -> Result<Vec<ChatAccess>, AppError> {
-        Ok(self.engine().await?.chat_access().await?)
+        self.engine().await?.chat_access().await.map_err(Into::into)
     }
 
     /// The plans the AI sent that wait for an answer.
@@ -829,7 +841,11 @@ impl AppCore {
     /// Sets the level of chats that have none of their own. Returns a note
     /// when the choice could not be kept past this run.
     pub async fn set_default_access(&self, level: AccessLevel) -> Result<Option<String>, AppError> {
-        Ok(self.engine().await?.set_default_access(level).await?)
+        self.engine()
+            .await?
+            .set_default_access(level)
+            .await
+            .map_err(Into::into)
     }
 
     /// Sets the level of one chat.
@@ -839,7 +855,11 @@ impl AppCore {
         level: AccessLevel,
     ) -> Result<Option<String>, AppError> {
         let chat = validate::chat_id(chat)?;
-        Ok(self.engine().await?.set_chat_access(chat, level).await?)
+        self.engine()
+            .await?
+            .set_chat_access(chat, level)
+            .await
+            .map_err(Into::into)
     }
 
     /// Switches a group of tools on or off in one chat.
@@ -850,13 +870,21 @@ impl AppCore {
         on: bool,
     ) -> Result<Option<String>, AppError> {
         let chat = validate::chat_id(chat)?;
-        Ok(self.engine().await?.set_chat_tools(chat, group, on).await?)
+        self.engine()
+            .await?
+            .set_chat_tools(chat, group, on)
+            .await
+            .map_err(Into::into)
     }
 
     /// Turns plan mode on or off in one chat.
     pub async fn set_plan_mode(&self, chat: &str, on: bool) -> Result<Option<String>, AppError> {
         let chat = validate::chat_id(chat)?;
-        Ok(self.engine().await?.set_plan_mode(chat, on).await?)
+        self.engine()
+            .await?
+            .set_plan_mode(chat, on)
+            .await
+            .map_err(Into::into)
     }
 
     /// Approves or rejects a plan; a rejection can carry a note for the AI.
@@ -893,12 +921,12 @@ impl AppCore {
     /// The AI's task list of each chat (`todo.write`), the one written last
     /// first.
     pub async fn todo_lists(&self) -> Result<Vec<TodoList>, AppError> {
-        Ok(self.engine().await?.todo_lists().await?)
+        self.engine().await?.todo_lists().await.map_err(Into::into)
     }
 
     /// The AI's running watches on files and folders (`fs.watch`).
     pub async fn watches(&self) -> Result<Vec<WatchInfo>, AppError> {
-        Ok(self.engine().await?.watches().await?)
+        self.engine().await?.watches().await.map_err(Into::into)
     }
 
     /// The user's Stop for one watch.
@@ -911,19 +939,18 @@ impl AppCore {
     pub async fn running_calls(&self) -> Result<HashMap<String, Vec<Card>>, AppError> {
         let engine = self.engine().await?;
         let mut out = HashMap::new();
-        for t in engine.live_tasks().await? {
-            let Ok(cards) = engine.task_cards(&t.task).await else {
-                continue;
-            };
+        let live = engine.live_tasks().await;
+        for t in live.iter().flatten() {
+            let cards = engine.task_cards(&t.task).await.unwrap_or_default();
             let running: Vec<Card> = cards
                 .into_iter()
                 .filter(|c| c.status == CardStatus::Running)
                 .collect();
             if !running.is_empty() {
-                out.insert(t.task, running);
+                out.insert(t.task.clone(), running);
             }
         }
-        Ok(out)
+        live.map(|_| out).map_err(Into::into)
     }
 
     /// Where a program typed by name alone would be found, as a command of
@@ -931,7 +958,11 @@ impl AppCore {
     /// `None` when it is not found. Nothing is saved or started.
     pub async fn find_program(&self, name: &str) -> Result<Option<String>, AppError> {
         let name = validate::program_name(name)?;
-        Ok(self.engine().await?.find_program(name).await?)
+        self.engine()
+            .await?
+            .find_program(name)
+            .await
+            .map_err(Into::into)
     }
 
     /// Stops an open task.
@@ -982,12 +1013,7 @@ impl AppCore {
         };
         let engine = self.engine().await?;
         let report = engine.undo(&task, step).await?;
-        let journal = match engine.journal(&task).await {
-            Ok(j) => j,
-            Err(EngineError::Node(NodeError::UnknownTask(_))) => Vec::new(),
-            Err(e) => return Err(e.into()),
-        };
-        Ok(UndoOutcome { report, journal })
+        journal_of(engine.journal(&task).await).map(|journal| UndoOutcome { report, journal })
     }
 
     // ------------------------------------------------------------------
@@ -1021,7 +1047,7 @@ impl AppCore {
 
     /// The approval mode in force.
     pub async fn mode(&self) -> Result<ApprovalMode, AppError> {
-        Ok(self.engine().await?.mode().await?)
+        self.engine().await?.mode().await.map_err(Into::into)
     }
 
     /// Sets the approval mode. Returns the mode in force: a raise the engine
@@ -1037,7 +1063,11 @@ impl AppCore {
     /// out of date by the time the user confirms; the raise decides from
     /// what it finds.
     pub async fn mode_would_run(&self, mode: ApprovalMode) -> Result<usize, AppError> {
-        Ok(self.engine().await?.would_run_without_asking(mode).await?)
+        self.engine()
+            .await?
+            .would_run_without_asking(mode)
+            .await
+            .map_err(Into::into)
     }
 
     /// Records whether the mode is Bypass, for the notice after a restart.
@@ -1203,7 +1233,7 @@ impl AppCore {
 
     /// The AI's processes: this run's, running first, then earlier runs'.
     pub async fn processes(&self) -> Result<Vec<ProcessInfo>, AppError> {
-        Ok(self.engine().await?.processes().await?)
+        self.engine().await?.processes().await.map_err(Into::into)
     }
 
     /// How many of the AI's processes run now; 0 when the engine is not
@@ -1285,7 +1315,11 @@ impl AppCore {
     /// Deletes the logs of every process not running; returns how many
     /// files.
     pub async fn clear_process_logs(&self) -> Result<usize, AppError> {
-        Ok(self.engine().await?.clear_process_logs().await?)
+        self.engine()
+            .await?
+            .clear_process_logs()
+            .await
+            .map_err(Into::into)
     }
 
     /// The connected tool servers as the user set them. Headers and
@@ -1325,11 +1359,11 @@ impl AppCore {
         client_secret: Option<String>,
         accept_apart: bool,
     ) -> Result<String, AppError> {
-        Ok(self
-            .engine()
+        self.engine()
             .await?
             .start_sign_in(name, client_id, client_secret, accept_apart)
-            .await?)
+            .await
+            .map_err(Into::into)
     }
 
     /// Stops waiting for the browser.
@@ -1374,7 +1408,11 @@ impl AppCore {
     /// Removes a rule of the Auto allow-list.
     pub async fn remove_command_rule(&self, id: &str) -> Result<bool, AppError> {
         let id = validate::rule_id(id)?;
-        Ok(self.engine().await?.remove_command_rule(id).await?)
+        self.engine()
+            .await?
+            .remove_command_rule(id)
+            .await
+            .map_err(Into::into)
     }
 
     /// Makes a rule from the command on screen, for the user's click on
@@ -1396,10 +1434,7 @@ impl AppCore {
             .await?
             .allow_command_always(task, call, any_args)
             .await
-            .map_err(|e| match e {
-                EngineError::PreviewMismatch { .. } => AppError::request_changed(),
-                other => other.into(),
-            })
+            .map_err(always_refused)
     }
 
     /// The web settings.
@@ -1520,7 +1555,7 @@ impl AppCore {
     /// The scheduled messages and the chats with process updates (protocol
     /// section 12). Only this window makes or changes them.
     pub async fn unattended(&self) -> Result<galamay_engine::Unattended, AppError> {
-        Ok(self.engine().await?.unattended().await?)
+        self.engine().await?.unattended().await.map_err(Into::into)
     }
 
     /// Makes or changes a scheduled message; the engine checks it.
@@ -1557,7 +1592,7 @@ impl AppCore {
 
     /// Every skill folder found, with whether it can be used and why not.
     pub async fn skills(&self) -> Result<Vec<SkillInfo>, AppError> {
-        Ok(self.engine().await?.skills().await?)
+        self.engine().await?.skills().await.map_err(Into::into)
     }
 
     /// The folder of the user's own skills, made if it is not there.
@@ -1578,7 +1613,11 @@ impl AppCore {
 
     /// The user-wide instructions as written.
     pub async fn user_instructions(&self) -> Result<String, AppError> {
-        Ok(self.engine().await?.user_instructions().await?)
+        self.engine()
+            .await?
+            .user_instructions()
+            .await
+            .map_err(Into::into)
     }
 
     /// Replaces the user-wide instructions (at most 12,000 characters).
@@ -1593,7 +1632,11 @@ impl AppCore {
 
     /// The user-wide instruction file, made empty if it is not there.
     pub async fn user_instructions_file(&self) -> Result<PathBuf, AppError> {
-        Ok(self.engine().await?.user_instructions_file().await?)
+        self.engine()
+            .await?
+            .user_instructions_file()
+            .await
+            .map_err(Into::into)
     }
 
     /// What each chat was given at its start from the instruction files and
@@ -1626,11 +1669,11 @@ impl AppCore {
     ) -> Result<(), AppError> {
         let task = validate::task_id(task)?.to_owned();
         let call_id = validate::call_ids([call_id])?.remove(0);
-        Ok(self
-            .engine()
+        self.engine()
             .await?
             .choose_window(&task, &call_id, window)
-            .await?)
+            .await
+            .map_err(Into::into)
     }
 
     /// The control server as it is now: its settings and, while it runs,
@@ -1667,10 +1710,13 @@ impl AppCore {
     /// and which programs are connected.
     pub async fn tool_server(&self) -> Result<ToolServerView, AppError> {
         let engine = self.engine().await?;
-        Ok(ToolServerView {
-            status: engine.tool_server(),
-            programs: engine.connected_programs().await?,
-        })
+        let programs = engine.connected_programs().await;
+        programs
+            .map(|programs| ToolServerView {
+                status: engine.tool_server(),
+                programs,
+            })
+            .map_err(Into::into)
     }
 
     /// The user turns the tool server on or off.
@@ -1681,26 +1727,42 @@ impl AppCore {
 
     /// Another port, when the kept one is taken.
     pub async fn new_tool_server_port(&self) -> Result<ToolServerView, AppError> {
-        self.engine().await?.new_tool_server_port().await?;
-        self.tool_server().await
+        let done = self.engine().await?.new_tool_server_port().await;
+        self.tool_server_after(done).await
     }
 
     /// The token, for Show and Copy.
     pub async fn tool_server_token(&self) -> Result<String, AppError> {
-        Ok(self.engine().await?.tool_server_token().await?)
+        self.engine()
+            .await?
+            .tool_server_token()
+            .await
+            .map_err(Into::into)
     }
 
     /// A new token; every connected program is cut off.
     pub async fn new_tool_server_token(&self) -> Result<ToolServerView, AppError> {
-        self.engine().await?.new_tool_server_token().await?;
-        self.tool_server().await
+        let done = self.engine().await?.new_tool_server_token().await;
+        self.tool_server_after(done).await
     }
 
     /// The user disconnects one connected program.
     pub async fn disconnect_program(&self, id: &str) -> Result<ToolServerView, AppError> {
         let id = validate::chat_id(id)?.to_owned();
-        self.engine().await?.disconnect_program(&id).await?;
-        self.tool_server().await
+        let done = self.engine().await?.disconnect_program(&id).await;
+        self.tool_server_after(done).await
+    }
+
+    /// The tool server as it is after a change, or why the change was not
+    /// made.
+    async fn tool_server_after<T>(
+        &self,
+        done: Result<T, EngineError>,
+    ) -> Result<ToolServerView, AppError> {
+        match done {
+            Ok(_) => self.tool_server().await,
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// Asks a chat's page whether it still looks the way Galamay expects.
@@ -1712,11 +1774,7 @@ impl AppCore {
                 "That is not a chat Galamay knows.".into(),
             ));
         }
-        match self.engine().await?.probe_chat(tab).await {
-            Ok(report) => Ok(Some(report)),
-            Err(EngineError::NoAnswer(_) | EngineError::UnknownTab(_)) => Ok(None),
-            Err(e) => Err(e.into()),
-        }
+        probed(self.engine().await?.probe_chat(tab).await)
     }
 
     /// The newest site check of each of these tabs that has one.
@@ -1742,16 +1800,55 @@ impl AppCore {
             .and_then(|p| p.log)
             .ok_or_else(|| AppError::Refused("This process has no log.".into()))?;
         let folder = self.data_dir.join(PROCESS_LOG_FOLDER);
-        let checked = tokio::task::spawn_blocking(move || {
-            let file = std::fs::canonicalize(&log).ok()?;
-            let folder = std::fs::canonicalize(&folder).ok()?;
-            (file.starts_with(&folder) && file.is_file()).then_some(file)
-        })
-        .await
-        .ok()
-        .flatten();
+        let checked = tokio::task::spawn_blocking(move || file_inside(Path::new(&log), &folder))
+            .await
+            .ok()
+            .flatten();
         checked
             .ok_or_else(|| AppError::Refused("The log of this process is no longer there.".into()))
+    }
+}
+
+/// Where `file` really is, when that is a file inside `folder`.
+fn file_inside(file: &Path, folder: &Path) -> Option<PathBuf> {
+    let file = std::fs::canonicalize(file).ok()?;
+    let inside = std::fs::canonicalize(folder).is_ok_and(|f| file.starts_with(f));
+    (inside && file.is_file()).then_some(file)
+}
+
+/// A task's journal; a task that never changed a file has none yet.
+fn journal_of(read: Result<Vec<JournalEntry>, EngineError>) -> Result<Vec<JournalEntry>, AppError> {
+    match read {
+        Ok(journal) => Ok(journal),
+        Err(EngineError::Node(NodeError::UnknownTask(_))) => Ok(Vec::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Why a decision on the calls on screen was not taken.
+fn decision_refused(e: EngineError) -> AppError {
+    match e {
+        EngineError::PreviewMismatch { .. } => AppError::request_changed(),
+        EngineError::Refused(_) | EngineError::UnknownTask(_) => AppError::approval_changed(),
+        other => other.into(),
+    }
+}
+
+/// Why a command was not set to be allowed from now on.
+fn always_refused(e: EngineError) -> AppError {
+    match e {
+        EngineError::PreviewMismatch { .. } => AppError::request_changed(),
+        other => other.into(),
+    }
+}
+
+/// What a chat's page answered; a page that did not answer, and a tab that
+/// is gone, have nothing to report.
+fn probed(answer: Result<ProbeReport, EngineError>) -> Result<Option<ProbeReport>, AppError> {
+    match answer {
+        Ok(report) => Ok(Some(report)),
+        Err(EngineError::NoAnswer(_) | EngineError::UnknownTab(_)) => Ok(None),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -1777,6 +1874,37 @@ async fn forward(core: Weak<AppCore>, mut rx: broadcast::Receiver<EngineEvent>) 
 mod tests {
     use super::*;
     use galamay_engine::TaskState;
+
+    #[test]
+    fn only_a_file_inside_the_log_folder_is_given_out() {
+        let logs = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let own = logs.path().join("p1.log");
+        let outside = other.path().join("p1.log");
+        for file in [&own, &outside] {
+            std::fs::write(file, "text").unwrap();
+        }
+        assert_eq!(
+            file_inside(&own, logs.path()),
+            Some(std::fs::canonicalize(&own).unwrap())
+        );
+        // A real file, but somewhere else, also when the name goes up and out.
+        assert_eq!(file_inside(&outside, logs.path()), None);
+        let up = logs
+            .path()
+            .join("..")
+            .join(other.path().file_name().unwrap())
+            .join("p1.log");
+        assert_eq!(file_inside(&up, logs.path()), None);
+        // Inside, but not a file; and nothing at all.
+        std::fs::create_dir(logs.path().join("folder")).unwrap();
+        assert_eq!(file_inside(&logs.path().join("folder"), logs.path()), None);
+        assert_eq!(
+            file_inside(&logs.path().join("gone.log"), logs.path()),
+            None
+        );
+        assert_eq!(file_inside(&own, &logs.path().join("no-folder")), None);
+    }
 
     fn task(id: &str, started_at: i64) -> TaskSummary {
         TaskSummary {
@@ -1915,5 +2043,108 @@ mod tests {
             forward(gone.clone(), rx).await;
             drop(tx);
         }
+    }
+
+    fn told<T: std::fmt::Debug>(answer: Result<T, AppError>) -> AppError {
+        answer.unwrap_err()
+    }
+
+    #[test]
+    fn a_task_that_never_changed_a_file_has_an_empty_journal_and_no_other_failure_does() {
+        let unknown = EngineError::Node(NodeError::UnknownTask("t1".into()));
+        assert_eq!(journal_of(Err(unknown)), Ok(Vec::new()));
+        assert_eq!(journal_of(Ok(Vec::new())), Ok(Vec::new()));
+        let stopped = told(journal_of(Err(EngineError::Stopped)));
+        assert_eq!(stopped, AppError::engine_down());
+    }
+
+    #[test]
+    fn a_refused_decision_says_whether_the_request_changed_or_is_gone() {
+        let changed = || EngineError::PreviewMismatch {
+            call_id: "c1".into(),
+        };
+        assert_eq!(decision_refused(changed()), AppError::request_changed());
+        for gone in [
+            EngineError::Refused("no".into()),
+            EngineError::UnknownTask("t1".into()),
+        ] {
+            assert_eq!(decision_refused(gone), AppError::approval_changed());
+        }
+        assert_eq!(
+            decision_refused(EngineError::Stopped),
+            AppError::engine_down()
+        );
+        // Allowing a command from now on keeps the engine's own reason.
+        assert_eq!(always_refused(changed()), AppError::request_changed());
+        assert_eq!(
+            always_refused(EngineError::Refused("not a command".into())),
+            AppError::Refused("Not a command.".into())
+        );
+    }
+
+    #[test]
+    fn a_page_that_is_silent_or_gone_has_nothing_to_report_and_a_stop_is_told() {
+        for quiet in [
+            EngineError::NoAnswer("late".into()),
+            EngineError::UnknownTab(3),
+        ] {
+            assert_eq!(probed(Err(quiet)), Ok(None));
+        }
+        let stopped = told(probed(Err(EngineError::Stopped)));
+        assert_eq!(stopped, AppError::engine_down());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_change_to_the_tool_server_that_was_not_made_is_told_and_no_view_given() {
+        let data = tempfile::tempdir().unwrap();
+        let core = AppCore::new(data.path(), CoreOptions::default());
+        let refused: Result<(), _> = Err(EngineError::Refused("the port is taken".into()));
+        assert_eq!(
+            told(core.tool_server_after(refused).await),
+            AppError::Refused("The port is taken.".into())
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn before_the_engine_runs_the_running_calls_and_control_server_are_not_known() {
+        let data = tempfile::tempdir().unwrap();
+        let core = AppCore::new(data.path(), CoreOptions::default());
+        assert_eq!(told(core.running_calls().await), AppError::engine_down());
+        assert_eq!(told(core.control_status().await), AppError::engine_down());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_code_whose_time_is_over_is_not_shown_again() {
+        let data = tempfile::tempdir().unwrap();
+        let core = AppCore::new(data.path(), crate::fakes::options());
+        core.start().await.unwrap();
+        // A code the engine takes no longer is not shown, whatever its time.
+        *lock(&core.pairing) = Some(ActivePairing {
+            code: "123456".into(),
+            deadline: Instant::now() + std::time::Duration::from_secs(60),
+        });
+        assert!(core.status().await.unwrap().pairing.is_none());
+        core.start_pairing().await.unwrap();
+        assert!(core.status().await.unwrap().pairing.is_some());
+        // The engine has not closed the pairing yet, and the time is over.
+        lock(&core.pairing).as_mut().unwrap().deadline = Instant::now();
+        assert!(core.status().await.unwrap().pairing.is_none());
+        assert!(lock(&core.pairing).is_none());
+        core.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_answer_to_no_waiting_call_is_refused() {
+        let data = tempfile::tempdir().unwrap();
+        let core = AppCore::new(data.path(), crate::fakes::options());
+        core.start().await.unwrap();
+        // A window picked for a screenshot nobody asked for.
+        assert!(core.choose_window("t1", "c1", 1).await.is_err());
+        // "Always allow" for a call whose name cannot be one.
+        let bad = core
+            .allow_command_always("t1", "not a call", &"A".repeat(43), false)
+            .await;
+        assert!(matches!(bad, Err(AppError::Invalid(_))), "{bad:?}");
+        core.shutdown().await;
     }
 }

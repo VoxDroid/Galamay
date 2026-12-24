@@ -180,10 +180,49 @@ const _: () = assert!(galamay_node::RESULT_BODY_CHARS == galamay_protocol::text:
 /// Gives a program Galamay starts the variables it would have had without
 /// Galamay (see `galamay_node::childenv`).
 pub fn clean_env(cmd: &mut std::process::Command) {
-    for (k, v) in galamay_node::childenv::changes() {
+    apply_env(cmd, galamay_node::childenv::changes());
+}
+
+/// Sets (`Some`) or removes (`None`) each variable of `changes` for `cmd`.
+fn apply_env(
+    cmd: &mut std::process::Command,
+    changes: Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>,
+) {
+    for (k, v) in changes {
         match v {
             Some(v) => cmd.env(k, v),
             None => cmd.env_remove(k),
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+
+    #[test]
+    fn a_child_gets_the_changed_variables_and_loses_the_removed_ones() {
+        // Never started; it asks for no window all the same, as every
+        // command built here does.
+        let mut cmd = std::process::Command::new("program");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        super::apply_env(
+            &mut cmd,
+            vec![("KEPT".into(), Some("value".into())), ("GONE".into(), None)],
+        );
+        let mut envs: Vec<_> = cmd.get_envs().collect();
+        envs.sort();
+        assert_eq!(
+            envs,
+            [
+                (OsStr::new("GONE"), None),
+                (OsStr::new("KEPT"), Some(OsStr::new("value"))),
+            ]
+        );
     }
 }

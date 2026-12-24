@@ -258,7 +258,7 @@ impl Runner for SystemRunner {
         let err = child.stderr.take().map(|r| reader(r, ERR_MAX));
         let started = Instant::now();
         let (code, timed_out) = loop {
-            match child.try_wait() {
+            match galamay_node::fault::at("grab.wait", program).and_then(|()| child.try_wait()) {
                 Ok(Some(status)) => break (status.code(), false),
                 Ok(None) if started.elapsed() < limit => {
                     std::thread::sleep(Duration::from_millis(20));
@@ -290,10 +290,17 @@ struct PrivateDir(PathBuf);
 
 impl PrivateDir {
     fn new(parent: &Path) -> Result<Self, String> {
+        Self::named_by(parent, crate::secure::fill_random)
+    }
+
+    /// The folder's name comes from what `random` gives.
+    fn named_by<E: std::fmt::Display>(
+        parent: &Path,
+        random: impl Fn(&mut [u8]) -> Result<(), E>,
+    ) -> Result<Self, String> {
         for _ in 0..8 {
             let mut id = [0u8; 12];
-            crate::secure::fill_random(&mut id)
-                .map_err(|e| format!("no private folder could be made ({e})"))?;
+            random(&mut id).map_err(|e| format!("no private folder could be made ({e})"))?;
             let name: String = id.iter().map(|b| format!("{b:02x}")).collect();
             let path = parent.join(format!("galamay-shot-{name}"));
             #[cfg(unix)]
@@ -342,8 +349,9 @@ fn first_words(text: &str) -> String {
 
 /// The decoded picture of a PNG file written by a screenshot program.
 fn read_picture(file: &Path) -> Result<RawImage, Failure> {
-    let f = std::fs::File::open(file).map_err(|_| failed("wrote no picture"))?;
-    let len = f.metadata().map_err(|_| failed("wrote no picture"))?.len();
+    let (f, len) = std::fs::File::open(file)
+        .and_then(|f| f.metadata().map(|m| (f, m.len())))
+        .map_err(|_| failed("wrote no picture"))?;
     if len == 0 {
         return Err(failed("wrote an empty file"));
     }
@@ -351,8 +359,8 @@ fn read_picture(file: &Path) -> Result<RawImage, Failure> {
         return Err(failed("wrote a picture that is too large to read"));
     }
     let mut bytes = Vec::new();
-    f.take(FILE_MAX)
-        .read_to_end(&mut bytes)
+    galamay_node::fault::at("grab.read_picture", file)
+        .and_then(|()| f.take(FILE_MAX).read_to_end(&mut bytes))
         .map_err(|_| failed("wrote a picture that could not be read"))?;
     if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Err(failed("wrote something that is not a PNG picture"));
@@ -367,14 +375,15 @@ fn read_picture(file: &Path) -> Result<RawImage, Failure> {
         .decode()
         .map_err(|_| failed("wrote a picture that cannot be read"))?
         .into_rgba8();
+    with_something_in_it(img)
+}
+
+/// A decoder refuses a PNG without a side already; this holds all the same.
+fn with_something_in_it(img: image::RgbaImage) -> Result<RawImage, Failure> {
     if img.width() == 0 || img.height() == 0 {
         return Err(failed("wrote a picture with nothing in it"));
     }
-    Ok(RawImage {
-        width: img.width(),
-        height: img.height(),
-        rgba: img.into_raw(),
-    })
+    Ok(super::desktop::raw(img))
 }
 
 /// How many displays the JSON of `system_profiler SPDisplaysDataType -json`

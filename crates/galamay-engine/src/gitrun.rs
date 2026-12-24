@@ -2,6 +2,7 @@
 //! every argument, the safe settings first, and the engine starts the
 //! program, since the node never starts one itself.
 
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::Stdio;
@@ -85,6 +86,15 @@ fn together(cmd: &mut process_wrap::std::CommandWrap) {
     cmd.wrap(process_wrap::std::ProcessGroup::leader());
 }
 
+/// Takes away from `c` each of `names` that git reads its own settings from.
+fn drop_git_variables(c: &mut std::process::Command, names: impl Iterator<Item = OsString>) {
+    for k in names {
+        if k.to_string_lossy().to_ascii_uppercase().starts_with("GIT_") {
+            c.env_remove(&k);
+        }
+    }
+}
+
 fn raw(program: &Path, run: &GitRun, limit: Duration) -> Result<GitOutput, String> {
     let (cwd, args, stdin, reading) = (&run.cwd, &run.args, run.stdin.as_deref(), run.reading);
     let mut cmd = process_wrap::std::CommandWrap::with_new(program, |_| {});
@@ -92,11 +102,7 @@ fn raw(program: &Path, run: &GitRun, limit: Duration) -> Result<GitOutput, Strin
     let c = cmd.command_mut();
     c.args(args).current_dir(cwd);
     crate::clean_env(c);
-    for (k, _) in std::env::vars_os() {
-        if k.to_string_lossy().to_ascii_uppercase().starts_with("GIT_") {
-            c.env_remove(&k);
-        }
-    }
+    drop_git_variables(c, std::env::vars_os().map(|(k, _)| k));
     c.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_PAGER", "cat")
         .env("PAGER", "cat")

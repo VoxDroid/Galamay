@@ -41,18 +41,19 @@
 
   /** `<n> <o|e> <seconds>| <text>` */
   function parse(raw: string): Line {
-    const m = /^(\d+) ([oe]) [\d.]+\| ?(.*)$/su.exec(raw);
+    const m = /^(\d+) ([oe]) [\d.]+\| ?/u.exec(raw);
     if (!m) return { n: 0, err: false, text: raw };
-    return { n: Number(m[1]), err: m[2] === 'e', text: m[3] ?? '' };
+    return { n: Number(m[1]), err: m[2] === 'e', text: raw.slice(m[0].length) };
   }
 
-  async function load(): Promise<void> {
+  /** `announced`: how many lines the engine last said there are. */
+  async function load(announced: number | undefined): Promise<void> {
     asked += 1;
     if (loading) return;
     loading = true;
     const at = asked;
     try {
-      const total = app.outputLines[process.id] ?? process.output_lines;
+      const total = announced ?? process.output_lines;
       let from = next === 0 ? Math.max(1, total - PAGE + 1) : next;
       for (let round = 0; round < 8; round++) {
         const page = await app.backend.processOutput(process.id, from, PAGE);
@@ -76,19 +77,18 @@
     } finally {
       loading = false;
     }
-    if (asked !== at && error === null) void load();
+    if (asked !== at && error === null) void load(app.outputLines[process.id]);
     if (follow) queueMicrotask(() => box?.scrollTo({ top: box.scrollHeight }));
   }
 
   $effect(() => {
     // Again whenever the engine says the process wrote more.
-    const seen = app.outputLines[process.id];
-    if (seen === -1) return;
-    untrack(() => void load());
+    const announced = app.outputLines[process.id];
+    untrack(() => void load(announced));
   });
 
-  function onscroll(): void {
-    if (!box) return;
+  function onscroll(e: UIEvent & { currentTarget: HTMLElement }): void {
+    const box = e.currentTarget;
     const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 8;
     if (!atEnd && follow) follow = false;
   }

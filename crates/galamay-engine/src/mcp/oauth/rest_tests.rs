@@ -795,14 +795,26 @@ async fn a_connection_reset_before_the_request_is_whole_is_dropped() {
         .port()
         .unwrap();
     let wait = tokio::spawn(async move { listener.answer("s1").await });
-    let mut broken = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    broken.write_all(b"GET /cb").await.unwrap();
+    // As many as the listener reads at a time: were one of them kept, no
+    // further request would be taken until its time to send was over.
+    let mut broken = Vec::new();
+    for _ in 0..16 {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        s.write_all(b"GET /cb").await.unwrap();
+        broken.push(s);
+    }
     tokio::time::sleep(Duration::from_millis(200)).await;
-    reset(broken);
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    broken.into_iter().for_each(reset);
+    let asked = std::time::Instant::now();
     let request = format!("GET /cb?code=ab&state=s1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
     bytes_to(port, request.as_bytes()).await;
     assert_eq!(wait.await.unwrap().unwrap().code, Ok("ab".to_owned()));
+    // A connection that was not dropped holds its place for ten seconds.
+    assert!(
+        asked.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        asked.elapsed()
+    );
 }
 
 /// Closes with a reset in place of an orderly end.
@@ -810,4 +822,233 @@ async fn a_connection_reset_before_the_request_is_whole_is_dropped() {
 fn reset(s: TcpStream) {
     s.set_linger(Some(Duration::ZERO)).unwrap();
     drop(s);
+}
+
+#[test]
+fn an_address_that_cannot_be_read_counts_as_apart() {
+    let page = url::Url::parse("https://login.example.com/authorize").unwrap();
+    let (other, apart) = super::hosts_beside(&page, &[("tokens", "not an address")]);
+    assert_eq!(other.len(), 1);
+    assert_eq!(other[0].host, "not an address");
+    assert_eq!(apart, ["not an address"]);
+}
+
+#[tokio::test]
+async fn a_sign_in_without_random_bytes_is_not_begun() {
+    let stand = stand().await;
+    stand.issuer(&stand.base);
+    stand.on("/register", 201, json!({"client_id": "registered"}));
+    let s = setup();
+    let url = stand.url();
+    let arm = |passes| {
+        galamay_node::fault::arm("signin.random", s.dir.path(), passes, io::ErrorKind::Other)
+    };
+    let failing = |why: String| assert!(why.contains("signin.random"), "{why}");
+
+    let armed = arm(0);
+    failing(s.signins.plan("far", &url, &[]).await.unwrap_err());
+    drop(armed);
+
+    s.signins.plan("far", &url, &[]).await.unwrap();
+    // The path to come back to, the state and the verifier, in that order.
+    for passes in 0..3 {
+        let armed = arm(passes);
+        let why = s
+            .signins
+            .start("far", &url, None, None, false, || {})
+            .await
+            .unwrap_err();
+        assert_eq!(armed.fired(), 1);
+        failing(why);
+        assert_eq!(s.signins.view("far", &url, false).state, "failed");
+    }
+}
+
+/// Starts a sign-in with a typed client and gives the address the browser
+/// is to come back to, without answering.
+async fn started(s: &Setup, url: &str) -> url::Url {
+    s.signins.plan("far", url, &[]).await.unwrap();
+    let to = s
+        .signins
+        .start("far", url, Some("my-client"), None, false, || {})
+        .await
+        .unwrap();
+    let to = url::Url::parse(&to).unwrap();
+    let mut pairs = to.query_pairs();
+    let back = pairs
+        .find(|p| p.0 == "redirect_uri")
+        .unwrap()
+        .1
+        .into_owned();
+    let state = to
+        .query_pairs()
+        .find(|p| p.0 == "state")
+        .unwrap()
+        .1
+        .into_owned();
+    let mut back = url::Url::parse(&back).unwrap();
+    back.query_pairs_mut()
+        .append_pair("code", "the-code")
+        .append_pair("state", &state);
+    back
+}
+
+/// What the browser does with the answer.
+async fn come_back(to: &url::Url) {
+    let mut sock = TcpStream::connect(("127.0.0.1", to.port().unwrap()))
+        .await
+        .unwrap();
+    let request = format!(
+        "GET {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n",
+        &to[url::Position::BeforePath..],
+        to.port().unwrap()
+    );
+    sock.write_all(request.as_bytes()).await.unwrap();
+    let mut said = Vec::new();
+    let _ = sock.read_to_end(&mut said).await;
+}
+
+async fn failed(s: &Setup, url: &str) -> String {
+    for _ in 0..500 {
+        if let Some(why) = s.signins.view("far", url, false).error {
+            return why;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("no failure");
+}
+
+#[tokio::test]
+async fn a_sign_in_that_cannot_be_kept_leaves_nothing_behind() {
+    let stand = stand().await;
+    stand.issuer(&stand.base);
+    stand.on(
+        "/token",
+        200,
+        json!({"access_token": "new-access-token", "token_type": "bearer"}),
+    );
+    let url = stand.url();
+
+    // No random bytes for the name of the sign-in.
+    let s = setup();
+    let back = started(&s, &url).await;
+    let armed = galamay_node::fault::arm("signin.random", s.dir.path(), 0, io::ErrorKind::Other);
+    come_back(&back).await;
+    assert!(failed(&s, &url).await.contains("signin.random"));
+    drop(armed);
+    assert!(!s.signins.view("far", &url, false).stored);
+
+    // The file cannot be written.
+    let s = setup();
+    let back = started(&s, &url).await;
+    s.block_writing();
+    come_back(&back).await;
+    assert!(failed(&s, &url).await.contains("could not be saved"));
+    assert!(!s.signins.view("far", &url, false).stored);
+    assert!(s.signins.state().grant("far", &url).is_none());
+}
+
+#[tokio::test]
+async fn an_answer_that_cannot_be_taken_is_the_failure_shown() {
+    let stand = stand().await;
+    stand.issuer(&stand.base);
+    let s = setup();
+    let url = stand.url();
+    let plan = s.signins.plan("far", &url, &[]).await.unwrap();
+    // The path is the one of the typed client, so it is known beforehand.
+    let path = url::Url::parse(&plan.redirect_address).unwrap();
+    let under = std::path::Path::new(path.path());
+    let armed = galamay_node::fault::arm("signin.listen", under, 0, io::ErrorKind::Other);
+    let why = s
+        .signins
+        .start("far", &url, Some("my-client"), None, false, || {})
+        .await
+        .unwrap_err();
+    assert!(why.starts_with("Galamay could not wait"), "{why}");
+    drop(armed);
+
+    s.signins.plan("far", &url, &[]).await.unwrap();
+    let _armed = galamay_node::fault::arm("signin.accept", under, 0, io::ErrorKind::Other);
+    let back = started(&s, &url).await;
+    let _browser = TcpStream::connect(("127.0.0.1", back.port().unwrap()))
+        .await
+        .unwrap();
+    assert!(failed(&s, &url).await.starts_with("Galamay could not take"));
+}
+
+#[tokio::test]
+async fn what_is_gone_meanwhile_is_left_alone() {
+    let stand = stand().await;
+    stand.issuer(&stand.base);
+    let s = setup();
+    let url = stand.url();
+    s.signins.plan("far", &url, &[]).await.unwrap();
+    // The record of the plan is not there any more.
+    s.signins.state().saved.servers.clear();
+    let why = s
+        .signins
+        .start("far", &url, Some("my-client"), None, false, || {})
+        .await
+        .unwrap_err();
+    assert_eq!(why, "Start the sign-in again.");
+
+    // A renewal for another address, and secrets without a sign-in.
+    s.signins.plan("far", &url, &[]).await.unwrap();
+    let tokens = Tokens {
+        access: "late".into(),
+        refresh: None,
+        expires_in: None,
+        scopes: None,
+    };
+    assert_eq!(
+        s.signins.renewed("far", "http://other/", "g1", tokens),
+        None
+    );
+    let mut said = json!("late words");
+    s.signins.scrub("far", &mut said);
+    assert_eq!(said, "late words");
+}
+
+#[tokio::test]
+async fn keeping_only_what_the_servers_still_name() {
+    let base = "http://127.0.0.1:9";
+    let dir = tempfile::tempdir().unwrap();
+    let file = json!({"servers": {
+        "one": {"url": format!("{base}/one"), "grant": grant(base, json!({}))},
+        "two": {"url": format!("{base}/two"), "grant": grant(base, json!({}))},
+    }});
+    std::fs::write(dir.path().join(MCP_SIGNIN_FILE), file.to_string()).unwrap();
+    let (s, _) = open_at(dir);
+    let config: McpConfig = serde_json::from_value(json!({"servers": [
+        {"name": "two", "transport": {"kind": "http", "url": format!("{base}/two")}},
+    ]}))
+    .unwrap();
+    s.signins.retain(&config).unwrap();
+    assert!(!s.signins.view("one", &format!("{base}/one"), false).stored);
+    assert!(s.signins.view("two", &format!("{base}/two"), false).stored);
+}
+
+#[tokio::test]
+async fn what_comes_after_nothing_waits_any_more_is_not_kept() {
+    let stand = stand().await;
+    stand.issuer(&stand.base);
+    let s = setup();
+    let url = stand.url();
+    s.signins.plan("far", &url, &[]).await.unwrap();
+    let flow = super::Flow {
+        plan: s.plan_of(),
+        creds: creds(),
+        state: "s".into(),
+        verifier: "v".into(),
+        redirect_uri: "http://127.0.0.1:1/".into(),
+    };
+    let attempt = s.signins.state().session("far").attempt;
+    let tokens = Tokens {
+        access: "too-late-token".into(),
+        refresh: None,
+        expires_in: None,
+        scopes: None,
+    };
+    assert!(!s.signins.finished("far", attempt, &flow, Ok(tokens)));
+    assert!(!s.file().contains("too-late-token"));
 }

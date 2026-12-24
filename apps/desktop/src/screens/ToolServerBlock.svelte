@@ -141,7 +141,7 @@
           </dd>
         </div>
       </dl>
-      <p class="muted sm" data-testid="tool-server-add">{TOOL_SERVER_WORDS.add} {TOOL_SERVER_WORDS.kept}</p>
+      <p class="muted sm" data-testid="tool-server-add">{`${TOOL_SERVER_WORDS.add} ${TOOL_SERVER_WORDS.kept}`}</p>
     {/if}
     <!-- Also while it does not run: the taken port's text asks for it. -->
     <div>

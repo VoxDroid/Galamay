@@ -66,7 +66,9 @@ export class ProbeRouter {
   ask(tab: number, done: (a: ProbeAnswer) => void, trace = false): void {
     const rid = this.newId();
     const timer = setTimeout(() => {
-      if (this.waiting.delete(rid)) done(unreachableAnswer());
+      // Every other way out of the wait clears this timer first.
+      this.waiting.delete(rid);
+      done(unreachableAnswer());
     }, this.timeoutMs);
     this.waiting.set(rid, { tab, done, timer });
     if (!this.toPage(tab, rid, trace)) {

@@ -111,14 +111,14 @@
     <h3 class="strong">{tr('The chip on the chat page')}</h3>
     <ul class="sm">
       {#each CHIPS as [word, means], i (i)}
-        <li><span class="strong">{word}:</span> {means}</li>
+        <li><span class="strong">{`${word}:`}</span>{` ${means}`}</li>
       {/each}
     </ul>
 
     <h3 class="strong">{tr('Approval modes')}</h3>
     <ul class="sm">
       {#each APPROVAL_MODES as mode (mode)}
-        <li><span class="strong">{trKey(MODE_WORDS[mode].name)}:</span> {trKey(MODE_WORDS[mode].line)}</li>
+        <li><span class="strong">{`${trKey(MODE_WORDS[mode].name)}:`}</span>{` ${trKey(MODE_WORDS[mode].line)}`}</li>
       {/each}
     </ul>
     <p class="sm">{tr('The mode is chosen in the Galamay app. The side panel can only lower it.')}</p>

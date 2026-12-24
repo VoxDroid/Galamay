@@ -8,6 +8,9 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+#[cfg(windows)]
+use crate::system::Opened;
+
 use galamay_engine::ApprovalMode;
 use serde::Deserialize;
 
@@ -152,34 +155,72 @@ pub fn process_text(what: &str, words: Option<&NativeWords>) -> String {
 /// Shows a notification with `body`; `opened` runs when it is clicked.
 #[cfg(windows)]
 pub fn show_text(identifier: &str, body: String, opened: impl Fn() + Send + 'static) {
-    use tauri_winrt_notification::Toast;
+    show_by(
+        crate::shell::offscreen(),
+        toast,
+        identifier,
+        body,
+        Box::new(opened),
+    );
+}
+
+/// `show` puts the notification on the screen, under the id it is given.
+#[cfg(windows)]
+fn show_by(
+    offscreen: bool,
+    show: fn(String, String, Opened),
+    identifier: &str,
+    body: String,
+    opened: Opened,
+) {
     // A test run shows nothing on the user's screen.
-    if crate::shell::offscreen() {
+    if offscreen {
         return;
     }
-    // A copy that is not installed has no Start menu entry under its own id,
-    // and Windows shows nothing for it; it borrows PowerShell's, as the
-    // Tauri notification plugin does.
-    let installed = std::env::current_exe()
-        .ok()
-        .and_then(|e| e.parent().map(|d| d.to_path_buf()))
-        .is_some_and(|d| !d.ends_with("target/debug") && !d.ends_with("target/release"))
-        && crate::portable::folder().is_none();
-    let id = if installed {
-        identifier.to_owned()
-    } else {
-        Toast::POWERSHELL_APP_ID.to_owned()
-    };
+    let id = toast_id(
+        std::env::current_exe().ok().as_deref(),
+        crate::portable::folder().is_some(),
+        identifier,
+    );
+    show(id, body, opened);
+}
+
+#[cfg(windows)]
+fn toast(id: String, body: String, opened: Opened) {
     std::thread::spawn(move || {
-        let _ = Toast::new(&id)
+        let _ = tauri_winrt_notification::Toast::new(&id)
             .title("Galamay")
             .text1(&body)
-            .on_activated(move |_| {
-                opened();
-                Ok(())
-            })
+            .on_activated(on_click(opened))
             .show();
     });
+}
+
+/// Which id the notification is shown under. A copy that is not installed has
+/// no Start menu entry under its own id, and Windows shows nothing for it; it
+/// borrows PowerShell's, as the Tauri notification plugin does.
+#[cfg(windows)]
+fn toast_id(exe: Option<&std::path::Path>, portable: bool, identifier: &str) -> String {
+    let installed = exe
+        .and_then(std::path::Path::parent)
+        .is_some_and(|d| !d.ends_with("target/debug") && !d.ends_with("target/release"))
+        && !portable;
+    if installed {
+        identifier.to_owned()
+    } else {
+        tauri_winrt_notification::Toast::POWERSHELL_APP_ID.to_owned()
+    }
+}
+
+/// What a click on the notification does.
+#[cfg(windows)]
+fn on_click<E>(
+    opened: impl Fn() + Send + 'static,
+) -> impl Fn(Option<String>) -> Result<(), E> + Send + 'static {
+    move |_| {
+        opened();
+        Ok(())
+    }
 }
 
 /// Shows a notification with `body`; `opened` runs when it is clicked.
@@ -230,6 +271,179 @@ pub(crate) mod tests {
             process: "Neues".into(),
             schedule: "Plan".into(),
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_an_installed_copy_notifies_under_its_own_name() {
+        use std::path::Path;
+        use tauri_winrt_notification::Toast;
+        let id =
+            |exe: Option<&str>, portable| toast_id(exe.map(Path::new), portable, "com.example.app");
+        let installed = r"C:\Program Files\Galamay\galamay.exe";
+        assert_eq!(id(Some(installed), false), "com.example.app");
+        for (exe, portable) in [
+            (Some(installed), true),
+            (Some(r"C:\code\target\debug\galamay.exe"), false),
+            (Some(r"C:\code\target\release\galamay.exe"), false),
+            (Some(""), false),
+            (None, false),
+        ] {
+            assert_eq!(id(exe, portable), Toast::POWERSHELL_APP_ID, "{exe:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_test_run_shows_no_notification_and_any_other_shows_its_text() {
+        use std::cell::RefCell;
+        thread_local!(static SHOWN: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) });
+        let show: fn(String, String, Opened) = |id, body, opened| {
+            opened();
+            SHOWN.with_borrow_mut(|s| s.push((id, body)));
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ask = |offscreen| {
+            let tx = tx.clone();
+            let opened: Opened = Box::new(move || tx.send(()).unwrap());
+            show_by(
+                offscreen,
+                show,
+                "com.example.app",
+                "Two wait.".into(),
+                opened,
+            );
+            SHOWN.take()
+        };
+        assert_eq!(ask(true), []);
+        assert!(rx.try_recv().is_err());
+        let id = toast_id(
+            std::env::current_exe().ok().as_deref(),
+            false,
+            "com.example.app",
+        );
+        assert_eq!(ask(false), [(id, "Two wait.".to_owned())]);
+        assert_eq!(rx.try_recv(), Ok(()), "a click reaches what was given");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_click_on_the_notification_does_what_it_was_given() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let click = on_click::<()>(move || tx.send(()).unwrap());
+        assert!(rx.try_recv().is_err(), "nothing happens before the click");
+        assert_eq!(click(None), Ok(()));
+        assert_eq!(rx.try_recv(), Ok(()));
+    }
+
+    /// Shows one real notification, so only on a machine that is thrown away.
+    #[test]
+    #[ignore = "real desktop"]
+    fn a_notification_is_shown_on_a_real_desktop() -> Result<(), String> {
+        if std::env::var("GALAMAY_REAL_DESKTOP").as_deref() != Ok("1") {
+            return Err("needs GALAMAY_REAL_DESKTOP=1".into());
+        }
+        show_text(
+            "com.galamay.test",
+            "A notification of the tests.".into(),
+            || {},
+        );
+        // It is shown from a thread of its own.
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        Ok(())
+    }
+
+    /// Linux hands notifications to a program of the desktop over D-Bus. The one
+    /// here is `python3-dbusmock`'s, on a bus of its own (`dbus-run-session`).
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "real desktop"]
+    fn a_click_on_a_notification_is_told_apart_from_closing_it() -> Result<(), String> {
+        use std::process::{Child, Command};
+        use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+        use std::time::{Duration, Instant};
+
+        if std::env::var("GALAMAY_REAL_DESKTOP").as_deref() != Ok("1") {
+            return Err("needs GALAMAY_REAL_DESKTOP=1".into());
+        }
+        struct Desktop(Child);
+        impl Drop for Desktop {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        const NAME: &str = "org.freedesktop.Notifications";
+        const PATH: &str = "/org/freedesktop/Notifications";
+        fn call(method: &str, args: &[&str]) -> bool {
+            Command::new("gdbus")
+                .args(["call", "--session", "--dest", NAME, "--object-path", PATH])
+                .args(["--method", method])
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        }
+        fn shown() -> Receiver<()> {
+            let (tx, rx) = channel();
+            show_text(
+                "com.galamay.test",
+                "A text of the tests.".into(),
+                move || {
+                    tx.send(()).unwrap();
+                },
+            );
+            rx
+        }
+        /// Says it over and over, for the program may not listen yet, until the
+        /// notification is done with.
+        fn said(rx: &Receiver<()>, signal: &str, kinds: &str, values: &str) -> bool {
+            let end = Instant::now() + Duration::from_secs(30);
+            loop {
+                assert!(Instant::now() < end, "{signal} was never heard");
+                assert!(call(
+                    "org.freedesktop.DBus.Mock.EmitSignal",
+                    &[NAME, signal, kinds, values]
+                ));
+                match rx.recv_timeout(Duration::from_millis(200)) {
+                    Ok(()) => return true,
+                    Err(RecvTimeoutError::Disconnected) => return false,
+                    Err(RecvTimeoutError::Timeout) => {}
+                }
+            }
+        }
+
+        // No program shows notifications: Galamay goes on.
+        let nobody = shown().recv_timeout(Duration::from_secs(30));
+        assert_eq!(nobody, Err(RecvTimeoutError::Disconnected));
+
+        let _desktop = Desktop(
+            Command::new("python3")
+                .args(["-m", "dbusmock", "--template", "notification_daemon"])
+                .spawn()
+                .map_err(|e| e.to_string())?,
+        );
+        let end = Instant::now() + Duration::from_secs(30);
+        while !call(&format!("{NAME}.GetServerInformation"), &[]) {
+            assert!(Instant::now() < end, "the stand-in never came");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let first = shown();
+        assert!(said(
+            &first,
+            "ActionInvoked",
+            "us",
+            "[<uint32 1>, <'default'>]"
+        ));
+        let second = shown();
+        assert!(!said(
+            &second,
+            "NotificationClosed",
+            "uu",
+            "[<uint32 2>, <uint32 2>]"
+        ));
+        Ok(())
     }
 
     #[test]

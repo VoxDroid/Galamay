@@ -81,14 +81,15 @@
   }
 
   function attach(): void {
-    const from = list;
-    if (from === null || held === null || picked.length === 0) return;
+    const ready = list !== null && held !== null ? { from: list, before: held } : null;
+    if (ready === null || picked.length === 0) return;
+    const { from, before } = ready;
     const chosen = from.choices.filter((c: TabChoice) => picked.includes(c.id));
     busy = true;
     reading = true;
     said = null;
     // As above: asked from the click.
-    void attachChosen(api, from, chosen, held, claim).then(async (r) => {
+    void attachChosen(api, from, chosen, before, claim).then(async (r) => {
       reading = false;
       list = null;
       picked = [];

@@ -203,13 +203,13 @@ function runningWords(a: Activity): string {
 
 /** How far a running call is: the extension's counts, or a server's own message, which stays as it is. */
 function progressWords(a: Activity, progress: string): string {
-  const counts = a.tool === undefined || progress === a.count ? /^(\d+) of (\d+)$/.exec(progress) : null;
-  return counts === null ? progress : tr('{done} of {total}', { done: counts[1] ?? '', total: counts[2] ?? '' });
+  if (a.tool !== undefined && progress !== a.count) return progress;
+  return progress.replace(/^(\d+) of (\d+)$/, (_, done: string, total: string) => tr('{done} of {total}', { done, total }));
 }
 
 /** The activity in words, in the user's language (drawn only, never sent); `now` for the running call's seconds. */
 export function activityText(a: Activity, now: number): string {
-  if (a.resend !== undefined && a.kind === 'held') return resendText(a, now);
+  if (a.resend !== undefined && a.kind === 'held') return resendText(a.resend, now);
   if (a.text !== undefined && a.kind !== 'running' && a.kind !== 'paused') return say(a.text);
   switch (a.kind) {
     case 'approval':
@@ -237,9 +237,7 @@ export function activityText(a: Activity, now: number): string {
 }
 
 /** The wait before Galamay sends its last message again after a speed limit of the site, with the time left. */
-function resendText(a: Activity, now: number): string {
-  const r = a.resend;
-  if (r === undefined) return '';
+function resendText(r: NonNullable<Activity['resend']>, now: number): string {
   return tr('Waiting to send the results again, in {time}: the site limits how fast messages come (try {attempt} of {of})', {
     time: elapsedText(Math.max(0, r.at - now)),
     attempt: String(r.attempt),

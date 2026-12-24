@@ -2742,6 +2742,24 @@ describe('Tool servers', () => {
     expect(byTestId(target, 'external-incomplete').textContent).toBe('Not all of it is shown.');
     expect(target.querySelector('[data-testid="remember-task"]')).toBeNull();
   });
+
+  it("shows a script in a server tool's call as its own lines, with their spaces", async () => {
+    const code = 'if ready:\n    remove("old")\n\n\nbuild()';
+    const call = preview({
+      call_id: 'x1',
+      tool: 'mcp.studio.run',
+      risk: 'external',
+      effects: [],
+      external: { server: 'studio', tool: 'run', arguments: JSON.stringify({ code, wait: true }, null, 2), complete: true, read_only: false, destructive: true },
+    });
+    const { app } = await started(snapshot({ approvals: [approval('t1', [call])] }));
+    const { target } = render(ApprovalsScreen, { app });
+    const shown = [...target.querySelectorAll('[data-testid="argument"]')];
+    expect(shown.map((e) => [...e.children].map((x) => x.textContent))).toEqual([
+      ['code', code],
+      ['wait', 'true'],
+    ]);
+  });
 });
 
 describe('Attachment settings', () => {

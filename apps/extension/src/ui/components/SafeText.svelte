@@ -20,7 +20,7 @@
   const cut = $derived(cutEnd(parts, max));
 </script>
 
-<span class="safe untrusted {cls}" class:multi={!oneLine} data-testid={testid}
+<span class={`safe untrusted ${cls}`} class:multi={!oneLine} data-testid={testid}
   ><Pieces pieces={cut.shown} />{#if cut.cut}<span class="gap" class:folded={!whole} aria-hidden="true"></span><span
       class="rest"
       class:folded={!whole}><Pieces pieces={cut.rest} /></span

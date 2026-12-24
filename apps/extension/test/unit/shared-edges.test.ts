@@ -161,6 +161,22 @@ describe('the key exchange', () => {
     expect(() => CPaceParty.start('extension', { ...inputs, ng: new Uint8Array(33) })).toThrow(RangeError);
   });
 
+  it('ends the exchange when the shared point comes out as the identity', async () => {
+    // No share of a group of prime order gives that; the check is the protocol's own and is kept.
+    const theirs = CPaceParty.start('engine', inputs);
+    vi.resetModules();
+    vi.doMock('@noble/curves/ed25519.js', async (actual) => {
+      const real = await actual<typeof import('@noble/curves/ed25519.js')>();
+      const { Fn, BASE, ZERO } = real.ristretto255.Point;
+      const Point = { Fn, BASE, ZERO, fromBytes: () => ({ is0: () => false, multiply: () => ZERO }) };
+      return { ...real, ristretto255: { ...real.ristretto255, Point } };
+    });
+    const fresh = await import('../../src/shared/cpace.ts');
+    expect(fresh.CPaceParty.start('extension', inputs).finish(theirs.share)).toBeNull();
+    vi.doUnmock('@noble/curves/ed25519.js');
+    vi.resetModules();
+  });
+
   it('draws a scalar again when it comes out as zero', () => {
     // The first draw stays all zeros; the next ones are the system's own.
     const draw = vi.spyOn(crypto, 'getRandomValues').mockImplementationOnce((a) => a);

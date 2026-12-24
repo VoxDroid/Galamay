@@ -105,8 +105,9 @@
   </div>
 
   {#if app.update.state === 'available'}
+    {@const newer = app.update.version}
     <div class="update" data-testid="update-note">
-      <p><span class="strong"><Tr text={'Galamay {release} is out.'}>{#snippet release()}<SafeText value={app.update.state === 'available' ? app.update.version : ''} max={40} oneLine />{/snippet}</Tr></span> <span class="muted">{tr('You have {appVersion}.', { appVersion: app.appVersion })}</span></p>
+      <p><span class="strong"><Tr text={'Galamay {release} is out.'}>{#snippet release()}<SafeText value={newer} max={40} oneLine />{/snippet}</Tr></span> <span class="muted">{tr('You have {appVersion}.', { appVersion: app.appVersion })}</span></p>
       <button type="button" class="btn btn-outline" onclick={() => go('about')}>{tr('See what is new')}</button>
     </div>
   {/if}
@@ -167,10 +168,10 @@
         <dt class="muted">{tr('Browser extension')}</dt>
         <dd>
           {#if connected}
-            <span class="on strong"><Glyph name="connected" size={16} /> {tr('Connected')}</span>
+            <span class="on strong"><Glyph name="connected" size={16} />{` ${tr('Connected')}`}</span>
             {#if s.ext_version}{@const extension = s.ext_version}<span class="muted sm"><Tr text={'version {number}'}>{#snippet number()}<SafeText value={extension} max={40} oneLine />{/snippet}</Tr></span>{/if}
           {:else}
-            <span class="off strong"><Glyph name="disconnected" size={16} /> {tr('Not connected')}</span>
+            <span class="off strong"><Glyph name="disconnected" size={16} />{` ${tr('Not connected')}`}</span>
           {/if}
         </dd>
       </div>
@@ -179,7 +180,8 @@
         <dd>
           {#if s.paired_origin}
             {#if pairedName}
-              <span data-testid="status-paired-with"><Tr text={'Paired with {name}'}>{#snippet name()}<span class="strong"><SafeText value={pairedName ?? ''} max={60} oneLine /></span>{/snippet}</Tr></span>
+              {@const known = pairedName}
+              <span data-testid="status-paired-with"><Tr text={'Paired with {name}'}>{#snippet name()}<span class="strong"><SafeText value={known} max={60} oneLine /></span>{/snippet}</Tr></span>
               {#if pairedBrowser}<span class="muted sm">{pairedBrowser}</span>{/if}
             {:else if pairedBrowser}
               <span data-testid="status-paired-with">{tr('Paired with the extension in {pairedBrowser}', { pairedBrowser })}</span>
@@ -223,11 +225,12 @@
       {#each liveChats as g (g.key)}
         {@const todo = todoListFor(app.todoLists, g.chat)}
         {@const uses = instructionUseFor(app.instructionUses, g.chat)}
+        {@const model = modelOf(g.tab, g.chat)}
         <li class="chat-group" data-testid="live-chat">
           <h3 class="chat-head">
             <ChatName chat={g.chat} tab={g.tab} />
             {#if modeWord(g.tab)}<span class="mode xs muted" data-testid="chat-mode">{modeWord(g.tab)}</span>{/if}
-            {#if modelOf(g.tab, g.chat)}<span class="mode xs muted" data-testid="chat-model">{tr('Model: {model}', { model: modelOf(g.tab, g.chat) ?? '' })}</span>{/if}
+            {#if model}<span class="mode xs muted" data-testid="chat-model">{tr('Model: {model}', { model })}</span>{/if}
           </h3>
           <SiteCheck {app} tab={g.tab} place="status" />
           <ul class="live">

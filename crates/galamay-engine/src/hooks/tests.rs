@@ -611,16 +611,31 @@ async fn a_hook_that_does_not_read_its_input_is_not_waited_for() {
 /// ended first.
 fn slow(dir: &Path, name: &str) -> (SavedHook, PathBuf) {
     let marker = dir.join(format!("{name}.done"));
+    let started = marker.with_extension("started");
     let h = script(
         dir,
         name,
         &format!(
-            "ping -n 5 127.0.0.1 >nul\necho x > \"{}\"",
+            "echo x > \"{}\"\nping -n 5 127.0.0.1 >nul\necho x > \"{}\"",
+            started.display(),
             marker.display()
         ),
-        &format!("sleep 4\necho x > '{}'", marker.display()),
+        &format!(
+            "echo x > '{}'\nsleep 4\necho x > '{}'",
+            started.display(),
+            marker.display()
+        ),
     );
     (h, marker)
+}
+
+/// Waits until `file` is there.
+async fn there(file: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !file.exists() {
+        assert!(Instant::now() < deadline, "{} never came", file.display());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 #[tokio::test]
@@ -655,8 +670,9 @@ async fn a_stop_ends_a_running_hook() {
     let (h, marker) = slow(dir.path(), "a");
     let stop = Arc::new(AtomicBool::new(false));
     let stops = Stops(vec![stop.clone()]);
+    let started = marker.with_extension("started");
     let press = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        there(&started).await;
         stop.store(true, Ordering::SeqCst);
     });
     let ran = run_one(&h, b"{}".to_vec(), &[], &stops).await;
@@ -823,9 +839,12 @@ async fn a_guard_that_is_slow_broken_or_stopped_refuses_the_call() {
     runner.begin("t", during);
     let running = runner.clone();
     let asked = request.clone();
+    // Left by the run that took too long, above.
+    let started = marker.with_extension("started");
+    let _ = fs::remove_file(&started);
     let answer =
         tokio::task::spawn_blocking(move || running.before("t", &asked, &CallPlace::default()));
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    there(&started).await;
     stop.store(true, Ordering::SeqCst);
     let answer = answer.await.unwrap();
     let why = answer.refusal.clone().unwrap();
@@ -980,4 +999,179 @@ async fn after_hooks_run_only_for_calls_that_ran_and_not_once_stopped() {
     let same = after(runner.clone(), node, out).await.unwrap();
     assert_eq!(same.body, "written");
     assert!(mark.exists());
+}
+
+#[test]
+fn a_hook_names_at_most_so_many_tools() {
+    let mut many = hook("guard", &shell());
+    many.tools = vec!["fs.write".into(); MAX_TOOLS + 1];
+    assert!(check(&[many]).unwrap_err().contains("tools to be for"));
+}
+
+#[test]
+fn case_is_left_out_only_where_the_system_does() {
+    assert_eq!(folded("/Work/A".into(), true), "/work/a");
+    assert_eq!(folded("/Work/A".into(), false), "/Work/A");
+    // Nothing of it exists: it stays as written.
+    let gone = Path::new("no-such-relative-folder").join("file");
+    assert_eq!(real_of(&gone), gone);
+}
+
+#[tokio::test]
+async fn a_hook_that_cannot_be_waited_for_counts_as_not_run() {
+    let dir = tempfile::tempdir().unwrap();
+    // A program of this test's own, so that no other test's hook fails.
+    let program = dir
+        .path()
+        .join(if cfg!(windows) { "where.exe" } else { "true" });
+    #[cfg(windows)]
+    fs::copy(PathBuf::from(shell()).with_file_name("where.exe"), &program).unwrap();
+    // A link to the system's own: macOS keeps it in another folder and may
+    // refuse to run a copy of it, and a file just written can be "busy" when
+    // it is started on Linux.
+    #[cfg(unix)]
+    {
+        let system = ["/bin/true", "/usr/bin/true"]
+            .into_iter()
+            .find(|p| Path::new(p).exists())
+            .unwrap();
+        std::os::unix::fs::symlink(system, &program).unwrap();
+    }
+    let h = hook("guard", &program.to_string_lossy());
+    let armed = galamay_node::fault::arm("hooks.wait", &program, 0, std::io::ErrorKind::Other);
+    let ran = run(&h, b"{}").await;
+    assert_eq!(armed.fired(), 1);
+    assert!(
+        matches!(&ran.ended, Ended::NotRun(why) if why.contains("hooks.wait")),
+        "{:?}",
+        ran.ended
+    );
+}
+
+/// A runner for one test with these hooks, and a batch begun as `t`.
+fn runner_with(dir: &Path, hooks: Vec<SavedHook>) -> HookRunner {
+    let (store, _) = Hooks::open(dir);
+    store.set(hooks).unwrap();
+    let runner = HookRunner::new(store);
+    runner.begin("t", batch(Some(Vec::new())));
+    runner
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hook_that_is_off_or_a_batch_that_is_unknown_runs_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let ran_file = dir.path().join("ran.txt");
+    let on = script(
+        dir.path(),
+        "mark",
+        &format!("echo x > \"{}\"", ran_file.display()),
+        &format!("echo x > '{}'", ran_file.display()),
+    );
+    let mut off = on.clone();
+    off.enabled = false;
+    let request = Request::new("c", "fs.write", json!({"path": "/work/a"}));
+    let before = |runner: HookRunner, task: &'static str| {
+        let request = request.clone();
+        tokio::task::spawn_blocking(move || runner.before(task, &request, &CallPlace::default()))
+    };
+
+    // Off: the call goes on as if there were no hook.
+    let data = tempfile::tempdir().unwrap();
+    let answer = before(runner_with(data.path(), vec![off.clone()]), "t")
+        .await
+        .unwrap();
+    assert_eq!(answer, BeforeAnswer::default());
+    assert!(!ran_file.exists(), "a hook that is off ran");
+
+    // A batch nobody told the runner of: the guard cannot look at the call.
+    let data = tempfile::tempdir().unwrap();
+    let answer = before(runner_with(data.path(), vec![on.clone()]), "other")
+        .await
+        .unwrap();
+    let why = answer.refusal.unwrap();
+    assert!(why.contains("Nothing was run"), "{why}");
+    assert!(!ran_file.exists(), "a hook ran for an unknown batch");
+
+    // The same hook, on and in a batch that is known, does run.
+    let data = tempfile::tempdir().unwrap();
+    let answer = before(runner_with(data.path(), vec![on]), "t")
+        .await
+        .unwrap();
+    assert_eq!(answer.refusal, None, "{answer:?}");
+    assert!(ran_file.exists());
+
+    // Nor is a hook run by itself without a batch.
+    let data = tempfile::tempdir().unwrap();
+    let runner = runner_with(data.path(), Vec::new());
+    let ran =
+        tokio::task::spawn_blocking(move || runner.run(&off, Vec::new(), None, &Stops::default()))
+            .await
+            .unwrap();
+    assert!(
+        matches!(&ran.ended, Ended::NotRun(why) if why.contains("granted folders")),
+        "{:?}",
+        ran.ended
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_hooks_of_one_call_have_a_time_limit_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let waits = |name| script(dir.path(), name, "ping -n 2 127.0.0.1 >nul", "sleep 1");
+    let data = tempfile::tempdir().unwrap();
+    let mut runner = runner_with(data.path(), vec![waits("one"), waits("two")]);
+    runner.chain = Duration::from_millis(200);
+    let request = Request::new("c", "fs.write", json!({"path": "/work/a"}));
+    let answer =
+        tokio::task::spawn_blocking(move || runner.before("t", &request, &CallPlace::default()))
+            .await
+            .unwrap();
+    let why = answer.refusal.unwrap();
+    assert!(why.contains("took too long together"), "{why}");
+    assert!(
+        answer.notes.iter().any(|n| n.contains("were not run")),
+        "{:?}",
+        answer.notes
+    );
+}
+
+/// What the after hooks of `runner` make of a call that is done.
+async fn after_of(runner: HookRunner, dir: &Path) -> String {
+    let (node, _) = Node::open(dir).unwrap();
+    let request = Request::new("c", "fs.write", json!({}));
+    runner.ran("t", &request, &CallPlace::default());
+    let out = Outcome {
+        call_id: "c".into(),
+        tool: "fs.write".into(),
+        status: Status::Ok,
+        body: "written".into(),
+        step: None,
+        skipped_after: None,
+    };
+    tokio::task::spawn_blocking(move || runner.after(&node, "t", out).body)
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_hooks_say_what_failed_and_stop_when_they_take_too_long() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut silent = script(dir.path(), "silent", "exit /b 3", "exit 3");
+    silent.when = HookWhen::After;
+    let data = tempfile::tempdir().unwrap();
+    let runner = runner_with(data.path(), vec![silent]);
+    let said = after_of(runner, &data.path().join("node")).await;
+    assert!(said.starts_with("written"), "{said}");
+    assert!(said.contains("exit code 3"), "{said}");
+
+    let waits = |name| {
+        let mut h = script(dir.path(), name, "ping -n 2 127.0.0.1 >nul", "sleep 1");
+        h.when = HookWhen::After;
+        h
+    };
+    let data = tempfile::tempdir().unwrap();
+    let mut runner = runner_with(data.path(), vec![waits("one"), waits("two")]);
+    runner.chain = Duration::from_millis(200);
+    let said = after_of(runner, &data.path().join("node")).await;
+    assert!(said.contains("they had taken too long"), "{said}");
 }

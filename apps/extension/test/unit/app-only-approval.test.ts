@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * A call of `clipboard.read` or `screen.capture` shows what only the Galamay
  * app may show, so the app refuses an Allow from the side panel. The panel
@@ -5,7 +6,7 @@
  * allowed, and takes "Allow all" away while one is waiting.
  */
 import { describe, expect, it } from 'vitest';
-import { render } from 'svelte/server';
+import { render } from './render-body.ts';
 import type { CallPreview } from '../../src/shared/protocol.ts';
 import TaskPanel from '../../src/ui/components/TaskPanel.svelte';
 import { APP_ONLY_WORDS, appOnly } from '../../src/ui/lib/text.ts';

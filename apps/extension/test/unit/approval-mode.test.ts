@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * The app's approval mode in the extension (docs/protocol.md section 7,
  * "Approval modes"): the messages, the panel's row that can only step the
@@ -5,7 +6,7 @@
  * shows while the mode decides calls, and the words for late answers.
  */
 import { describe, expect, it } from "vitest";
-import { render } from "svelte/server";
+import { render } from "./render-body.ts";
 import {
   validateEngineMessage,
   validateExtensionMessage,
@@ -221,10 +222,10 @@ describe("the row in the side panel", () => {
 
   it("a standing warning while Bypass is on, a quieter one for Auto, none otherwise", () => {
     expect(row("bypass")).toMatch(
-      /data-testid="mode-warning" data-level="bypass"/,
+      /<div(?=[^>]*data-level="bypass")(?=[^>]*data-testid="mode-warning")/,
     );
     expect(plain(row("bypass"))).toContain("Bypass is on.");
-    expect(row("auto")).toMatch(/data-testid="mode-warning" data-level="auto"/);
+    expect(row("auto")).toMatch(/<div(?=[^>]*data-level="auto")(?=[^>]*data-testid="mode-warning")/);
     expect(row("accept_edits")).not.toContain("mode-warning");
     expect(row("manual")).not.toContain("mode-warning");
   });

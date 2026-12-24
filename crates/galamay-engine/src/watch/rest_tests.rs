@@ -98,3 +98,13 @@ fn a_watch_stopped_while_it_is_being_looked_at_stays_stopped() {
     assert!(w.list(secs(3)).is_empty());
     assert!(w.read(secs(4), "chat1", "w1").is_err());
 }
+
+#[test]
+fn a_folder_that_cannot_be_looked_at_is_not_watched() {
+    let (_data, root, w) = watches();
+    let real = std::fs::canonicalize(root.path()).unwrap();
+    let _armed = galamay_node::fault::arm("watch.look", &real, 0, std::io::ErrorKind::Other);
+    let why = start(&w, root.path()).unwrap_err();
+    assert!(why.contains("watch.look"), "{why}");
+    assert!(w.list(secs(1)).is_empty());
+}

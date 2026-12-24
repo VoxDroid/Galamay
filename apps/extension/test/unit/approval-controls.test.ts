@@ -19,9 +19,9 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function hold(extra: Partial<{ label: string; holdLabel: string; glyph: 'delete'; disabled: boolean; holdMs: number }> = {}) {
+function hold(extra: Partial<{ words: string; glyph: 'delete'; disabled: boolean; holdMs: number }> = {}) {
   const confirmed = vi.fn();
-  const props = show(HoldButton, { label: 'Delete', testid: 'hold', onconfirm: confirmed, ...extra });
+  const props = show(HoldButton, { words: 'Hold to delete', testid: 'hold', onconfirm: confirmed, ...extra });
   return { confirmed, props, b: button('hold') };
 }
 
@@ -31,10 +31,10 @@ const after = (ms: number): void => {
 };
 
 describe('press and hold', () => {
-  it('says to hold, in its words or the ones it was given', () => {
+  it('says what holding it does, in the words it was given', () => {
     expect(hold().b.textContent.trim()).toBe('Hold to delete');
     clear();
-    expect(hold({ holdLabel: 'Hold to allow all 2 changes', glyph: 'delete' }).b.textContent.trim()).toBe('Hold to allow all 2 changes');
+    expect(hold({ words: 'Hold to allow all 2 changes', glyph: 'delete' }).b.textContent.trim()).toBe('Hold to allow all 2 changes');
   });
 
   it('a click or a tap does not confirm', () => {

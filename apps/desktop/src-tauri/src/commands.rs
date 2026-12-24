@@ -16,7 +16,7 @@ use galamay_engine::{ChatInstructions, SkillInfo, WorkStyleSettings};
 use serde::Deserialize;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager as _, Runtime, State};
-use tauri_plugin_dialog::DialogExt as _;
+use tauri_plugin_dialog::FilePath;
 use tokio::sync::oneshot;
 
 use crate::autostart::Autostart;
@@ -27,8 +27,10 @@ use crate::model::{
     StatusView, ToolServerView, UiEvent, UndoOutcome,
 };
 use crate::notify::NativeWords;
+use crate::opener;
 use crate::shell;
 use crate::store::{CloseWindow, Look};
+use crate::system::{self, DesktopWindow, System};
 use crate::updates::{self, UpdateView, Updates};
 use crate::validate::{self, MAX_PATH_CHARS};
 
@@ -38,7 +40,7 @@ type Core<'a> = State<'a, Arc<AppCore>>;
 #[derive(Default)]
 pub struct Hub {
     channel: Mutex<Option<Channel<UiEvent>>>,
-    picking: AtomicBool,
+    pub(crate) picking: AtomicBool,
 }
 
 impl Hub {
@@ -167,26 +169,31 @@ pub async fn stop_watch(core: Core<'_>, id: String) -> Result<(), AppError> {
 /// the user cancelled. It grants nothing: the window asks how much access
 /// to give and then calls [`add_folder`].
 #[tauri::command(rename_all = "snake_case")]
-pub async fn pick_folder(app: AppHandle, hub: State<'_, Hub>) -> Result<Option<String>, AppError> {
+pub async fn pick_folder<R: Runtime>(
+    app: AppHandle<R>,
+    hub: State<'_, Hub>,
+) -> Result<Option<String>, AppError> {
     if hub.picking.swap(true, Ordering::SeqCst) {
         return Err(AppError::Busy("The folder picker is already open.".into()));
     }
     let (tx, rx) = oneshot::channel();
-    let mut dialog = app
-        .dialog()
-        .file()
-        .set_title("Choose a folder to grant to Galamay");
-    if let Some(w) = app.get_webview_window(shell::MAIN) {
-        dialog = dialog.set_parent(&w);
-    }
-    dialog.pick_folder(move |p| {
-        let _ = tx.send(p);
-    });
+    let picker = app.state::<System<R>>().pick_folder;
+    picker(
+        &app,
+        Box::new(move |p| {
+            let _ = tx.send(p);
+        }),
+    );
     let picked = rx.await;
     hub.picking.store(false, Ordering::SeqCst);
     let Ok(Some(path)) = picked else {
         return Ok(None);
     };
+    folder_text(path).map(Some)
+}
+
+/// The chosen folder as the window shows it and sends it back.
+fn folder_text(path: FilePath) -> Result<String, AppError> {
     let path = path
         .into_path()
         .map_err(|_| AppError::Invalid("That location cannot be used as a folder.".into()))?;
@@ -195,7 +202,7 @@ pub async fn pick_folder(app: AppHandle, hub: State<'_, Hub>) -> Result<Option<S
             "Galamay cannot use this folder because its name is not valid text.".into(),
         ));
     };
-    Ok(Some(s.replace('\\', "/")))
+    Ok(s.replace('\\', "/"))
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -374,13 +381,19 @@ pub fn update_state(updates: State<'_, Updates>) -> UpdateView {
 
 /// Asks GitHub now whether a newer version exists.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn look_for_update(app: AppHandle) -> Result<(), AppError> {
-    updates::look(&app, false).await
+pub async fn look_for_update<R: Runtime>(
+    app: AppHandle<R>,
+    core: Core<'_>,
+) -> Result<(), AppError> {
+    updates::look(&app, &core, false).await
 }
 
 /// Installs the update the user was shown. It closes Galamay.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn install_update(app: AppHandle, version: String) -> Result<(), AppError> {
+pub async fn install_update<R: Runtime>(
+    app: AppHandle<R>,
+    version: String,
+) -> Result<(), AppError> {
     updates::install(&app, &version).await
 }
 
@@ -411,16 +424,49 @@ pub fn window_control<R: Runtime>(
     window: tauri::WebviewWindow<R>,
     action: WindowAction,
 ) -> Result<bool, AppError> {
-    let failed = |e: tauri::Error| AppError::Failed(format!("The system refused: {e}"));
-    let full = window.is_maximized().map_err(failed)?;
+    window
+        .is_maximized()
+        .and_then(|full| {
+            let fills = full != matches!(action, WindowAction::Maximize);
+            act(&window, step(action, full)).map(|()| fills)
+        })
+        .map_err(refused)
+}
+
+/// What the user is told when the system will not do it.
+fn refused(e: tauri::Error) -> AppError {
+    AppError::Failed(format!("The system refused: {e}"))
+}
+
+/// What is done to the window for a button of its title bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Minimize,
+    Maximize,
+    Unmaximize,
+    Close,
+    Drag,
+}
+
+/// `full`: the window fills the screen now.
+fn step(action: WindowAction, full: bool) -> Step {
     match action {
-        WindowAction::Minimize => window.minimize().map_err(failed)?,
-        WindowAction::Maximize if full => window.unmaximize().map_err(failed)?,
-        WindowAction::Maximize => window.maximize().map_err(failed)?,
-        WindowAction::Close => window.close().map_err(failed)?,
-        WindowAction::Drag => window.start_dragging().map_err(failed)?,
+        WindowAction::Minimize => Step::Minimize,
+        WindowAction::Maximize if full => Step::Unmaximize,
+        WindowAction::Maximize => Step::Maximize,
+        WindowAction::Close => Step::Close,
+        WindowAction::Drag => Step::Drag,
     }
-    Ok(full != matches!(action, WindowAction::Maximize))
+}
+
+fn act(window: &impl DesktopWindow, step: Step) -> tauri::Result<()> {
+    match step {
+        Step::Minimize => window.minimize(),
+        Step::Maximize => window.maximize(),
+        Step::Unmaximize => window.unmaximize(),
+        Step::Close => window.close(),
+        Step::Drag => window.start_dragging(),
+    }
 }
 
 /// Sets the engine's approval mode. Returns the mode in force.
@@ -559,7 +605,8 @@ pub async fn prepare_sign_in(core: Core<'_>, name: String) -> Result<SignInPlan,
 /// Opens the sign-in that was shown in the browser. The address does not go
 /// to the window.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn start_sign_in(
+pub async fn start_sign_in<R: Runtime>(
+    app: AppHandle<R>,
     core: Core<'_>,
     name: String,
     client_id: Option<String>,
@@ -569,9 +616,21 @@ pub async fn start_sign_in(
     let address = core
         .start_sign_in(&name, client_id, client_secret, accept_apart)
         .await?;
-    let opened = crate::opener::open_address(&address);
+    open_sign_in(&app, &core, &name, &address).await
+}
+
+/// Opens the sign-in that has begun. When the browser cannot be opened, the
+/// sign-in is not left waiting for it.
+async fn open_sign_in<R: Runtime>(
+    app: &AppHandle<R>,
+    core: &AppCore,
+    name: &str,
+    address: &str,
+) -> Result<(), AppError> {
+    let opened =
+        opener::open_address(address).and_then(|cmd| system::start_program(app, cmd, "the page"));
     if opened.is_err() {
-        let _ = core.cancel_sign_in(&name).await;
+        let _ = core.cancel_sign_in(name).await;
     }
     opened
 }
@@ -837,16 +896,28 @@ pub async fn skills(core: Core<'_>) -> Result<Vec<SkillInfo>, AppError> {
 
 /// Opens the folder of the user's own skills in Explorer, making it first.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn open_skills_folder(core: Core<'_>) -> Result<(), AppError> {
+pub async fn open_skills_folder<R: Runtime>(
+    app: AppHandle<R>,
+    core: Core<'_>,
+) -> Result<(), AppError> {
     let folder = core.skills_folder().await?;
-    crate::opener::open(&folder, "the folder")
+    open_folder(&app, &folder)
 }
 
 /// Opens the folder of one listed skill in Explorer.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn open_skill_folder(core: Core<'_>, folder: String) -> Result<(), AppError> {
+pub async fn open_skill_folder<R: Runtime>(
+    app: AppHandle<R>,
+    core: Core<'_>,
+    folder: String,
+) -> Result<(), AppError> {
     let folder = core.skill_folder(&folder).await?;
-    crate::opener::open(&folder, "the folder")
+    open_folder(&app, &folder)
+}
+
+fn open_folder<R: Runtime>(app: &AppHandle<R>, folder: &std::path::Path) -> Result<(), AppError> {
+    let cmd = opener::open(std::env::consts::OS, folder);
+    system::start_program(app, cmd, "the folder")
 }
 
 /// The user-wide instructions as written.
@@ -863,9 +934,13 @@ pub async fn set_user_instructions(core: Core<'_>, text: String) -> Result<(), A
 
 /// Opens the user-wide instruction file in Notepad, making it first.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn open_user_instructions(core: Core<'_>) -> Result<(), AppError> {
+pub async fn open_user_instructions<R: Runtime>(
+    app: AppHandle<R>,
+    core: Core<'_>,
+) -> Result<(), AppError> {
     let file = core.user_instructions_file().await?;
-    crate::opener::open_text(&file)
+    let cmd = opener::open_text(std::env::consts::OS, &file);
+    system::start_program(&app, cmd, "the file")
 }
 
 /// What each chat was given at its start from the instruction files and
@@ -963,27 +1038,34 @@ pub const PROJECT_PAGE: &str = "https://github.com/VoxDroid/Galamay";
 /// Opens the project's page in the default browser. Galamay itself makes no
 /// network request.
 #[tauri::command(rename_all = "snake_case")]
-pub fn open_project_page() -> Result<(), AppError> {
-    open_page(PROJECT_PAGE)
+pub fn open_project_page<R: Runtime>(app: AppHandle<R>) -> Result<(), AppError> {
+    open_page(&app, PROJECT_PAGE)
 }
 
 /// Opens the page of the newest release, where a portable copy gets its
 /// next version.
 #[tauri::command(rename_all = "snake_case")]
-pub fn open_newest_release() -> Result<(), AppError> {
-    open_page(&format!("{PROJECT_PAGE}/releases/latest"))
+pub fn open_newest_release<R: Runtime>(app: AppHandle<R>) -> Result<(), AppError> {
+    open_page(&app, &format!("{PROJECT_PAGE}/releases/latest"))
 }
 
-fn open_page(address: &str) -> Result<(), AppError> {
-    crate::opener::open(address, "the page")
+fn open_page<R: Runtime>(app: &AppHandle<R>, address: &str) -> Result<(), AppError> {
+    let cmd = opener::open(std::env::consts::OS, address);
+    system::start_program(app, cmd, "the page")
 }
 
 /// Opens a process's log in the program the system uses for text files. Only a
 /// file in the engine's log folder is opened.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn open_process_log(core: Core<'_>, task: String, step: u32) -> Result<(), AppError> {
+pub async fn open_process_log<R: Runtime>(
+    app: AppHandle<R>,
+    core: Core<'_>,
+    task: String,
+    step: u32,
+) -> Result<(), AppError> {
     let file = core.process_log(&task, step).await?;
-    crate::opener::open(&file, "the log")
+    let cmd = opener::open(std::env::consts::OS, &file);
+    system::start_program(&app, cmd, "the log")
 }
 
 #[cfg(test)]
@@ -1009,6 +1091,52 @@ mod tests {
             serde_json::json!({"kind": "show_approvals"})
         );
         assert!(rx.try_recv().is_err(), "what was sent before is not kept");
+    }
+
+    #[test]
+    fn each_button_of_the_title_bar_does_one_thing_to_the_window() {
+        use WindowAction::{Close, Drag, Maximize, Minimize};
+        for full in [false, true] {
+            assert_eq!(step(Minimize, full), Step::Minimize);
+            assert_eq!(step(Close, full), Step::Close);
+            assert_eq!(step(Drag, full), Step::Drag);
+        }
+        assert_eq!(step(Maximize, false), Step::Maximize);
+        assert_eq!(step(Maximize, true), Step::Unmaximize);
+    }
+
+    #[test]
+    fn the_window_takes_each_step_and_a_refusal_is_told_in_words() {
+        for (s, call) in [
+            (Step::Minimize, "minimize"),
+            (Step::Maximize, "maximize"),
+            (Step::Unmaximize, "unmaximize"),
+            (Step::Drag, "start_dragging"),
+            (Step::Close, "close"),
+        ] {
+            let window = crate::fakes::Recorded::default();
+            assert!(act(&window, s).is_ok(), "{s:?}");
+            assert_eq!(window.calls(), [call], "{s:?}");
+        }
+        // And the window itself takes each of them.
+        let m = crate::fakes::Mock::new();
+        let view = m.window();
+        for s in [
+            Step::Minimize,
+            Step::Maximize,
+            Step::Unmaximize,
+            Step::Drag,
+            Step::Close,
+        ] {
+            assert!(act(&view, s).is_ok(), "{s:?}");
+        }
+        assert_eq!(
+            refused(tauri::Error::FailedToReceiveMessage).to_string(),
+            format!(
+                "The system refused: {}",
+                tauri::Error::FailedToReceiveMessage
+            )
+        );
     }
 
     #[test]

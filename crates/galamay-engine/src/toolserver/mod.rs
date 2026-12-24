@@ -82,8 +82,9 @@ impl Kept {
     }
 
     fn save(self, dir: &Path) -> Result<(), String> {
-        let bytes = serde_json::to_vec_pretty(&self).map_err(|e| e.to_string())?;
-        write_atomic(dir, TOOL_SERVER_SETTINGS_FILE, &bytes)
+        serde_json::to_vec_pretty(&self)
+            .map_err(std::io::Error::from)
+            .and_then(|bytes| write_atomic(dir, TOOL_SERVER_SETTINGS_FILE, &bytes))
             .map_err(|e| format!("the tool server's settings could not be saved ({e})"))
     }
 }
@@ -132,7 +133,9 @@ fn read_token(dir: &Path) -> std::io::Result<Option<String>> {
 /// the data folder.
 fn make_token(dir: &Path) -> Result<String, EngineError> {
     let mut raw = [0u8; 32];
-    crate::secure::fill_random(&mut raw)?;
+    galamay_node::fault::at("toolserver.token", dir)
+        .map_err(|e| EngineError::Random(e.to_string()))
+        .and_then(|()| crate::secure::fill_random(&mut raw))?;
     let token = crate::secure::hex(&raw);
     write_private(dir, TOOL_SERVER_TOKEN_FILE, token.as_bytes())
         .map_err(|e| EngineError::Io(format!("the token could not be saved ({e})")))?;
@@ -150,10 +153,10 @@ fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut f = options.open(&tmp)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
-    drop(f);
+    // The file is closed again before it gets its name.
+    options
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))?;
     std::fs::rename(&tmp, dir.join(name))
 }
 
@@ -186,12 +189,10 @@ struct Held<'a> {
 impl Drop for Held<'_> {
     fn drop(&mut self) {
         let mut held = lock(self.held);
-        if let Some(n) = held.get_mut(&self.session) {
-            *n -= 1;
-            if *n == 0 {
-                held.remove(&self.session);
-            }
-        }
+        held.get_mut(&self.session)
+            .into_iter()
+            .for_each(|n| *n -= 1);
+        held.retain(|_, n| *n > 0);
     }
 }
 
@@ -391,8 +392,13 @@ impl ToolServer {
         let failed = |why: String| (format!("The tool server did not start: {why}."), false);
         let token = token_of(&self.dir).map_err(|e| failed(e.to_string()))?;
         let mut kept = lock(&self.view).kept;
-        let listener = TcpListener::bind(("127.0.0.1", kept.port.unwrap_or(0)))
+        let (listener, port) = TcpListener::bind(("127.0.0.1", kept.port.unwrap_or(0)))
             .await
+            .and_then(|listener| {
+                galamay_node::fault::at("toolserver.listen", &self.dir)
+                    .and_then(|()| listener.local_addr())
+                    .map(|at| (listener, at.port()))
+            })
             .map_err(|e| match kept.port {
                 Some(p) => (
                     format!(
@@ -402,10 +408,6 @@ impl ToolServer {
                 ),
                 None => failed(format!("it could not listen ({e})")),
             })?;
-        let port = listener
-            .local_addr()
-            .map_err(|e| failed(e.to_string()))?
-            .port();
         if kept.port.is_none() {
             kept.port = Some(port);
             kept.save(&self.dir).map_err(failed)?;
@@ -625,9 +627,8 @@ async fn initialize(state: &ServerState, generation: u64, id: Value, params: &Va
                 StatusCode::TOO_MANY_REQUESTS,
                 "Galamay takes 10 new connections in 10 minutes, and that many were made. Keep one connection open, or try again later.\n",
             );
-            if let Ok(v) = wait_secs.to_string().parse() {
-                r.headers_mut().insert("retry-after", v);
-            }
+            r.headers_mut()
+                .insert("retry-after", hyper::header::HeaderValue::from(wait_secs));
             return r;
         }
         Some(Opened::OldToken) => {
@@ -656,9 +657,9 @@ async fn initialize(state: &ServerState, generation: u64, id: Value, params: &Va
             }),
         ),
     );
-    if let Ok(v) = session.parse() {
+    session.parse().ok().into_iter().for_each(|v| {
         r.headers_mut().insert(SESSION_HEADER, v);
-    }
+    });
     r
 }
 
@@ -777,7 +778,8 @@ async fn wait(
         }
         tokio::select! {
             changed = answer.changed() => {
-                if changed.is_err() && answer.borrow().is_none() {
+                // No answer can have come that was not seen above.
+                if changed.is_err() {
                     return gone();
                 }
             }

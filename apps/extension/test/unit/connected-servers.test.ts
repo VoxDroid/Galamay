@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * The engine's MCP stage as the extension sees it (protocol section 3,
  * `external`, "Attachments", `settings`): the wire, the approval of a
@@ -8,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { render } from 'svelte/server';
+import { render } from './render-body.ts';
 import { PROVIDERS } from '../../src/providers/registry.prod.ts';
 import { mockProvider } from '../../src/providers/mock.ts';
 import { ATTACH_WORDS, AttachError, fetchAll, fetchFile, isAttachFailure, type AskPart, type Part } from '../../src/background/attachments.ts';

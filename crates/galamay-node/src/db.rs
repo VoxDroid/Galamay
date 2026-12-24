@@ -1,12 +1,13 @@
 //! The SQLite journal: scopes, tasks, remembered approvals and journal rows.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::error::NodeError;
+use crate::sqlite::faulted;
 use crate::text::now_secs;
 use crate::types::{Access, AllowedBy, StepStatus, TaskInfo};
 
@@ -286,8 +287,49 @@ pub(crate) struct TaskState {
     pub remembered: Vec<String>,
 }
 
+/// A command the journal never saw end.
+pub(crate) struct OpenRunRow {
+    pub task: String,
+    pub step: u32,
+    pub line: String,
+    pub cwd: String,
+    pub pid: Option<u32>,
+    pub log: Option<String>,
+    /// It was left running when Galamay quit.
+    pub left_running: bool,
+    pub detached: bool,
+    pub created_at: i64,
+}
+
 pub(crate) struct Db {
     conn: Connection,
+    /// The journal's file, by which a test names the journal to refuse.
+    at: PathBuf,
+}
+
+/// The refusal a test asks for at a step of the journal. `fault` does
+/// nothing in what is shipped.
+fn asked(point: &'static str, journal: &Path) -> Result<(), NodeError> {
+    crate::fault::at(point, journal).map_err(|e| NodeError::Database(e.to_string()))
+}
+
+/// A row's chat, record and progress as the journal keeps them.
+fn encoded(
+    chat: Option<&galamay_protocol::wire::ChatLabel>,
+    record: &OpRecord,
+    progress: Option<&Progress>,
+) -> Result<(Option<String>, String, Option<String>), NodeError> {
+    chat.map(serde_json::to_string)
+        .transpose()
+        .and_then(|chat| {
+            record.stored().and_then(|data| {
+                progress
+                    .map(serde_json::to_string)
+                    .transpose()
+                    .map(|progress| (chat, data, progress))
+            })
+        })
+        .map_err(NodeError::from)
 }
 
 fn busy(e: &rusqlite::Error) -> bool {
@@ -313,24 +355,26 @@ impl Db {
                 NodeError::from(e)
             }
         };
-        conn.busy_timeout(Duration::from_millis(0))
-            .map_err(in_use)?;
-        conn.pragma_update(None, "locking_mode", "EXCLUSIVE")
-            .map_err(in_use)?;
         let mode: String = conn
-            .pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get(0))
+            .busy_timeout(Duration::from_millis(0))
+            .and_then(|()| conn.pragma_update(None, "locking_mode", "EXCLUSIVE"))
+            .and_then(|()| conn.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get(0)))
             .map_err(in_use)?;
         if !mode.eq_ignore_ascii_case("wal") {
             return Err(NodeError::Database(format!(
                 "the journal could not be switched to write-ahead logging (got {mode})"
             )));
         }
-        conn.pragma_update(None, "synchronous", "FULL")
-            .map_err(in_use)?;
-        conn.execute_batch("BEGIN EXCLUSIVE; COMMIT;")
-            .map_err(in_use)?;
         let version: i64 = conn
-            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .pragma_update(None, "synchronous", "FULL")
+            .and_then(|()| {
+                faulted(
+                    conn.execute_batch("BEGIN EXCLUSIVE; COMMIT;"),
+                    "db.lock",
+                    path,
+                )
+            })
+            .and_then(|()| conn.pragma_query_value(None, "user_version", |r| r.get(0)))
             .map_err(in_use)?;
         if version > SCHEMA_VERSION {
             return Err(NodeError::Database(format!(
@@ -350,22 +394,24 @@ impl Db {
                 added_at INTEGER NOT NULL);
             COMMIT;",
         )?;
+        // What the journal holds already, by a count of it.
+        let count = |sql: &str| {
+            faulted(
+                conn.query_row(sql, [], |r| r.get::<_, i64>(0)),
+                "db.look",
+                path,
+            )
+        };
         // Commands per grant (section 7 item 15), added after format 2.
-        let has_commands: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM pragma_table_info('grants') WHERE name = 'commands'",
-            [],
-            |r| r.get(0),
-        )?;
+        let has_commands =
+            count("SELECT COUNT(*) FROM pragma_table_info('grants') WHERE name = 'commands'")?;
         if has_commands == 0 {
             conn.execute_batch(
                 "ALTER TABLE grants ADD COLUMN commands INTEGER NOT NULL DEFAULT 0;",
             )?;
         }
-        let old_scopes: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'scopes'",
-            [],
-            |r| r.get(0),
-        )?;
+        let old_scopes =
+            count("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'scopes'")?;
         if old_scopes > 0 {
             conn.execute_batch(
                 "BEGIN;
@@ -407,43 +453,34 @@ impl Db {
         // Who let each change run. A column added to format 2: rows from
         // before have none, and an older Galamay reading the journal
         // ignores it, so the format number stays.
-        let has_allowed_by: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM pragma_table_info('journal') WHERE name = 'allowed_by'",
-            [],
-            |r| r.get(0),
-        )?;
+        let has_allowed_by =
+            count("SELECT COUNT(*) FROM pragma_table_info('journal') WHERE name = 'allowed_by'")?;
         if has_allowed_by == 0 {
             conn.execute_batch("ALTER TABLE journal ADD COLUMN allowed_by TEXT;")?;
         }
         // The chat each change came from, added the same way.
-        let has_chat: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM pragma_table_info('journal') WHERE name = 'chat'",
-            [],
-            |r| r.get(0),
-        )?;
+        let has_chat =
+            count("SELECT COUNT(*) FROM pragma_table_info('journal') WHERE name = 'chat'")?;
         if has_chat == 0 {
             conn.execute_batch("ALTER TABLE journal ADD COLUMN chat TEXT;")?;
         }
-        Ok(Db { conn })
+        Ok(Db {
+            conn,
+            at: path.to_path_buf(),
+        })
     }
 
     pub fn scopes(&self) -> Result<Vec<ScopeRow>, NodeError> {
+        asked("db.scopes", &self.at)?;
         let mut st = self.conn.prepare(
             "SELECT id, ident, path, access, added_at, commands FROM grants ORDER BY id",
         )?;
-        let rows = st.query_map([], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, Option<String>>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, i64>(4)?,
-                r.get::<_, i64>(5)?,
-            ))
-        })?;
+        type Raw = (i64, Option<String>, String, String, i64, i64);
+        let rows: Vec<Raw> = st
+            .query_map([], |r| Raw::try_from(r))
+            .and_then(Iterator::collect)?;
         let mut out = Vec::new();
-        for row in rows {
-            let (key, ident, path, a, added_at, commands) = row?;
+        for (key, ident, path, a, added_at, commands) in rows {
             let access = Access::from_db(&a)
                 .ok_or_else(|| NodeError::Database(format!("unknown access `{a}`")))?;
             out.push(ScopeRow {
@@ -467,12 +504,36 @@ impl Db {
         Ok(())
     }
 
-    /// The journal rows of commands that never ended, in any task.
-    pub fn open_run_rows(&self) -> Result<Vec<Row>, NodeError> {
+    /// The commands that never ended, in any task.
+    pub fn open_run_rows(&self) -> Result<Vec<OpenRunRow>, NodeError> {
         Ok(self
-            .rows("WHERE tool = ?1 AND status = 'done' ORDER BY task, step", &"proc.run")?
+            .rows(
+                "WHERE tool = ?1 AND status = 'done' ORDER BY task, step",
+                &"proc.run",
+            )?
             .into_iter()
-            .filter(|r| matches!(&r.record, OpRecord::Run { end, .. } if end.as_ref().is_none_or(|e| e.left_running)))
+            .filter_map(|r| match r.record {
+                OpRecord::Run {
+                    line,
+                    cwd,
+                    pid,
+                    log,
+                    detached,
+                    end,
+                    ..
+                } if end.as_ref().is_none_or(|e| e.left_running) => Some(OpenRunRow {
+                    task: r.task,
+                    step: r.step,
+                    line,
+                    cwd,
+                    pid,
+                    log,
+                    left_running: end.is_some(),
+                    detached,
+                    created_at: r.created_at,
+                }),
+                _ => None,
+            })
             .collect())
     }
 
@@ -567,8 +628,8 @@ impl Db {
             .conn
             .prepare("SELECT tool FROM remembered WHERE task = ?1 ORDER BY tool")?;
         let remembered = st
-            .query_map(params![task], |r| r.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
+            .query_map(params![task], |r| r.get::<_, String>(0))
+            .and_then(Iterator::collect)?;
         Ok(TaskState {
             task: task.to_string(),
             tainted: tainted.unwrap_or(0) != 0,
@@ -623,11 +684,10 @@ impl Db {
             chat,
         } = row;
         let by = allowed_by.map(AllowedBy::to_db);
-        let chat = chat.map(serde_json::to_string).transpose()?;
-        let data = record.stored()?;
-        let prog = progress.map(serde_json::to_string).transpose()?;
         let now = now_secs();
-        let tx = self.conn.transaction()?;
+        asked("db.insert", &self.at)?;
+        let ((chat, data, prog), tx) =
+            encoded(chat, record, progress).and_then(|row| Ok((row, self.conn.transaction()?)))?;
         tx.execute(
             "INSERT OR IGNORE INTO tasks(id, created_at, tainted) VALUES(?1, ?2, 0)",
             params![task, now],
@@ -661,13 +721,14 @@ impl Db {
         progress: Option<&Progress>,
         note: Option<&str>,
     ) -> Result<(), NodeError> {
-        let data = record.stored()?;
-        let prog = progress.map(serde_json::to_string).transpose()?;
-        let n = self.conn.execute(
-            "UPDATE journal SET status = ?2, data = ?3, progress = ?4, note = ?5, updated_at = ?6
-             WHERE id = ?1",
-            params![id, status.as_str(), data, prog, note, now_secs()],
-        )?;
+        asked("db.update", &self.at)?;
+        let n = encoded(None, record, progress).and_then(|(_, data, prog)| {
+            Ok(self.conn.execute(
+                "UPDATE journal SET status = ?2, data = ?3, progress = ?4, note = ?5, updated_at = ?6
+                 WHERE id = ?1",
+                params![id, status.as_str(), data, prog, note, now_secs()],
+            )?)
+        })?;
         if n != 1 {
             return Err(NodeError::Database(format!("journal row {id} is missing")));
         }
@@ -682,28 +743,29 @@ impl Db {
              FROM journal {rest}"
         );
         let mut st = self.conn.prepare(&sql)?;
-        let raw = st.query_map(params![arg], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, i64>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, String>(4)?,
-                r.get::<_, String>(5)?,
-                r.get::<_, String>(6)?,
-                r.get::<_, String>(7)?,
-                r.get::<_, Option<String>>(8)?,
-                r.get::<_, Option<String>>(9)?,
-                r.get::<_, i64>(10)?,
-                r.get::<_, i64>(11)?,
-                r.get::<_, Option<String>>(12)?,
-                r.get::<_, Option<String>>(13)?,
-            ))
-        })?;
+        type Raw = (
+            i64,
+            String,
+            i64,
+            String,
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            i64,
+            i64,
+            Option<String>,
+            Option<String>,
+        );
+        let raw: Vec<Raw> = st
+            .query_map(params![arg], |r| Raw::try_from(r))
+            .and_then(Iterator::collect)?;
         let mut out = Vec::new();
-        for row in raw {
-            let (id, task, step, call_id, tool, status, summary, data, prog, note, c, u, by, chat) =
-                row?;
+        for (id, task, step, call_id, tool, status, summary, data, prog, note, c, u, by, chat) in
+            raw
+        {
             let status = StepStatus::from_db(&status)
                 .ok_or_else(|| NodeError::Database(format!("unknown step status `{status}`")))?;
             let record = OpRecord::read(&data)?;
@@ -752,18 +814,10 @@ impl Db {
                     (SELECT COUNT(*) FROM journal j WHERE j.task = t.id AND j.status = 'undone')
              FROM tasks t ORDER BY t.created_at DESC, t.id",
         )?;
-        let raw = st
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, i64>(3)?,
-                    r.get::<_, i64>(4)?,
-                    r.get::<_, i64>(5)?,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
+        type Raw = (String, i64, i64, i64, i64, i64);
+        let raw: Vec<Raw> = st
+            .query_map([], |r| Raw::try_from(r))
+            .and_then(Iterator::collect)?;
         let mut out = Vec::new();
         for (id, created_at, tainted, steps, done, undone) in raw {
             let remembered = self.task_state(&id)?.remembered;
@@ -958,10 +1012,10 @@ mod tests {
             db.update(id, StepStatus::Done, &record, None, None)
                 .unwrap();
             if end.is_none_or(|e| e.left_running) {
-                open.push(id);
+                open.push(db.task_rows("t").unwrap().last().unwrap().step);
             }
         }
-        let got: Vec<i64> = db.open_run_rows().unwrap().iter().map(|r| r.id).collect();
+        let got: Vec<u32> = db.open_run_rows().unwrap().iter().map(|r| r.step).collect();
         assert_eq!(got, open);
         // A row that is gone cannot be updated as if it were there.
         let note = OpRecord::Note { text: "n".into() };
@@ -1184,5 +1238,109 @@ mod tests {
             .execute_batch("CREATE TABLE x(a); BEGIN EXCLUSIVE;")
             .unwrap();
         assert!(matches!(Db::open(&path, "j"), Err(NodeError::InUse(_))));
+    }
+}
+
+/// What the journal does when SQLite refuses a step: an error, and nothing
+/// of the change is kept.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod refusal_tests {
+    use super::*;
+    use std::io::ErrorKind::StorageFull;
+
+    fn note(record: &OpRecord) -> NewRow<'_> {
+        NewRow {
+            task: "t",
+            call_id: "c",
+            tool: "note",
+            summary: "s",
+            record,
+            progress: None,
+            allowed_by: None,
+            chat: None,
+        }
+    }
+
+    #[test]
+    fn a_journal_that_cannot_be_locked_or_looked_into_is_not_opened() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("j.db");
+        {
+            let _no = crate::fault::arm("db.lock", d.path(), 0, StorageFull);
+            let e = Db::open(&path, "j").map(|_| ()).unwrap_err();
+            assert!(e.to_string().contains("db.lock failed"), "{e}");
+        }
+        // Each of the four looks at what the journal holds already.
+        for passes in 0..4 {
+            let at = crate::fault::arm("db.look", d.path(), passes, StorageFull);
+            let e = Db::open(&path, "j").map(|_| ()).unwrap_err();
+            assert!(e.to_string().contains("db.look failed"), "{passes}: {e}");
+            assert_eq!(at.fired(), 1, "{passes}");
+        }
+        Db::open(&path, "j").unwrap();
+    }
+
+    #[test]
+    fn a_change_that_cannot_be_begun_or_committed_is_not_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let mut db = Db::open(&d.path().join("j.db"), "j").unwrap();
+        db.grant_scope("a", "C:/a", Access::Read).unwrap();
+        db.grant_scope("b", "C:/b", Access::ReadWrite).unwrap();
+        let keys: Vec<i64> = db.scopes().unwrap().iter().map(|s| s.key).collect();
+        let record = OpRecord::Note { text: "n".into() };
+        // A commit SQLite refuses: what was done in it is rolled back.
+        db.conn.commit_hook(Some(|| true)).unwrap();
+        assert!(db.grant_scope("c", "C:/c", Access::Read).is_err());
+        assert!(db.set_scope_ident(keys[1], "a").is_err());
+        assert!(db.insert_pending(note(&record)).is_err());
+        db.conn.commit_hook(None::<fn() -> bool>).unwrap();
+        assert_eq!(db.scopes().unwrap().len(), 2);
+        assert!(db.task_rows("t").unwrap().is_empty());
+        // A change that cannot even be begun.
+        db.conn.execute_batch("BEGIN").unwrap();
+        assert!(db.grant_scope("c", "C:/c", Access::Read).is_err());
+        assert!(db.set_scope_ident(keys[1], "a").is_err());
+        assert!(db.insert_pending(note(&record)).is_err());
+        db.conn.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(db.scopes().unwrap().len(), 2);
+        assert!(db.tasks().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_record_that_has_no_path_to_note_is_left_as_it_is() {
+        let note = OpRecord::Note { text: "n".into() };
+        let same = note.clone().fingerprinted(|| panic!("nothing is read"));
+        assert_eq!(same, note);
+        let kept = OpRecord::Delete {
+            path: "p".into(),
+            trash: "t".into(),
+            is_dir: false,
+            fingerprint: Some("f".into()),
+            part_of: None,
+        };
+        assert_eq!(
+            kept.clone().fingerprinted(|| panic!("it has one already")),
+            kept
+        );
+    }
+
+    #[test]
+    fn grants_that_cannot_be_read_and_a_step_that_cannot_be_written_are_errors() {
+        let d = tempfile::tempdir().unwrap();
+        let mut db = Db::open(&d.path().join("j.db"), "j").unwrap();
+        let record = OpRecord::Note { text: "n".into() };
+        for (point, words) in [
+            ("db.scopes", "db.scopes failed"),
+            ("db.insert", "db.insert failed"),
+        ] {
+            let _no = crate::fault::arm(point, d.path(), 0, StorageFull);
+            let why = match point {
+                "db.scopes" => db.scopes().map(|_| ()).unwrap_err(),
+                _ => db.insert_pending(note(&record)).map(|_| ()).unwrap_err(),
+            };
+            assert!(why.to_string().contains(words), "{why}");
+        }
+        assert!(db.task_rows("t").unwrap().is_empty());
     }
 }

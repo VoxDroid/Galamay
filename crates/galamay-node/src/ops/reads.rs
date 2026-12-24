@@ -119,9 +119,10 @@ impl Inner {
             )));
         }
         let mut f = File::open(path).map_err(fail_io)?;
-        f.seek(SeekFrom::Start(offset)).map_err(fail_io)?;
         let mut buf = Vec::new();
-        f.take(max_bytes).read_to_end(&mut buf).map_err(fail_io)?;
+        f.seek(SeekFrom::Start(offset))
+            .and_then(|_| f.take(max_bytes).read_to_end(&mut buf))
+            .map_err(fail_io)?;
         if !buf.is_empty() {
             self.taint_for(task, &shown)?;
         }

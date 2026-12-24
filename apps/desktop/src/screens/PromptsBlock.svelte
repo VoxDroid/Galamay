@@ -78,7 +78,7 @@
       {#each prompts as p (p.name)}
         <li class="card prompt" data-testid="prompt-row" data-name={p.name}>
           <div class="words">
-            <span class="mono strong">/{p.name}</span>
+            <span class="mono strong">{`/${p.name}`}</span>
             <span class="sm text"><SafeText value={p.text} max={260} /></span>
           </div>
           <div class="actions">

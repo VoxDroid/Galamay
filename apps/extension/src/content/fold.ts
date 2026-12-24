@@ -138,8 +138,8 @@ function startKind(text: string): 'results' | 'instructions' | null {
 export function blockLineEnd(lines: readonly string[]): number {
   let acc = '';
   let last = -1;
-  for (let i = 0; i < lines.length; i++) {
-    acc += compact(lines[i] ?? '');
+  for (const [i, line] of lines.entries()) {
+    acc += compact(line);
     if (acc !== '' && !acc.startsWith(C_INSTRUCTIONS_START) && !C_INSTRUCTIONS_START.startsWith(acc)) return -1;
     const at = acc.indexOf(C_INSTRUCTIONS_END);
     if (at < 0) continue;
@@ -148,8 +148,8 @@ export function blockLineEnd(lines: readonly string[]): number {
     break;
   }
   if (last < 0) return -1;
-  while (last + 1 < lines.length && compact(lines[last + 1] ?? '') === '') last++;
-  return last;
+  const written = lines.slice(last + 1).findIndex((line) => compact(line) !== '');
+  return written < 0 ? lines.length - 1 : last + written;
 }
 
 /**
@@ -197,8 +197,8 @@ export function resultsLabel(text: string | null): string {
   if (text === null) return trKey(RESULTS_LABEL);
   const found: Array<{ tool: string; status: (typeof STATUSES)[number] }> = [];
   for (const raw of text.split('\n')) {
-    const m = HEADER.exec(raw.replace(/\r$/, ''));
-    if (m) found.push({ tool: m[1] ?? '-', status: (m[2] ?? 'error') as (typeof STATUSES)[number] });
+    const [, tool, status] = HEADER.exec(raw.replace(/\r$/, '')) ?? [];
+    if (tool !== undefined && status !== undefined) found.push({ tool, status: status as (typeof STATUSES)[number] });
   }
   if (found.length === 0) return trKey(RESULTS_LABEL);
   const head = trn(found.length, 'Galamay: {n} result', 'Galamay: {n} results');
@@ -261,8 +261,9 @@ export function parseRequest(code: string, language: string): string[] | null {
 
 /** The chip's words for a request: "Galamay request: List a folder", "Galamay request: 2 calls (Read a file, Write a file)", or only the count when that is long. */
 export function requestLabel(tools: readonly string[]): string {
-  if (tools.length === 1) {
-    const one = tr('Galamay request: {tool}', { tool: named(tools[0] ?? '') });
+  const [first] = tools;
+  if (tools.length === 1 && first !== undefined) {
+    const one = tr('Galamay request: {tool}', { tool: named(first) });
     return one.length <= LABEL_MAX ? one : tr('Galamay request: 1 call');
   }
   const each = trn(tools.length, 'Galamay request: {n} call ({tools})', 'Galamay request: {n} calls ({tools})', { tools: tools.map(named).join(', ') });
@@ -297,6 +298,9 @@ export interface FoldOptions {
   note?: ((text: string) => void) | undefined;
 }
 
+/** How a site's messages are folded (`fold` of its spec). */
+type Folding = NonNullable<ProviderSpec['fold']>;
+
 interface Folded {
   kind: 'results' | 'instructions' | 'request';
   el: Element;
@@ -311,6 +315,7 @@ interface Folded {
   reapplied: number;
   windowStart: number;
   host: HTMLElement;
+  chip: HTMLElement;
   word: HTMLElement;
   /** The chip's words in the language of the moment: asked again when the language changes. */
   words: () => string;
@@ -436,8 +441,7 @@ export class Fold {
   redraw(): void {
     for (const f of this.live) {
       f.word.textContent = chipWords(f.kind, f.words());
-      const box = f.word.parentElement;
-      if (box !== null) box.lang = language();
+      f.chip.lang = language();
       this.label(f);
     }
   }
@@ -448,7 +452,8 @@ export class Fold {
 
   /** Collapses what is new and puts back what the site took away. */
   run(): void {
-    if (!this.enabled || !this.spec.fold) return;
+    const fold = this.spec.fold;
+    if (!this.enabled || !fold) return;
     this.last = performance.now();
     this.ensureSheet();
     let msgs: Element[];
@@ -457,8 +462,8 @@ export class Fold {
     } catch {
       return;
     }
-    for (const el of msgs) this.visit(el);
-    if (this.spec.fold.request !== undefined) this.replies(this.spec.fold.request);
+    for (const el of msgs) this.visit(el, fold);
+    if (fold.request !== undefined) this.replies(fold.request);
     for (const f of this.live) {
       if (f.el.isConnected && f.body.isConnected) continue;
       // The site took the message or the code box away: Galamay's chip goes with it.
@@ -519,24 +524,24 @@ export class Fold {
       this.boxes.delete(box);
     }
     const tools = read === null ? null : parseRequest(read.code, read.language);
-    if (tools === null) {
+    if (read === null || tools === null) {
       this.boxes.set(box, { kind: 'none', code });
       return;
     }
     this.traceNote?.(`fold request n=${tools.length}`);
     const f = this.make(el, box, 'request', null, () => requestLabel(tools));
-    f.code = read?.code ?? '';
+    f.code = read.code;
     this.boxes.set(box, f);
     this.live.add(f);
     this.place(f);
   }
 
-  private visit(el: Element): void {
+  private visit(el: Element, fold: Folding): void {
     const st = this.states.get(el);
     if (st !== undefined) {
       if (this.intact(el, st)) {
         if (st.kind !== 'none') this.place(st);
-        else if (Date.now() - st.at < SETTLE_MS) this.recheck(el, st);
+        else if (Date.now() - st.at < SETTLE_MS) this.recheck(el, st, fold);
         return;
       }
       // The site drew the message anew: look at it again.
@@ -546,7 +551,7 @@ export class Fold {
       }
       this.states.delete(el);
     }
-    this.look(el);
+    this.look(el, fold);
   }
 
   private intact(el: Element, st: Folded | Plain): boolean {
@@ -555,15 +560,13 @@ export class Fold {
   }
 
   /** A message left alone a moment ago is looked at again only when it reads as something else now. */
-  private recheck(el: Element, st: Plain): void {
+  private recheck(el: Element, st: Plain, fold: Folding): void {
     if (classify(this.readers.text(el)) === st.cls && (this.readers.cut?.(el) === true) === st.cut) return;
     this.states.delete(el);
-    this.look(el, st.at);
+    this.look(el, fold, st.at);
   }
 
-  private look(el: Element, since = Date.now()): void {
-    const fold = this.spec.fold;
-    if (!fold) return;
+  private look(el: Element, fold: Folding, since = Date.now()): void {
     const body = this.within(el, fold.body);
     if (body === null) return;
     const text = this.readers.text(el);
@@ -587,7 +590,7 @@ export class Fold {
     let lines: Element[] | null = null;
     let rest: string | null = null;
     if (kind === 'instructions_first') {
-      lines = this.blockLines(body, text);
+      lines = this.blockLines(body, text, fold);
       // No line elements that hold just the block: the whole message is hidden and the user's words shown by Galamay.
       if (lines === null) rest = userWords(text);
     }
@@ -608,8 +611,8 @@ export class Fold {
   }
 
   /** The line elements that hold the block, when the site draws the message in lines that all of its text is in. */
-  private blockLines(body: Element, text: string): Element[] | null {
-    const sel = this.spec.fold?.lines;
+  private blockLines(body: Element, text: string, fold: Folding): Element[] | null {
+    const sel = fold.lines;
     if (sel === undefined) return null;
     let lines: Element[];
     try {
@@ -652,7 +655,7 @@ export class Fold {
     root.append(chip);
     const rest = restText === null ? null : this.restEl(body, restText);
     if (rest !== null) root.append(rest);
-    const f: Folded = { kind, el, body, lines, open: false, placed: false, gaveUp: false, reapplied: 0, windowStart: 0, host, word, words, button, rest, cut };
+    const f: Folded = { kind, el, body, lines, open: false, placed: false, gaveUp: false, reapplied: 0, windowStart: 0, host, chip, word, words, button, rest, cut };
     this.label(f);
     button.addEventListener('click', (e) => {
       e.preventDefault();

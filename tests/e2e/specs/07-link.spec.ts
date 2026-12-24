@@ -766,7 +766,9 @@ for (const relayOrigin of ['the extension origin', 'another origin'] as const) {
     const since = h.engine.mark();
     const frames: Array<{ dir: 'up' | 'down'; m: Json }> = [];
     let upClose: number | 'no close frame' | null = null;
-    const relay = new WsServer((down) => {
+    const relay = new WsServer((down, from) => {
+      // Galamay in another browser of this computer looks for its app on these ports too.
+      if (from !== origin) return down.destroy();
       void (async () => {
         const up = await wsOpen(high!, { origin: upOrigin }).catch(() => null);
         if (!up) return down.destroy();

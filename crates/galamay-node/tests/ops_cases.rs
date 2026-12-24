@@ -147,6 +147,38 @@ fn a_file_edited_just_before_it_is_replaced_keeps_the_edit() {
     assert_eq!(last_status(&e), StepStatus::Failed);
 }
 
+/// A virus scanner holds the new content for a moment, so the replacing is
+/// tried again, and the user saves the file while it waits.
+#[cfg(windows)]
+#[test]
+fn a_save_made_while_the_replacing_waits_is_kept() {
+    let e = Env::new();
+    fs::write(e.sp("f.txt"), "old").unwrap();
+    // ERROR_SHARING_VIOLATION, at every try.
+    let under = fs::canonicalize(&e.scope).unwrap();
+    let held = galamay_node::fault::arm_os("ops.replace", &under, 0, 32);
+    let f = e.sp("f.txt");
+    let user = std::thread::spawn(move || {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while held.fired() == 0 && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        fs::write(f, "the user's newer text").unwrap();
+        held
+    });
+    let o = e.run1(
+        "t",
+        "fs.write",
+        json!({"path": e.p("f.txt"), "content": "mine", "overwrite": true}),
+    );
+    let held = user.join().unwrap();
+    assert!(held.fired() > 0);
+    failed(&o, "changed just before Galamay replaced it");
+    assert_eq!(text(&e.sp("f.txt")), "the user's newer text");
+    assert_no_temps(&e.scope);
+    assert_eq!(last_status(&e), StepStatus::Failed);
+}
+
 #[cfg(windows)]
 #[test]
 fn a_file_another_program_holds_is_not_replaced() {

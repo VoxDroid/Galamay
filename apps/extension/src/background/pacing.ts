@@ -23,7 +23,8 @@ export const PACING_SPREAD = 0.25;
 
 /** The gap a site has when the user set none. */
 export function pacingDefaultMs(site: string): number {
-  return Object.hasOwn(PACING_SITE_DEFAULTS, site) ? (PACING_SITE_DEFAULTS[site] ?? PACING_DEFAULT_MS) : PACING_DEFAULT_MS;
+  const own = Object.hasOwn(PACING_SITE_DEFAULTS, site) ? PACING_SITE_DEFAULTS[site] : undefined;
+  return own ?? PACING_DEFAULT_MS;
 }
 
 /** The gap in force on a site: what the user set (`set`), or the site's default when nothing is set. */
@@ -45,11 +46,10 @@ export function pacingMs(v: unknown): number {
  * for it.
  */
 export class Pacer {
-  private readonly last = new Map<string, number>();
+  /** Each site's last send: when it started, and its extra hold as a fraction of the gap (0 up to `spread`). */
+  private readonly last = new Map<string, { at: number; extra: number }>();
   private readonly queues = new Map<string, Array<() => boolean>>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
-  /** Each site's extra hold after its last send, as a fraction of its gap (0 up to `spread`). */
-  private readonly extra = new Map<string, number>();
 
   /**
    * `spread` is the most a message is held beyond the gap, as a fraction of it: the gap is a shortest time,
@@ -80,7 +80,7 @@ export class Pacer {
     const last = this.last.get(site);
     if (last === undefined) return 0;
     const gap = this.gapOf(site);
-    return Math.max(0, last + Math.round(gap * (1 + (this.extra.get(site) ?? 0))) - this.now());
+    return Math.max(0, last.at + Math.round(gap * (1 + last.extra)) - this.now());
   }
 
   private pump(site: string): void {
@@ -100,8 +100,7 @@ export class Pacer {
       }
       const send = q.shift();
       if (send?.()) {
-        this.last.set(site, this.now());
-        this.extra.set(site, this.spread * this.random());
+        this.last.set(site, { at: this.now(), extra: this.spread * this.random() });
       }
     }
     this.queues.delete(site);

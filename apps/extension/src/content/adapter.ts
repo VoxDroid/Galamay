@@ -3620,9 +3620,8 @@ export class ChatAdapter {
       const text = this.userTextOf(u);
       if (text === '') unfilled.add(u);
       else {
-        const again = this.drawnAgain(u, text, users);
-        if (again === null) fresh.push(u);
-        else this.trace.add(`user_again why=${again}`);
+        if (this.drawnAgain(u, text, users)) this.trace.add('user_again why=text');
+        else fresh.push(u);
       }
     }
     for (const u of users) if (!unfilled.has(u)) this.markSeen(u);
@@ -3634,17 +3633,16 @@ export class ChatAdapter {
   }
 
   /**
-   * Whether an unseen element is a row the page took out and drew again:
-   * `key` when its list key was seen, `text` when it reads as a message
-   * already seen (and is not the last row while a send is on its way, which
-   * is where the page puts a message sent again with the same words). Null:
-   * a new message.
+   * Whether an unseen element is a row the page took out and drew again,
+   * told by its words: it reads as a message already seen, and is not the
+   * last row while a send is on its way, which is where the page puts a
+   * message sent again with the same words. A row with a list key is never
+   * told this way: a seen key makes a row seen (`isSeen`), so the key of an
+   * unseen one is new, and so is its message.
    */
-  private drawnAgain(el: Element, text: string, users: readonly Element[]): 'key' | 'text' | null {
-    const key = this.rowKey(el);
-    if (key !== null) return this.seenKeys.has(key) ? 'key' : null;
-    if (!this.seenTexts.has(this.textKey(text))) return null;
-    return this.onItsWay(Date.now()) && users.at(-1) === el ? null : 'text';
+  private drawnAgain(el: Element, text: string, users: readonly Element[]): boolean {
+    if (this.rowKey(el) !== null || !this.seenTexts.has(this.textKey(text))) return false;
+    return !(this.onItsWay(Date.now()) && users.at(-1) === el);
   }
 
   /** A message that is new on the page: Galamay's own text, the user's, or neither (history). */
@@ -4107,7 +4105,8 @@ export class ChatAdapter {
       this.unstall();
       this.hooks.onStream?.(turn, text);
     }
-    const marker = this.doneMarker(el);
+    const markerAt = this.doneMarkerAt(el);
+    const marker = markerAt !== null;
     if (marker && !generating) keepWholeCode(el, this.spec.codeBlock);
     const history = !generating && !this.current.watched && (marker || (!this.spec.replyDone && text.length > 0));
     if (!this.current.traced) this.noteReplySeen(this.current, el, turn, history);
@@ -4125,9 +4124,9 @@ export class ChatAdapter {
       return;
     }
     if (!marker) this.current.watched = true;
-    if (marker && !this.current.markerNoted) {
+    if (markerAt !== null && !this.current.markerNoted) {
       this.current.markerNoted = true;
-      this.trace.add(`done_marker turn=${turn} chars=${text.length} in=${this.doneMarkerAt(el) ?? 'none'}`);
+      this.trace.add(`done_marker turn=${turn} chars=${text.length} in=${markerAt}`);
     }
     if (generating) {
       // Quiet time counts only once the page stopped writing.

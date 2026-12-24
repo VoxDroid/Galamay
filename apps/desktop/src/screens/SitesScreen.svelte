@@ -28,8 +28,8 @@
   let error = $state<string | null>(null);
 
   /** The chats of a site that the extension reports on its session now. */
-  function chatsOf(id: string): NonNullable<typeof view>['chats'] {
-    return view?.chats.filter((c) => c.present && c.chat.site === id) ?? [];
+  function chatsOf(known: NonNullable<typeof view>, id: string): NonNullable<typeof view>['chats'] {
+    return known.chats.filter((c) => c.present && c.chat.site === id);
   }
 
   async function open(id: string): Promise<void> {
@@ -53,7 +53,7 @@
   {:else}
     <ul class="list" data-testid="site-list">
       {#each view.sites as site (site.id)}
-        {@const chats = chatsOf(site.id)}
+        {@const chats = chatsOf(view, site.id)}
         <li class="card site" data-testid="site-row" data-site={site.id} data-open={chats.length > 0}>
           <div class="head">
             <span class="strong" data-testid="site-name"><SafeText value={site.name} max={64} oneLine /></span>
@@ -79,7 +79,7 @@
                     {#if c.mode}<span class="muted" data-testid="site-chat-mode">{SITE_MODE_WORDS[c.mode]}</span>{/if}
                   </p>
                   <p class="sm" data-testid="site-chat-state">
-                    <span class="strong">{words.word}</span>{#if words.needs}<span class="muted">: {words.needs}</span>{/if}
+                    <span class="strong">{words.word}</span>{#if words.needs}<span class="muted">{`: ${words.needs}`}</span>{/if}
                   </p>
                   {#if c.hidden}<p class="sm muted" data-testid="site-chat-hidden">{TAB_HIDDEN_WORDS}</p>{/if}
                   <p class="xs muted" data-testid="site-chat-check">

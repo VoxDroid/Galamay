@@ -90,7 +90,12 @@ fn hash_stream(mut f: impl Read) -> io::Result<[u8; 32]> {
 /// The mark of the file at `path` now. A folder or a missing file is an
 /// error.
 pub(crate) fn mark_of(path: &Path, hash_max: u64) -> io::Result<Mark> {
-    let f = File::open(path)?;
+    mark_of_open(File::open(path)?, hash_max)
+}
+
+/// The mark of what `f` is open on. Some systems open a folder as they open a
+/// file, so what is held is looked at, not the name.
+fn mark_of_open(f: File, hash_max: u64) -> io::Result<Mark> {
     let meta = f.metadata()?;
     if !meta.is_file() {
         return Err(io::Error::other("not a file"));
@@ -167,22 +172,19 @@ impl Seen {
             g.used.remove(i);
         }
         g.used.push_back(chat.to_owned());
-        while g.used.len() > CHATS_MAX {
-            if let Some(old) = g.used.pop_front() {
-                g.chats.remove(&old);
-            }
+        let g = &mut *g;
+        let excess = g.used.len().saturating_sub(CHATS_MAX);
+        for old in g.used.drain(..excess) {
+            g.chats.remove(&old);
         }
         let files = g.chats.entry(chat.to_owned()).or_default();
         if files.marks.insert(path.to_path_buf(), mark).is_some() {
-            if let Some(i) = files.order.iter().position(|p| p == path) {
-                files.order.remove(i);
-            }
+            files.order.retain(|p| p != path);
         }
         files.order.push_back(path.to_path_buf());
-        while files.order.len() > PATHS_PER_CHAT {
-            if let Some(old) = files.order.pop_front() {
-                files.marks.remove(&old);
-            }
+        let excess = files.order.len().saturating_sub(PATHS_PER_CHAT);
+        for old in files.order.drain(..excess) {
+            files.marks.remove(&old);
         }
     }
 
@@ -515,5 +517,24 @@ mod last_tests {
         s.record("a", Path::new("/d/x"), Mark::Hash([0; 32]));
         s.forget_under("b", Path::new("/d"));
         assert!(s.get("a", Path::new("/d/x")).is_some());
+    }
+
+    #[test]
+    fn a_folder_has_no_mark() {
+        let d = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        let held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_FLAG_BACKUP_SEMANTICS, which lets a folder be opened.
+            std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(0x0200_0000)
+                .open(d.path())
+                .unwrap()
+        };
+        #[cfg(not(windows))]
+        let held = File::open(d.path()).unwrap();
+        let why = mark_of_open(held, 1024).unwrap_err();
+        assert_eq!(why.to_string(), "not a file");
     }
 }

@@ -14,8 +14,47 @@ All notable changes to Galamay. The format follows
 ### Changed
 
 - The documents match version 0.4.0: what each approval mode asks about, hooks,
-  what goes to other chats and programs, every file Galamay keeps, and how much
-  of the code the tests go through.
+  what goes to other chats and programs, and every file Galamay keeps.
+- The tests go through every line, branch, region and function of the program on
+  Windows, Linux and macOS together, and a check on GitHub keeps it so.
+
+### Fixed
+
+- A script that a tool server gets (for Blender, for example) is shown line by
+  line before you allow it, with all its spaces. It was one long line of JSON, and
+  the app left out repeated spaces, there and in text for the clipboard.
+- Gemini asks a guest to sign in after a few messages. Galamay now says so, on the
+  page and in the side panel; the chat looked idle before.
+- The app's title bar: "Connected" stands level with the buttons beside it.
+- The arm on Home no longer lies over the scrollbar.
+- With one chat open in two tabs, approving a plan could approve a newer one that
+  had just taken its place and that you had not seen. Only the plan you were shown
+  is approved now.
+- When you rejected a plan with a note and the AI sent a newer plan right after,
+  the call that was waiting could be told only that a newer plan took its place.
+  Your answer and your note now always reach it.
+- "Clear now" for process logs no longer deletes the file a running terminal
+  line saves its folder and variables to, or the log of a program that starts
+  while the logs are being deleted.
+- Asking for the facts of the system could wait far past its time limit when a
+  program asked for its version left a helper running. What such a program
+  starts is now ended with it.
+- A Stop or a Quit that came just while a command was being started was lost: the
+  command went on, and quitting could take 20 seconds.
+- A note typed for one plan stayed in the box when the AI sent a newer plan. Each
+  plan starts with an empty note now.
+- Unpacking an archive could replace a file that was made under the new folder's
+  name while it was unpacking (Windows). That file is now left as it is, and
+  nothing is unpacked there.
+- A file that you saved while Galamay waited for another program, a virus scanner
+  for example, before it replaced that file could be overwritten (Windows). Your
+  save is kept now.
+- After a crash during the undo of a change to a file that had been empty, the
+  file could stay empty, with your later version beside it under a temporary
+  name. Your version is put back now.
+- A crash at the wrong moment of a move to another drive could leave an empty file
+  and a temporary one at the old place.
+- On macOS, a name that is too long is now said in plain words, not in the system's.
 
 ## [0.4.0] - 2026-12-23
 

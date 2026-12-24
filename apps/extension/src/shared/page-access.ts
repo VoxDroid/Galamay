@@ -115,21 +115,18 @@ export async function endAccess(api: AccessApi, ids: readonly string[], opts: { 
   const now = opts.now ?? Date.now();
   // A question remembered too long is forgotten first: what is allowed by then, the user has allowed by hand.
   const expired = (e: AccessEntry): boolean => e.state === 'orphaned' && now - e.at >= ORPHAN_MS;
-  const keys: string[] = [];
+  const ours: Array<readonly [string, AccessEntry]> = [];
   for (const k of ids.map(accessKey)) {
     const e = before[k];
     if (e === undefined) continue;
     if (expired(e)) await api.drop(k);
-    else keys.push(k);
+    else ours.push([k, e]);
   }
-  if (keys.length === 0) return;
+  if (ours.length === 0) return;
   // Marked first, so that two ending at once do not each leave the other's in place.
-  for (const k of keys) {
-    const e = before[k];
-    if (e) await api.set(k, { ...e, state: 'ending' });
-  }
+  for (const [k, e] of ours) await api.set(k, { ...e, state: 'ending' });
   const entries = await api.all();
-  const mine = new Set(keys);
+  const mine = new Set(ours.map(([k]) => k));
   const list = Object.entries(entries);
   const open = list.filter(([k, e]) => !mine.has(k) && e.state === 'open').map(([, e]) => e);
   const required = api.required();
@@ -144,7 +141,7 @@ export async function endAccess(api: AccessApi, ids: readonly string[], opts: { 
   if (remove.permissions.length > 0 || remove.origins.length > 0) await removeAccess(api, remove);
   const left = await api.granted();
   const latest = await api.all();
-  for (const k of keys) {
+  for (const k of mine) {
     const e = latest[k];
     // Written again meanwhile (its panel asked for more): it is that panel's once more.
     if (!e || e.state !== 'ending') continue;

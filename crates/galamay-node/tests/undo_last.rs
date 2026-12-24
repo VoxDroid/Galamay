@@ -587,3 +587,31 @@ fn a_note_that_only_mentions_a_worktree_is_still_a_note() {
     let e = damage(e, step, "extra", json!({"worktree": {}}));
     assert!(e.node.journal("t").unwrap().iter().any(|r| r.step == step));
 }
+
+#[test]
+fn when_nothing_can_be_put_in_place_the_reason_says_where_the_file_is() {
+    let e = Env::new();
+    fs::write(e.sp("a.txt"), "old").unwrap();
+    e.ok1(
+        "t",
+        "fs.write",
+        json!({"path": e.p("a.txt"), "content": "new", "overwrite": true}),
+    );
+    let under = fs::canonicalize(&e.scope).unwrap();
+    let _no = galamay_node::fault::arm("durable.place", &under, 0, std::io::ErrorKind::StorageFull);
+    let report = e.node.undo("t", None).unwrap();
+    assert_eq!(report.failed.len(), 1, "{report:?}");
+    let reason = &report.failed[0].reason;
+    assert!(
+        reason.starts_with("The old content could not be put back ("),
+        "{reason}"
+    );
+    // Nothing is lost: what was in the file is at the place the reason names.
+    let aside = reason
+        .split("and is now ")
+        .nth(1)
+        .unwrap()
+        .trim_end_matches('.');
+    assert_eq!(fs::read_to_string(aside).unwrap(), "new");
+    assert!(!e.sp("a.txt").exists());
+}

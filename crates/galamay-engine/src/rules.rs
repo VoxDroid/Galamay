@@ -210,8 +210,9 @@ impl Inner {
             self.unread = false;
         }
         let tmp = self.dir.join(format!("{COMMAND_RULES_FILE}.tmp"));
-        let bytes = serde_json::to_vec_pretty(&next).map_err(|e| e.to_string())?;
-        std::fs::write(&tmp, bytes)
+        serde_json::to_vec_pretty(&next)
+            .map_err(std::io::Error::from)
+            .and_then(|bytes| std::fs::write(&tmp, bytes))
             .and_then(|()| std::fs::rename(&tmp, self.dir.join(COMMAND_RULES_FILE)))
             .map_err(failed)?;
         self.file = next;

@@ -24,7 +24,7 @@ import { NOT_IN_USE, SWITCHED_OFF, type Mode } from '../shared/internal.ts';
 export interface EngageTarget {
   setActive(on: boolean): void;
   chatId(): string | null;
-  offError: string;
+  sayOff(words: string): void;
 }
 
 /** How often the address is looked at while Galamay is not used in the chat shown. */
@@ -106,7 +106,7 @@ export class Engagement {
 
   /** Switches the adapter on or off for the conversation shown, and tells the background when that changed. */
   apply(): void {
-    this.target.offError = this.mode === 'off' ? SWITCHED_OFF : NOT_IN_USE;
+    this.target.sayOff(this.mode === 'off' ? SWITCHED_OFF : NOT_IN_USE);
     this.target.setActive(this.wanted);
     const now = { on: this.inUse, chatId: this.target.chatId() };
     if (this.told === null || this.told.on !== now.on || this.told.chatId !== now.chatId) {

@@ -17,9 +17,14 @@
   import Pieces from './Pieces.svelte';
   import type { GlyphName } from '../../generated/glyphs.ts';
 
-  // `scrolled` moves the picture; `scrollNow` is asked when places are measured, because the
-  // event that sets `scrolled` comes a moment after the page was scrolled or exchanged.
-  let { app, scrolled, scrollNow, onopen }: { app: AppState; scrolled: number; scrollNow: () => number; onopen: () => void } = $props();
+  // `scrolled` moves the picture. Where places are measured the page itself is asked how far
+  // it is scrolled: the event that sets `scrolled` comes a moment after it was scrolled or exchanged.
+  let { app, scrolled, onopen }: { app: AppState; scrolled: number; onopen: () => void } = $props();
+
+  interface Surface {
+    stage: Stage;
+    layer: HTMLElement;
+  }
 
   interface Item {
     key: string;
@@ -50,38 +55,38 @@
   let eyelet = $state<SVGGElement | null>(null);
   let label = $state<HTMLElement | null>(null);
   let shown = $state<Item | null>(null);
-  let stage: Stage | null = null;
+  /** The arm and the layer it is drawn on, while there is one. */
+  let surface: Surface | null = null;
   let reduced = $state(false);
   /** Where the arm rests, for the pages that scroll under it. */
   let onHome = $state(false);
   /** Where the page begins, below any bar over it: on Home the arm is part of the page and goes under the bar with it. */
   let pageTop = $state(0);
+  /** How wide the page's scrollbar is: the arm comes from behind it, never over it. */
+  let pageBar = $state(0);
 
-  /** The words on the tag, with hidden characters shown as everywhere else. */
-  const words = $derived(cutEnd(proseParts(shown?.text ?? '', true), 140));
   const calm = $derived(reduced || app.look.style === 'still');
 
-  function rectOf(el: Element): Rect {
+  function rectOf(on: Surface, el: Element): Rect {
     const a = el.getBoundingClientRect();
-    const b = root?.getBoundingClientRect() ?? { left: 0, top: 0 };
+    const b = on.layer.getBoundingClientRect();
     return { x: a.left - b.left, y: a.top - b.top, w: a.width, h: a.height };
   }
 
   /** The right edge of the words of an element, not of its box. */
-  function wordsRight(el: Element): number {
+  function wordsRight(on: Surface, el: Element): number {
     const r = document.createRange();
     r.selectNodeContents(el);
-    return r.getBoundingClientRect().right - (root?.getBoundingClientRect().left ?? 0);
+    return r.getBoundingClientRect().right - on.layer.getBoundingClientRect().left;
   }
 
-  function restFor(screen: string, has: boolean): Rest {
-    if (!root) return { kind: 'none' };
-    const width = root.clientWidth;
+  function restFor(on: Surface, screen: string, has: boolean): Rest {
+    const width = on.layer.clientWidth;
     if (screen === 'status') {
       const hero = document.querySelector('[data-hero]');
       if (!hero) return { kind: 'none' };
-      const top = rectOf(hero).y + scrollNow();
-      const right = Math.max(...[...hero.querySelectorAll('[data-clear]')].map(wordsRight), 0);
+      const top = rectOf(on, hero).y + (hero.closest('main')?.scrollTop ?? 0);
+      const right = Math.max(...[...hero.querySelectorAll('[data-clear]')].map((el) => wordsRight(on, el)), 0);
       // No room beside the words: the arm stays out of the window.
       if (right + (has ? TAG_WIDTH + 40 : 170) > width) return { kind: 'none' };
       if (!has) return { kind: 'coil', y: top + 212 };
@@ -89,28 +94,31 @@
     }
     if (screen === 'approvals' || !has) return { kind: 'none' };
     const last = document.querySelector('[data-rail-end]');
-    const y = root.clientHeight - (stage?.waitHeight ?? 110) - 18;
+    const y = on.layer.clientHeight - on.stage.waitHeight - 18;
     // Under the menu, when there is room there.
-    if (!last || rectOf(last).y + 46 > y) return { kind: 'none' };
+    if (!last || rectOf(on, last).y + 46 > y) return { kind: 'none' };
     return { kind: 'wait', x: 15, y };
   }
 
-  function measurePage(): void {
+  function measurePage(on: Surface): void {
     const page = document.querySelector('main');
-    pageTop = page ? Math.max(0, rectOf(page).y) : 0;
+    pageTop = page ? Math.max(0, rectOf(on, page).y) : 0;
+    pageBar = page ? page.offsetWidth - page.clientWidth : 0;
   }
 
   function settle(): void {
-    if (!stage || !root) return;
+    const on = surface;
+    if (!on) return;
     const item = waiting;
     onHome = app.screen === 'status';
     if (item) shown = item;
-    measurePage();
+    measurePage(on);
     // The words are drawn first: the tag's height comes from them.
     void tick().then(() => {
-      if (!stage) return;
-      const rest = restFor(app.screen, item !== null);
-      stage.settle(rest, item !== null && (rest.kind === 'hold' || rest.kind === 'wait'));
+      const now = surface;
+      if (!now) return;
+      const rest = restFor(now, app.screen, item !== null);
+      now.stage.settle(rest, item !== null && (rest.kind === 'hold' || rest.kind === 'wait'));
     });
   }
 
@@ -125,7 +133,7 @@
 
   function setUp(layer: HTMLElement, parts: ConstructorParameters<typeof Stage>[0]): () => void {
     const s = new Stage(parts);
-    stage = s;
+    surface = { stage: s, layer };
     const query = window.matchMedia('(prefers-reduced-motion: reduce)');
     const motion = (): void => {
       reduced = query.matches;
@@ -150,7 +158,7 @@
       window.removeEventListener('pointermove', move);
       size.disconnect();
       s.stop();
-      stage = null;
+      surface = null;
     };
   }
 
@@ -162,16 +170,17 @@
   $effect(() => {
     const { screen, key } = now;
     void tick().then(() => {
-      if (!stage) return;
-      stage.calm = calm;
+      const on = surface;
+      if (!on) return;
+      on.stage.calm = calm;
       const was = before;
       before = { screen, key };
       if (screen === 'approvals') {
         onHome = false;
         const card = document.querySelector('[data-testid="approval-call"], [data-testid="plan"]');
-        if (was.screen !== 'approvals' && key !== null && card && stage.hasTag) stage.open(rectOf(card));
-        else if (key !== null) stage.clear();
-        else if (was.screen !== 'approvals') stage.settle({ kind: 'none' }, false);
+        if (was.screen !== 'approvals' && key !== null && card && on.stage.hasTag) on.stage.open(rectOf(on, card));
+        else if (key !== null) on.stage.clear();
+        else if (was.screen !== 'approvals') on.stage.settle({ kind: 'none' }, false);
         return;
       }
       settle();
@@ -186,8 +195,9 @@
       const ids = new Set(a.calls);
       const open = app.approvals.flatMap((p) => p.calls).filter((c) => !ids.has(c.call_id)).length + app.pendingPlans.length;
       const card = document.querySelector(`[data-call="${CSS.escape(a.calls[0] ?? '')}"]`);
-      if (!stage || app.screen !== 'approvals' || open > 0 || !card) return;
-      const from = rectOf(card);
+      const on = surface;
+      if (!on || app.screen !== 'approvals' || open > 0 || !card) return;
+      const from = rectOf(on, card);
       const into = document.querySelector('[data-testid="tab-history"]');
       const n = a.calls.length;
       const many = { n: String(n) };
@@ -201,8 +211,9 @@
             : tr('Denied: {what}', { what: a.text });
       shown = { key: 'answered', glyph: a.allow ? 'approve' : 'deny', text, tone: a.allow ? 'yes' : 'no' };
       void tick().then(() => {
-        if (!stage || !root) return;
-        stage.carry(from, a.allow && into ? rectOf(into) : null, () => {
+        const now = surface;
+        if (!now) return;
+        now.stage.carry(from, a.allow && into ? rectOf(now, into) : null, () => {
           into?.classList.remove('bump');
           requestAnimationFrame(() => into?.classList.add('bump'));
         });
@@ -212,7 +223,7 @@
 </script>
 
 {#if hasArm(app.look)}
-  <div class="stage" bind:this={root} aria-hidden="true" data-testid="stage" style:clip-path={onHome && pageTop > 0 ? `inset(${String(pageTop)}px 0 0 0)` : null}>
+  <div class="stage" bind:this={root} aria-hidden="true" data-testid="stage" style:clip-path={onHome && pageTop + pageBar > 0 ? `inset(${String(pageTop)}px ${String(pageBar)}px 0 0)` : null}>
     <div class="layers" style:transform={onHome ? `translateY(${-scrolled}px)` : null}>
       <canvas bind:this={back}></canvas>
       <button type="button" class="tag" tabindex="-1" data-tone={shown?.tone} bind:this={tag} hidden onclick={onopen}>
@@ -226,6 +237,7 @@
         </svg>
         <span class="label" bind:this={label}>
           {#if shown}
+            {@const words = cutEnd(proseParts(shown.text, true), 140)}
             <Glyph name={shown.glyph} size={24} />
             <span class="words untrusted"><Pieces pieces={words.shown} />{#if words.cut}{'\u{2026}'}{/if}</span>
           {/if}

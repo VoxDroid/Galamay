@@ -53,8 +53,9 @@ pnpm e2e          # Playwright in Chromium
 In `apps/desktop`, `pnpm check` runs every check of the app in order, from
 the emoji check to the real-window tests (see its
 [README](apps/desktop/README.md)). In `tests/e2e`, `pnpm e2e` runs the
-end-to-end suite (see its [README](tests/e2e/README.md)). What the tests cover
-and what they leave out is in [docs/testing.md](docs/testing.md).
+end-to-end suite (see its [README](tests/e2e/README.md)). A pull request
+must leave no line, branch, region or function of the program without a test;
+[docs/testing.md](docs/testing.md) says how that is measured.
 
 In `i18n`, `pnpm check --complete` and `pnpm test`. A new or changed text of
 the window or the side panel needs its translations, or the check on GitHub

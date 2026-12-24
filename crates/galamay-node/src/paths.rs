@@ -406,7 +406,12 @@ fn read_identity(p: &Path) -> io::Result<(String, bool)> {
             "identity read refused by a test",
         ));
     }
-    Ok(match file_id::get_file_id(p)? {
+    Ok(id_of(file_id::get_file_id(p)?, p))
+}
+
+/// The identity the system gave for `p` as text, and whether it is zero.
+fn id_of(id: file_id::FileId, p: &Path) -> (String, bool) {
+    match id {
         file_id::FileId::Inode {
             device_id,
             inode_number,
@@ -436,7 +441,7 @@ fn read_identity(p: &Path) -> io::Result<(String, bool)> {
             format!("winx:{volume_serial_number}:{file_id}"),
             file_id == 0,
         ),
-    })
+    }
 }
 
 /// The identity of a folder about to be granted (section 7 item 2): read
@@ -782,13 +787,10 @@ fn windows_full_form(p: &Path) -> PathBuf {
                 let cand = out.join(n);
                 match fs::symlink_metadata(&cand) {
                     Ok(meta) if !meta.file_type().is_symlink() => {
-                        match fs::canonicalize(&cand)
+                        let long = fs::canonicalize(&cand)
                             .ok()
-                            .and_then(|real| real.file_name().map(std::ffi::OsStr::to_os_string))
-                        {
-                            Some(long) => out.push(long),
-                            None => out.push(n),
-                        }
+                            .and_then(|real| real.file_name().map(std::ffi::OsStr::to_os_string));
+                        out.push(long.as_deref().unwrap_or(n));
                     }
                     Ok(_) => out.push(n),
                     Err(_) => {
@@ -878,7 +880,8 @@ pub(crate) fn walk_folders(
             Err(e) if is_missing(&e) => continue,
             Err(e) => return Err(e),
         };
-        if !meta.is_dir() || meta.file_type().is_symlink() {
+        // A link is not a folder by its own metadata.
+        if !meta.is_dir() {
             continue;
         }
         let id = identity(a)?;
@@ -1363,6 +1366,28 @@ mod tests {
                 .contains("could not tell what kind of drive")
         );
     }
+
+    #[test]
+    fn a_home_too_short_to_stand_for_is_left_as_it_is_and_case_counts_where_it_does() {
+        let text = "see /Home/me/a and /home/me/b";
+        assert_eq!(tilde_on(false, "see /x/a", Path::new("/x")), "see /x/a");
+        assert_eq!(
+            tilde_on(false, text, Path::new("/home/me")),
+            "see /Home/me/a and ~/b"
+        );
+        assert_eq!(
+            tilde_on(true, text, Path::new("/home/me")),
+            "see ~/a and ~/b"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_letter_with_no_slash_after_it_is_no_path() {
+        assert!(parse("//?/C:", None).is_ok());
+        let why = parse("//?/C:folder", None).unwrap_err();
+        assert!(why.ends_with("is not a valid path."), "{why}");
+    }
 }
 
 /// Section 5 and PRIVACY.md: `text` for the AI with the user's home folder
@@ -1385,19 +1410,20 @@ pub fn home_as_tilde(text: &str, home: &Path) -> String {
 }
 
 fn tilde_for(text: &str, home: &Path) -> String {
+    tilde_on(cfg!(any(windows, target_os = "macos")), text, home)
+}
+
+/// [`tilde_for`] on a system that takes no notice of letter case (`folds`),
+/// or does.
+fn tilde_on(folds: bool, text: &str, home: &Path) -> String {
     let shown = display_full(home);
     let shown = shown.trim_end_matches('/');
     let home: Vec<char> = shown.chars().collect();
     if !shown.contains('/') || home.len() < 3 {
         return text.to_owned();
     }
-    let same = |a: char, b: char| {
-        if cfg!(any(windows, target_os = "macos")) {
-            a == b || a.to_lowercase().eq(b.to_lowercase())
-        } else {
-            a == b
-        }
-    };
+    // Where the system takes no notice of letter case, so does this.
+    let same = |a: char, b: char| a == b || (folds && a.to_lowercase().eq(b.to_lowercase()));
     let opens = |c: char| c.is_whitespace() || "\"'`([{<".contains(c);
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
@@ -1947,5 +1973,145 @@ mod drive_tests {
         };
         let e = resolve(&parse(&format!("{letter}:/x"), None).unwrap()).unwrap_err();
         assert!(e.contains("cannot be reached"), "{e}");
+    }
+}
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+
+    #[test]
+    fn what_the_system_calls_a_file_is_written_as_one_text_each() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("f");
+        fs::write(&p, "x").unwrap();
+        let (text, zero) = id_of(file_id::FileId::new_inode(3, 7), &p);
+        assert!(text.starts_with("unix:3:7:"), "{text}");
+        assert!(!zero);
+        // A file that is gone has no time of birth to tell it by.
+        let (text, zero) = id_of(file_id::FileId::new_inode(3, 0), &d.path().join("gone"));
+        assert_eq!((text.as_str(), zero), ("unix:3:0:", true));
+        assert_eq!(
+            id_of(file_id::FileId::new_low_res(1, 2), &p),
+            ("win:1:2".to_string(), false)
+        );
+        assert!(id_of(file_id::FileId::new_low_res(1, 0), &p).1);
+        assert_eq!(
+            id_of(file_id::FileId::new_high_res(1, 2), &p),
+            ("winx:1:2".to_string(), false)
+        );
+        assert!(id_of(file_id::FileId::new_high_res(1, 0), &p).1);
+    }
+
+    /// A resolved path never goes back up out of a folder that is not there,
+    /// and the top has nothing above it.
+    #[test]
+    fn two_dots_are_followed_in_folders_that_exist_only() {
+        let d = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(d.path()).unwrap();
+        fs::create_dir(base.join("sub")).unwrap();
+        let below = |root: &Path, comps: &[&str]| {
+            resolve(&Parsed {
+                root: root.to_path_buf(),
+                comps: comps.iter().map(|c| (*c).to_string()).collect(),
+            })
+        };
+        let out = below(&base, &["sub", "..", "new"]).unwrap();
+        assert_eq!(out.path, base.join("new"));
+        assert_eq!(out.missing, 1);
+        let not = below(&base, &["none", "..", "sub"])
+            .map(|r| r.path)
+            .unwrap_err();
+        assert!(not.contains("back out with `..`"), "{not}");
+        let top = base.ancestors().last().unwrap();
+        let out = below(top, &[".."]).unwrap();
+        assert!(same_entry(&out.path, top), "{:?}", out.path);
+    }
+
+    #[test]
+    fn only_a_browser_profile_is_protected_by_these_names() {
+        let protected = |p: &str| {
+            let names: Vec<String> = p.split('/').map(str::to_string).collect();
+            sensitive_in_names(&names).is_some()
+        };
+        for p in [
+            "h/.config/chromium",
+            "h/.var/app/x/config/chromium",
+            "h/snap/chromium/common/chromium",
+        ] {
+            assert!(protected(p), "{p}");
+        }
+        for p in [
+            "h/config/chromium",
+            "h/chromium/other/chromium",
+            "h/chromium/common/other",
+        ] {
+            assert!(!protected(p), "{p}");
+        }
+    }
+
+    #[test]
+    fn the_home_folder_is_written_as_a_tilde_where_the_path_ends_there() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let shown = display_full(&home);
+        let h = shown.trim_end_matches('/');
+        for after in ["", "/a", " b", ")", ".", ". c", ".) ", "!\t", "?]"] {
+            assert_eq!(
+                tilde_for(&format!("in {h}{after}"), &home),
+                format!("in ~{after}"),
+                "{after:?}"
+            );
+        }
+        for after in ["x", ".x", "..", "-old"] {
+            let text = format!("in {h}{after}");
+            assert_eq!(tilde_for(&text, &home), text, "{after:?}");
+        }
+        // Too short, or no folder at all: nothing is replaced.
+        let top = d.path().ancestors().last().unwrap();
+        for home in [top, Path::new("relative")] {
+            let text = format!("in {}", home.display());
+            assert_eq!(tilde_for(&text, home), text);
+        }
+    }
+
+    #[test]
+    fn a_read_result_of_one_line_is_written_with_the_tilde_too() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let h = display_full(&home);
+        let h = h.trim_end_matches('/');
+        let line = format!("{h}/a is empty.");
+        assert_eq!(
+            result_body_for_ai("fs.read", true, &line, &home),
+            "~/a is empty."
+        );
+        let body = format!("{line}\n{h}/b");
+        assert_eq!(
+            result_body_for_ai("fs.read", true, &body, &home),
+            format!("~/a is empty.\n{h}/b")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_form_with_more_after_the_colon_is_no_path() {
+        let not = parse("//?/C:more/x", None).map(|p| p.root).unwrap_err();
+        assert!(not.contains("is not a valid path"), "{not}");
+    }
+
+    /// A short name is made long where the entry is there, and left as it is
+    /// for a link, so that the link is still seen as one.
+    #[cfg(windows)]
+    #[test]
+    fn a_name_with_a_tilde_keeps_the_name_it_has_when_it_is_the_long_one() {
+        let d = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(d.path()).unwrap();
+        fs::write(base.join("a~1.txt"), "x").unwrap();
+        fs::create_dir(base.join("target")).unwrap();
+        crate::test_link::dir_link(&base.join("l~1"), &base.join("target"));
+        for name in ["a~1.txt", "l~1", "none~1"] {
+            assert_eq!(full_form(&base.join(name)), base.join(name), "{name}");
+        }
     }
 }

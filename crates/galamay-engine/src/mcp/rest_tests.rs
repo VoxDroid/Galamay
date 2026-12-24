@@ -686,3 +686,455 @@ async fn a_server_list_that_cannot_be_read_is_put_aside_before_one_is_saved() {
         .any(|e| std::fs::read_to_string(e.path()).is_ok_and(|t| t == "not json"));
     assert!(kept, "the unreadable list was not kept");
 }
+
+#[test]
+fn a_result_of_files_only_has_no_sentence_added() {
+    let r = json!({"content": [{"type": "image", "data": "aGk=", "mimeType": "image/png"}]});
+    let out = result_output("s", "t", &r, 0, false);
+    assert!(out.ok);
+    assert_eq!(out.text, "");
+    assert_eq!(out.files.len(), 1);
+}
+
+/// An http server entry.
+fn at(url: &str) -> ServerConfig {
+    server("web", json!({"kind": "http", "url": url}), json!({}))
+}
+
+/// A server that answers the greeting with `can` and the rest with `then`.
+async fn serving(can: Value, then: impl Fn(&Value) -> Parts + Send + Sync + 'static) -> String {
+    web(move |body| greeting(body, can.clone()).unwrap_or_else(|| then(body))).await
+}
+
+fn refusal(body: &Value, message: &str) -> Parts {
+    let v = json!({"jsonrpc": "2.0", "id": body["id"],
+        "error": {"code": 1, "message": message}});
+    whole("200 OK", "application/json", &v.to_string())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_wrong_at_the_start_is_said_and_saved_servers_are_connected() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(config::MCP_SERVERS_FILE), "no").unwrap();
+    std::fs::write(dir.path().join(oauth::MCP_SIGNIN_FILE), "no").unwrap();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let (_mcp, warning) = Mcp::open(dir.path(), "1", tx);
+    let warning = warning.unwrap();
+    assert!(warning.contains("connected servers"), "{warning}");
+    assert!(warning.contains("sign-ins to tool servers"), "{warning}");
+
+    let url = serving(json!({}), |body| {
+        result(body, json!({"tools": [{"name": "t"}]}))
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    McpConfig {
+        servers: vec![at(&url)],
+    }
+    .save(dir.path())
+    .unwrap();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let (mcp, warning) = Mcp::open(dir.path(), "1", tx);
+    assert_eq!(warning, None);
+    let rig = Rig { mcp, _dir: dir };
+    let s = rig.until("ready", |s| s.state == "ready").await;
+    // A server that names no capability at all is still asked for tools.
+    assert_eq!(s.tools.len(), 1);
+}
+
+#[tokio::test]
+async fn a_server_list_that_cannot_be_saved_is_refused_and_says_why() {
+    let (rig, _rx) = Rig::new();
+    let mut wrong = local("web");
+    wrong.name = "Not A Name".into();
+    let why = rig
+        .mcp
+        .set_config(McpConfig {
+            servers: vec![wrong],
+        })
+        .unwrap_err();
+    assert!(why.contains("Not A Name"), "{why}");
+    assert!(rig.mcp.config().servers.is_empty());
+
+    let tmp = rig._dir.path().join("mcp-servers.json.tmp");
+    std::fs::create_dir(tmp).unwrap();
+    let why = rig.mcp.set_config(McpConfig::default()).unwrap_err();
+    assert!(
+        why.starts_with("the connected servers could not be saved ("),
+        "{why}"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(config::MCP_SERVERS_FILE);
+    std::fs::write(&file, "not json").unwrap();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let (mcp, _) = Mcp::open(dir.path(), "1", tx);
+    let armed = galamay_node::fault::arm(
+        "mcp.put_aside",
+        dir.path(),
+        0,
+        std::io::ErrorKind::PermissionDenied,
+    );
+    let why = mcp.set_config(McpConfig::default()).unwrap_err();
+    assert!(why.contains("could not be put aside"), "{why}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "not json");
+    drop(armed);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_does_not_list_its_tools_or_answer_in_time_has_failed() {
+    let url = serving(json!({"tools": {}}), |body| refusal(body, "not today")).await;
+    let (rig, _rx) = Rig::new();
+    rig.set(vec![at(&url)]);
+    let s = rig.until("failed", |s| s.state == "failed").await;
+    assert!(s.error.as_ref().unwrap().contains("not today"), "{s:?}");
+
+    let slow = web(|_| vec![(Duration::from_secs(30), Vec::new())]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let limits = Limits {
+        connect: Duration::from_millis(100),
+        ..Limits::default()
+    };
+    let (mcp, _) = Mcp::open_with(dir.path(), "1", tx, limits);
+    let rig = Rig { mcp, _dir: dir };
+    rig.set(vec![at(&slow)]);
+    let s = rig.until("failed", |s| s.state == "failed").await;
+    assert_eq!(
+        s.error.as_deref(),
+        Some("the server did not answer within 0 seconds")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_that_is_replaced_while_it_is_made_changes_nothing() {
+    let (asked, mut was_asked) = mpsc::unbounded_channel();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    // The list is the last thing a connection asks for: it is held back until
+    // the connection has been replaced.
+    let url = serving(json!({"tools": {}}), move |body| {
+        let _ = asked.send(());
+        tokio::task::block_in_place(|| hold(&held));
+        result(body, json!({"tools": [{"name": "t"}]}))
+    })
+    .await;
+    let (rig, _rx) = Rig::new();
+    let at_rest = Arc::strong_count(&rig.mcp.inner);
+    rig.set(vec![at(&url)]);
+    within(was_asked.recv()).await.unwrap();
+    assert_eq!(rig.status().state, "connecting");
+    let mut off = at(&url);
+    off.enabled = false;
+    rig.set(vec![off]);
+    release.send(()).unwrap();
+    // Until the task that was making the old connection has ended.
+    within(async {
+        while Arc::strong_count(&rig.mcp.inner) != at_rest {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    let s = rig.status();
+    assert_eq!(s.state, "off");
+    assert!(s.tools.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_is_asked_for_what_it_says_it_has() {
+    // Prompts only: no tools are asked for.
+    let url = serving(json!({"prompts": {}}), |body| {
+        match body["method"].as_str().unwrap() {
+            "prompts/list" => result(body, json!({"prompts": [{"name": "p"}]})),
+            other => panic!("{other} was asked"),
+        }
+    })
+    .await;
+    let (rig, _rx) = Rig::new();
+    rig.ready(&url, json!({})).await;
+    let names: Vec<String> = rig.status().tools.into_iter().map(|t| t.name).collect();
+    assert_eq!(names, ["prompts.list", "prompts.get"]);
+
+    // An empty cursor ends the list; so does a full one.
+    for (count, cursor) in [(1, ""), (MAX_TOOLS, "more")] {
+        let url = serving(json!({"tools": {}}), move |body| {
+            assert!(body["params"].get("cursor").is_none(), "asked for more");
+            let tools: Vec<Value> = (0..count)
+                .map(|i| json!({"name": format!("t{i}")}))
+                .collect();
+            result(body, json!({"tools": tools, "nextCursor": cursor}))
+        })
+        .await;
+        let (rig, _rx) = Rig::new();
+        rig.ready(&url, json!({})).await;
+        assert_eq!(rig.status().tools.len(), count);
+    }
+}
+
+/// Keeps an answer of the stand-in server back until it is released.
+fn hold(held: &Mutex<std::sync::mpsc::Receiver<()>>) {
+    let _ = lock(held).recv_timeout(Duration::from_secs(30));
+}
+
+/// What `what` gives, which must not take for ever.
+async fn within<T>(what: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(30), what)
+        .await
+        .expect("in time")
+}
+
+/// Hands `note` to the watcher of `name` as its connection would.
+async fn noted(mcp: &Mcp, name: &str, note: Note) {
+    let generation = lock(&mcp.inner.live).get(name).map_or(0, |l| l.generation);
+    let (tx, rx) = mpsc::unbounded_channel();
+    tx.send(note).unwrap();
+    drop(tx);
+    mcp.watch(name.to_owned(), generation, rx).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_list_that_cannot_be_taken_leaves_the_tools_as_they_are() {
+    let lists = Arc::new(AtomicUsize::new(0));
+    let count = lists.clone();
+    // The second list is refused, the third is held back, the fourth asks for
+    // a sign-in.
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let url = serving(json!({"tools": {}}), move |body| {
+        match count.fetch_add(1, Ordering::SeqCst) {
+            0 => result(body, json!({"tools": [{"name": "first"}]})),
+            1 => refusal(body, "busy"),
+            2 => {
+                tokio::task::block_in_place(|| hold(&held));
+                result(body, json!({"tools": [{"name": "late"}]}))
+            }
+            _ => whole("401 Unauthorized", "text/plain", ""),
+        }
+    })
+    .await;
+    let (rig, _rx) = Rig::new();
+    rig.ready(&url, json!({})).await;
+    let names = || -> Vec<String> { rig.status().tools.into_iter().map(|t| t.name).collect() };
+    let connected = lock(&rig.mcp.inner.live)["web"].client.clone();
+
+    noted(&rig.mcp, "web", Note::ListChanged).await;
+    assert_eq!(names(), ["first"]);
+
+    // The connection is another one by the time the list is there.
+    let late = noted(&rig.mcp, "web", Note::ListChanged);
+    let replaced = async {
+        // Once the third list was asked for, and before it is answered.
+        within(async {
+            while lists.load(Ordering::SeqCst) < 3 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        lock(&rig.mcp.inner.live).get_mut("web").unwrap().generation += 1;
+        release.send(()).unwrap();
+    };
+    tokio::join!(late, replaced);
+    assert_eq!(names(), ["first"]);
+
+    noted(&rig.mcp, "web", Note::ListChanged).await;
+    assert_eq!(rig.status().state, "sign_in");
+    // Its connection is gone now: a further note is not followed.
+    noted(&rig.mcp, "web", Note::ListChanged).await;
+    assert_eq!(lists.load(Ordering::SeqCst), 4);
+
+    // Nor is one of a server that is not in the list any more.
+    let kept = lock(&rig.mcp.inner.config).servers.pop().unwrap();
+    {
+        let mut live = lock(&rig.mcp.inner.live);
+        let l = live.get_mut("web").unwrap();
+        let (notes, _) = mpsc::unbounded_channel();
+        l.client = connected;
+        l.notes = Some(notes);
+    }
+    noted(&rig.mcp, "web", Note::ListChanged).await;
+    assert_eq!(kept.name, "web");
+    // A refusal for a connection that is not there changes nothing.
+    rig.mcp.need_sign_in("nobody", 1, Vec::new());
+    assert_eq!(lock(&rig.mcp.inner.live).len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_on_a_connection_that_ended_under_it_says_so() {
+    let (asked, mut called) = mpsc::unbounded_channel();
+    let url = serving(json!({"tools": {}}), move |body| {
+        match body["method"].as_str().unwrap() {
+            "tools/list" => result(body, json!({"tools": [{"name": "slow"}]})),
+            _ => {
+                let _ = asked.send(body["id"].as_u64().unwrap());
+                vec![(Duration::from_secs(20), Vec::new())]
+            }
+        }
+    })
+    .await;
+    let (rig, _rx) = Rig::new();
+    rig.ready(&url, json!({})).await;
+    let client = lock(&rig.mcp.inner.live)["web"].client.clone().unwrap();
+    // Given up once the server has the call.
+    let cancel = async {
+        let id = within(called.recv()).await.unwrap();
+        client.cancel(id, "dropped");
+    };
+    let ((out, _), ()) = tokio::join!(rig.call("slow", json!({}), None), cancel);
+    assert_eq!(
+        out.text,
+        "The call failed: the connection to the server ended."
+    );
+
+    // A connection that is known to be closed is sent nothing.
+    let ws = closing_websocket().await;
+    let (notes, mut told) = mpsc::unbounded_channel();
+    let transport = serde_json::from_value(json!({"kind": "websocket", "url": ws})).unwrap();
+    let (ended, _) = Client::connect_with(&transport, "1", notes, Auth::none())
+        .await
+        .unwrap();
+    assert!(matches!(told.recv().await, Some(Note::Closed(_))));
+    lock(&rig.mcp.inner.live).get_mut("web").unwrap().client = Some(Arc::new(ended));
+    let (out, _) = rig.call("slow", json!({}), None).await;
+    assert!(
+        out.text.starts_with("Nothing was sent: the server"),
+        "{}",
+        out.text
+    );
+}
+
+/// A WebSocket server that greets one connection and closes it.
+async fn closing_websocket() -> String {
+    use futures_util::{SinkExt as _, StreamExt as _};
+    use tokio_tungstenite::tungstenite::Message;
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let (sock, _) = listener.accept().await.unwrap();
+        #[allow(clippy::result_large_err)]
+        let answer =
+            |_: &tokio_tungstenite::tungstenite::handshake::server::Request,
+             mut res: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                res.headers_mut()
+                    .insert("sec-websocket-protocol", "mcp".parse().unwrap());
+                Ok(res)
+            };
+        let mut ws = tokio_tungstenite::accept_hdr_async(sock, answer)
+            .await
+            .unwrap();
+        while let Some(Ok(m)) = ws.next().await {
+            let Message::Text(t) = m else { continue };
+            let v: Value = serde_json::from_str(&t).unwrap();
+            if v["method"] == "initialize" {
+                let r = json!({"jsonrpc": "2.0", "id": v["id"],
+                    "result": {"protocolVersion": "2025-06-18", "capabilities": {}}});
+                ws.send(Message::text(r.to_string())).await.unwrap();
+            } else {
+                break;
+            }
+        }
+        let _ = ws.close(None).await;
+    });
+    format!("ws://127.0.0.1:{port}/")
+}
+
+#[test]
+fn a_sign_in_that_cannot_run_any_more_is_said_to_have_stopped() {
+    let first = tokio::runtime::Runtime::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mcp = {
+        let _in = first.enter();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let (mcp, _) = Mcp::open(dir.path(), "1", tx);
+        mcp.set_config(McpConfig {
+            servers: vec![at("http://127.0.0.1:9/mcp")],
+        })
+        .unwrap();
+        mcp
+    };
+    // The engine's runtime is gone: what it was to run is not run.
+    drop(first);
+    let other = tokio::runtime::Runtime::new().unwrap();
+    other.block_on(async {
+        assert_eq!(
+            mcp.sign_in_plan("web").await.unwrap_err(),
+            "the sign-in stopped"
+        );
+        assert_eq!(
+            mcp.sign_in_start("web", None, None, false)
+                .await
+                .unwrap_err(),
+            "the sign-in stopped"
+        );
+        assert_eq!(
+            mcp.sign_out("web").await.unwrap_err(),
+            "signing out stopped"
+        );
+    });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_out_says_what_could_not_be_done() {
+    // The sign-ins cannot be written.
+    let (rig, _rx) = Rig::new();
+    rig.set(vec![at("http://127.0.0.1:9/mcp")]);
+    let tmp = rig._dir.path().join("mcp-signin.json.tmp");
+    std::fs::create_dir(tmp).unwrap();
+    let why = rig.mcp.sign_out("web").await.unwrap_err();
+    assert!(why.starts_with("the sign-in could not be saved ("), "{why}");
+
+    // The server is removed while its sign-in is ended at the service.
+    let url = web(|_| {
+        let mut ok = whole("200 OK", "text/plain", "");
+        ok[0].0 = Duration::from_millis(600);
+        ok
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let saved = json!({"servers": {"web": {"url": url, "grant": {
+        "id": "1", "issuer": url, "resource": url, "token_endpoint": url,
+        "revocation_endpoint": url, "client": {"id": "c"}, "access": "a"}}}});
+    std::fs::write(dir.path().join(oauth::MCP_SIGNIN_FILE), saved.to_string()).unwrap();
+    let mut off = at(&url);
+    off.enabled = false;
+    McpConfig { servers: vec![off] }.save(dir.path()).unwrap();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let (mcp, warning) = Mcp::open(dir.path(), "1", tx);
+    assert_eq!(warning, None);
+    let remove = async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        mcp.set_config(McpConfig::default()).unwrap();
+    };
+    let (out, ()) = tokio::join!(mcp.sign_out("web"), remove);
+    assert_eq!(out.unwrap_err(), "No server is named web.");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn progress_that_does_not_change_is_reported_once() {
+    let url = serving(json!({"tools": {}}), |body| {
+        match body["method"].as_str().unwrap() {
+            "tools/list" => result(body, json!({"tools": [{"name": "work"}]})),
+            _ => {
+                let token = body["params"]["_meta"]["progressToken"].clone();
+                let note = json!({"jsonrpc": "2.0", "method": "notifications/progress",
+                    "params": {"progressToken": token, "progress": 1, "total": 2}});
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {note}\n\n"
+                );
+                let done = json!({"jsonrpc": "2.0", "id": body["id"], "result": {}});
+                vec![
+                    (Duration::ZERO, head.into_bytes()),
+                    (
+                        Duration::from_millis(2500),
+                        format!("data: {done}\n\n").into_bytes(),
+                    ),
+                ]
+            }
+        }
+    })
+    .await;
+    let (rig, _rx) = Rig::new();
+    rig.ready(&url, json!({"call_secs": 20})).await;
+    let (out, seen) = rig.call("work", json!({}), None).await;
+    assert!(out.ok, "{}", out.text);
+    assert_eq!(seen.len(), 1, "{seen:?}");
+}

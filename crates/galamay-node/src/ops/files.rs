@@ -14,7 +14,7 @@ use crate::media::{
 };
 use crate::node::Inner;
 use crate::paths::display;
-use crate::pdf::{self, PDF_MAX_BYTES, PdfError};
+use crate::pdf::{self, PDF_MAX_BYTES, PdfError, PdfText};
 use crate::text::{bytes, io_text, thousands};
 use crate::types::OutFile;
 
@@ -57,13 +57,34 @@ fn pages_words(pages: usize, capped: bool) -> String {
     }
 }
 
-/// The first `max` bytes of `f`, and whether the file has more.
-fn take_bytes(f: File, max: u64) -> io::Result<(Vec<u8>, bool)> {
+/// The first `max` bytes of `f`, which is the file at `path`, and whether the
+/// file has more.
+fn take_bytes(f: File, max: u64, path: &Path) -> io::Result<(Vec<u8>, bool)> {
     let mut data = Vec::new();
-    f.take(max + 1).read_to_end(&mut data)?;
+    crate::fault::at("files.read", path).and_then(|()| f.take(max + 1).read_to_end(&mut data))?;
     let more = data.len() as u64 > max;
     data.truncate(usize::try_from(max).unwrap_or(usize::MAX));
     Ok((data, more))
+}
+
+/// The text `read` gets from a PDF, or why there is none, in words. A hostile
+/// file must never take the node down: a panic of the reader is an error.
+fn read_or_say(
+    shown: &str,
+    read: impl FnOnce() -> Result<PdfText, PdfError> + std::panic::UnwindSafe,
+) -> Result<PdfText, Fail> {
+    let why = match std::panic::catch_unwind(read) {
+        Ok(Ok(r)) => return Ok(r),
+        Ok(Err(PdfError::Encrypted)) => {
+            "is an encrypted PDF. Galamay does not read encrypted PDFs."
+        }
+        Ok(Err(PdfError::NoPages)) => {
+            "starts like a PDF, but no page could be found in it. It may be damaged. It was not read."
+        }
+        Ok(Err(PdfError::TooLong)) => "is a PDF that takes too long to read. It was not read.",
+        Err(_) => "starts like a PDF, but it could not be read. It may be damaged.",
+    };
+    Err(Fail::new(format!("{shown} {why}")))
 }
 
 /// Said of a PDF of which something was left out.
@@ -74,8 +95,10 @@ impl Inner {
     /// `None` for any other file.
     pub(super) fn sniff_file(&self, f: &mut File) -> io::Result<Option<Sniffed>> {
         let mut head = Vec::with_capacity(SNIFF_BYTES);
-        f.by_ref().take(SNIFF_BYTES as u64).read_to_end(&mut head)?;
-        io::Seek::seek(f, io::SeekFrom::Start(0))?;
+        f.by_ref()
+            .take(SNIFF_BYTES as u64)
+            .read_to_end(&mut head)
+            .and_then(|_| io::Seek::seek(f, io::SeekFrom::Start(0)))?;
         Ok(media::sniff(&head).filter(|s| !matches!(s, Sniffed::Zip)))
     }
 
@@ -85,7 +108,7 @@ impl Inner {
         &self,
         task: &str,
         path: &Path,
-        mut f: File,
+        f: File,
         kind: ImageKind,
         offset: u64,
         size: u64,
@@ -99,7 +122,7 @@ impl Inner {
             )));
         }
         if size > IMAGE_MAX_BYTES {
-            let (head, _) = take_bytes(f, 64 * 1024).map_err(fail_io)?;
+            let (head, _) = take_bytes(f, 64 * 1024, path).map_err(fail_io)?;
             let dims = image_size_only(kind, &head)
                 .map(|(w, h)| format!(", {w} x {h} pixels"))
                 .unwrap_or_default();
@@ -111,15 +134,7 @@ impl Inner {
                 size_words(IMAGE_MAX_BYTES)
             )));
         }
-        let (data, more) = {
-            let mut all = Vec::new();
-            (&mut f)
-                .take(IMAGE_MAX_BYTES + 1)
-                .read_to_end(&mut all)
-                .map_err(fail_io)?;
-            let more = all.len() as u64 > IMAGE_MAX_BYTES;
-            (all, more)
-        };
+        let (data, more) = take_bytes(f, IMAGE_MAX_BYTES, path).map_err(fail_io)?;
         if more {
             return Err(Fail::new(format!(
                 "{shown} grew past {} while it was read, so it was not read.",
@@ -171,7 +186,7 @@ impl Inner {
                 size_words(PDF_MAX_BYTES)
             )));
         }
-        let (data, more) = take_bytes(f, PDF_MAX_BYTES).map_err(fail_io)?;
+        let (data, more) = take_bytes(f, PDF_MAX_BYTES, path).map_err(fail_io)?;
         if more {
             return Err(Fail::new(format!(
                 "{shown} grew past {} while it was read, so it was not read.",
@@ -180,31 +195,7 @@ impl Inner {
         }
         let need = usize::try_from(offset.saturating_add(max_bytes).saturating_add(1))
             .unwrap_or(usize::MAX);
-        // A hostile file must never take the node down: a panic is an error.
-        let read = std::panic::catch_unwind(|| pdf::extract(&data, need));
-        let r = match read {
-            Ok(Ok(r)) => r,
-            Ok(Err(PdfError::Encrypted)) => {
-                return Err(Fail::new(format!(
-                    "{shown} is an encrypted PDF. Galamay does not read encrypted PDFs."
-                )));
-            }
-            Ok(Err(PdfError::NoPages)) => {
-                return Err(Fail::new(format!(
-                    "{shown} starts like a PDF, but no page could be found in it. It may be damaged. It was not read."
-                )));
-            }
-            Ok(Err(PdfError::TooLong)) => {
-                return Err(Fail::new(format!(
-                    "{shown} is a PDF that takes too long to read. It was not read."
-                )));
-            }
-            Err(_) => {
-                return Err(Fail::new(format!(
-                    "{shown} starts like a PDF, but it could not be read. It may be damaged."
-                )));
-            }
-        };
+        let r = read_or_say(&shown, || pdf::extract(&data, need, path))?;
         let head = format!(
             "{shown} is a PDF of {} ({}).",
             pages_words(r.pages, r.pages_capped),
@@ -315,7 +306,15 @@ impl Inner {
             )));
         }
         let f = File::open(path).map_err(fail_io)?;
-        let (data, more) = take_bytes(f, ATTACH_MAX_BYTES).map_err(fail_io)?;
+        self.attach_open(task, path, f)
+    }
+
+    /// Attaches what the open file `f` at `path` holds. It may hold more than
+    /// its size said a moment ago.
+    fn attach_open(&self, task: &str, path: &Path, f: File) -> Result<String, Fail> {
+        let shown = display(path);
+        let fail_io = |e: io::Error| Fail::new(format!("Could not read {shown}: {}.", io_text(&e)));
+        let (data, more) = take_bytes(f, ATTACH_MAX_BYTES, path).map_err(fail_io)?;
         if more {
             return Err(Fail::new(format!(
                 "{shown} grew past {} while it was read, so it was not attached.",
@@ -373,5 +372,115 @@ mod tests {
         assert_eq!(pages_words(1, false), "1 page");
         assert_eq!(pages_words(1200, false), "1,200 pages");
         assert_eq!(pages_words(100_000, true), "at least 100,000 pages");
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+    use std::io::ErrorKind::PermissionDenied;
+
+    fn node() -> (tempfile::TempDir, crate::Node) {
+        let d = tempfile::tempdir().unwrap();
+        let (node, _) = crate::Node::open(d.path().join("data")).unwrap();
+        (d, node)
+    }
+
+    /// A file of `len` bytes that starts with `head`.
+    fn file(d: &Path, name: &str, head: &[u8], len: u64) -> std::path::PathBuf {
+        let p = d.join(name);
+        fs::write(&p, head).unwrap();
+        let f = File::options().write(true).open(&p).unwrap();
+        f.set_len(len.max(head.len() as u64)).unwrap();
+        p
+    }
+
+    fn open(p: &Path) -> File {
+        File::open(p).unwrap()
+    }
+
+    fn said<T: std::fmt::Debug>(r: Result<T, Fail>) -> String {
+        r.unwrap_err().body
+    }
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+    #[test]
+    fn a_file_the_system_will_not_give_is_said_and_nothing_is_attached() {
+        let (d, node) = node();
+        let p = file(d.path(), "a.bin", PNG, 100);
+        let big = file(d.path(), "big.png", PNG, IMAGE_MAX_BYTES + 1);
+        let inner = node.lock().unwrap();
+        let _no = crate::fault::arm("files.read", d.path(), 0, PermissionDenied);
+        for why in [
+            said(inner.op_read_image("t", &p, open(&p), ImageKind::Png, 0, 100)),
+            said(inner.op_read_image(
+                "t",
+                &big,
+                open(&big),
+                ImageKind::Png,
+                0,
+                IMAGE_MAX_BYTES + 1,
+            )),
+            said(inner.op_read_pdf("t", &p, open(&p), 0, 100, 100)),
+            said(inner.op_attach("t", &p)),
+        ] {
+            assert!(why.starts_with("Could not read "), "{why}");
+        }
+        assert!(inner.cur_files.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_file_that_grew_while_it_was_read_is_not_read() {
+        let (d, node) = node();
+        let image = file(d.path(), "a.png", PNG, IMAGE_MAX_BYTES + 1);
+        let pdf = file(d.path(), "a.pdf", b"%PDF-", PDF_MAX_BYTES + 1);
+        let inner = node.lock().unwrap();
+        // The size each was found to have before it was opened.
+        for (why, limit) in [
+            (
+                said(inner.op_read_image("t", &image, open(&image), ImageKind::Png, 0, 10)),
+                IMAGE_MAX_BYTES,
+            ),
+            (
+                said(inner.op_read_pdf("t", &pdf, open(&pdf), 0, 100, 10)),
+                PDF_MAX_BYTES,
+            ),
+            (
+                said(inner.attach_open("t", &image, open(&image))),
+                ATTACH_MAX_BYTES,
+            ),
+        ] {
+            let grew = format!("grew past {} while it was read", size_words(limit));
+            assert!(why.contains(&grew), "{why}");
+        }
+        assert!(inner.cur_files.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_reader_that_fails_badly_is_an_error_like_any_other() {
+        let why = said(read_or_say("a.pdf", || panic!("a fault of the reader")).map(|r| r.pages));
+        assert_eq!(
+            why,
+            "a.pdf starts like a PDF, but it could not be read. It may be damaged."
+        );
+    }
+
+    #[test]
+    fn names_without_a_stem_or_an_extension() {
+        assert_eq!(stem_of(Path::new("..")), "file");
+        assert_eq!(stem_of(Path::new("a.txt")), "a");
+        assert_eq!(plain_ext(Path::new("a.")), None);
+        assert_eq!(plain_ext(Path::new("a.TXT")).as_deref(), Some("txt"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_is_neither_a_file_nor_a_folder_is_not_attached() {
+        let (d, node) = node();
+        let p = d.path().join("s");
+        let _socket = std::os::unix::net::UnixListener::bind(&p).unwrap();
+        let why = said(node.lock().unwrap().op_attach("t", &p));
+        assert!(why.ends_with("is not a regular file."), "{why}");
     }
 }

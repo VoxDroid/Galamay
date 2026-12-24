@@ -67,16 +67,20 @@
     if (asksFirst(from, to, app.waitingCount)) {
       // The radio shows the mode in force until the raise is confirmed.
       (e.currentTarget as HTMLInputElement).checked = false;
-      const now = modeRadios[from];
-      if (now) now.checked = true;
+      showMode(from);
       raising = to;
       return;
     }
     const r = await app.setMode(to);
     if (!r.ok) modeError = r.error.message;
+    showMode(app.mode);
+  }
+
+  /** The radios show this mode. They are gone when the answer came after the page was left. */
+  function showMode(mode: ApprovalMode | null): void {
     for (const m of MODES) {
       const radio = modeRadios[m.value];
-      if (radio) radio.checked = m.value === app.mode;
+      if (radio) radio.checked = m.value === mode;
     }
   }
 

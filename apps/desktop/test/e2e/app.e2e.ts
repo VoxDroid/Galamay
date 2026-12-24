@@ -195,10 +195,13 @@ describe('Galamay, from first start to undo', () => {
     await shots(b, '11-home-questions');
     await tab(b, 'history');
     await byTestId(b, 'approval-band');
+    await watchLock(b, 'notes.txt');
     await tab(b, 'approvals');
     const g = await groupFor(b, 'Tidy my notes');
     const first = g.$('[data-call="c1"] [data-testid="allow"]');
-    expect(await first.isEnabled()).toBe(false);
+    // Told by the page itself, since a look from here can come after the delay.
+    await until('the request to unlock', async () => (await lockSeen(b)).some((x) => x.allow));
+    expect((await lockSeen(b))[0]).toMatchObject({ armed: 'false', allow: false });
     expect(await first.getText()).toBe('Hold to replace file');
     await armed(g, 'c1', 'allow');
     await armed(g, 'c2', 'allow');

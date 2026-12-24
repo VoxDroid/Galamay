@@ -8,7 +8,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use galamay_engine::ProbeReport;
+use galamay_engine::{EngineError, ProbeReport};
 use serde::Serialize;
 
 use crate::core::AppCore;
@@ -87,10 +87,7 @@ fn storage(dir: &Path) -> CheckLine {
         drop(f);
         let back = wrote.and_then(|()| std::fs::read(&path));
         let removed = std::fs::remove_file(&path);
-        if back? != b"galamay" {
-            return Err(std::io::Error::other("what was written came back changed"));
-        }
-        removed
+        came_back(back, removed)
     })();
     match tried {
         Ok(()) => line(
@@ -106,6 +103,14 @@ fn storage(dir: &Path) -> CheckLine {
             ),
         ),
     }
+}
+
+/// Whether the file read back holds what was written, and could be removed.
+fn came_back(back: std::io::Result<Vec<u8>>, removed: std::io::Result<()>) -> std::io::Result<()> {
+    if back? != b"galamay" {
+        return Err(std::io::Error::other("what was written came back changed"));
+    }
+    removed
 }
 
 fn extension(paired: bool, connected: bool, ext: Option<&str>, app: &str) -> CheckLine {
@@ -142,12 +147,14 @@ fn folder_problem(path: &Path) -> Option<&'static str> {
         return Some("is not there");
     }
     match std::fs::read_dir(path) {
-        Ok(mut entries) => match entries.next() {
-            Some(Err(_)) => Some("cannot be read"),
-            _ => None,
-        },
+        Ok(mut entries) => first_entry_problem(entries.next()),
         Err(_) => Some("cannot be opened"),
     }
+}
+
+/// A folder that opens may still refuse to say what is in it.
+fn first_entry_problem<T>(first: Option<std::io::Result<T>>) -> Option<&'static str> {
+    matches!(first, Some(Err(_))).then_some("cannot be read")
 }
 
 async fn folders(paths: Vec<String>) -> CheckLine {
@@ -175,8 +182,8 @@ async fn folders(paths: Vec<String>) -> CheckLine {
     let mut bad = Vec::new();
     for (path, tried) in tries {
         let found = match tokio::time::timeout_at(until, tried).await {
-            Ok(Ok(found)) => found,
-            Ok(Err(_)) => Some("cannot be opened"),
+            // A try that did not finish opened nothing.
+            Ok(tried) => tried.unwrap_or(Some("cannot be opened")),
             Err(_) => Some("does not answer"),
         };
         if let Some(why) = found {
@@ -254,17 +261,24 @@ fn pages(connected: bool, answers: &[(String, Option<ProbeReport>)]) -> CheckLin
 impl AppCore {
     /// Tries what Galamay needs, one line each in a fixed order.
     pub async fn self_check(&self) -> Result<Vec<CheckLine>, AppError> {
-        let status = self.status().await?;
+        // Asked for once: one that Galamay quits under goes on to its end, and
+        // the quit waits for it.
         let engine = self.engine().await?;
+        let cannot = |e: std::io::Error| EngineError::Io(e.to_string());
+        let status = galamay_node::fault::at("selfcheck.status", self.data_dir())
+            .map_err(cannot)
+            .and(engine.status().await)?;
         let dir = self.data_dir().to_path_buf();
-        let stored = tokio::task::spawn_blocking(move || storage(&dir))
-            .await
-            .map_err(|_| AppError::Failed("The check could not be finished.".into()))?;
-        let granted = engine.scopes().await?.into_iter().map(|s| s.path).collect();
-        let opened = folders(granted).await;
+        let stored = tokio::task::spawn_blocking(move || storage(&dir));
+        let granted = galamay_node::fault::at("selfcheck.folders", self.data_dir())
+            .map_err(cannot)
+            .and(engine.scopes().await)?;
+        let opened = folders(granted.into_iter().map(|s| s.path).collect()).await;
         let mut asked = Vec::new();
         if status.connected {
-            let open = engine.chats().await?;
+            let open = galamay_node::fault::at("selfcheck.chats", self.data_dir())
+                .map_err(cannot)
+                .and(engine.chats().await)?;
             for c in open.into_iter().filter(|c| c.present).take(MAX_PAGES) {
                 let engine = &engine;
                 asked.push(async move {
@@ -273,7 +287,9 @@ impl AppCore {
                         c.chat
                             .site_name
                             .or(c.chat.site)
-                            .unwrap_or_else(|| "this chat".into()),
+                            .as_deref()
+                            .unwrap_or("this chat")
+                            .to_owned(),
                         answer,
                     )
                 });
@@ -281,17 +297,20 @@ impl AppCore {
         }
         // All at once: each may take as long as a page may.
         let answers = futures_util::future::join_all(asked).await;
-        Ok(vec![
-            stored,
-            extension(
-                status.paired_origin.is_some(),
-                status.connected,
-                status.ext_version.as_deref(),
-                env!("CARGO_PKG_VERSION"),
-            ),
-            opened,
-            pages(status.connected, &answers),
-        ])
+        let unfinished = AppError::Failed("The check could not be finished.".into());
+        stored.await.ok().ok_or(unfinished).map(|stored| {
+            vec![
+                stored,
+                extension(
+                    status.paired_origin.is_some(),
+                    status.connected,
+                    status.ext_version.as_deref(),
+                    env!("CARGO_PKG_VERSION"),
+                ),
+                opened,
+                pages(status.connected, &answers),
+            ]
+        })
     }
 }
 
@@ -299,6 +318,7 @@ impl AppCore {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::common::Env;
 
     #[test]
     fn the_data_folder_is_tried_and_left_as_it_was() {
@@ -465,5 +485,57 @@ mod tests {
             "{}",
             l.detail
         );
+    }
+
+    #[test]
+    fn what_came_back_changed_or_could_not_be_removed_is_a_problem() {
+        let fine = || Ok(b"galamay".to_vec());
+        assert!(came_back(fine(), Ok(())).is_ok());
+        let changed = came_back(Ok(b"gala".to_vec()), Ok(())).unwrap_err();
+        assert!(changed.to_string().contains("came back changed"));
+        let unread = Err(std::io::Error::other("unreadable"));
+        assert_eq!(
+            came_back(unread, Ok(())).unwrap_err().to_string(),
+            "unreadable"
+        );
+        let kept = Err(std::io::Error::other("held"));
+        assert_eq!(came_back(fine(), kept).unwrap_err().to_string(), "held");
+    }
+
+    #[test]
+    fn a_folder_that_opens_and_cannot_say_what_is_in_it_is_named() {
+        let broken: Option<std::io::Result<()>> = Some(Err(std::io::Error::other("x")));
+        assert_eq!(first_entry_problem(broken), Some("cannot be read"));
+        assert_eq!(first_entry_problem(Some(Ok(()))), None);
+        assert_eq!(first_entry_problem::<()>(None), None);
+    }
+
+    /// The check is made of questions to the engine; one that is refused ends
+    /// it with that answer, not with a line that says all is well.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_question_the_engine_cannot_answer_ends_the_check_with_an_error() {
+        let mut env = Env::new().await;
+        let mut c = env.session().await;
+        c.chat_ready(1).await;
+        for point in ["selfcheck.status", "selfcheck.folders", "selfcheck.chats"] {
+            let armed = galamay_node::fault::arm(
+                point,
+                env.data.path(),
+                0,
+                std::io::ErrorKind::PermissionDenied,
+            );
+            assert!(env.core.self_check().await.is_err(), "{point}");
+            assert_eq!(armed.fired(), 1, "{point}");
+        }
+        assert_eq!(env.core.self_check().await.unwrap().len(), 4);
+        env.core.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_check_that_galamay_quits_under_is_finished_and_later_ones_are_refused() {
+        let env = Env::new().await;
+        let (check, ()) = tokio::join!(biased; env.core.self_check(), env.core.shutdown());
+        assert_eq!(check.unwrap().len(), 4);
+        assert_eq!(env.core.self_check().await, Err(AppError::engine_down()));
     }
 }

@@ -296,7 +296,7 @@
                     disabled={app.busy.has(`commands:${s.path}`) || commandsAsk !== null}
                     onchange={(e) => toggleCommands(s, e)}
                   />
-                  <span><span class="strong">{tr('Let the AI run commands in this folder.')}</span> {COMMAND_SENTENCE}</span>
+                  <span><span class="strong">{tr('Let the AI run commands in this folder.')}</span>{` ${COMMAND_SENTENCE}`}</span>
                 </label>
               {/if}
               {#if !s.exists}
@@ -372,8 +372,7 @@
                   refocus(() => rows[s.path]?.querySelector<HTMLElement>('[data-testid="remove-folder"]'));
                 }}
               >
-                <span data-testid="remove-preview"><SafeText value={say(removal ?? '')} max={2000} /></span>
-                {tr('Nothing in the folder is deleted.')}
+                <span data-testid="remove-preview"><SafeText value={say(removal ?? '')} max={2000} /></span>{` ${tr('Nothing in the folder is deleted.')}`}
               </Confirm>
             </div>
           {:else}

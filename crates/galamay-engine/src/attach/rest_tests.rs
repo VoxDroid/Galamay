@@ -38,3 +38,13 @@ fn settings_that_cannot_be_saved_are_said() {
     let why = AttachmentSettings::default().save(&gone).unwrap_err();
     assert!(why.contains("could not be saved"), "{why}");
 }
+
+#[test]
+fn an_offset_beyond_any_file_gives_no_part() {
+    let s = AttachStore::default();
+    let a = add(&s, "a", "text/plain", "txt");
+    for offset in [1 << 40, u64::MAX] {
+        assert_eq!(s.part("t1", &a.id, offset), None, "{offset}");
+    }
+    assert!(s.part("t1", &a.id, 0).is_some());
+}

@@ -21,6 +21,7 @@
     SENT_LOOK,
     allowAllLabel,
     allowLabel,
+    holdText,
     appOnly,
     canRememberForTask,
     changesAfter,
@@ -266,7 +267,7 @@
                 <p class="sm strong" data-testid="app-only-note">{APP_ONLY_WORDS}</p>
               {:else if hold}
                 <HoldButton
-                  label={allowLabel(call)}
+                  words={holdText(allowLabel(call))}
                   glyph={call.risk === 'delete' ? 'delete' : 'write'}
                   disabled={locked || !armed(call)}
                   testid="allow-call"
@@ -278,7 +279,7 @@
                   class="btn btn-accent"
                   disabled={locked || !armed(call)}
                   data-testid="allow-call"
-                  onclick={() => answer([call], true)}><Glyph name="approve" size={16} /> {allowLabel(call)}</button
+                  onclick={() => answer([call], true)}><Glyph name="approve" size={16} />{` ${allowLabel(call)}`}</button
                 >
               {/if}
               <button
@@ -286,7 +287,7 @@
                 class="btn btn-outline"
                 disabled={locked || !armed(call)}
                 data-testid="deny-call"
-                onclick={() => answer([call], false)}><Glyph name="deny" size={16} /> {tr('Deny')}</button
+                onclick={() => answer([call], false)}><Glyph name="deny" size={16} />{` ${tr('Deny')}`}</button
               >
               {#if canAnswer && !armed(call)}
                 <span class="muted sm" data-testid="locked-hint">{tr('Read what will change first.')}</span>
@@ -307,14 +308,14 @@
       {#if anyAppOnly}
         <p class="sm strong" data-testid="app-only-batch">{APP_ONLY_WORDS}</p>
       {:else if holdAll}
-        <HoldButton label={allLabel} holdLabel={holdAllLabel} glyph="approve" disabled={locked || !allArmed} testid="allow-all" onconfirm={() => answer(openCalls, true)} />
+        <HoldButton words={holdAllLabel} glyph="approve" disabled={locked || !allArmed} testid="allow-all" onconfirm={() => answer(openCalls, true)} />
       {:else}
         <button type="button" class="btn btn-accent" disabled={locked || !allArmed} data-testid="allow-all" onclick={() => answer(openCalls, true)}
-          ><Glyph name="approve" size={16} /> {allLabel}</button
+          ><Glyph name="approve" size={16} />{` ${allLabel}`}</button
         >
       {/if}
       <button type="button" class="btn btn-outline" disabled={locked || !allArmed} data-testid="deny-all" onclick={() => answer(openCalls, false)}
-        ><Glyph name="deny" size={16} /> {denyLabel}</button
+        ><Glyph name="deny" size={16} />{` ${denyLabel}`}</button
       >
       {#if canAnswer && !allArmed}
         <span class="muted sm" data-testid="locked-hint-all">{tr('Scroll through every change to unlock these buttons.')}</span>

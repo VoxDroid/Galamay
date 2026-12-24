@@ -78,7 +78,9 @@ impl SearchSource {
     pub fn endpoint(&self) -> Result<Url, String> {
         match self {
             SearchSource::Duckduckgo => {
-                Url::parse(DUCKDUCKGO_ENDPOINT).map_err(|e| e.to_string())
+                // The address is written above and can be read.
+                Url::parse(DUCKDUCKGO_ENDPOINT)
+                    .or(Err("the address of the search cannot be read".to_owned()))
             }
             SearchSource::Searxng(base) => {
                 let mut u = base.clone();
@@ -515,10 +517,10 @@ pub fn parse_url(raw: &str) -> Result<Url, String> {
                 .into(),
         );
     }
-    if url.host().is_none() {
-        return Err("the address has no host".into());
-    }
-    Ok(url)
+    // An http or https address that could be read has a host.
+    let host = url.host().is_some();
+    host.then_some(url)
+        .ok_or("the address has no host".to_owned())
 }
 
 /// The host of a parsed address as text, without brackets.

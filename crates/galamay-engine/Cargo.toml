@@ -51,4 +51,6 @@ process-wrap = { version = "11.1", default-features = false, features = ["std", 
 rustix = { version = "1.1", default-features = false, features = ["process", "std"] }
 
 [dev-dependencies]
+# Tests only: makes a step of the node or the engine fail (its src/fault.rs).
+galamay-node = { path = "../galamay-node", features = ["faults"] }
 tempfile = "3.27.0"

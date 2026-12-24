@@ -94,7 +94,7 @@
         <li class="card prompt" data-testid="my-command-row" data-name={c.name}>
           <div class="words">
             <!-- i18n: same -->
-            <span class="mono strong">my.{c.name}</span>
+            <span class="mono strong">{`my.${c.name}`}</span>
             <span class="sm text"><SafeText value={c.description} max={200} /></span>
             <code class="mono sm text" data-testid="my-command-line"><SafeText value={commandLine(c)} max={260} /></code>
             <span class="sm muted text"><Tr text={'in {folder}'}>{#snippet folder()}<SafeText value={c.cwd} max={160} />{/snippet}</Tr></span>
@@ -138,7 +138,7 @@
         <input class="wide" type="text" autocomplete="off" spellcheck="false" list="my-command-folders" bind:value={form.cwd} data-testid="my-command-cwd" />
         <span class="sm muted">{COMMAND_WORDS.folderHelp}</span>
       </label>
-      <datalist id="my-command-folders">{#each folders as f (f)}<option value={f}></option>{/each}</datalist>
+      <datalist id="my-command-folders">{#each folders as f (f)}<option {...{ value: f }}></option>{/each}</datalist>
       <div class="actions">
         <button type="submit" class="btn btn-ink" data-testid="my-command-save" disabled={busy || !ready}>{tr('Save')}</button>
         <button type="button" class="btn btn-outline" data-testid="my-command-cancel" onclick={() => (editing = undefined)}>{tr('Cancel')}</button>

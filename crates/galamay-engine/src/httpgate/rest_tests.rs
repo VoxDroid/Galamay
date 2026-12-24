@@ -95,3 +95,30 @@ fn an_error_sent_to_the_server_is_taken_and_not_answered() {
     let got = message(br#"{"jsonrpc":"2.0","id":1,"error":{"code":1,"message":"x"}}"#);
     assert!(matches!(got, Ok(Rpc::Notice { method, .. }) if method.is_empty()));
 }
+
+#[tokio::test]
+async fn a_connection_that_cannot_be_taken_does_not_stop_the_server() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let under = format!("127.0.0.1:{port}");
+    let armed = galamay_node::fault::arm(
+        "gate.accept",
+        std::path::Path::new(&under),
+        0,
+        std::io::ErrorKind::Other,
+    );
+    let (stop, stopped) = watch::channel(false);
+    let handle = |_| async { reply(StatusCode::OK, "served") };
+    let task = tokio::spawn(serve(listener, handle, stopped));
+    let mut lost = connect(port).await;
+    assert_eq!(answer(&mut lost).await, "");
+    assert_eq!(armed.fired(), 1);
+    drop(armed);
+    let mut tcp = connect(port).await;
+    tcp.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+        .await
+        .unwrap();
+    assert!(answer(&mut tcp).await.ends_with("served"));
+    stop.send(true).unwrap();
+    task.await.unwrap();
+}

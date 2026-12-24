@@ -229,6 +229,9 @@ describe('which chat stays chosen', () => {
       id,
       on: false,
       offError: '',
+      sayOff(words: string) {
+        this.offError = words;
+      },
       setActive(on: boolean) {
         this.on = on;
       },

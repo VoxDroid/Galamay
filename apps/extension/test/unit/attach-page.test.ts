@@ -181,7 +181,7 @@ b  = 2</pre>
     );
   }
 
-  it('reads 50,000 small blocks in one walk, well under 2 seconds', () => {
+  it('reads 50,000 small blocks in one walk: four times the blocks take about four times as long', () => {
     // Plain objects for the page, so that the time measured is the reader's own and not a test DOM's.
     const element = (localName: string, childNodes: unknown[]): unknown => ({
       nodeType: 1,
@@ -195,18 +195,35 @@ b  = 2</pre>
       getClientRects: () => [],
       closest: () => null,
     });
-    const main = element(
-      'main',
-      Array.from({ length: 50_000 }, () => element('div', [{ nodeType: 3, textContent: 'a' }])),
-    );
-    const body = element('body', [main]);
-    vi.stubGlobal('document', { contentType: 'text/html', title: 't', body, documentElement: body, querySelectorAll: () => [main], querySelector: () => body });
-    vi.stubGlobal('getComputedStyle', () => ({ getPropertyValue: (name: string) => (name === 'display' ? 'block' : '') }));
-    const from = performance.now();
-    const out = injected(PAGE_CHARS_MAX, 60_000);
-    expect(performance.now() - from).toBeLessThan(2000);
-    expect(out?.text).toBe(Array.from({ length: 50_000 }, () => 'a').join('\n'));
-    expect(out?.cut).toBe(false);
+    let asked = 0;
+    vi.stubGlobal('getComputedStyle', () => {
+      asked++;
+      return { getPropertyValue: (name: string) => (name === 'display' ? 'block' : '') };
+    });
+    /** Reads a page of `blocks` small blocks a few times; the fastest one, which the rest of the computer disturbed least. */
+    const fastest = (blocks: number): number => {
+      const main = element(
+        'main',
+        Array.from({ length: blocks }, () => element('div', [{ nodeType: 3, textContent: 'a' }])),
+      );
+      const body = element('body', [main]);
+      vi.stubGlobal('document', { contentType: 'text/html', title: 't', body, documentElement: body, querySelectorAll: () => [main], querySelector: () => body });
+      let best = Infinity;
+      for (let run = 0; run < 5; run++) {
+        asked = 0;
+        const from = performance.now();
+        const out = injected(PAGE_CHARS_MAX, 60_000);
+        best = Math.min(best, performance.now() - from);
+        // One walk: each element's style is asked once, and the main content's once more to see that it is shown.
+        expect(asked).toBe(blocks + 2);
+        expect(out?.text).toBe(Array.from({ length: blocks }, () => 'a').join('\n'));
+        expect(out?.cut).toBe(false);
+      }
+      return best;
+    };
+    const small = fastest(12_500);
+    // Text that was searched or rewritten again for every block would take about sixteen times as long.
+    expect(fastest(50_000) / small).toBeLessThan(10);
   });
 
   it('reads a run of 200,000 spaces well under 2 seconds, in running text and in a preformatted block', () => {

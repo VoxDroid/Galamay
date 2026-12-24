@@ -208,30 +208,13 @@ pub fn snapshot(root: &Path) -> BTreeMap<String, Option<Vec<u8>>> {
     out
 }
 
-/// Creates a directory junction (Windows, no admin rights needed).
+mod link;
+// Not every test binary makes a link.
+#[allow(unused_imports)]
+pub use link::dir_link;
 #[cfg(windows)]
-pub fn junction(link: &Path, target: &Path) {
-    let back = |p: &Path| p.to_string_lossy().replace('/', "\\");
-    let out = Command::new("cmd")
-        .args(["/c", "mklink", "/J"])
-        .arg(back(link))
-        .arg(back(target))
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "mklink /J failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-/// Creates a link to a folder: a junction on Windows, a symlink elsewhere.
-pub fn dir_link(link: &Path, target: &Path) {
-    #[cfg(windows)]
-    junction(link, target);
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(target, link).unwrap();
-}
+#[allow(unused_imports)]
+pub use link::junction;
 
 /// Creates a file symlink, or returns why it cannot (missing privilege).
 pub fn file_symlink(link: &Path, target: &Path) -> Result<(), String> {

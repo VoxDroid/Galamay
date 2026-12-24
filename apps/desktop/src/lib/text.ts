@@ -12,7 +12,8 @@
 import { language, num, say, tr, trn } from '../generated/i18n/tr.ts';
 import type { LastRun, When, CallPreview, CheckLine, CommandClass, EffectOp, HistoryState, PageState, PathStyle, Risk, SiteMode, StepStatus } from './types.ts';
 
-const hex = (c: string): string => `\\u{${(c.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`;
+// Every caller passes one character, so it has a code point.
+const hex = (c: string): string => `\\u{${Number(c.codePointAt(0)).toString(16).toUpperCase()}}`;
 
 /**
  * Characters never shown as themselves, as the engine escapes them (protocol
@@ -316,7 +317,8 @@ const SHORTENED = / \(shortened: ([\d,]+) characters in full\)$/;
 
 export function splitShortened(p: string): { path: string; fullLength: string | null } {
   const m = SHORTENED.exec(p);
-  return m ? { path: p.slice(0, m.index), fullLength: m[1] ?? null } : { path: p, fullLength: null };
+  // The note's only digits and commas are those of the length.
+  return m ? { path: p.slice(0, m.index), fullLength: m[0].replace(/[^\d,]/g, '') } : { path: p, fullLength: null };
 }
 
 /** A displayed path as plain text. */
@@ -399,7 +401,7 @@ export function tagWords(call: Pick<CallPreview, 'summary' | 'effects'>): string
 function windowsSeparators(path: string, after: string): string {
   let out = '';
   for (let i = 0; i < path.length; i++) {
-    const c = path[i] ?? '';
+    const c = path.charAt(i);
     if (c !== '/') {
       out += c;
       continue;
@@ -430,6 +432,45 @@ export function proseParts(s: string, flat = false): Piece[] {
   if (first && !first.escape) first.text = first.text.trimStart();
   if (last && !last.escape) last.text = last.text.trimEnd();
   return out.filter((x) => x.text !== '');
+}
+
+/**
+ * Exact text the user decides on (a script, the arguments of a call, what
+ * goes on the clipboard): nothing is dropped or joined. Line breaks, tabs
+ * and every space stay; every other hidden character is an escape, a
+ * carriage return too.
+ */
+export function exactParts(s: string): Piece[] {
+  return merge(units(s, true));
+}
+
+/** One argument of a call as it is shown: a text of several lines as those lines, anything else as JSON. */
+export interface ShownArgument {
+  name: string;
+  value: string;
+  lines: boolean;
+}
+
+/**
+ * The arguments of a call with each text of several lines (a script, a
+ * letter) as real lines, so it can be read before it is allowed. Null when
+ * there is no such text, or when that would not be exact: the JSON is cut,
+ * carries the engine's marks for hidden characters, or does not come out
+ * the same when written again (a number too large to hold, an order that
+ * changes). Then the JSON itself is shown.
+ */
+export function shownArguments(json: string): ShownArgument[] | null {
+  let v: unknown;
+  try {
+    v = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  if (typeof v !== 'object' || v === null || JSON.stringify(v, null, 2) !== json) return null;
+  const all = Object.entries(v).map(([name, x]: [string, unknown]) =>
+    typeof x === 'string' && x.includes('\n') ? { name, value: x, lines: true } : { name, value: JSON.stringify(x, null, 2), lines: false },
+  );
+  return !Array.isArray(v) && all.some((a) => a.lines) ? all : null;
 }
 
 /** Prose as shown, as plain text. */
@@ -1042,7 +1083,7 @@ export const COMMAND_WORDS = {
 
 /** The values a command's arguments ask the AI for, each once (as the engine reads them). */
 export function commandValues(args: string[]): string[] {
-  const all = args.flatMap((a) => [...a.matchAll(/\{([a-z][a-z0-9_]{0,31})\}/g)].map((m) => m[1] ?? ''));
+  const all = args.flatMap((a) => a.match(/(?<=\{)[a-z][a-z0-9_]{0,31}(?=\})/g) ?? []);
   return [...new Set(all)];
 }
 

@@ -140,16 +140,16 @@
         <span class="select"><select data-testid="history-state" bind:value={stateFilter} onchange={refilter}>
           <option value="all">{tr('Any state')}</option>
           {#each states as s (s.state)}
-            <option value={s.state}>{TASK_LOOK[s.state].word} ({s.count})</option>
+            <option {...{ value: s.state }}>{`${TASK_LOOK[s.state].word} (${String(s.count)})`}</option>
           {/each}
         </select></span>
       </label>
       <label class="field">
         <span class="muted sm">{tr('Site')}</span>
         <span class="select"><select data-testid="history-site" bind:value={siteFilter} onchange={refilter}>
-          <option value={ANY_SITE}>{tr('Any site')}</option>
+          <option {...{ value: ANY_SITE }}>{tr('Any site')}</option>
           {#each sites as s (s.site)}
-            <option value={s.site}>{s.name} ({s.count})</option>
+            <option {...{ value: s.site }}>{`${s.name} (${String(s.count)})`}</option>
           {/each}
         </select></span>
       </label>
