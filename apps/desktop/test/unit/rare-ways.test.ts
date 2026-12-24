@@ -18,6 +18,7 @@ import SiteCheck from '../../src/lib/components/SiteCheck.svelte';
 import { accessLabel } from '../../src/lib/access.ts';
 import { readTexts } from '../../src/lib/language.ts';
 import { allowedByText, modeInfo } from '../../src/lib/modes.ts';
+import { Stage as Arm } from '../../src/lib/stage.ts';
 import type { Stillness } from '../../src/lib/still.svelte.ts';
 import { commandValues, splitShortened } from '../../src/lib/text.ts';
 import type { AccessLevel, AllowedBy, ApprovalMode, SavedHook, WebSettings } from '../../src/lib/types.ts';
@@ -48,6 +49,7 @@ const observe = (made: typeof ResizeObserver | undefined): void => {
 };
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
   observe(observer);
 });
@@ -237,7 +239,7 @@ describe('A question opened while a drawing had the focus', () => {
 });
 
 describe('The settings', () => {
-  it('take the answer to a mode switch that comes after the page was left', async () => {
+  it('take an answer to a mode switch that comes after the page was left: it only must not throw', async () => {
     const { app, backend } = await started(snapshot({ status: status({ mode: 'manual' }) }));
     const shown = render(SettingsScreen, { app });
     await settle();
@@ -333,10 +335,20 @@ describe('The arm over a page that is not there', () => {
         disconnect(): void {}
       } as unknown as typeof ResizeObserver,
     );
+    // jsdom lays nothing out: the window is 1000 wide, its layer starts 30 down and the heading 130 down.
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1000);
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const top = this === hero ? 130 : this.matches('[data-testid="stage"]') ? 30 : 0;
+      return { left: 0, top, width: 0, height: 0, right: 0, bottom: top, x: 0, y: top } as DOMRect;
+    });
+    const placed = vi.spyOn(Arm.prototype, 'settle');
     const { target } = render(Stage, { app, scrolled: 0, onopen: () => undefined });
     await settle();
     await settle();
     expect(byTestId(target, 'stage').querySelector('.tag')?.textContent).toContain('report.pdf');
+    // Held 270 from the right edge, 40 under the top of the heading as the window measures it.
+    expect(placed).toHaveBeenLastCalledWith({ kind: 'hold', x: 730, y: 140 }, true);
+    hero.remove();
   });
 });
 

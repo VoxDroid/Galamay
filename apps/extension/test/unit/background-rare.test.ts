@@ -165,7 +165,7 @@ describe('the page says it waits for its tab before the record of the send is st
     p.say({ k: 'parked', key: sendKey('t1', 1), on: true });
     release();
     world.slowWrite = null;
-    await pass(300);
+    await until(() => notices(side).length > 0, 'the word about the record');
     expect(world.sent.filter((m) => m['re'] === id)).toMatchObject([{ ok: false, error: 'chat_busy' }]);
     expect(p.of('send_text')).toEqual([]);
     expect(notices(side).map((n) => n.text)).toEqual([expect.stringContaining('could not save its record')]);
@@ -174,23 +174,34 @@ describe('the page says it waits for its tab before the record of the send is st
 
 describe('a chat page that opens right after a look for the app that found nothing', () => {
   it('does not look again within two seconds, and does after them', async () => {
+    // Before the worker starts, which takes the function as it is then: the waits between tries are the same each run.
+    vi.spyOn(Math, 'random').mockReturnValue(0.99);
     await startWorker();
     const side = await openPanel();
     quitApp();
-    vi.spyOn(Math, 'random').mockReturnValue(0.99);
+    const link = (): Msg => snapshot(side)['link'] as Msg;
+    /** Waits for a look begun since `tries` was counted to find nothing, and for the panel to hear of it. */
+    const failedSince = async (tries: number): Promise<void> => {
+      await until(() => world.tries > tries, 'a look');
+      // The panel hears of the link a tenth of a second late at most; the next try is half a second off or more.
+      await pass(150);
+      await until(() => link()['kind'] === 'disconnected', 'a look that found nothing');
+    };
     await pass(60_000);
-    const tried = world.tries;
-    await until(() => world.tries > tried);
-    await pass(300);
+    await failedSince(world.tries);
+    const before = world.tries;
     await openChat(1);
-    await pass(300);
-    expect((snapshot(side)['link'] as Msg)['kind']).toBe('disconnected');
+    await failedSince(before);
     const looked = world.tries;
     await openChat(2);
     expect(world.tries).toBe(looked);
+    expect(link()['kind']).toBe('disconnected');
+    // Two seconds on, and just after a try of its own, the next one of which is far off.
     await pass(2000);
+    await failedSince(world.tries);
+    expect(link()['retryInMs']).toBeGreaterThan(1000);
     const later = world.tries;
     await openChat(3);
-    expect(world.tries).toBeGreaterThan(later);
+    await until(() => world.tries > later, 'the look for the third page');
   });
 });
