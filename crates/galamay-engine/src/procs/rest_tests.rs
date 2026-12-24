@@ -1695,6 +1695,12 @@ fn output_that_still_comes_after_the_end_does_not_stop_anything() {
 #[test]
 fn the_variables_of_galamay_its_shell_and_its_web_view_are_taken_out() {
     let mut c = std::process::Command::new("never-started");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        c.creation_flags(CREATE_NO_WINDOW);
+    }
     let names = ["GALAMAY_X", "Tauri_y", "webview2_z", "PATH", "PLAIN"];
     without_own_variables(&mut c, names.iter().map(|n| (*n).into()));
     let removed: Vec<_> = c
