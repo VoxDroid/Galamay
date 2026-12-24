@@ -15,6 +15,7 @@ import {
   proseParts,
   rawParts,
   setPathStyle,
+  shownArguments,
   type Piece,
 } from '../../src/ui/lib/visible.ts';
 
@@ -402,4 +403,30 @@ describe('displayed paths stay one-to-one (section 7 item 11)', () => {
       }
     });
   }
+});
+
+describe('the arguments of a call', () => {
+  const json = (v: unknown): string => JSON.stringify(v, null, 2);
+
+  it('a text of several lines is shown as its lines, the rest as JSON', () => {
+    expect(shownArguments(json({ code: 'if a:\n    b()', times: 2, on: null, name: 'x' }))).toEqual([
+      { name: 'code', value: 'if a:\n    b()', lines: true },
+      { name: 'times', value: '2', lines: false },
+      { name: 'on', value: 'null', lines: false },
+      { name: 'name', value: '"x"', lines: false },
+    ]);
+  });
+
+  it.each([
+    ['no text of several lines', json({ q: 'plans' })],
+    ['a list', json(['a\nb'])],
+    ['not an object', '"a\\nb"'],
+    ['nothing', 'null'],
+    ['cut in the middle', json({ code: 'a\nb' }).slice(0, -3)],
+    ['a number too large to hold', '{\n  "code": "a\\nb",\n  "id": 12345678901234567890\n}'],
+    ['a name twice', '{\n  "code": "a\\nb",\n  "code": "c\\nd"\n}'],
+    ['a mark of the engine for a hidden character', '{\n  "code": "a\\nb\\u{202E}"\n}'],
+  ])('the JSON itself is shown: %s', (_, text) => {
+    expect(shownArguments(text)).toBeNull();
+  });
 });

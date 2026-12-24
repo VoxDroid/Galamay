@@ -4,6 +4,7 @@
   // choice the user makes here. The engine hands over exactly what is shown.
   import type { AppState } from '../state.svelte.ts';
   import type { CallPreview, WindowChoice } from '../types.ts';
+  import ExactText from './ExactText.svelte';
   import SafeText from './SafeText.svelte';
   import Alert from './Alert.svelte';
   import { EXTRA_CALL_WORDS as W } from '../text.ts';
@@ -55,7 +56,7 @@
       <p class="strong">{W.readTitle}</p>
       <p class="sm muted">{W.readNote}</p>
       {#if extra.text}
-        <pre class="mono sm shown" data-testid="extra-text"><SafeText value={extra.text} max={4200} /><span class="end" aria-hidden="true" use:end></span></pre>
+        <pre class="mono sm shown" data-testid="extra-text"><ExactText value={extra.text} /><span class="end" aria-hidden="true" use:end></span></pre>
         {#if !extra.text_complete}
           <p class="sm strong" data-testid="extra-text-cut">
             {trn(
@@ -73,7 +74,7 @@
       <p class="strong">{W.writeTitle}</p>
       <p class="sm muted">{W.writeNote}</p>
       {#if call.external}
-        <pre class="mono sm shown" data-testid="extra-text"><SafeText value={call.external.arguments} max={13000} /><span class="end" aria-hidden="true" use:end></span></pre>
+        <pre class="mono sm shown" data-testid="extra-text"><ExactText value={call.external.arguments} /><span class="end" aria-hidden="true" use:end></span></pre>
         {#if !call.external.complete}<p class="sm strong" data-testid="extra-text-cut">{tr('Not all of it is shown.')}</p>{/if}
       {/if}
       <p class="sm" data-testid="extra-size">{trn(extra.text_chars ?? 0, '{n} characters in all.', '{n} characters in all.')}</p>

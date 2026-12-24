@@ -208,6 +208,35 @@ export function rawParts(s: string): Piece[] {
   return merge(units(s, 'raw'));
 }
 
+/** One argument of a call as it is shown: a text of several lines as those lines, anything else as JSON. */
+export interface ShownArgument {
+  name: string;
+  value: string;
+  lines: boolean;
+}
+
+/**
+ * The arguments of a call with each text of several lines (a script, a
+ * letter) as real lines, so it can be read before it is allowed. Null when
+ * there is no such text, or when that would not be exact: the JSON is cut,
+ * carries the engine's marks for hidden characters, or does not come out
+ * the same when written again (a number too large to hold, an order that
+ * changes). Then the JSON itself is shown.
+ */
+export function shownArguments(json: string): ShownArgument[] | null {
+  let v: unknown;
+  try {
+    v = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  if (typeof v !== 'object' || v === null || JSON.stringify(v, null, 2) !== json) return null;
+  const all = Object.entries(v).map(([name, x]: [string, unknown]) =>
+    typeof x === 'string' && x.includes('\n') ? { name, value: x, lines: true } : { name, value: JSON.stringify(x, null, 2), lines: false },
+  );
+  return !Array.isArray(v) && all.some((a) => a.lines) ? all : null;
+}
+
 /** How this system writes paths; set when the engine reports its system. */
 export type PathStyle = 'windows' | 'posix';
 let pathStyle: PathStyle = 'posix';

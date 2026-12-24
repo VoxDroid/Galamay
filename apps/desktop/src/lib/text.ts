@@ -432,6 +432,45 @@ export function proseParts(s: string, flat = false): Piece[] {
   return out.filter((x) => x.text !== '');
 }
 
+/**
+ * Exact text the user decides on (a script, the arguments of a call, what
+ * goes on the clipboard): nothing is dropped or joined. Line breaks, tabs
+ * and every space stay; every other hidden character is an escape, a
+ * carriage return too.
+ */
+export function exactParts(s: string): Piece[] {
+  return merge(units(s, true));
+}
+
+/** One argument of a call as it is shown: a text of several lines as those lines, anything else as JSON. */
+export interface ShownArgument {
+  name: string;
+  value: string;
+  lines: boolean;
+}
+
+/**
+ * The arguments of a call with each text of several lines (a script, a
+ * letter) as real lines, so it can be read before it is allowed. Null when
+ * there is no such text, or when that would not be exact: the JSON is cut,
+ * carries the engine's marks for hidden characters, or does not come out
+ * the same when written again (a number too large to hold, an order that
+ * changes). Then the JSON itself is shown.
+ */
+export function shownArguments(json: string): ShownArgument[] | null {
+  let v: unknown;
+  try {
+    v = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  if (typeof v !== 'object' || v === null || JSON.stringify(v, null, 2) !== json) return null;
+  const all = Object.entries(v).map(([name, x]: [string, unknown]) =>
+    typeof x === 'string' && x.includes('\n') ? { name, value: x, lines: true } : { name, value: JSON.stringify(x, null, 2), lines: false },
+  );
+  return !Array.isArray(v) && all.some((a) => a.lines) ? all : null;
+}
+
 /** Prose as shown, as plain text. */
 export function visibleProse(s: string): string {
   return piecesText(proseParts(s));
