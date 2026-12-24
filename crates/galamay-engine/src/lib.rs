@@ -202,7 +202,15 @@ mod tests {
 
     #[test]
     fn a_child_gets_the_changed_variables_and_loses_the_removed_ones() {
+        // Never started; it asks for no window all the same, as every
+        // command built here does.
         let mut cmd = std::process::Command::new("program");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
         super::apply_env(
             &mut cmd,
             vec![("KEPT".into(), Some("value".into())), ("GONE".into(), None)],

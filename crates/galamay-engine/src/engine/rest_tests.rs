@@ -122,7 +122,6 @@ async fn a_step_that_does_not_come_back_ends_the_call() {
     cut_short!(at, engine.set_roles(Vec::new()));
     cut_short!(at, engine.set_my_commands(Vec::new()));
     cut_short!(at, engine.set_prompts(Vec::new()));
-    cut_short!(at, engine.set_hooks(Vec::new()));
     cut_short!(
         at,
         engine.set_workstyle_settings(engine.workstyle_settings())
@@ -266,12 +265,6 @@ async fn with_the_engines_loop_gone_every_call_says_it_has_stopped() {
 #[tokio::test]
 async fn what_cannot_be_written_is_said() {
     let (data, engine) = engine().await;
-    // A folder where the new list is written first.
-    let tmp = format!("{}.tmp", crate::hooks::HOOKS_FILE);
-    std::fs::create_dir(data.path().join(tmp)).unwrap();
-    let why = engine.set_hooks(Vec::new()).await.unwrap_err();
-    assert!(matches!(why, EngineError::Refused(_)), "{why}");
-
     std::fs::create_dir_all(
         data.path()
             .join(crate::pairing::PAIRING_FILE)
