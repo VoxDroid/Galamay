@@ -349,7 +349,7 @@ impl Node {
         ))
     }
 
-    fn lock(&self) -> Result<MutexGuard<'_, Inner>, NodeError> {
+    pub(crate) fn lock(&self) -> Result<MutexGuard<'_, Inner>, NodeError> {
         self.inner.lock().map_err(|_| {
             NodeError::Internal(
                 "an earlier operation stopped unexpectedly; restart Galamay so it can check its journal"

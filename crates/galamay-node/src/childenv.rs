@@ -26,13 +26,11 @@ const APPIMAGE_OWN: [&str; 8] = [
     "PYTHONDONTWRITEBYTECODE",
 ];
 
-/// The folder an AppImage runs from, when this is one.
-fn appdir() -> Option<PathBuf> {
-    if cfg!(windows) {
-        return None;
-    }
-    std::env::var_os("APPIMAGE")?;
-    let dir = PathBuf::from(std::env::var_os("APPDIR")?);
+/// The folder an AppImage runs from, when this is one. `var` reads a variable
+/// of Galamay's own.
+fn appdir(var: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    var("APPIMAGE")?;
+    let dir = PathBuf::from(var("APPDIR")?);
     (dir.is_absolute() && dir.parent().is_some()).then_some(dir)
 }
 
@@ -75,16 +73,27 @@ fn folders(path: &OsStr, without: Option<&Path>, more: Vec<PathBuf>) -> OsString
 
 /// The folders programs are looked for in, as `PATH` holds them.
 pub fn search_path() -> OsString {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    if cfg!(windows) {
+    search_path_on(cfg!(windows), &own_var)
+}
+
+/// A variable of Galamay's own.
+fn own_var(name: &str) -> Option<OsString> {
+    std::env::var_os(name)
+}
+
+/// [`search_path`] on a system that is Windows or not, with `var` for what
+/// Galamay's own variables hold.
+fn search_path_on(windows: bool, var: &dyn Fn(&str) -> Option<OsString>) -> OsString {
+    let path = var("PATH").unwrap_or_default();
+    if windows {
         return path;
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = var("HOME").map(PathBuf::from);
     let more = usual_folders(home.as_deref())
         .into_iter()
         .filter(|p| p.is_dir())
         .collect();
-    folders(&path, appdir().as_deref(), more)
+    folders(&path, appdir(var).as_deref(), more)
 }
 
 /// `value` without its parts that point into an AppImage, this one (`dir`)
@@ -105,12 +114,22 @@ fn without(value: &OsStr, dir: &Path) -> Option<Option<OsString>> {
 /// What to set (`Some`) and to remove (`None`) in the variables of a
 /// program Galamay starts.
 pub fn changes() -> Vec<(OsString, Option<OsString>)> {
-    if cfg!(windows) {
+    changes_on(cfg!(windows), &own_var, std::env::vars_os())
+}
+
+/// [`changes`] on a system that is Windows or not: `vars` are Galamay's own
+/// variables, and `var` reads one of them.
+fn changes_on(
+    windows: bool,
+    var: &dyn Fn(&str) -> Option<OsString>,
+    vars: impl Iterator<Item = (OsString, OsString)>,
+) -> Vec<(OsString, Option<OsString>)> {
+    if windows {
         return Vec::new();
     }
     let mut out = Vec::new();
-    if let Some(dir) = appdir() {
-        for (k, v) in std::env::vars_os() {
+    if let Some(dir) = appdir(var) {
+        for (k, v) in vars {
             if k.to_str().is_some_and(|k| APPIMAGE_OWN.contains(&k)) {
                 out.push((k, None));
             } else if k != "PATH" {
@@ -120,7 +139,7 @@ pub fn changes() -> Vec<(OsString, Option<OsString>)> {
             }
         }
     }
-    out.push(("PATH".into(), Some(search_path())));
+    out.push(("PATH".into(), Some(search_path_on(windows, var))));
     out
 }
 
@@ -169,7 +188,6 @@ mod windows_tests {
 
     #[test]
     fn on_windows_nothing_changes_for_a_program_galamay_starts() {
-        assert!(appdir().is_none());
         assert!(changes().is_empty());
         assert_eq!(search_path(), std::env::var_os("PATH").unwrap_or_default());
     }
@@ -208,5 +226,121 @@ mod windows_tests {
         // was.
         let bad = vec![PathBuf::from("a\"b")];
         assert_eq!(folders(path, Some(dir), bad), path);
+    }
+}
+
+/// What Linux and macOS do, with the variables given: checked on every
+/// system, with paths as that system writes them.
+#[cfg(test)]
+mod system_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn list(parts: &[&Path]) -> OsString {
+        std::env::join_paths(parts).unwrap()
+    }
+
+    /// An environment of an AppImage that runs from `mount`.
+    fn environment(mount: &Path, home: &Path, other: &Path) -> BTreeMap<OsString, OsString> {
+        [
+            ("APPIMAGE", mount.join("Galamay.AppImage").into()),
+            ("APPDIR", mount.into()),
+            ("HOME", home.into()),
+            ("PATH", list(&[&mount.join("usr/bin"), other])),
+            (
+                "LD_LIBRARY_PATH",
+                list(&[&mount.join("usr/lib"), &other.join("lib")]),
+            ),
+            ("GTK_PATH", mount.join("usr/lib/gtk").into()),
+            ("GTK_THEME", "Adwaita".into()),
+            ("LANG", "C".into()),
+        ]
+        .into_iter()
+        .map(|(k, v)| (OsString::from(k), v))
+        .collect()
+    }
+
+    fn told(
+        windows: bool,
+        env: &BTreeMap<OsString, OsString>,
+    ) -> Vec<(OsString, Option<OsString>)> {
+        let var = |n: &str| env.get(OsStr::new(n)).cloned();
+        changes_on(windows, &var, env.clone().into_iter())
+    }
+
+    #[test]
+    fn a_program_started_from_an_appimage_gets_nothing_that_points_into_it() {
+        let d = tempfile::tempdir().unwrap();
+        let mount = d.path().join(".mount_Gala");
+        let home = d.path().join("home");
+        let other = d.path().join("opt");
+        fs_make(&home.join(".local/bin"));
+        let env = environment(&mount, &home, &other);
+        let out = told(false, &env);
+        let get = |name: &str| {
+            out.iter()
+                .find(|(k, _)| k == OsStr::new(name))
+                .map(|(_, v)| v.clone())
+        };
+        // Its own are removed, whatever they hold.
+        for own in ["APPDIR", "APPIMAGE", "GTK_THEME"] {
+            assert_eq!(get(own), Some(None), "{own}");
+        }
+        assert_eq!(
+            get("LD_LIBRARY_PATH"),
+            Some(Some(list(&[&other.join("lib")])))
+        );
+        assert_eq!(get("GTK_PATH"), Some(None));
+        assert_eq!(get("LANG"), None);
+        assert_eq!(get("HOME"), None);
+        // The folders of tools that are there come last; the AppImage's own
+        // are gone.
+        let path = get("PATH").flatten().unwrap();
+        let parts: Vec<PathBuf> = std::env::split_paths(&path).collect();
+        assert_eq!(parts.first(), Some(&other));
+        assert!(parts.contains(&home.join(".local/bin")), "{parts:?}");
+        assert!(!parts.contains(&home.join(".cargo/bin")), "{parts:?}");
+        assert!(!parts.iter().any(|p| p.starts_with(&mount)), "{parts:?}");
+    }
+
+    fn fs_make(dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn without_an_appimage_only_the_path_is_set_and_on_windows_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let mount = d.path().join(".mount_Gala");
+        let other = d.path().join("opt");
+        let mut env = environment(&mount, d.path(), &other);
+        assert!(told(true, &env).is_empty());
+        env.remove(OsStr::new("APPIMAGE"));
+        let out = told(false, &env);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0].0, "PATH");
+        // The folders of the variable stay as they are.
+        let parts: Vec<PathBuf> = std::env::split_paths(out[0].1.as_ref().unwrap()).collect();
+        assert_eq!(parts[..2], [mount.join("usr/bin"), other.clone()]);
+        let var = |n: &str| env.get(OsStr::new(n)).cloned();
+        assert_eq!(search_path_on(true, &var), env[OsStr::new("PATH")]);
+    }
+
+    #[test]
+    fn an_appimage_folder_is_taken_only_when_it_names_a_folder_below_the_root() {
+        let d = tempfile::tempdir().unwrap();
+        let mount = d.path().join(".mount_Gala");
+        let found = |appimage: bool, appdir_value: Option<&Path>| {
+            appdir(&|n| match n {
+                "APPIMAGE" => appimage.then(|| "x".into()),
+                "APPDIR" => appdir_value.map(Into::into),
+                _ => None,
+            })
+        };
+        assert_eq!(found(true, Some(&mount)), Some(mount.clone()));
+        assert_eq!(found(false, Some(&mount)), None);
+        assert_eq!(found(true, None), None);
+        assert_eq!(found(true, Some(Path::new("relative/folder"))), None);
+        let root = d.path().ancestors().last().unwrap();
+        assert_eq!(found(true, Some(root)), None);
     }
 }
