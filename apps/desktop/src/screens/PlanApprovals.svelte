@@ -16,11 +16,14 @@
   /** `list`: whether something on the screen has just moved. */
   let { app, list }: { app: AppState; list: Stillness } = $props();
 
+  /** What was typed, by plan: a note for one plan says nothing about the next. */
   const notes = $state<Record<string, string | undefined>>({});
+  /** By chat: when a newer plan took the place of the one answered, it is told there. */
   const errors = $state<Record<string, string | undefined>>({});
 
   // A plan that has just appeared cannot be answered by a press meant for what was there before.
-  const still = new Stillness(() => app.pendingPlans.map((p) => `${p.chat.chat}:${String(p.seq)}`), true);
+  const keyOf = (p: PendingPlan): string => `${p.chat.chat}:${String(p.seq)}`;
+  const still = new Stillness(() => app.pendingPlans.map(keyOf), true);
 
   function backTo(p: PendingPlan): string {
     const row = app.chatAccess.find((c) => c.chat.chat === p.chat.chat);
@@ -30,16 +33,16 @@
   async function answer(p: PendingPlan, approve: boolean): Promise<void> {
     if (still.moved || !list.holds()) return;
     const id = p.chat.chat;
-    const note = approve ? null : (notes[id]?.trim() ?? '') || null;
+    const note = approve ? null : (notes[keyOf(p)]?.trim() ?? '') || null;
     const r = await app.answerPlan(id, p.seq, approve, note);
     errors[id] = r.ok ? undefined : r.error.message;
-    if (r.ok) notes[id] = undefined;
+    if (r.ok) notes[keyOf(p)] = undefined;
   }
 </script>
 
 {#if app.pendingPlans.length > 0}
   <h2 class="display d1">{ACCESS_WORDS.plansHeading}</h2>
-  {#each app.pendingPlans as p (`${p.chat.chat}:${String(p.seq)}`)}
+  {#each app.pendingPlans as p (keyOf(p))}
     {@const id = p.chat.chat}
     {@const busy = still.moved || list.moved || app.busy.has(`plan:${id}`)}
     <section class="plan" data-testid="plan" aria-label={tr('A plan waiting for your answer')}>
@@ -54,8 +57,8 @@
           rows="2"
           maxlength={PLAN_NOTE_MAX}
           data-testid="plan-note"
-          value={notes[id] ?? ''}
-          oninput={(e) => (notes[id] = e.currentTarget.value)}
+          value={notes[keyOf(p)] ?? ''}
+          oninput={(e) => (notes[keyOf(p)] = e.currentTarget.value)}
         ></textarea>
       </label>
       {#if errors[id]}

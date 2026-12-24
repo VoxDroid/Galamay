@@ -1002,14 +1002,22 @@ fn case_is_left_out_only_where_the_system_does() {
 async fn a_hook_that_cannot_be_waited_for_counts_as_not_run() {
     let dir = tempfile::tempdir().unwrap();
     // A program of this test's own, so that no other test's hook fails.
-    let name = if cfg!(windows) { "where.exe" } else { "true" };
-    let from = if cfg!(windows) {
-        PathBuf::from(shell()).with_file_name(name)
-    } else {
-        PathBuf::from("/bin").join(name)
-    };
-    let program = dir.path().join(name);
-    fs::copy(from, &program).unwrap();
+    let program = dir
+        .path()
+        .join(if cfg!(windows) { "where.exe" } else { "true" });
+    #[cfg(windows)]
+    fs::copy(PathBuf::from(shell()).with_file_name("where.exe"), &program).unwrap();
+    // A link to the system's own: macOS keeps it in another folder and may
+    // refuse to run a copy of it, and a file just written can be "busy" when
+    // it is started on Linux.
+    #[cfg(unix)]
+    {
+        let system = ["/bin/true", "/usr/bin/true"]
+            .into_iter()
+            .find(|p| Path::new(p).exists())
+            .unwrap();
+        std::os::unix::fs::symlink(system, &program).unwrap();
+    }
     let h = hook("guard", &program.to_string_lossy());
     let armed = galamay_node::fault::arm("hooks.wait", &program, 0, std::io::ErrorKind::Other);
     let ran = run(&h, b"{}").await;

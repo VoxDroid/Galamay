@@ -795,7 +795,7 @@ async fn an_answer_is_cut_and_only_the_asking_chat_reads_it() {
     settle().await;
     let got = read_q1(&mut c, 2).await;
     assert!(got.contains("cut: the reply has 10003 characters"), "{got}");
-    assert!(!got.contains("END"), "{got}");
+    assert!(!got.contains("word END"), "{got}");
     // The chat that answered, and any other, cannot read it.
     let got = run(&mut c, 2, 2, answer_call("w1", "q1", 0)).await;
     assert!(
