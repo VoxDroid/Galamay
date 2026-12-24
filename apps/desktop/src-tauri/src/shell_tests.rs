@@ -511,7 +511,7 @@ fn with_a_running_command() -> (Env, common::Client) {
         };
         let call = json!({"id": "r", "tool": "proc.run", "args": {
             "program": program, "args": args, "cwd": env.dir(),
-            "background": true, "wait_secs": 30, "until": "started"
+            "background": true, "wait_secs": 1
         }});
         c.calls(1, 1, json!([call])).await;
         env.pending_task().await;
@@ -523,6 +523,8 @@ fn with_a_running_command() -> (Env, common::Client) {
         })
         .await
         .expect("the command runs");
+        // Its result has come back, so it is past being started.
+        c.deliver_next(1).await;
         (env, c)
     })
 }
