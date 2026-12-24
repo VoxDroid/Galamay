@@ -148,3 +148,28 @@ fn a_pairing_record_that_cannot_be_written_or_removed_is_said() {
     let why = p.unpair().unwrap_err().to_string();
     assert!(why.contains("could not be removed"), "{why}");
 }
+
+#[test]
+fn no_code_is_made_without_randomness() {
+    let (d, mut p) = fresh();
+    let fails = galamay_node::fault::arm("random.fill", d.path(), 0, std::io::ErrorKind::Other);
+    let why = p.start(T0).unwrap_err();
+    assert!(matches!(why, EngineError::Random(_)), "{why}");
+    assert_eq!(fails.fired(), 1);
+    assert_eq!(p.query(T0).unwrap_err(), ClosedWhy::NoneActive);
+}
+
+#[test]
+fn a_late_exchange_of_a_code_whose_record_could_not_be_written_finds_none_open() {
+    let (d, mut p) = fresh();
+    p.start(T0).unwrap();
+    let serial = p.query(T0).unwrap();
+    p.begin_attempt(serial, T0).unwrap();
+    p.complete(serial, 1, ORIGIN, [9; 32], T0).unwrap();
+    fs::create_dir_all(d.path().join(PAIRING_FILE).join("in-the-way")).unwrap();
+    assert!(p.promote(1, T0).is_err());
+    assert_eq!(
+        p.begin_attempt(serial, T0).unwrap_err(),
+        ClosedWhy::NoneActive
+    );
+}

@@ -136,7 +136,8 @@ impl ConnTable {
                 .iter()
                 .filter(|(_, e)| e.phase == Phase::Idle)
                 .min_by_key(|(id, e)| (e.opened_at, **id))
-                .map(|(id, _)| *id);
+                .map(|(id, _)| *id)
+                .and_then(|id| self.entries.remove(&id));
             let Some(oldest) = oldest else {
                 if self.refusing >= max_refusals {
                     return Admission::Drop;
@@ -144,9 +145,7 @@ impl ConnTable {
                 self.refusing += 1;
                 return Admission::Refuse;
             };
-            if let Some(e) = self.entries.remove(&oldest) {
-                let _ = e.kill.send(Some(KILL_EVICTED));
-            }
+            let _ = oldest.kill.send(Some(KILL_EVICTED));
         }
         self.next += 1;
         let id = self.next;
@@ -280,6 +279,9 @@ pub(crate) struct Shared {
     pub limits: Limits,
     pub port: u16,
     pub app_version: String,
+    /// The pairing record, in the engine's data folder: it names this engine
+    /// where random bytes are drawn.
+    pub home: PathBuf,
     pub events: broadcast::Sender<EngineEvent>,
     pairing: Mutex<Pairing>,
     pair_bucket: Mutex<Bucket>,
@@ -325,6 +327,7 @@ impl Shared {
             port,
             app_version,
             events,
+            home: pairing.path().to_path_buf(),
             pairing: Mutex::new(pairing),
             pair_bucket: Mutex::new(Bucket::new(PAIR_RATE_BURST, PAIR_RATE_PER_SEC)),
             turned_away: Mutex::new(None),

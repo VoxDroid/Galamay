@@ -49,3 +49,57 @@ fn a_record_without_schedules_reads_as_none_and_one_that_is_a_folder_is_said() {
 fn a_record_with_no_folder_is_kept_in_memory_only() {
     assert_eq!(Store::default().save(), Ok(()));
 }
+
+/// A saved schedule that breaks a rule is left out; the others stay.
+#[test]
+fn a_schedule_that_breaks_a_rule_is_left_out() {
+    let good = serde_json::json!({
+        "id": "s1", "name": "n", "text": "t",
+        "chat": {"chat": "c"}, "when": {"kind": "hours", "hours": 1},
+    });
+    for (field, value) in [
+        ("id", serde_json::json!("")),
+        ("chat", serde_json::json!({"chat": ""})),
+        ("text", serde_json::Value::Null),
+        ("prompt", serde_json::json!("p")),
+        ("name", serde_json::json!("")),
+    ] {
+        let mut bad = good.clone();
+        bad["id"] = serde_json::json!("s2");
+        bad[field] = value;
+        let file = serde_json::json!({"schedules": [good, bad]});
+        let (store, warning, _dir) = opened(file.to_string().as_bytes());
+        assert_eq!(store.data.schedules.len(), 1, "{field}");
+        assert_eq!(store.data.schedules[0].id, "s1", "{field}");
+        assert!(warning.unwrap().starts_with("1 of your"), "{field}");
+    }
+}
+
+#[test]
+fn a_folder_the_system_cannot_look_into_is_said() {
+    // No system takes a name with a NUL byte.
+    let (store, warning) = Store::open(Path::new("data\0"));
+    assert!(store.data.schedules.is_empty());
+    assert!(warning.unwrap().contains("could not be read"));
+}
+
+#[test]
+fn a_damaged_file_that_is_gone_is_not_missed() {
+    let (mut store, warning, dir) = opened(b"nonsense");
+    assert!(warning.is_some());
+    std::fs::remove_file(dir.path().join(UNATTENDED_FILE)).unwrap();
+    store.save().unwrap();
+    assert!(!dir.path().join(DAMAGED_FILE).exists());
+    assert_eq!(Store::open(dir.path()).1, None);
+}
+
+#[test]
+fn taking_back_a_message_that_was_not_counted_changes_nothing() {
+    let mut store = Store::default();
+    store.count("a", 5);
+    store.uncount("a", 6);
+    store.uncount("b", 5);
+    assert_eq!(store.data.sent.len(), 1);
+    store.uncount("a", 5);
+    assert!(store.data.sent.is_empty());
+}

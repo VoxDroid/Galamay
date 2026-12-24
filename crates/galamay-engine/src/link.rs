@@ -698,7 +698,7 @@ impl Conn {
             Ok(serial) => serial,
             Err(why) => return Self::keep(self.closed(id, why)),
         };
-        let ng = match new_nonce() {
+        let ng = match new_nonce(&self.shared.home) {
             Ok(n) => n,
             Err(e) => {
                 let _ = self.error(
@@ -762,7 +762,7 @@ impl Conn {
         // reduced modulo the group order that happens once in about 2^252
         // draws, so the loop runs once.
         let party = loop {
-            let seed = match new_scalar_seed() {
+            let seed = match new_scalar_seed(&self.shared.home) {
                 Ok(s) => s,
                 Err(e) => {
                     let _ = self.attempt.fail();
@@ -886,7 +886,7 @@ impl Conn {
             let _ = self.closed(id, why);
             return Flow::Close(PAIRING_FAILED);
         }
-        let ng = match new_nonce() {
+        let ng = match new_nonce(&self.shared.home) {
             Ok(n) => n,
             Err(e) => {
                 let _ = self.error(

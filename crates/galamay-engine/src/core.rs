@@ -1629,7 +1629,7 @@ impl Core {
     }
 
     fn new_task(&mut self, tab_id: TabId) -> Option<String> {
-        let id = match new_task_id() {
+        let id = match new_task_id(&self.shared.home) {
             Ok(id) => id,
             Err(e) => {
                 self.shared.emit(EngineEvent::Warning {
@@ -7067,7 +7067,7 @@ mod tests {
     use super::*;
     use galamay_node::{Effect as NodeEffect, Kind, Verdict};
 
-    fn plan(effects: &[(&str, Option<&str>, Option<&str>)]) -> Planned {
+    pub(super) fn plan(effects: &[(&str, Option<&str>, Option<&str>)]) -> Planned {
         Planned {
             call_id: "c".into(),
             tool: "fs.write".into(),

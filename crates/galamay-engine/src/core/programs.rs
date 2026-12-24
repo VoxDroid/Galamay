@@ -376,7 +376,7 @@ impl Core {
             return Opened::TooSoon { wait_secs };
         }
         let mut raw = [0u8; 24];
-        if crate::secure::fill_random(&mut raw).is_err() {
+        if crate::secure::fill_random_in(&self.shared.home, &mut raw).is_err() {
             return Opened::Full;
         }
         self.program_limits.opened.push_back(now);

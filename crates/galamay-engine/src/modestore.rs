@@ -139,7 +139,7 @@ impl ModeStore {
             version: RECORD_VERSION,
             mode,
         })
-        .map_err(|e| e.to_string())?;
+        .map_err(std::io::Error::from);
         // A name no other write uses, created new, so two writers never
         // share a temporary file and none is followed through a link.
         static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -148,16 +148,17 @@ impl ModeStore {
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
-        let written = (|| {
-            let mut f = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp)?;
-            f.write_all(&body)?;
-            f.sync_all()?;
-            drop(f);
-            fs::rename(&tmp, &self.path)
-        })();
+        let written = body
+            .and_then(|body| {
+                fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&tmp)
+                    // The file is closed at the end of this step, before the
+                    // rename.
+                    .and_then(|mut f| f.write_all(&body).and_then(|()| f.sync_all()))
+            })
+            .and_then(|()| fs::rename(&tmp, &self.path));
         if written.is_err() {
             let _ = fs::remove_file(&tmp);
         }
@@ -174,12 +175,13 @@ fn read(path: &Path) -> Result<Option<ApprovalMode>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.to_string()),
     };
-    if !f.metadata().map_err(|e| e.to_string())?.is_file() {
+    // A device, or anything whose kind cannot be told, is no record.
+    if !f.metadata().is_ok_and(|m| m.is_file()) {
         return Err("it is not a file".into());
     }
     let mut text = Vec::new();
-    f.take(MAX_RECORD_BYTES + 1)
-        .read_to_end(&mut text)
+    galamay_node::fault::at("modestore.read", path)
+        .and_then(|()| f.take(MAX_RECORD_BYTES + 1).read_to_end(&mut text))
         .map_err(|e| e.to_string())?;
     if text.len() as u64 > MAX_RECORD_BYTES {
         return Err("it is too large to be a mode record".into());

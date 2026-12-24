@@ -190,7 +190,8 @@ pub(crate) fn instant_of(dt: DateTime, zone: &TimeZone) -> Option<i64> {
     for _ in 0..=26 * 60 {
         let found = zone.to_ambiguous_zoned(dt);
         if matches!(found.offset(), AmbiguousOffset::Gap { .. }) {
-            dt = dt.checked_add(SignedDuration::from_secs(60)).ok()?;
+            // The last minute of the calendar stays itself.
+            dt = dt.saturating_add(SignedDuration::from_secs(60));
             continue;
         }
         return Some(found.earlier().ok()?.timestamp().as_millisecond());
@@ -326,8 +327,9 @@ impl When {
                     return None;
                 }
                 let step = i64::from(*hours) * HOUR_MS;
-                let whole = now.checked_sub(next)?.checked_div(step)?;
-                let at = next.checked_add(whole.checked_mul(step)?)?;
+                // Back from now by what is left over a whole number of
+                // steps since `next`, which cannot pass either end.
+                let at = now - now.checked_sub(next)?.checked_rem(step)?;
                 Some(Due { at, local: None })
             }
         }

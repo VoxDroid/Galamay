@@ -378,8 +378,9 @@ impl Inner {
         // and is not kept.
         let mut kept = saved.clone();
         kept.chats.retain(|c, _| !c.starts_with(PROGRAM_CHAT));
-        let bytes = serde_json::to_vec_pretty(&kept).map_err(|e| e.to_string())?;
-        std::fs::write(&tmp, bytes)
+        serde_json::to_vec_pretty(&kept)
+            .map_err(std::io::Error::from)
+            .and_then(|bytes| std::fs::write(&tmp, bytes))
             .and_then(|()| std::fs::rename(&tmp, dir.join(CHAT_ACCESS_FILE)))
             .map_err(|e| format!("the chat access levels could not be saved ({e})"))
     }
@@ -912,38 +913,30 @@ impl ChatControls {
         approve: bool,
         note: Option<&str>,
     ) -> Result<Option<String>, String> {
-        {
-            let s = lock(&self.0);
-            let waiting = s
-                .plans
-                .get(chat)
-                .is_some_and(|p| p.seq == seq && p.answer.is_none());
-            if !waiting {
-                return Err("This plan was already answered or taken back.".to_owned());
-            }
-        }
         let note: String = note
             .map(|n| n.trim().chars().take(PLAN_NOTE_MAX).collect())
             .unwrap_or_default();
-        let answer = if approve {
-            Answer::Approved
-        } else {
-            Answer::Rejected(note)
-        };
+        {
+            let mut s = lock(&self.0);
+            let Some(sub) = s
+                .plans
+                .get_mut(chat)
+                .filter(|p| p.seq == seq && p.answer.is_none())
+            else {
+                return Err("This plan was already answered or taken back.".to_owned());
+            };
+            // A rejection is written under the lock that found the plan.
+            if !approve {
+                sub.answer = Some(Answer::Rejected(note));
+            }
+        }
         let result = if approve {
-            // Ends plan mode first: when that cannot be kept, the plan stays
-            // waiting.
-            self.change_plan(chat, None, false, answer.clone(), true)?
+            // Ends plan mode, which also answers the plan: when that cannot
+            // be kept, the plan stays waiting.
+            self.change_plan(chat, None, false, Answer::Approved, true)?
         } else {
             None
         };
-        let mut s = lock(&self.0);
-        if let Some(sub) = s.plans.get_mut(chat) {
-            if sub.seq == seq && sub.answer.is_none() {
-                sub.answer = Some(answer);
-            }
-        }
-        drop(s);
         self.0.emit(EngineEvent::PlanClosed {
             chat: chat.to_owned(),
             seq,
@@ -1099,17 +1092,15 @@ impl ChatGuard {
         });
         let mut s = lock(&self.0);
         let answer = loop {
-            let sub = s.plans.get(chat).filter(|p| p.seq == seq);
-            match sub.and_then(|p| p.answer.clone()) {
-                Some(a) => break a,
-                None if sub.is_none() => break Answer::Replaced,
-                None => {}
+            let over = s.closed || stops.iter().any(|f| f.load(Ordering::SeqCst));
+            let Some(sub) = s.plans.get_mut(chat).filter(|p| p.seq == seq) else {
+                break Answer::Replaced;
+            };
+            if over {
+                sub.answer.get_or_insert(Answer::Stopped);
             }
-            if s.closed || stops.iter().any(|f| f.load(Ordering::SeqCst)) {
-                if let Some(p) = s.plans.get_mut(chat).filter(|p| p.seq == seq) {
-                    p.answer = Some(Answer::Stopped);
-                }
-                break Answer::Stopped;
+            if let Some(a) = sub.answer.clone() {
+                break a;
             }
             let (guard, _) = self
                 .0
@@ -1345,6 +1336,71 @@ mod tests {
         assert!(said.contains("did not approve"), "{said}");
         assert!(said.contains("leave the config alone"), "{said}");
         assert!(c.ceiling_of("a").plan, "plan mode stays on");
+    }
+
+    /// A plan whose answer the AI has not read yet, as it lies between the
+    /// user's answer and the waiting call picking it up.
+    fn waiting_plan(c: &ChatControls, chat: &str, seq: u64) {
+        lock(&c.0).plans.insert(
+            chat.into(),
+            Submission {
+                seq,
+                label: label(chat),
+                text: "a plan".into(),
+                at: 0,
+                answer: None,
+            },
+        );
+    }
+
+    fn answer_in(c: &ChatControls, chat: &str) -> Option<Answer> {
+        lock(&c.0).plans[chat].answer.clone()
+    }
+
+    #[test]
+    fn an_answer_that_was_given_is_not_changed_by_what_comes_after_it() {
+        let c = ChatControls::in_memory();
+        c.set_plan("a", None, true).unwrap();
+        waiting_plan(&c, "a", 7);
+        c.answer_plan("a", 7, false, Some("no")).unwrap();
+        let rejected = Some(Answer::Rejected("no".into()));
+        assert_eq!(answer_in(&c, "a"), rejected);
+        assert!(c.answer_plan("a", 7, true, None).is_err());
+        assert!(c.ceiling_of("a").plan, "plan mode stays on");
+        c.set_plan("a", None, false).unwrap();
+        assert_eq!(answer_in(&c, "a"), rejected);
+        // A newer plan takes its place; the old answer was not undone.
+        c.set_plan("a", None, true).unwrap();
+        let stop = AtomicBool::new(true);
+        let said = text(c.view().submit_plan("a", &label("a"), "two", &[&stop]));
+        assert!(said.contains("stopped"), "{said}");
+        assert!(c.pending_plans().is_empty());
+    }
+
+    #[test]
+    fn a_damaged_record_is_not_written_over_when_a_lent_chat_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(CHAT_ACCESS_FILE);
+        let (c, _) = ChatControls::open(dir.path(), None);
+        c.set_level("a", None, AccessLevel::ReadWrite).unwrap();
+        let by = Ceiling {
+            access: AccessLevel::ReadOnly,
+            plan: false,
+            off: GroupsOff::default(),
+            lent: false,
+        };
+        c.lend("a", None, by, "chat-1").unwrap();
+        std::fs::write(&file, "damaged").unwrap();
+        let (damaged, warning) = ChatControls::open(dir.path(), None);
+        assert!(warning.is_some());
+        // What a question left is put into the damaged run by hand, as the
+        // damaged record itself holds nothing.
+        lock(&damaged.0).saved = lock(&c.0).saved.clone();
+        damaged.carry("a", "b", None).unwrap();
+        assert!(damaged.lent_to("b").is_some(), "the new name is held too");
+        assert!(damaged.give_back("b"));
+        assert!(damaged.lent_to("b").is_none());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "damaged");
     }
 
     #[test]
