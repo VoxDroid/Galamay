@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tauri::image::Image;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::NewWindowResponse;
 use tauri::{
@@ -22,6 +22,7 @@ use crate::model::{EngineView, UiEvent};
 use crate::notify::{self, NativeWords, Notified};
 use crate::portable;
 use crate::store::CloseWindow;
+use crate::system::{System, TrayAsk, WindowAsk};
 use crate::updates::{self, Updates};
 
 /// The main window's label.
@@ -39,8 +40,8 @@ pub const DATA_DIR_FLAG: &str = "--data-dir=";
 /// data folder that was given (as the tests always do), never in a normal
 /// start, and only when its value is exactly `1`.
 pub const OFFSCREEN_ENV: &str = "GALAMAY_TEST_OFFSCREEN";
-/// Where such a window is put, in pixels on the virtual screen.
-const OFFSCREEN_AT: f64 = -20_000.0;
+/// How long the page has to ask for its window before it is shown anyway.
+const UNASKED: Duration = Duration::from_secs(5);
 
 pub(crate) fn offscreen() -> bool {
     offscreen_with(
@@ -89,9 +90,13 @@ mod switch_tests {
         assert_eq!(offscreen(), off == "off");
         if off == "off" {
             // A test run shows no notification, so this returns at once.
-            crate::notify::show_text("com.example.galamay.test", "1".into(), || {
-                unreachable!("nothing was shown, so nothing was clicked")
-            });
+            let app = tauri::test::mock_app();
+            let notify = System::<tauri::test::MockRuntime>::real(offscreen()).notify;
+            notify(
+                app.handle(),
+                "1".into(),
+                Box::new(|| unreachable!("nothing was shown, so nothing was clicked")),
+            );
         }
     }
 
@@ -178,18 +183,17 @@ fn given_data_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// The data folder: always its own folder for a portable copy, which keeps
-/// the program guarded; else `--data-dir=`, then `GALAMAY_DATA_DIR`, then the
-/// app's local data folder.
-fn data_dir(app: &AppHandle) -> PathBuf {
-    if let Some(p) = portable::folder().or_else(given_data_dir) {
-        return p;
-    }
-    match app.path().app_local_data_dir() {
-        Ok(p) => p.join("engine"),
+/// The data folder: the one that was given (a portable copy's own folder,
+/// which keeps the program guarded; else `--data-dir=`; else
+/// `GALAMAY_DATA_DIR`), else one in the app's local data folder.
+fn data_dir(given: Option<PathBuf>, local: tauri::Result<PathBuf>) -> PathBuf {
+    given.unwrap_or_else(|| {
         // No profile folder at all: the engine reports the folder as unusable.
-        Err(_) => PathBuf::from("galamay-data-folder-unavailable"),
-    }
+        local.map_or_else(
+            |_| PathBuf::from("galamay-data-folder-unavailable"),
+            |p| p.join("engine"),
+        )
+    })
 }
 
 /// Set at start when Windows started Galamay and Settings says to start in
@@ -209,11 +213,12 @@ pub fn page_ready<R: Runtime>(app: &AppHandle<R>) {
 /// Shows, unminimizes and focuses the main window.
 pub fn show_main<R: Runtime>(app: &AppHandle<R>) {
     if let Some(w) = app.get_webview_window(MAIN) {
-        let _ = w.show();
-        let _ = w.unminimize();
+        let system = app.state::<System<R>>();
+        (system.window)(&w, WindowAsk::Show);
+        (system.window)(&w, WindowAsk::Unminimize);
         // A test run keeps the user's focus where it is.
-        if !offscreen() {
-            let _ = w.set_focus();
+        if !system.offscreen {
+            (system.window)(&w, WindowAsk::Focus);
         }
     }
 }
@@ -221,8 +226,14 @@ pub fn show_main<R: Runtime>(app: &AppHandle<R>) {
 /// Hides the main window; the engine keeps running.
 pub fn hide_main<R: Runtime>(app: &AppHandle<R>) {
     if let Some(w) = app.get_webview_window(MAIN) {
-        let _ = w.hide();
+        (app.state::<System<R>>().window)(&w, WindowAsk::Hide);
     }
+}
+
+/// Whether the main window is there and out of sight.
+fn hidden<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.get_webview_window(MAIN)
+        .is_some_and(|w| !(app.state::<System<R>>().visible)(&w).unwrap_or(true))
 }
 
 /// Quits: hides the window at once, stops the engine (letting a running
@@ -233,13 +244,11 @@ pub fn quit<R: Runtime>(app: &AppHandle<R>) {
         return;
     }
     hide_main(app);
-    if let Some(tray) = app.tray_by_id(TRAY) {
-        let _ = tray.set_visible(false);
-    }
+    (app.state::<System<R>>().tray)(app, TrayAsk::Hide);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         core.shutdown().await;
-        app.exit(0);
+        (app.state::<System<R>>().exit)(&app);
     });
 }
 
@@ -272,7 +281,32 @@ fn allowed(url: &Url) -> bool {
     app_page || dev_page
 }
 
-fn build_window(app: &AppHandle) -> tauri::Result<()> {
+/// The window never opens another one: a link in the page goes nowhere.
+fn no_new_window<R: Runtime, F>(_: Url, _: F) -> NewWindowResponse<R> {
+    NewWindowResponse::Deny
+}
+
+/// If the page never asks to be shown, shows the window anyway, so a broken
+/// page is visible rather than an invisible app. A page that did ask (it
+/// subscribed) may since have been hidden in the tray on purpose, and stays
+/// hidden.
+fn show_if_never_asked<R: Runtime>(app: &AppHandle<R>) {
+    if hidden(app)
+        && !app.state::<Hub>().has_listener()
+        && !app.state::<Arc<AppCore>>().is_quitting()
+    {
+        show_main(app);
+    }
+}
+
+/// Makes the main window, hidden until its page asks for it. The handle
+/// returned ends when the page has had `wait` to do so.
+fn build_window<R: Runtime>(
+    app: &AppHandle<R>,
+    webview: Option<PathBuf>,
+    wait: Duration,
+) -> tauri::Result<tauri::async_runtime::JoinHandle<()>> {
+    let offscreen = app.state::<System<R>>().offscreen;
     let builder = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
         .title("Galamay")
         .inner_size(1120.0, 820.0)
@@ -284,8 +318,8 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
         // Shown by the page once it has drawn, so it never flashes blank.
         .visible(false)
         .on_navigation(allowed)
-        .on_new_window(|_, _| NewWindowResponse::Deny);
-    let builder = if offscreen() {
+        .on_new_window(no_new_window);
+    let builder = if offscreen {
         // Not hidden and not minimized: such a page may stop drawing, and the
         // tests take screenshots of it. (The window system drops a position
         // outside every monitor when it creates a window, so the window is
@@ -298,30 +332,19 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
     } else {
         builder.center()
     };
-    let builder = match portable::webview_folder() {
+    let builder = match webview {
         Some(folder) => builder.data_directory(folder),
         None => builder,
     };
     let window = builder.build()?;
-    if offscreen() {
-        let _ = window.set_position(tauri::LogicalPosition::new(OFFSCREEN_AT, OFFSCREEN_AT));
+    if offscreen {
+        (app.state::<System<R>>().window)(&window, WindowAsk::MoveAway);
     }
-    // If the page never asks to be shown, show the window anyway, so a
-    // broken page is visible rather than an invisible app. A page that did
-    // ask (it subscribed) may since have been hidden in the tray on purpose,
-    // and stays hidden.
     let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(5)).await;
-        if let Some(w) = app.get_webview_window(MAIN)
-            && !app.state::<Hub>().has_listener()
-            && !w.is_visible().unwrap_or(true)
-            && !app.state::<Arc<AppCore>>().is_quitting()
-        {
-            show_main(&app);
-        }
-    });
-    Ok(())
+    Ok(tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(wait).await;
+        show_if_never_asked(&app);
+    }))
 }
 
 fn tray_menu<R: Runtime>(
@@ -329,37 +352,70 @@ fn tray_menu<R: Runtime>(
     words: Option<&NativeWords>,
 ) -> tauri::Result<Menu<R>> {
     let (open, quit) = words.map_or(("Open Galamay", "Quit Galamay"), |w| (&w.open, &w.quit));
-    let open = MenuItem::with_id(app, "open", open, true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", quit, true, None::<&str>)?;
-    let sep = PredefinedMenuItem::separator(app)?;
-    Menu::with_items(app, &[&open, &sep, &quit])
+    MenuItem::with_id(app, "open", open, true, None::<&str>).and_then(|open| {
+        MenuItem::with_id(app, "quit", quit, true, None::<&str>).and_then(|quit| {
+            PredefinedMenuItem::separator(app)
+                .and_then(|sep| Menu::with_items(app, &[&open, &sep, &quit]))
+        })
+    })
 }
 
 /// Puts the tray's menu and tooltip into the language the window shows.
 pub async fn tray_words<R: Runtime>(app: &AppHandle<R>) {
     let core = app.state::<Arc<AppCore>>().inner().clone();
-    if let Some(tray) = app.tray_by_id(TRAY) {
-        if let Ok(menu) = tray_menu(app, core.native_words().as_ref()) {
-            let _ = tray.set_menu(Some(menu));
-        }
-        tray_tip(&tray, &core).await;
-    }
+    let tray = app.state::<System<R>>().tray;
+    tray(app, TrayAsk::Menu(core.native_words()));
+    tray(app, TrayAsk::Tooltip(tip_text(&core).await));
 }
 
-async fn tray_tip<R: Runtime>(tray: &tauri::tray::TrayIcon<R>, core: &AppCore) {
+/// What the tray icon says under the pointer now.
+async fn tip_text(core: &AppCore) -> String {
     let waiting = core.waiting().await;
     let running = core.running_processes().await;
     let mode = core.mode().await.ok();
     let words = core.native_words();
-    let _ = tray.set_tooltip(Some(notify::tray_tip(
-        waiting,
-        mode,
-        running,
-        words.as_ref(),
-    )));
+    notify::tray_tip(waiting, mode, running, words.as_ref())
 }
 
-fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+/// Changes the tray icon, when there is one.
+pub(crate) fn ask_tray<R: Runtime>(app: &AppHandle<R>, ask: TrayAsk) {
+    let Some(tray) = app.tray_by_id(TRAY) else {
+        return;
+    };
+    // A tray that refuses keeps what it had.
+    let _ = match ask {
+        TrayAsk::Menu(words) => {
+            tray_menu(app, words.as_ref()).and_then(|menu| tray.set_menu(Some(menu)))
+        }
+        TrayAsk::Tooltip(text) => tray.set_tooltip(Some(text)),
+        TrayAsk::Hide => tray.set_visible(false),
+    };
+}
+
+/// An entry of the tray's menu was chosen.
+fn on_menu<R: Runtime>(app: &AppHandle<R>, e: MenuEvent) {
+    match e.id().as_ref() {
+        "open" => show_main(app),
+        "quit" => request_quit(app),
+        _ => {}
+    }
+}
+
+/// Something was done with the pointer on the tray icon: a left click, once
+/// the button is up, opens the window.
+fn on_tray<R: Runtime>(app: &AppHandle<R>, e: TrayIconEvent) {
+    if let TrayIconEvent::Click {
+        button: MouseButton::Left,
+        button_state: MouseButtonState::Up,
+        ..
+    } = e
+    {
+        show_main(app);
+    }
+}
+
+/// Makes the tray icon.
+pub(crate) fn build_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let menu = tray_menu(app, None)?;
     let icon = Image::from_bytes(include_bytes!("../icons/tray.png"))?;
     TrayIconBuilder::with_id(TRAY)
@@ -367,21 +423,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .tooltip("Galamay")
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_menu_event(|app, e| match e.id().as_ref() {
-            "open" => show_main(app),
-            "quit" => request_quit(app),
-            _ => {}
-        })
-        .on_tray_icon_event(|tray, e| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = e
-            {
-                show_main(tray.app_handle());
-            }
-        })
+        .on_menu_event(on_menu)
         .build(app)?;
     Ok(())
 }
@@ -588,47 +630,43 @@ pub(crate) async fn pump<R: Runtime>(
             app.state::<StartHidden>().0.store(false, Ordering::SeqCst);
             show_main(&app);
         }
-        if follow.tip
-            && let Some(tray) = app.tray_by_id(TRAY)
-        {
-            tray_tip(&tray, &core).await;
+        let system = app.state::<System<R>>();
+        if follow.tip {
+            (system.tray)(&app, TrayAsk::Tooltip(tip_text(&core).await));
         }
-        if let Some((text, open)) = notice {
-            let hidden = app
-                .get_webview_window(MAIN)
-                .is_some_and(|w| !w.is_visible().unwrap_or(true));
-            if hidden && core.notify_when_hidden() {
-                let shown = app.clone();
-                notify::show_text(&app.config().identifier, text, move || {
-                    show_main(&shown);
-                    shown.state::<Hub>().send(open.clone());
-                });
-            }
+        if let Some((text, open)) = notice
+            && hidden(&app)
+            && core.notify_when_hidden()
+        {
+            let shown = app.clone();
+            let click = move || {
+                show_main(&shown);
+                shown.state::<Hub>().send(open.clone());
+            };
+            (system.notify)(&app, text, Box::new(click));
         }
         if follow.approvals {
             let waiting = core.waiting().await;
-            let hidden = app
-                .get_webview_window(MAIN)
-                .is_some_and(|w| !w.is_visible().unwrap_or(true));
             if notify::should_notify(
                 &app.state::<Notified>().0,
                 waiting,
-                hidden,
+                hidden(&app),
                 core.notify_when_hidden(),
             ) {
                 let shown = app.clone();
                 let text = notify::text(waiting, core.native_words().as_ref());
-                notify::show_text(&app.config().identifier, text, move || {
+                let click = move || {
                     show_main(&shown);
                     shown.state::<Hub>().send(UiEvent::ShowApprovals);
-                });
+                };
+                (system.notify)(&app, text, Box::new(click));
             }
             if waiting > 0
                 && let Some(w) = app.get_webview_window(MAIN)
-                && w.is_visible().unwrap_or(false)
-                && !w.is_focused().unwrap_or(true)
+                && (system.visible)(&w).unwrap_or(false)
+                && !(system.focused)(&w).unwrap_or(true)
             {
-                let _ = w.request_user_attention(Some(tauri::UserAttentionType::Informational));
+                (system.window)(&w, WindowAsk::Attention);
             }
         }
     }
@@ -673,7 +711,7 @@ pub(crate) fn close_main<R: Runtime>(app: &AppHandle<R>, core: &AppCore) {
     }
 }
 
-fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
+fn on_window_event<R: Runtime>(window: &tauri::Window<R>, event: &WindowEvent) {
     let WindowEvent::CloseRequested { api, .. } = event else {
         return;
     };
@@ -689,211 +727,329 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
     close_main(app, &core);
 }
 
-/// Starts the app. Returns when the app exits.
-pub fn run() {
-    let context = tauri::generate_context!();
+/// Whether a request to exit is turned down: it has no code when it only
+/// follows from the last window closing, which does not quit Galamay.
+fn keeps_running(code: Option<i32>, quitting: bool) -> bool {
+    code.is_none() && !quitting
+}
+
+/// What the system tells the running app of that one system or another has to
+/// act on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Happened {
+    /// A click on the Dock icon.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Reopen,
+    /// The run has ended.
+    Exit,
+}
+
+fn happened(event: &RunEvent) -> Option<Happened> {
+    match event {
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => Some(Happened::Reopen),
+        RunEvent::Exit => Some(Happened::Exit),
+        _ => None,
+    }
+}
+
+/// What is done about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Duty {
+    /// Bring back the window that was closed.
+    ShowMain,
+    /// Start an AppImage again, when it ended to be replaced.
+    StartAgain,
+    Nothing,
+}
+
+fn duty(happened: Option<Happened>, os: &str) -> Duty {
+    match (happened, os) {
+        (Some(Happened::Reopen), "macos") => Duty::ShowMain,
+        (Some(Happened::Exit), "linux") => Duty::StartAgain,
+        _ => Duty::Nothing,
+    }
+}
+
+fn perform<R: Runtime>(app: &AppHandle<R>, duty: Duty) {
+    match duty {
+        Duty::ShowMain => show_main(app),
+        Duty::StartAgain => {
+            #[cfg(target_os = "linux")]
+            updates::on_exit(app);
+        }
+        Duty::Nothing => {}
+    }
+}
+
+/// What the running app is told by the system.
+pub(crate) fn on_run_event<R: Runtime>(app: &AppHandle<R>, event: RunEvent) {
+    perform(app, duty(happened(&event), std::env::consts::OS));
+    if let RunEvent::ExitRequested { api, code, .. } = event {
+        // Closing the last window does not quit; only Quit does.
+        if keeps_running(code, app.state::<Arc<AppCore>>().is_quitting()) {
+            api.prevent_exit();
+        }
+    }
+}
+
+/// A second start only brings this window forward.
+fn second_start<R: Runtime>(app: &AppHandle<R>, _args: Vec<String>, _cwd: String) {
+    show_main(app);
+}
+
+/// What one start of the app is made from; the program's own is
+/// [`Start::real`].
+struct Start<R: Runtime> {
+    system: System<R>,
+    autostart: Autostart,
+    /// The data folder that was given, if one was.
+    given: Option<PathBuf>,
+    options: CoreOptions,
+    /// The system started Galamay at sign-in.
+    at_sign_in: bool,
+    /// Where the webview keeps its files, for a portable copy.
+    webview: Option<PathBuf>,
+}
+
+impl<R: Runtime> Start<R> {
+    fn real(given: Option<PathBuf>) -> Self {
+        let (name, args) = autostart::entry(given.as_deref(), DATA_DIR_FLAG);
+        Self {
+            system: System::real(offscreen()),
+            autostart: Autostart::new(&name, &args),
+            given,
+            options: CoreOptions {
+                extras: Some(galamay_engine::ExtraBackends::system()),
+                ..CoreOptions::default()
+            },
+            at_sign_in: std::env::args().any(|a| a == AUTOSTART_FLAG),
+            webview: portable::webview_folder(),
+        }
+    }
+}
+
+/// The setup of a start: the engine, the window, the tray icon, and what goes
+/// on beside them.
+fn begin<R: Runtime>(
+    app: &AppHandle<R>,
+    given: Option<PathBuf>,
+    options: CoreOptions,
+    at_sign_in: bool,
+    webview: Option<PathBuf>,
+) -> tauri::Result<()> {
+    let core = AppCore::new(data_dir(given, app.path().app_local_data_dir()), options);
+    if at_sign_in && core.start_in_tray() {
+        app.state::<StartHidden>().0.store(true, Ordering::SeqCst);
+    }
+    app.manage(core.clone());
+    build_window(app, webview, UNASKED)?;
+    let system = app.state::<System<R>>();
+    if !system.offscreen {
+        (system.build_tray)(app)?;
+    }
+    let rx = core.subscribe();
+    tauri::async_runtime::spawn(updates::keep_looking(app.clone()));
+    tauri::async_runtime::spawn(pump(app.clone(), core.clone(), rx));
+    tauri::async_runtime::spawn(async move {
+        // A failure is kept in the core and shown by the window.
+        let _ = core.start().await;
+    });
+    Ok(())
+}
+
+/// Every command the window has, by the name it is called by.
+pub(crate) fn handler<R: tauri::Runtime>()
+-> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static {
+    tauri::generate_handler![
+        commands::subscribe,
+        commands::snapshot,
+        commands::status,
+        commands::scopes,
+        commands::approvals,
+        commands::history,
+        commands::journal,
+        commands::start_pairing,
+        commands::cancel_pairing,
+        commands::unlock_pairing,
+        commands::unpair,
+        commands::pick_folder,
+        commands::add_folder,
+        commands::set_folder_access,
+        commands::remove_folder,
+        commands::decide,
+        commands::undo,
+        commands::stop_task,
+        commands::retry_start,
+        commands::answer_close,
+        commands::set_close_window,
+        commands::set_start_at_login,
+        commands::set_start_in_tray,
+        commands::set_look,
+        commands::language,
+        commands::set_language,
+        commands::use_language,
+        commands::window_control,
+        commands::update_state,
+        commands::look_for_update,
+        commands::install_update,
+        commands::set_look_for_updates,
+        commands::set_notify_when_hidden,
+        commands::set_mode,
+        commands::mode_would_run,
+        commands::folder_removal,
+        commands::dismiss_bypass_ended,
+        commands::quit_app,
+        commands::set_commands,
+        commands::processes,
+        commands::process_output,
+        commands::stop_process,
+        commands::restart_process,
+        commands::tell_about_process,
+        commands::more_time,
+        commands::to_background,
+        commands::set_process_limit,
+        commands::set_process_settings,
+        commands::clear_process_logs,
+        commands::open_process_log,
+        commands::open_project_page,
+        commands::open_newest_release,
+        commands::mcp_config,
+        commands::set_mcp_config,
+        commands::mcp_servers,
+        commands::reconnect_mcp_server,
+        commands::prepare_sign_in,
+        commands::start_sign_in,
+        commands::cancel_sign_in,
+        commands::sign_out_server,
+        commands::set_attachment_settings,
+        commands::web_settings,
+        commands::set_web_settings,
+        commands::set_safety_settings,
+        commands::set_extra_tools,
+        commands::capture_windows,
+        commands::choose_window,
+        commands::set_control_settings,
+        commands::tool_server,
+        commands::set_tool_server,
+        commands::new_tool_server_port,
+        commands::tool_server_token,
+        commands::new_tool_server_token,
+        commands::disconnect_program,
+        commands::chat_access,
+        commands::pending_plans,
+        commands::site_sizes,
+        commands::set_default_access,
+        commands::set_chat_access,
+        commands::set_chat_tools,
+        commands::set_plan_mode,
+        commands::answer_plan,
+        commands::set_site_result_chars,
+        commands::self_check,
+        commands::probe_chat,
+        crate::sites::sites_overview,
+        crate::sites::open_site,
+        commands::rename_pairing,
+        commands::todo_lists,
+        commands::resume_task,
+        commands::stop_call,
+        commands::find_program,
+        commands::command_rules,
+        commands::add_command_rule,
+        commands::remove_command_rule,
+        commands::allow_command_always,
+        commands::set_workstyle_settings,
+        commands::roles,
+        commands::set_roles,
+        commands::set_chat_role,
+        commands::my_commands,
+        commands::set_my_commands,
+        commands::hooks,
+        commands::set_hooks,
+        commands::prompts,
+        commands::set_prompts,
+        commands::unattended,
+        commands::save_schedule,
+        commands::remove_schedule,
+        commands::pause_schedule,
+        commands::run_schedule_now,
+        commands::set_away_updates,
+        commands::set_may_ask,
+        commands::set_takes_work,
+        commands::skills,
+        commands::open_skills_folder,
+        commands::open_skill_folder,
+        commands::user_instructions,
+        commands::set_user_instructions,
+        commands::open_user_instructions,
+        commands::instruction_uses,
+        commands::watches,
+        commands::stop_watch,
+    ]
+}
+
+/// Puts the app together from the plugins already added, the commands the
+/// window may call, and what listens to the system.
+fn assemble<R: Runtime>(
+    mut builder: tauri::Builder<R>,
+    context: tauri::Context<R>,
+    start: Start<R>,
+) -> tauri::Result<tauri::App<R>> {
     let has_updates = updates::set_up(context.config());
-    let mut builder = tauri::Builder::default()
-        // Must come first: a second launch only brings this window forward.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            show_main(app);
-        }))
-        .plugin(tauri_plugin_dialog::init());
     if has_updates {
         // Used from Rust only: the window has no permission for it.
         builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     }
-    let built = builder
+    let Start {
+        system,
+        autostart,
+        given,
+        options,
+        at_sign_in,
+        webview,
+    } = start;
+    builder
         .manage(Updates::new(has_updates))
-        .manage({
-            let (name, args) = autostart::entry(
-                portable::folder().or_else(given_data_dir).as_deref(),
-                DATA_DIR_FLAG,
-            );
-            Autostart::new(&name, &args)
-        })
+        .manage(system)
+        .manage(autostart)
         .manage(Hub::default())
         .manage(Notified::default())
         .manage(StartHidden::default())
-        .invoke_handler(tauri::generate_handler![
-            commands::subscribe,
-            commands::snapshot,
-            commands::status,
-            commands::scopes,
-            commands::approvals,
-            commands::history,
-            commands::journal,
-            commands::start_pairing,
-            commands::cancel_pairing,
-            commands::unlock_pairing,
-            commands::unpair,
-            commands::pick_folder,
-            commands::add_folder,
-            commands::set_folder_access,
-            commands::remove_folder,
-            commands::decide,
-            commands::undo,
-            commands::stop_task,
-            commands::retry_start,
-            commands::answer_close,
-            commands::set_close_window,
-            commands::set_start_at_login,
-            commands::set_start_in_tray,
-            commands::set_look,
-            commands::language,
-            commands::set_language,
-            commands::use_language,
-            commands::window_control,
-            commands::update_state,
-            commands::look_for_update,
-            commands::install_update,
-            commands::set_look_for_updates,
-            commands::set_notify_when_hidden,
-            commands::set_mode,
-            commands::mode_would_run,
-            commands::folder_removal,
-            commands::dismiss_bypass_ended,
-            commands::quit_app,
-            commands::set_commands,
-            commands::processes,
-            commands::process_output,
-            commands::stop_process,
-            commands::restart_process,
-            commands::tell_about_process,
-            commands::more_time,
-            commands::to_background,
-            commands::set_process_limit,
-            commands::set_process_settings,
-            commands::clear_process_logs,
-            commands::open_process_log,
-            commands::open_project_page,
-            commands::open_newest_release,
-            commands::mcp_config,
-            commands::set_mcp_config,
-            commands::mcp_servers,
-            commands::reconnect_mcp_server,
-            commands::prepare_sign_in,
-            commands::start_sign_in,
-            commands::cancel_sign_in,
-            commands::sign_out_server,
-            commands::set_attachment_settings,
-            commands::web_settings,
-            commands::set_web_settings,
-            commands::set_safety_settings,
-            commands::set_extra_tools,
-            commands::capture_windows,
-            commands::choose_window,
-            commands::set_control_settings,
-            commands::tool_server,
-            commands::set_tool_server,
-            commands::new_tool_server_port,
-            commands::tool_server_token,
-            commands::new_tool_server_token,
-            commands::disconnect_program,
-            commands::chat_access,
-            commands::pending_plans,
-            commands::site_sizes,
-            commands::set_default_access,
-            commands::set_chat_access,
-            commands::set_chat_tools,
-            commands::set_plan_mode,
-            commands::answer_plan,
-            commands::set_site_result_chars,
-            commands::self_check,
-            commands::probe_chat,
-            crate::sites::sites_overview,
-            crate::sites::open_site,
-            commands::rename_pairing,
-            commands::todo_lists,
-            commands::resume_task,
-            commands::stop_call,
-            commands::find_program,
-            commands::command_rules,
-            commands::add_command_rule,
-            commands::remove_command_rule,
-            commands::allow_command_always,
-            commands::set_workstyle_settings,
-            commands::roles,
-            commands::set_roles,
-            commands::set_chat_role,
-            commands::my_commands,
-            commands::set_my_commands,
-            commands::hooks,
-            commands::set_hooks,
-            commands::prompts,
-            commands::set_prompts,
-            commands::unattended,
-            commands::save_schedule,
-            commands::remove_schedule,
-            commands::pause_schedule,
-            commands::run_schedule_now,
-            commands::set_away_updates,
-            commands::set_may_ask,
-            commands::set_takes_work,
-            commands::skills,
-            commands::open_skills_folder,
-            commands::open_skill_folder,
-            commands::user_instructions,
-            commands::set_user_instructions,
-            commands::open_user_instructions,
-            commands::instruction_uses,
-            commands::watches,
-            commands::stop_watch,
-        ])
-        .setup(|app| {
-            let handle = app.handle().clone();
-            let core = AppCore::new(
-                data_dir(&handle),
-                CoreOptions {
-                    extras: Some(galamay_engine::ExtraBackends::system()),
-                    ..CoreOptions::default()
-                },
-            );
-            if std::env::args().any(|a| a == AUTOSTART_FLAG) && core.start_in_tray() {
-                handle
-                    .state::<StartHidden>()
-                    .0
-                    .store(true, Ordering::SeqCst);
-            }
-            app.manage(core.clone());
-            build_window(&handle)?;
-            if !offscreen() {
-                build_tray(&handle)?;
-            }
-            let rx = core.subscribe();
-            tauri::async_runtime::spawn(updates::keep_looking(handle.clone()));
-            tauri::async_runtime::spawn(pump(handle.clone(), core.clone(), rx));
-            tauri::async_runtime::spawn(async move {
-                // A failure is kept in the core and shown by the window.
-                let _ = core.start().await;
-            });
-            Ok(())
+        .invoke_handler(handler())
+        .setup(move |app| {
+            begin(app.handle(), given, options, at_sign_in, webview).map_err(Into::into)
         })
         .on_window_event(on_window_event)
-        .build(context);
-    let app = match built {
-        Ok(app) => app,
+        .on_tray_icon_event(on_tray)
+        .build(context)
+}
+
+#[cfg(test)]
+#[path = "shell_tests.rs"]
+mod tests;
+
+/// The data folder this run is handed, if any. A portable copy's own folder
+/// comes before the argument and the variable: it keeps the program guarded.
+fn handed_folder(
+    portable: Option<PathBuf>,
+    given: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    portable.or_else(given)
+}
+
+/// Starts the app. Returns when the app exits.
+pub fn run() {
+    let context = tauri::generate_context!();
+    let given = handed_folder(portable::folder(), given_data_dir);
+    let builder = tauri::Builder::default()
+        // Must come first: a second launch only brings this window forward.
+        .plugin(tauri_plugin_single_instance::init(second_start))
+        .plugin(tauri_plugin_dialog::init());
+    match assemble(builder, context, Start::real(given)) {
+        Ok(app) => app.run(on_run_event),
         Err(e) => {
             eprintln!("Galamay could not start its window: {e}");
             std::process::exit(1);
         }
-    };
-    app.run(|app, event| {
-        // A click on the Dock icon while the window is closed.
-        #[cfg(target_os = "macos")]
-        if let RunEvent::Reopen { .. } = event {
-            show_main(app);
-        }
-        #[cfg(target_os = "linux")]
-        if matches!(event, RunEvent::Exit) {
-            updates::on_exit(app);
-        }
-        if let RunEvent::ExitRequested { api, code, .. } = event {
-            // Closing the last window does not quit; only Quit does.
-            let quitting = app.state::<Arc<AppCore>>().is_quitting();
-            if code.is_none() && !quitting {
-                api.prevent_exit();
-            }
-        }
-    });
+    }
 }

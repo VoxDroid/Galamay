@@ -18,12 +18,21 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+// The helpers of the tests name the crate as an outside test does.
+#[cfg(test)]
+extern crate self as galamay_desktop;
+
 mod autostart;
 #[cfg(test)]
 mod command_tests;
 mod commands;
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod common;
 pub mod core;
 pub mod error;
+#[cfg(test)]
+mod fakes;
 pub mod model;
 mod notify;
 mod opener;
@@ -32,6 +41,7 @@ pub mod selfcheck;
 mod shell;
 pub mod sites;
 pub mod store;
+mod system;
 mod updates;
 pub mod validate;
 

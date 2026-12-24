@@ -1,0 +1,277 @@
+//! The last calls to the system: those that put something on the screen, start
+//! another program, ask the user for a folder or end Galamay. Everything that
+//! decides whether to make such a call, and with what, is elsewhere. The
+//! program has one set, [`System::real`], in place before the window exists
+//! and out of the window's reach; tests give their own, which only write down
+//! what was asked. The two facts about this copy that decide how it is
+//! replaced by a new one are asked here too.
+
+use std::path::PathBuf;
+use std::process::Command;
+
+use tauri::{AppHandle, Manager as _, Runtime, UserAttentionType, WebviewWindow};
+use tauri_plugin_dialog::{DialogExt as _, FilePath};
+use tauri_plugin_updater::Update;
+
+use crate::error::AppError;
+use crate::notify::{self, NativeWords};
+use crate::{opener, shell};
+
+/// What is asked of the main window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowAsk {
+    /// Make it visible.
+    Show,
+    /// Up from the taskbar.
+    Unminimize,
+    /// Give it the keyboard.
+    Focus,
+    /// Out of sight; Galamay goes on.
+    Hide,
+    /// Flash in the taskbar.
+    Attention,
+    /// Far outside every monitor, for a test run.
+    MoveAway,
+}
+
+/// The calls Galamay makes on its window, under the window's own names.
+pub(crate) trait DesktopWindow {
+    fn show(&self) -> tauri::Result<()>;
+    fn unminimize(&self) -> tauri::Result<()>;
+    fn set_focus(&self) -> tauri::Result<()>;
+    fn hide(&self) -> tauri::Result<()>;
+    fn flash(&self) -> tauri::Result<()>;
+    fn move_away(&self) -> tauri::Result<()>;
+    fn minimize(&self) -> tauri::Result<()>;
+    fn maximize(&self) -> tauri::Result<()>;
+    fn unmaximize(&self) -> tauri::Result<()>;
+    fn start_dragging(&self) -> tauri::Result<()>;
+    fn close(&self) -> tauri::Result<()>;
+}
+
+impl<R: Runtime> DesktopWindow for WebviewWindow<R> {
+    fn show(&self) -> tauri::Result<()> {
+        WebviewWindow::show(self)
+    }
+    fn unminimize(&self) -> tauri::Result<()> {
+        WebviewWindow::unminimize(self)
+    }
+    fn set_focus(&self) -> tauri::Result<()> {
+        WebviewWindow::set_focus(self)
+    }
+    fn hide(&self) -> tauri::Result<()> {
+        WebviewWindow::hide(self)
+    }
+    fn flash(&self) -> tauri::Result<()> {
+        self.request_user_attention(Some(UserAttentionType::Informational))
+    }
+    fn move_away(&self) -> tauri::Result<()> {
+        self.set_position(tauri::LogicalPosition::new(AWAY, AWAY))
+    }
+    fn minimize(&self) -> tauri::Result<()> {
+        WebviewWindow::minimize(self)
+    }
+    fn maximize(&self) -> tauri::Result<()> {
+        WebviewWindow::maximize(self)
+    }
+    fn unmaximize(&self) -> tauri::Result<()> {
+        WebviewWindow::unmaximize(self)
+    }
+    fn start_dragging(&self) -> tauri::Result<()> {
+        WebviewWindow::start_dragging(self)
+    }
+    fn close(&self) -> tauri::Result<()> {
+        WebviewWindow::close(self)
+    }
+}
+
+/// What is asked of the tray icon.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrayAsk {
+    /// The menu in these words, or in English.
+    Menu(Option<NativeWords>),
+    /// What it says under the pointer.
+    Tooltip(String),
+    /// Take it away.
+    Hide,
+}
+
+/// Called with the folder the user chose, or with nothing.
+pub type Picked = Box<dyn FnOnce(Option<FilePath>) + Send>;
+/// Called when a notification is clicked.
+pub type Opened = Box<dyn Fn() + Send>;
+
+/// Where a test window is put, in pixels on the virtual screen.
+const AWAY: f64 = -20_000.0;
+
+/// The calls themselves.
+pub struct System<R: Runtime> {
+    /// A test run: its window is never on the screen and never takes the
+    /// focus.
+    pub offscreen: bool,
+    pub window: fn(&WebviewWindow<R>, WindowAsk),
+    /// Whether the window is on screen, when the system says.
+    pub visible: fn(&WebviewWindow<R>) -> Option<bool>,
+    /// Whether it has the keyboard, when the system says.
+    pub focused: fn(&WebviewWindow<R>) -> Option<bool>,
+    pub build_tray: fn(&AppHandle<R>) -> tauri::Result<()>,
+    pub tray: fn(&AppHandle<R>, TrayAsk),
+    pub notify: fn(&AppHandle<R>, String, Opened),
+    pub pick_folder: fn(&AppHandle<R>, Picked),
+    /// Starts another program; the name says in an error what did not open.
+    pub start: fn(&AppHandle<R>, Command, &str) -> Result<(), AppError>,
+    /// Hands a downloaded update to its installer. On Windows it returns only
+    /// when that failed.
+    pub install: fn(&AppHandle<R>, &Update, Vec<u8>) -> bool,
+    pub exit: fn(&AppHandle<R>),
+    pub restart: fn(&AppHandle<R>),
+    /// The folder of a portable copy, when this one is portable.
+    pub portable: fn() -> Option<PathBuf>,
+    /// What the program was started with and from.
+    #[cfg(target_os = "linux")]
+    pub env: fn(&AppHandle<R>) -> tauri::Env,
+}
+
+impl<R: Runtime> System<R> {
+    /// The program's own.
+    pub fn real(offscreen: bool) -> Self {
+        Self {
+            offscreen,
+            window: |w, ask| window(w, ask),
+            visible,
+            focused,
+            build_tray: shell::build_tray,
+            tray: shell::ask_tray,
+            notify: show_notification,
+            pick_folder,
+            start,
+            install,
+            exit,
+            restart,
+            portable: crate::portable::folder,
+            #[cfg(target_os = "linux")]
+            env: |app| app.env(),
+        }
+    }
+}
+
+fn window(w: &impl DesktopWindow, ask: WindowAsk) {
+    // A window the system no longer has is nothing to tell the user.
+    let _ = match ask {
+        WindowAsk::Show => w.show(),
+        WindowAsk::Unminimize => w.unminimize(),
+        WindowAsk::Focus => w.set_focus(),
+        WindowAsk::Hide => w.hide(),
+        WindowAsk::Attention => w.flash(),
+        WindowAsk::MoveAway => w.move_away(),
+    };
+}
+
+fn visible<R: Runtime>(w: &WebviewWindow<R>) -> Option<bool> {
+    w.is_visible().ok()
+}
+
+fn focused<R: Runtime>(w: &WebviewWindow<R>) -> Option<bool> {
+    w.is_focused().ok()
+}
+
+fn show_notification<R: Runtime>(app: &AppHandle<R>, body: String, opened: Opened) {
+    notify::show_text(&app.config().identifier, body, opened);
+}
+
+fn pick_folder<R: Runtime>(app: &AppHandle<R>, picked: Picked) {
+    let mut dialog = app
+        .dialog()
+        .file()
+        .set_title("Choose a folder to grant to Galamay");
+    if let Some(w) = app.get_webview_window(shell::MAIN) {
+        dialog = dialog.set_parent(&w);
+    }
+    dialog.pick_folder(picked);
+}
+
+fn start<R: Runtime>(_: &AppHandle<R>, cmd: Command, name: &str) -> Result<(), AppError> {
+    opener::start(cmd, name)
+}
+
+fn install<R: Runtime>(_: &AppHandle<R>, update: &Update, bytes: Vec<u8>) -> bool {
+    update.install(bytes).is_ok()
+}
+
+fn exit<R: Runtime>(app: &AppHandle<R>) {
+    app.exit(0);
+}
+
+fn restart<R: Runtime>(app: &AppHandle<R>) {
+    app.restart();
+}
+
+/// Starts another program through the app's own [`System`].
+pub fn start_program<R: Runtime>(
+    app: &AppHandle<R>,
+    cmd: Command,
+    name: &str,
+) -> Result<(), AppError> {
+    (app.state::<System<R>>().start)(app, cmd, name)
+}
+
+/// The program's own calls, on a window that exists in memory only. Those that
+/// would show something, end the program or start it again are not made here.
+#[cfg(test)]
+mod tests {
+    use tauri::test::MockRuntime;
+
+    use super::*;
+    use crate::fakes::{Mock, Recorded};
+
+    #[test]
+    fn each_thing_asked_of_the_window_is_the_call_of_that_name() {
+        for (ask, call) in [
+            (WindowAsk::Show, "show"),
+            (WindowAsk::Unminimize, "unminimize"),
+            (WindowAsk::Focus, "set_focus"),
+            (WindowAsk::Hide, "hide"),
+            (WindowAsk::Attention, "flash"),
+            (WindowAsk::MoveAway, "move_away"),
+        ] {
+            let w = Recorded::default();
+            window(&w, ask);
+            assert_eq!(w.calls(), [call], "{ask:?}");
+        }
+    }
+
+    #[test]
+    fn the_windows_calls_reach_a_window_and_say_what_it_says() {
+        let m = Mock::new();
+        let w = m.window();
+        let system = System::<MockRuntime>::real(false);
+        assert!(!system.offscreen);
+        assert!(System::<MockRuntime>::real(true).offscreen);
+        for ask in [
+            WindowAsk::Show,
+            WindowAsk::Unminimize,
+            WindowAsk::Focus,
+            WindowAsk::Hide,
+            WindowAsk::Attention,
+            WindowAsk::MoveAway,
+        ] {
+            (system.window)(&w, ask);
+        }
+        // The window in memory is always visible and never has the keyboard.
+        assert_eq!((system.visible)(&w), Some(true));
+        assert_eq!((system.focused)(&w), Some(false));
+    }
+
+    #[test]
+    fn a_program_is_started_and_one_that_is_missing_is_told() {
+        let m = Mock::new();
+        let start = System::<MockRuntime>::real(false).start;
+        // This test program, asked only to name its tests: it opens nothing.
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--list", "no-test-has-this-name"]);
+        assert!(start(m.app.handle(), cmd, "the page").is_ok());
+        let missing = Command::new("galamay-test-no-such-program");
+        let why = start(m.app.handle(), missing, "the log").unwrap_err();
+        assert!(why.to_string().contains("could not open the log"), "{why}");
+    }
+}

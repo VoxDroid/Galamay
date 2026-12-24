@@ -3,28 +3,28 @@
 //! is always chosen by Galamay, never text the window or the AI sent.
 
 use std::ffi::OsStr;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use crate::error::AppError;
 
-/// Opens `what` (an address, a folder or a file). `name` says in the error
-/// what could not be opened, such as `the page`.
-pub fn open(what: impl AsRef<OsStr>, name: &str) -> Result<(), AppError> {
-    let mut cmd = Command::new(if cfg!(windows) {
-        "explorer.exe"
-    } else if cfg!(target_os = "macos") {
-        "/usr/bin/open"
-    } else {
-        "xdg-open"
+/// The command that opens `what` (an address, a folder or a file) on the
+/// system `os` (as [`std::env::consts::OS`] names it). The caller starts it,
+/// with [`start`] in the program.
+pub fn open(os: &str, what: impl AsRef<OsStr>) -> Command {
+    let mut cmd = Command::new(match os {
+        "windows" => "explorer.exe",
+        "macos" => "/usr/bin/open",
+        _ => "xdg-open",
     });
     cmd.arg(what);
-    start(cmd, name)
+    cmd
 }
 
 /// Opens a web address that carries a query, as a sign-in's does, in the
 /// default browser. The engine made the address; still, only `https` and
 /// `http` go on, with no space or quote in them.
-pub fn open_address(address: &str) -> Result<(), AppError> {
+pub fn open_address(address: &str) -> Result<Command, AppError> {
     if !plain_web_address(address) {
         return Err(AppError::Failed(
             "Galamay did not open the page: the address is not a web address.".into(),
@@ -36,11 +36,11 @@ pub fn open_address(address: &str) -> Result<(), AppError> {
         // Unquoted, Explorer reads `=` and `,` as its own and opens a folder.
         let mut cmd = Command::new("explorer.exe");
         cmd.raw_arg(format!("\"{address}\""));
-        start(cmd, "the page")
+        Ok(cmd)
     }
     #[cfg(not(windows))]
     {
-        open(address, "the page")
+        Ok(open(std::env::consts::OS, address))
     }
 }
 
@@ -51,23 +51,26 @@ fn plain_web_address(address: &str) -> bool {
             .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\\'))
 }
 
-/// Opens a text file in a program that shows text whatever the file's type
-/// is set to, where the system has one (Notepad, TextEdit).
-pub fn open_text(file: &std::path::Path) -> Result<(), AppError> {
-    let mut cmd = if cfg!(windows) {
-        Command::new("notepad.exe")
-    } else if cfg!(target_os = "macos") {
-        let mut c = Command::new("/usr/bin/open");
-        c.arg("-t");
-        c
-    } else {
-        Command::new("xdg-open")
+/// The command that opens a text file on the system `os` in a program that
+/// shows text whatever the file's type is set to, where the system has one
+/// (Notepad, TextEdit).
+pub fn open_text(os: &str, file: &Path) -> Command {
+    let mut cmd = match os {
+        "windows" => Command::new("notepad.exe"),
+        "macos" => {
+            let mut c = Command::new("/usr/bin/open");
+            c.arg("-t");
+            c
+        }
+        _ => Command::new("xdg-open"),
     };
     cmd.arg(file);
-    start(cmd, "the file")
+    cmd
 }
 
-fn start(mut cmd: Command, name: &str) -> Result<(), AppError> {
+/// Starts it. `name` says in the error what could not be opened, such as
+/// `the page`.
+pub fn start(mut cmd: Command, name: &str) -> Result<(), AppError> {
     galamay_engine::clean_env(&mut cmd);
     let child = cmd
         .stdin(Stdio::null())
@@ -88,6 +91,58 @@ fn start(mut cmd: Command, name: &str) -> Result<(), AppError> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+    use std::process::Command;
+
+    /// The program and the arguments, as they were given.
+    fn parts(cmd: &Command) -> Vec<String> {
+        std::iter::once(cmd.get_program())
+            .chain(cmd.get_args())
+            .map(|a| a.to_str().unwrap().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn each_system_opens_with_its_own_program_and_one_argument() {
+        for (os, program) in [
+            ("windows", "explorer.exe"),
+            ("macos", "/usr/bin/open"),
+            ("linux", "xdg-open"),
+        ] {
+            let cmd = super::open(os, "a folder & more");
+            assert_eq!(parts(&cmd), [program, "a folder & more"]);
+        }
+    }
+
+    #[test]
+    fn a_text_file_is_shown_as_text_whatever_its_type_is_set_to() {
+        let file = Path::new("notes.cmd");
+        for (os, want) in [
+            ("windows", vec!["notepad.exe", "notes.cmd"]),
+            ("macos", vec!["/usr/bin/open", "-t", "notes.cmd"]),
+            ("linux", vec!["xdg-open", "notes.cmd"]),
+        ] {
+            assert_eq!(parts(&super::open_text(os, file)), want);
+        }
+    }
+
+    #[test]
+    fn a_web_address_with_a_query_reaches_the_system_whole() {
+        let cmd = super::open_address("https://a.example/in?x=1&y=2,3").unwrap();
+        if cfg!(windows) {
+            // Quoted, so Explorer does not read `=` and `,` as its own.
+            assert_eq!(
+                parts(&cmd),
+                ["explorer.exe", "\"https://a.example/in?x=1&y=2,3\""]
+            );
+        } else {
+            assert_eq!(
+                parts(&cmd).last().unwrap(),
+                "https://a.example/in?x=1&y=2,3"
+            );
+        }
+    }
+
     #[test]
     fn only_web_addresses_are_opened() {
         assert!(super::plain_web_address("https://a.example/x?a=1&b=2,3"));
@@ -95,6 +150,7 @@ mod tests {
             "file:///c",
             "https://a b",
             "https://a\"b",
+            "https://a\u{1}b",
             "C:\\x",
             "ms-settings:x",
         ] {

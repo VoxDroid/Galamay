@@ -775,3 +775,114 @@ async fn a_choice_the_engine_cannot_keep_never_passes_for_kept() {
     assert!(core.set_tool_server(true).await.is_err());
     env.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_an_engine_the_settings_are_not_made_up() {
+    let data = tempfile::tempdir().unwrap();
+    let core = core_at(data.path());
+    let down = |e: AppError| assert_eq!(e, AppError::engine_down());
+    down(core.process_settings().await.unwrap_err());
+    down(core.attachment_settings().await.unwrap_err());
+    down(core.safety_settings().await.unwrap_err());
+    down(core.workstyle_settings().await.unwrap_err());
+    down(core.extra_tools().await.unwrap_err());
+}
+
+/// What the engine refuses reaches the user as its sentence, with nothing
+/// changed.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_engine_refuses_is_told_and_changes_nothing() {
+    let env = Env::new().await;
+    let core = &env.core;
+    let missing = format!("{}/not-there", env.dir());
+    let refused = |e: AppError| {
+        let sentence = e.to_string();
+        assert!(sentence.ends_with(['.', '!', '?']), "{sentence}");
+    };
+    refused(core.add_folder(&missing, Access::Read).await.unwrap_err());
+    refused(
+        core.set_folder_access(&missing, Access::Read)
+            .await
+            .unwrap_err(),
+    );
+    refused(core.folder_removal(&missing).await.unwrap_err());
+    refused(core.remove_folder(&missing).await.unwrap_err());
+    assert!(core.scopes().await.unwrap().is_empty());
+
+    refused(core.answer_plan("chat1", 1, true, None).await.unwrap_err());
+    let config = serde_json::from_value(json!({"servers": [{
+        "name": "Not A Name",
+        "transport": {"kind": "stdio", "program": "node"}
+    }]}))
+    .unwrap();
+    refused(core.set_mcp_config(config).await.unwrap_err());
+    assert!(core.mcp_config().await.unwrap().servers.is_empty());
+    refused(core.sign_out_server("none").await.unwrap_err());
+    refused(core.remove_schedule("s1").await.unwrap_err());
+    refused(core.pause_schedule("s1", true).await.unwrap_err());
+    refused(core.run_schedule_now("s1").await.unwrap_err());
+    refused(core.set_away_updates("chat1", true).await.unwrap_err());
+    refused(core.set_may_ask("chat1", true).await.unwrap_err());
+    refused(core.set_takes_work("chat1", true).await.unwrap_err());
+    let _ = core.stop_task("t1").await;
+    let _ = core.set_chat_access("chat1", AccessLevel::ReadOnly).await;
+    let _ = core
+        .set_chat_tools("chat1", ToolGroup::Commands, false)
+        .await;
+    let _ = core.set_plan_mode("chat1", true).await;
+    assert!(core.unattended().await.unwrap().schedules.is_empty());
+
+    // Files of its own that cannot be made where something else lies.
+    std::fs::write(env.data.path().join("skills"), "in the way").unwrap();
+    refused(core.skills_folder().await.unwrap_err());
+    env.stop().await;
+}
+
+/// Runs a background command again and returns once it is listed as running
+/// with no process id yet: Galamay is between noting it and the system having
+/// started it. A restart can be over before it is seen like that, so it is
+/// tried again, for as long as any condition is waited for.
+async fn starting_again(env: &Env, id: &str) -> tokio::task::JoinHandle<Result<(), AppError>> {
+    let deadline = tokio::time::Instant::now() + common::WAIT;
+    loop {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "never seen while it was being started"
+        );
+        let core = env.core.clone();
+        let again = id.to_owned();
+        let restart = tokio::spawn(async move { core.restart_process(&again).await });
+        while !restart.is_finished() {
+            let all = env.core.processes().await.unwrap();
+            if all[0].running && all[0].pid.is_none() {
+                return restart;
+            }
+        }
+        restart.await.unwrap().unwrap();
+    }
+}
+
+/// A folder where one command runs in the background, and its id.
+async fn a_background_command(env: &mut Env) -> (Client, String) {
+    let mut c = commands_chat(env).await;
+    let mut call = proc_run(env, "r", long_command(), true);
+    call["args"]["until"] = json!("ready");
+    c.calls(1, 1, json!([call])).await;
+    env.pending_task().await;
+    let (task, call) = waiting_call(env).await;
+    env.core.decide(allow(&task, &call)).await.unwrap();
+    c.deliver_next(1).await;
+    let id = env.core.processes().await.unwrap()[0].id.clone();
+    (c, id)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_that_arrives_while_a_command_is_being_started_ends_it() {
+    let mut env = Env::new().await;
+    let (_client, id) = a_background_command(&mut env).await;
+    let restart = starting_again(&env, &id).await;
+    env.core.stop_process(&id).await.unwrap();
+    restart.await.unwrap().unwrap();
+    until(async || env.core.running_processes().await == 0).await;
+    env.stop().await;
+}
