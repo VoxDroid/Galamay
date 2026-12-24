@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use galamay_protocol::access::{AccessLevel, GroupsOff, ToolGroup, group_refusal};
@@ -133,13 +133,23 @@ struct Submission {
     label: ChatLabel,
     text: String,
     at: i64,
-    answer: Option<Answer>,
+    /// The first answer it gets, which stays. The call that waits for it
+    /// holds this too, so a newer plan cannot take the answer away.
+    answer: Arc<OnceLock<Answer>>,
 }
 
 impl Submission {
     /// Whether this is the plan `seq`, and it still waits for an answer.
     fn waits_as(&self, seq: u64) -> bool {
-        self.seq == seq && self.answer.is_none()
+        self.seq == seq && self.answer.get().is_none()
+    }
+}
+
+/// Puts `new` where the plan of `chat` is kept. A plan that was still
+/// waiting there is answered as replaced.
+fn take_place(s: &mut State, chat: &str, new: Submission) {
+    if let Some(old) = s.plans.insert(chat.to_owned(), new) {
+        let _ = old.answer.set(Answer::Replaced);
     }
 }
 
@@ -878,10 +888,8 @@ impl ChatControls {
         }
         s.saved = next;
         if !on {
-            if let Some(sub) = s.plans.get_mut(chat) {
-                if sub.answer.is_none() {
-                    sub.answer = Some(answer);
-                }
+            if let Some(sub) = s.plans.get(chat) {
+                let _ = sub.answer.set(answer);
             }
         }
         let c = ceiling_in(&s, chat);
@@ -909,7 +917,7 @@ impl ChatControls {
         let mut v: Vec<PendingPlan> = s
             .plans
             .values()
-            .filter(|p| p.answer.is_none())
+            .filter(|p| p.answer.get().is_none())
             .map(|p| PendingPlan {
                 chat: p.label.clone(),
                 seq: p.seq,
@@ -939,11 +947,11 @@ impl ChatControls {
             // be kept, the plan stays waiting.
             self.change_plan(chat, None, false, Answer::Approved, true, Some(seq))?
         } else {
-            let mut s = lock(&self.0);
-            let Some(sub) = s.plans.get_mut(chat).filter(|p| p.waits_as(seq)) else {
+            let s = lock(&self.0);
+            let Some(sub) = s.plans.get(chat).filter(|p| p.waits_as(seq)) else {
                 return Err(PLAN_GONE.to_owned());
             };
-            sub.answer = Some(Answer::Rejected(note));
+            let _ = sub.answer.set(Answer::Rejected(note));
             None
         };
         self.0.emit(EngineEvent::PlanClosed {
@@ -1066,6 +1074,7 @@ impl ChatGuard {
         text: &str,
         stops: &[&AtomicBool],
     ) -> PlanReply {
+        let waited = Arc::new(OnceLock::new());
         let seq = {
             let mut s = lock(&self.0);
             if !ceiling_in(&s, chat).plan {
@@ -1074,23 +1083,16 @@ impl ChatGuard {
                         .into(),
                 );
             }
-            if let Some(old) = s.plans.get_mut(chat) {
-                if old.answer.is_none() {
-                    old.answer = Some(Answer::Replaced);
-                }
-            }
             let seq = s.next_seq;
             s.next_seq += 1;
-            s.plans.insert(
-                chat.to_owned(),
-                Submission {
-                    seq,
-                    label: label.clone(),
-                    text: text.to_owned(),
-                    at: crate::taskstore::now_ms(),
-                    answer: None,
-                },
-            );
+            let new = Submission {
+                seq,
+                label: label.clone(),
+                text: text.to_owned(),
+                at: crate::taskstore::now_ms(),
+                answer: waited.clone(),
+            };
+            take_place(&mut s, chat, new);
             seq
         };
         self.0.changed.notify_all();
@@ -1101,15 +1103,11 @@ impl ChatGuard {
         });
         let mut s = lock(&self.0);
         let answer = loop {
-            let over = s.closed || stops.iter().any(|f| f.load(Ordering::SeqCst));
-            let Some(sub) = s.plans.get_mut(chat).filter(|p| p.seq == seq) else {
-                break Answer::Replaced;
-            };
-            if over {
-                sub.answer.get_or_insert(Answer::Stopped);
+            if s.closed || stops.iter().any(|f| f.load(Ordering::SeqCst)) {
+                let _ = waited.set(Answer::Stopped);
             }
-            if let Some(a) = sub.answer.clone() {
-                break a;
+            if let Some(a) = waited.get() {
+                break a.clone();
             }
             let (guard, _) = self
                 .0
@@ -1357,13 +1355,13 @@ mod tests {
                 label: label(chat),
                 text: "a plan".into(),
                 at: 0,
-                answer: None,
+                answer: Arc::default(),
             },
         );
     }
 
     fn answer_in(c: &ChatControls, chat: &str) -> Option<Answer> {
-        lock(&c.0).plans[chat].answer.clone()
+        lock(&c.0).plans[chat].answer.get().cloned()
     }
 
     #[test]
@@ -1451,6 +1449,44 @@ mod tests {
         }
         closed.sort_unstable();
         assert_eq!(closed, [(old, false), (new, true)]);
+    }
+
+    /// The user rejects a plan with a note, and a newer plan of the chat
+    /// takes its place before the call that waits for it has looked.
+    #[test]
+    fn a_rejection_is_not_lost_when_a_newer_plan_follows_at_once() {
+        let c = ChatControls::in_memory();
+        c.set_plan("a", None, true).unwrap();
+        let v = c.view();
+        let first = thread::spawn(move || text(v.submit_plan("a", &label("a"), "one", &[])));
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while c.pending_plans().is_empty() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the plan never waited"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        {
+            // Under one lock, so the first call cannot look in between.
+            let mut s = lock(&c.0);
+            let answer = s.plans["a"].answer.clone();
+            answer
+                .set(Answer::Rejected("smaller steps".into()))
+                .unwrap();
+            let newer = Submission {
+                seq: s.next_seq,
+                label: label("a"),
+                text: "two".into(),
+                at: 0,
+                answer: Arc::default(),
+            };
+            take_place(&mut s, "a", newer);
+        }
+        c.0.changed.notify_all();
+        let said = first.join().unwrap();
+        assert!(said.contains("wrote: smaller steps"), "{said}");
+        assert_eq!(c.pending_plans().len(), 1, "the newer plan still waits");
     }
 
     #[test]

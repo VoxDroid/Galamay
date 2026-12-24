@@ -28,6 +28,9 @@ All notable changes to Galamay. The format follows
 - With one chat open in two tabs, approving a plan could approve a newer one that
   had just taken its place and that you had not seen. Only the plan you were shown
   is approved now.
+- When you rejected a plan with a note and the AI sent a newer plan right after,
+  the call that was waiting could be told only that a newer plan took its place.
+  Your answer and your note now always reach it.
 
 ## [0.4.0] - 2026-12-23
 
