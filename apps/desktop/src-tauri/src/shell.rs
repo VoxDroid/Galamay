@@ -2,6 +2,7 @@
 //! with the engine stopped cleanly.
 
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -1037,19 +1038,25 @@ fn handed_folder(
     portable.or_else(given)
 }
 
-/// Starts the app. Returns when the app exits.
-pub fn run() {
+/// What the program ends with: nothing to say when the app ran, or why it
+/// could not be put together.
+fn told(ran: tauri::Result<()>) -> ExitCode {
+    match ran {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("Galamay could not start its window: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Starts the app. It ends with the app.
+pub fn run() -> ExitCode {
     let context = tauri::generate_context!();
     let given = handed_folder(portable::folder(), given_data_dir);
     let builder = tauri::Builder::default()
         // Must come first: a second launch only brings this window forward.
         .plugin(tauri_plugin_single_instance::init(second_start))
         .plugin(tauri_plugin_dialog::init());
-    match assemble(builder, context, Start::real(given)) {
-        Ok(app) => app.run(on_run_event),
-        Err(e) => {
-            eprintln!("Galamay could not start its window: {e}");
-            std::process::exit(1);
-        }
-    }
+    told(assemble(builder, context, Start::real(given)).map(|app| app.run(on_run_event)))
 }

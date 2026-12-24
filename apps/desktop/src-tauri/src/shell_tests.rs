@@ -854,3 +854,14 @@ fn a_duty_to_show_the_window_brings_it_back() {
     perform(app, Duty::ShowMain);
     assert_eq!(m.fakes.take(), show());
 }
+
+#[test]
+fn a_start_that_fails_ends_with_an_error() {
+    // An exit code has no comparison of its own.
+    let same = |a: ExitCode, b: ExitCode| format!("{a:?}") == format!("{b:?}");
+    assert!(same(told(Ok(())), ExitCode::SUCCESS));
+    assert!(same(
+        told(Err(tauri::Error::WindowNotFound)),
+        ExitCode::FAILURE
+    ));
+}

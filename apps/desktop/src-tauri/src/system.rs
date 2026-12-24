@@ -216,7 +216,7 @@ pub fn start_program<R: Runtime>(
 }
 
 /// The program's own calls, on a window that exists in memory only. Those that
-/// would show something, end the program or start it again are not made here.
+/// show something or end the program are made on a machine that is thrown away.
 #[cfg(test)]
 mod tests {
     use tauri::test::MockRuntime;
@@ -273,5 +273,96 @@ mod tests {
         let missing = Command::new("galamay-test-no-such-program");
         let why = start(m.app.handle(), missing, "the log").unwrap_err();
         assert!(why.to_string().contains("could not open the log"), "{why}");
+    }
+    /// The runtime in memory cannot end, and says so: that is how far a restart
+    /// gets here, instead of starting this test program again. It is asked for
+    /// from another thread, as the updater does; on the app's own thread it
+    /// would not ask.
+    #[test]
+    fn a_restart_asks_the_app_to_end_first() {
+        let m = Mock::new();
+        let app = m.app.handle().clone();
+        let restart = System::<MockRuntime>::real(false).restart;
+        let refused = std::thread::spawn(move || restart(&app))
+            .join()
+            .unwrap_err();
+        assert_eq!(
+            refused.downcast_ref::<&str>().copied(),
+            Some("not implemented")
+        );
+    }
+
+    /// Closes the folder dialog like a user who changes their mind.
+    #[cfg(windows)]
+    const CLOSE_DIALOG: &str = r#"
+        $user = Add-Type -PassThru -Namespace Galamay -Name User -MemberDefinition '
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+            public static extern System.IntPtr FindWindow(string kind, string title);
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+            public static extern bool PostMessage(System.IntPtr w, uint m, System.IntPtr a, System.IntPtr b);'
+        for ($i = 0; $i -lt 300; $i++) {
+            $w = $user::FindWindow('#32770', 'Choose a folder to grant to Galamay')
+            if ($w -ne [System.IntPtr]::Zero) {
+                Start-Sleep -Milliseconds 500
+                [void]$user::PostMessage($w, 0x10, [System.IntPtr]::Zero, [System.IntPtr]::Zero)
+                exit 0
+            }
+            Start-Sleep -Milliseconds 100
+        }
+        exit 1"#;
+
+    /// Shows two real dialogs and ends a real app, so only on a machine that is
+    /// thrown away.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "real desktop"]
+    fn the_folder_dialog_opens_with_and_without_a_window_and_the_app_ends() -> Result<(), String> {
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+
+        if std::env::var("GALAMAY_REAL_DESKTOP").as_deref() != Ok("1") {
+            return Err("needs GALAMAY_REAL_DESKTOP=1".into());
+        }
+        /// Ends the app also when a check fails, or the test would never end.
+        struct Ends(AppHandle);
+        impl Drop for Ends {
+            fn drop(&mut self) {
+                (System::<tauri::Wry>::real(false).exit)(&self.0);
+            }
+        }
+        /// What the app is told once the dialog was closed.
+        fn closed(app: &AppHandle) -> Option<FilePath> {
+            let (tx, rx) = channel();
+            let picked = Box::new(move |folder| tx.send(folder).unwrap());
+            (System::<tauri::Wry>::real(false).pick_folder)(app, picked);
+            let closer = Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command", CLOSE_DIALOG])
+                .status()
+                .unwrap();
+            assert!(closer.success(), "no dialog was shown");
+            rx.recv_timeout(Duration::from_secs(30)).unwrap()
+        }
+
+        let data = tempfile::tempdir().unwrap();
+        let webview = data.path().to_path_buf();
+        let app = tauri::Builder::<tauri::Wry>::new()
+            .any_thread()
+            .plugin(tauri_plugin_dialog::init())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .map_err(|e| e.to_string())?;
+        let ends = Ends(app.handle().clone());
+        let user = std::thread::spawn(move || {
+            assert!(closed(&ends.0).is_none());
+            let page = tauri::WebviewUrl::External("about:blank".parse().unwrap());
+            tauri::WebviewWindowBuilder::new(&ends.0, shell::MAIN, page)
+                .data_directory(webview)
+                .build()
+                .unwrap();
+            assert!(closed(&ends.0).is_none());
+        });
+        let code = app.run_return(|_, _| {});
+        user.join().map_err(|_| "a dialog did not do its part")?;
+        assert_eq!(code, 0);
+        Ok(())
     }
 }
