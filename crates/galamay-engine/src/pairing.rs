@@ -405,6 +405,11 @@ impl Pairing {
         )
     }
 
+    /// The record's file, in the engine's data folder.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// Ends the active code, if any, for `cause`. The one place a code
     /// ends, so each code is reported exactly once.
     fn end(&mut self, cause: PairingClosedCause, reason: String) {
@@ -460,7 +465,7 @@ impl Pairing {
                 wait_text(left)
             )));
         }
-        let code = pairing_code()?;
+        let code = pairing_code(&self.path)?;
         self.lock.new_code(now);
         self.expire(now);
         self.end(
@@ -758,6 +763,22 @@ impl Pairing {
         Ok(Some(Promoted { origin }))
     }
 
+    /// [`Self::promote`] when `proof` is the extension's session proof under
+    /// the pending `K`. `None` when it is not, or nothing is pending.
+    pub(crate) fn confirm(
+        &mut self,
+        conn: u64,
+        proof: &[u8; 32],
+        ex: &Exchange,
+        origin: &str,
+        now: Duration,
+    ) -> Option<Result<Promoted, EngineError>> {
+        if !self.check_pending_proof(conn, proof, ex, origin, now) {
+            return None;
+        }
+        self.promote(conn, now).transpose()
+    }
+
     /// Connection `conn` ended, or its session exchange failed, while it
     /// held a pending pairing: the pending `K` is dropped, the stored
     /// pairing stays, and the code ends (`unfinished`).
@@ -950,27 +971,27 @@ fn parse_record(bytes: &[u8]) -> Loaded {
 }
 
 fn write_record(path: &Path, record: &Record) -> Result<(), EngineError> {
-    let io = |what: &str, e: std::io::Error| {
-        EngineError::Io(format!(
-            "the pairing record {} could not be {what}: {e}",
-            path.display()
-        ))
+    let failed = |what: &'static str| {
+        move |e: std::io::Error| {
+            EngineError::Io(format!(
+                "the pairing record {} could not be {what}: {e}",
+                path.display()
+            ))
+        }
     };
-    let body = serde_json::to_vec_pretty(&RecordFile {
+    let tmp = path.with_extension("json.tmp");
+    serde_json::to_vec_pretty(&RecordFile {
         version: RECORD_VERSION,
         origin: record.origin.clone(),
         link_key: hex(&record.link_key),
         details: record.details.clone(),
     })
-    .map_err(|e| EngineError::Io(format!("the pairing record could not be encoded: {e}")))?;
-    let tmp = path.with_extension("json.tmp");
-    {
-        let mut f = fs::File::create(&tmp).map_err(|e| io("written", e))?;
-        f.write_all(&body).map_err(|e| io("written", e))?;
-        f.sync_all().map_err(|e| io("flushed", e))?;
-    }
-    fs::rename(&tmp, path).map_err(|e| io("saved", e))?;
-    Ok(())
+    .map_err(std::io::Error::from)
+    .and_then(|body| fs::File::create(&tmp).and_then(|mut f| f.write_all(&body).map(|()| f)))
+    .map_err(failed("written"))
+    // The file is closed at the end of this step, before the rename.
+    .and_then(|f| f.sync_all().map_err(failed("flushed")))
+    .and_then(|()| fs::rename(&tmp, path).map_err(failed("saved")))
 }
 
 #[cfg(test)]

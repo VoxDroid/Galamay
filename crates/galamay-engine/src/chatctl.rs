@@ -136,6 +136,16 @@ struct Submission {
     answer: Option<Answer>,
 }
 
+impl Submission {
+    /// Whether this is the plan `seq`, and it still waits for an answer.
+    fn waits_as(&self, seq: u64) -> bool {
+        self.seq == seq && self.answer.is_none()
+    }
+}
+
+/// What the user is told who answers a plan that does not wait any more.
+const PLAN_GONE: &str = "This plan was already answered or taken back.";
+
 #[derive(Debug)]
 struct State {
     saved: Saved,
@@ -378,8 +388,9 @@ impl Inner {
         // and is not kept.
         let mut kept = saved.clone();
         kept.chats.retain(|c, _| !c.starts_with(PROGRAM_CHAT));
-        let bytes = serde_json::to_vec_pretty(&kept).map_err(|e| e.to_string())?;
-        std::fs::write(&tmp, bytes)
+        serde_json::to_vec_pretty(&kept)
+            .map_err(std::io::Error::from)
+            .and_then(|bytes| std::fs::write(&tmp, bytes))
             .and_then(|()| std::fs::rename(&tmp, dir.join(CHAT_ACCESS_FILE)))
             .map_err(|e| format!("the chat access levels could not be saved ({e})"))
     }
@@ -811,7 +822,9 @@ impl ChatControls {
         on: bool,
     ) -> Result<Option<String>, String> {
         check_chat(chat)?;
-        self.change_plan(chat, label, on, Answer::Ended, true)
+        // The switch approves nothing: a plan that waits when it goes off is
+        // answered as ended.
+        self.change_plan(chat, label, on, Answer::Ended, true, None)
     }
 
     fn change_plan(
@@ -821,8 +834,14 @@ impl ChatControls {
         on: bool,
         answer: Answer,
         by_user: bool,
+        // The plan the answer is for. It is looked for under the lock that
+        // answers it, so a newer plan is never answered in its place.
+        expect: Option<u64>,
     ) -> Result<Option<String>, String> {
         let mut s = lock(&self.0);
+        if expect.is_some_and(|seq| !s.plans.get(chat).is_some_and(|p| p.waits_as(seq))) {
+            return Err(PLAN_GONE.to_owned());
+        }
         let was = s.saved.chats.get(chat).is_some_and(|r| r.plan);
         let mut next = s.saved.clone();
         if on {
@@ -912,38 +931,21 @@ impl ChatControls {
         approve: bool,
         note: Option<&str>,
     ) -> Result<Option<String>, String> {
-        {
-            let s = lock(&self.0);
-            let waiting = s
-                .plans
-                .get(chat)
-                .is_some_and(|p| p.seq == seq && p.answer.is_none());
-            if !waiting {
-                return Err("This plan was already answered or taken back.".to_owned());
-            }
-        }
         let note: String = note
             .map(|n| n.trim().chars().take(PLAN_NOTE_MAX).collect())
             .unwrap_or_default();
-        let answer = if approve {
-            Answer::Approved
-        } else {
-            Answer::Rejected(note)
-        };
         let result = if approve {
-            // Ends plan mode first: when that cannot be kept, the plan stays
-            // waiting.
-            self.change_plan(chat, None, false, answer.clone(), true)?
+            // Ends plan mode, which also answers the plan: when that cannot
+            // be kept, the plan stays waiting.
+            self.change_plan(chat, None, false, Answer::Approved, true, Some(seq))?
         } else {
+            let mut s = lock(&self.0);
+            let Some(sub) = s.plans.get_mut(chat).filter(|p| p.waits_as(seq)) else {
+                return Err(PLAN_GONE.to_owned());
+            };
+            sub.answer = Some(Answer::Rejected(note));
             None
         };
-        let mut s = lock(&self.0);
-        if let Some(sub) = s.plans.get_mut(chat) {
-            if sub.seq == seq && sub.answer.is_none() {
-                sub.answer = Some(answer);
-            }
-        }
-        drop(s);
         self.0.emit(EngineEvent::PlanClosed {
             chat: chat.to_owned(),
             seq,
@@ -1046,7 +1048,7 @@ impl ChatGuard {
             );
         }
         let controls = ChatControls(self.0.clone());
-        match controls.change_plan(chat, Some(label.clone()), true, Answer::Ended, false) {
+        match controls.change_plan(chat, Some(label.clone()), true, Answer::Ended, false, None) {
             Ok(_) => PlanReply::Text(
                 "Plan mode is on in this chat: only tools that read run. Look at what you need, then send your plan with plan.submit."
                     .into(),
@@ -1099,17 +1101,15 @@ impl ChatGuard {
         });
         let mut s = lock(&self.0);
         let answer = loop {
-            let sub = s.plans.get(chat).filter(|p| p.seq == seq);
-            match sub.and_then(|p| p.answer.clone()) {
-                Some(a) => break a,
-                None if sub.is_none() => break Answer::Replaced,
-                None => {}
+            let over = s.closed || stops.iter().any(|f| f.load(Ordering::SeqCst));
+            let Some(sub) = s.plans.get_mut(chat).filter(|p| p.seq == seq) else {
+                break Answer::Replaced;
+            };
+            if over {
+                sub.answer.get_or_insert(Answer::Stopped);
             }
-            if s.closed || stops.iter().any(|f| f.load(Ordering::SeqCst)) {
-                if let Some(p) = s.plans.get_mut(chat).filter(|p| p.seq == seq) {
-                    p.answer = Some(Answer::Stopped);
-                }
-                break Answer::Stopped;
+            if let Some(a) = sub.answer.clone() {
+                break a;
             }
             let (guard, _) = self
                 .0
@@ -1345,6 +1345,158 @@ mod tests {
         assert!(said.contains("did not approve"), "{said}");
         assert!(said.contains("leave the config alone"), "{said}");
         assert!(c.ceiling_of("a").plan, "plan mode stays on");
+    }
+
+    /// A plan whose answer the AI has not read yet, as it lies between the
+    /// user's answer and the waiting call picking it up.
+    fn waiting_plan(c: &ChatControls, chat: &str, seq: u64) {
+        lock(&c.0).plans.insert(
+            chat.into(),
+            Submission {
+                seq,
+                label: label(chat),
+                text: "a plan".into(),
+                at: 0,
+                answer: None,
+            },
+        );
+    }
+
+    fn answer_in(c: &ChatControls, chat: &str) -> Option<Answer> {
+        lock(&c.0).plans[chat].answer.clone()
+    }
+
+    #[test]
+    fn an_answer_to_another_plan_leaves_the_waiting_one() {
+        let c = ChatControls::in_memory();
+        c.set_plan("a", None, true).unwrap();
+        waiting_plan(&c, "a", 7);
+        for approve in [true, false] {
+            let why = c.answer_plan("a", 6, approve, Some("no")).unwrap_err();
+            assert!(why.contains("already answered or taken back"), "{why}");
+        }
+        assert_eq!(answer_in(&c, "a"), None);
+        assert!(c.ceiling_of("a").plan);
+    }
+
+    /// The window showed plan 7, and plan 8 took its place before the answer
+    /// was written.
+    #[test]
+    fn an_approval_is_never_given_to_a_newer_plan() {
+        let c = ChatControls::in_memory();
+        c.set_plan("a", None, true).unwrap();
+        waiting_plan(&c, "a", 8);
+        let why = c
+            .change_plan("a", None, false, Answer::Approved, true, Some(7))
+            .unwrap_err();
+        assert!(why.contains("already answered or taken back"), "{why}");
+        assert_eq!(answer_in(&c, "a"), None);
+        assert!(c.ceiling_of("a").plan, "plan mode stays on");
+        assert_eq!(c.pending_plans().len(), 1);
+    }
+
+    /// The switch in the app turns plan mode off without any plan being
+    /// shown: the waiting one is not approved by that.
+    #[test]
+    fn switching_plan_mode_off_approves_no_plan() {
+        let c = ChatControls::in_memory();
+        c.set_plan("a", None, true).unwrap();
+        waiting_plan(&c, "a", 7);
+        c.set_plan("a", None, false).unwrap();
+        assert_eq!(answer_in(&c, "a"), Some(Answer::Ended));
+        assert!(c.answer_plan("a", 7, true, None).is_err());
+    }
+
+    /// A plan that replaced another is closed by its own number.
+    #[test]
+    fn the_newer_plan_is_closed_when_it_is_answered() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, mut events) = tokio::sync::broadcast::channel(64);
+        let shared = Shared::new(
+            Arc::new(crate::clock::ManualClock::new()),
+            crate::config::Limits::default(),
+            // No socket is opened: the port is only a name here.
+            1,
+            "9.9.9-test".into(),
+            crate::pairing::Pairing::load(dir.path()).0,
+            crate::taskstore::TaskStore::open(dir.path()).0,
+            tx,
+        );
+        let (c, _) = ChatControls::open(dir.path(), Some(Arc::new(shared)));
+        c.set_plan("a", None, true).unwrap();
+        let submit = |text: &'static str| {
+            let v = c.view();
+            thread::spawn(move || self::text(v.submit_plan("a", &label("a"), text, &[])))
+        };
+        let shown = |text: &str| loop {
+            if let Some(p) = c.pending_plans().first().filter(|p| p.text == text) {
+                break p.seq;
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        let first = submit("one");
+        let old = shown("one");
+        let second = submit("two");
+        let new = shown("two");
+        assert!(first.join().unwrap().contains("newer plan"));
+        assert!(c.answer_plan("a", old, true, None).is_err());
+        assert!(c.ceiling_of("a").plan);
+        c.answer_plan("a", new, true, None).unwrap();
+        assert!(second.join().unwrap().contains("approved"));
+        let mut closed = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let EngineEvent::PlanClosed { seq, approved, .. } = event {
+                closed.push((seq, approved));
+            }
+        }
+        closed.sort_unstable();
+        assert_eq!(closed, [(old, false), (new, true)]);
+    }
+
+    #[test]
+    fn an_answer_that_was_given_is_not_changed_by_what_comes_after_it() {
+        let c = ChatControls::in_memory();
+        c.set_plan("a", None, true).unwrap();
+        waiting_plan(&c, "a", 7);
+        c.answer_plan("a", 7, false, Some("no")).unwrap();
+        let rejected = Some(Answer::Rejected("no".into()));
+        assert_eq!(answer_in(&c, "a"), rejected);
+        assert!(c.answer_plan("a", 7, true, None).is_err());
+        assert!(c.ceiling_of("a").plan, "plan mode stays on");
+        c.set_plan("a", None, false).unwrap();
+        assert_eq!(answer_in(&c, "a"), rejected);
+        // A newer plan takes its place; the old answer was not undone.
+        c.set_plan("a", None, true).unwrap();
+        let stop = AtomicBool::new(true);
+        let said = text(c.view().submit_plan("a", &label("a"), "two", &[&stop]));
+        assert!(said.contains("stopped"), "{said}");
+        assert!(c.pending_plans().is_empty());
+    }
+
+    #[test]
+    fn a_damaged_record_is_not_written_over_when_a_lent_chat_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(CHAT_ACCESS_FILE);
+        let (c, _) = ChatControls::open(dir.path(), None);
+        c.set_level("a", None, AccessLevel::ReadWrite).unwrap();
+        let by = Ceiling {
+            access: AccessLevel::ReadOnly,
+            plan: false,
+            off: GroupsOff::default(),
+            lent: false,
+        };
+        c.lend("a", None, by, "chat-1").unwrap();
+        std::fs::write(&file, "damaged").unwrap();
+        let (damaged, warning) = ChatControls::open(dir.path(), None);
+        assert!(warning.is_some());
+        // What a question left is put into the damaged run by hand, as the
+        // damaged record itself holds nothing.
+        lock(&damaged.0).saved = lock(&c.0).saved.clone();
+        damaged.carry("a", "b", None).unwrap();
+        assert!(damaged.lent_to("b").is_some(), "the new name is held too");
+        assert!(damaged.give_back("b"));
+        assert!(damaged.lent_to("b").is_none());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "damaged");
     }
 
     #[test]

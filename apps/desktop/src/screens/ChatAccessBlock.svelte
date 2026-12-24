@@ -96,9 +96,10 @@
       {@const busy = app.busy.has(`access:${id}`)}
       {@const program = c.chat.site === 'program'}
       {@const last = lastRequest(app.history, c.chat)}
+      {@const helper = helpOf(id)}
       <li class="row" data-testid="chat-access-row" data-plan={c.plan} data-level={c.access}>
         <p class="who"><ChatName chat={c.chat} /></p>
-        {#if last}<p class="last sm untrusted" data-testid="chat-last-request" title={last.full}><span class="muted">{HELPER_WORDS.last}</span> {last.text}</p>{/if}
+        {#if last}<p class="last sm untrusted" data-testid="chat-last-request" title={last.full}><span class="muted">{HELPER_WORDS.last}</span>{` ${last.text}`}</p>{/if}
         <div class="controls">
           {#if !program && names(c.role ?? null).length > 0}
             <label class="level">
@@ -107,7 +108,7 @@
                 ><select data-testid="chat-role" disabled={busy || id === ''} onchange={(e) => void role(e, id)}>
                   <option value="" selected={!c.role}>{ROLE_WORDS.noRole}</option>
                   {#each names(c.role ?? null) as n (n)}
-                    <option value={n} selected={n === c.role}>{n}</option>
+                    <option {...{ value: n }} selected={n === c.role}>{n}</option>
                   {/each}
                 </select></span
               >
@@ -118,7 +119,7 @@
             <span class="select"
               ><select data-testid="chat-level" disabled={busy || id === ''} onchange={(e) => void level(e, id)}>
                 {#each ACCESS_LEVELS as l (l.value)}
-                  <option value={l.value} selected={l.value === c.access}>{l.label}</option>
+                  <option {...{ value: l.value }} selected={l.value === c.access}>{l.label}</option>
                 {/each}
               </select></span
             >
@@ -146,8 +147,8 @@
           <p class="muted sm" data-testid="chat-away-note">{app.unattended?.update_extension ? UPDATE_EXTENSION : awayOf(id)?.resting ? AWAY_WORDS.resting : AWAY_WORDS.on}</p>
         {/if}
         {#if told === id}<Alert kind="note" text={HELPER_WORDS.told} ondismiss={() => (told = null)} testid="chat-takes-told" />{/if}
-        {#if helpOf(id)}
-          <p class="muted sm" data-testid="chat-name-note">{HELPER_WORDS.named(helpOf(id)?.name ?? '')}</p>
+        {#if helper}
+          <p class="muted sm" data-testid="chat-name-note">{HELPER_WORDS.named(helper.name)}</p>
         {/if}
         {#if c.asked}
           <p class="sm" data-testid="chat-asked-note">{HELPER_WORDS.asked(accessLabel(c.asked))}</p>
@@ -164,7 +165,7 @@
                 <label class="group">
                   <input
                     type="checkbox"
-                    data-testid="chat-tools-{g.value}"
+                    data-testid={`chat-tools-${g.value}`}
                     checked={!(c.off ?? []).includes(g.value)}
                     onchange={(e) => void tools(e, id, g.value)}
                   />

@@ -286,8 +286,9 @@ impl McpConfig {
         }
         let path = dir.join(MCP_SERVERS_FILE);
         let tmp = dir.join(format!("{MCP_SERVERS_FILE}.tmp"));
-        let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(&tmp, bytes)
+        serde_json::to_vec_pretty(self)
+            .map_err(std::io::Error::from)
+            .and_then(|bytes| std::fs::write(&tmp, bytes))
             .and_then(|()| std::fs::rename(&tmp, &path))
             .map_err(|e| format!("the connected servers could not be saved ({e})"))
     }
@@ -295,9 +296,13 @@ impl McpConfig {
     /// Keeps the file under another name, so that a new one does not lose
     /// the servers in it.
     pub(crate) fn put_aside(dir: &Path) -> Result<(), String> {
-        crate::liststore::put_aside(dir, MCP_SERVERS_FILE, "mcp-servers.damaged.json").map_err(
-            |e| format!("the damaged file of the connected servers could not be put aside ({e})"),
-        )
+        galamay_node::fault::at("mcp.put_aside", &dir.join(MCP_SERVERS_FILE))
+            .and_then(|()| {
+                crate::liststore::put_aside(dir, MCP_SERVERS_FILE, "mcp-servers.damaged.json")
+            })
+            .map_err(|e| {
+                format!("the damaged file of the connected servers could not be put aside ({e})")
+            })
     }
 }
 

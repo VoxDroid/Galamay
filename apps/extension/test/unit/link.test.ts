@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   LinkClient,
+  Reader,
   OUTBOX_MAX_BYTES,
   SYNC_TIMEOUT_MS,
   backoffDelay,
@@ -3048,5 +3049,134 @@ describe('the edges of a session and of a search', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     await settle();
     expect(t.net.sockets).toHaveLength(tried);
+  });
+});
+
+describe('reading the frames of an exchange one at a time', () => {
+  const socket = (): SocketLike => new FakeSocket('ws://127.0.0.1:47615/link', new FakeNet());
+
+  it('says closed for every look once the closing was read', async () => {
+    const s = socket();
+    const reader = new Reader(s, () => {});
+    s.onclose?.({ code: 1006, reason: '' });
+    await expect(reader.next(1000)).resolves.toEqual({ kind: 'closed' });
+    await expect(reader.next(1000)).resolves.toEqual({ kind: 'closed' });
+  });
+
+  it('a look whose time ran out does not take the answer of the look that came after it', async () => {
+    const s = socket();
+    const reader = new Reader(s, () => {});
+    const first = reader.next(10);
+    const second = reader.next(1000);
+    await vi.advanceTimersByTimeAsync(10);
+    await expect(first).resolves.toEqual({ kind: 'timeout' });
+    s.onclose?.({ code: 1006, reason: '' });
+    await expect(second).resolves.toEqual({ kind: 'closed' });
+  });
+});
+
+describe('a code typed while the pairing before it breaks down', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('is still tried', async () => {
+    const t = setup({ paired: false });
+    const e = t.net.engine(47615, { kind: 'silent', code: PAIR_CODE });
+    const say = t.statuses.push.bind(t.statuses);
+    let broke = false;
+    vi.spyOn(t.statuses, 'push').mockImplementation((s) => {
+      if (!broke && s.kind === 'pairing_failed') {
+        broke = true;
+        throw new Error('whoever was listening broke');
+      }
+      return say(s);
+    });
+    const first = t.link.pair('000000').then(
+      () => 'answered',
+      () => 'rejected',
+    );
+    await settle();
+    const second = t.link.pair(PAIR_CODE);
+    e.kind = 'engine';
+    // A second at a time, so that no step of the second pairing runs out of time while it computes.
+    for (let i = 0; i < 30; i++) {
+      await vi.advanceTimersByTimeAsync(1000);
+      await settle();
+    }
+    await expect(first).resolves.toBe('rejected');
+    await expect(second).resolves.toEqual({ ok: true });
+    t.link.dispose();
+  });
+});
+
+describe('what was already on its way when it stopped mattering', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  async function connected(): Promise<{ t: ReturnType<typeof setup>; s: FakeSocket }> {
+    const t = setup();
+    t.net.engine(47615, { key: t.key });
+    void t.link.ensureConnected();
+    await settle();
+    const s = t.net.current();
+    if (!s) throw new Error('not connected');
+    return { t, s };
+  }
+
+  /** What the client has to show for itself: none of it may change. */
+  const seen = (t: ReturnType<typeof setup>, s: FakeSocket): string => JSON.stringify([t.link.status, t.statuses.length, t.messages.length, t.invalid, s.sent.length, t.net.sockets.length, s.closed]);
+
+  it('an error of the socket reported after it opened changes nothing', async () => {
+    let late: FakeSocket['onerror'] = null;
+    vi.spyOn(FakeSocket.prototype, 'open').mockImplementationOnce(function (this: FakeSocket) {
+      late = this.onerror;
+      this.readyState = 1;
+      this.onopen?.({});
+    });
+    const { t, s } = await connected();
+    const before = seen(t, s);
+    expect(late).not.toBeNull();
+    (late as unknown as (ev: unknown) => void)({});
+    await settle();
+    expect(seen(t, s)).toBe(before);
+    expect(t.link.status.kind).toBe('connected');
+    t.link.dispose();
+  });
+
+  it('a close, an error or a frame of a connection that was dropped changes nothing', async () => {
+    const { t, s } = await connected();
+    const { onclose, onerror, onmessage } = s;
+    await t.link.unpair();
+    await settle();
+    const before = seen(t, s);
+    onclose?.({ code: 1006, reason: '' });
+    onerror?.({});
+    onmessage?.({ data: JSON.stringify({ v: 3, id: 'late', type: 'pong', re: 'x' }) });
+    onmessage?.({ data: 'not json' });
+    await settle();
+    expect(seen(t, s)).toBe(before);
+    expect(t.link.status).toEqual({ kind: 'not_paired' });
+  });
+
+  it('a ping or a sync wait that runs out for a dropped connection writes nothing and drops nothing', async () => {
+    const pings = vi.spyOn(globalThis, 'setInterval');
+    const waits = vi.spyOn(globalThis, 'setTimeout');
+    const t = setup();
+    t.net.engine(47615, { key: t.key, sync: false });
+    void t.link.ensureConnected();
+    await settle();
+    const s = t.net.current();
+    if (!s) throw new Error('not connected');
+    const ping = pings.mock.calls.at(-1)?.[0] as () => void;
+    const wait = waits.mock.calls.find(([, ms]) => ms === SYNC_TIMEOUT_MS)?.[0] as () => void;
+    await t.link.unpair();
+    await settle();
+    const before = seen(t, s);
+    ping();
+    wait();
+    await settle();
+    expect(seen(t, s)).toBe(before);
   });
 });

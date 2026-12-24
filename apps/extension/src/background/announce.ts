@@ -32,10 +32,8 @@ export interface AnnounceDeps {
 }
 
 export class Announcer {
-  /** tab -> [session generation, state, chat] last announced to the app. */
-  private readonly announced = new Map<number, [number, string, string]>();
-  /** tab -> the title the app has for the chat, with the session and chat it was told for. */
-  private readonly told = new Map<number, { gen: number; chat: string; title: string }>();
+  /** tab -> what was last announced to the app: the session generation, the state and chat, and the title the app has for the chat. */
+  private readonly announced = new Map<number, { gen: number; state: string; chat: string; title: string }>();
 
   /** tab -> what the app has of the page (in the background, the site's mode, the model), with the session and chat it was told for. */
   private readonly paged = new Map<number, { gen: number; chat: string; hidden: boolean; mode: SiteMode | undefined; model: string | undefined }>();
@@ -50,8 +48,8 @@ export class Announcer {
   announce(t: AnnouncedTab): void {
     const gen = this.deps.generation();
     const prev = this.announced.get(t.tab);
-    if (prev && prev[0] === gen && prev[1] === t.state && prev[2] === t.chat) {
-      this.title(t, gen);
+    if (prev && prev.gen === gen && prev.state === t.state && prev.chat === t.chat) {
+      this.title(t, prev);
       this.page(t, gen);
       return;
     }
@@ -64,8 +62,7 @@ export class Announcer {
       no_id: t.chatId === null,
     };
     if (this.deps.send({ type: 'chat_ready', tab: t.tab, provider: t.provider, chat: t.chat, state: t.state, ...extra }) !== null) {
-      this.announced.set(t.tab, [gen, t.state, t.chat]);
-      this.told.set(t.tab, { gen, chat: t.chat, title: title ?? '' });
+      this.announced.set(t.tab, { gen, state: t.state, chat: t.chat, title: title ?? '' });
       this.page(t, gen);
     }
   }
@@ -83,28 +80,22 @@ export class Announcer {
   }
 
   /** The app has the title the tab's chat has now? Tells it when it does not, and only for a chat in use. */
-  private title(t: AnnouncedTab, gen: number): void {
+  private title(t: AnnouncedTab, told: { title: string }): void {
     if (!this.deps.active(t.tab)) return;
     const title = t.title ?? '';
-    const was = this.told.get(t.tab);
-    const had = was !== undefined && was.gen === gen && was.chat === t.chat ? was.title : '';
-    if (title === had) return;
-    if (this.deps.send({ type: 'chat_title', tab: t.tab, chat: t.chat, title }) !== null) {
-      this.told.set(t.tab, { gen, chat: t.chat, title });
-    }
+    if (title === told.title) return;
+    if (this.deps.send({ type: 'chat_title', tab: t.tab, chat: t.chat, title }) !== null) told.title = title;
   }
 
   /** The tab's page is gone: the app is told it closed, and knows nothing more of it. */
   forget(tab: number): void {
     this.announced.delete(tab);
-    this.told.delete(tab);
     this.paged.delete(tab);
   }
 
   /** A new session: the app knows nothing of any tab. */
   clear(): void {
     this.announced.clear();
-    this.told.clear();
     this.paged.clear();
   }
 }

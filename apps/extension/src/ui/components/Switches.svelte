@@ -51,8 +51,6 @@
     more?: Snippet;
   } = $props();
 
-  const pacingSecs = $derived(site === null ? 0 : pacingFor(site.id, settings.pacing[site.id]) / 1000);
-  const pacingDefaultSecs = $derived(site === null ? 0 : pacingDefaultMs(site.id) / 1000);
   function setPacing(raw: string, provider: string): void {
     const secs = Number(raw);
     if (raw.trim() === '' || !Number.isFinite(secs)) return;
@@ -89,7 +87,7 @@
             name="galamay-mode"
             value={m.mode}
             checked={settings.mode === m.mode}
-            data-testid="mode-{m.mode}"
+            data-testid={`mode-${m.mode}`}
             onchange={() => onmode(m.mode)}
           />
           <span>{m.words}</span>
@@ -158,6 +156,8 @@
           </div>
         {/if}
         {#if site !== null && siteOn && onpacing}
+          {@const pacingSecs = pacingFor(site.id, settings.pacing[site.id]) / 1000}
+          {@const pacingDefaultSecs = pacingDefaultMs(site.id) / 1000}
           <div class="pacing">
             <label class="sm">
               <Tr text={"Shortest time between Galamay's messages on {site} {input} s"} vars={{ site: site.name }}>

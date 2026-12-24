@@ -3,7 +3,7 @@
   // those that ended, then those of earlier runs of Galamay. One opens to
   // its output and its controls. Elapsed time ticks here, from what the
   // engine last said.
-  import type { AppState } from '../lib/state.svelte.ts';
+  import type { AppState, Result } from '../lib/state.svelte.ts';
   import type { ProcessInfo } from '../lib/types.ts';
   import PathText from '../lib/components/PathText.svelte';
   import SafeText from '../lib/components/SafeText.svelte';
@@ -51,8 +51,8 @@
   }
 
   /** The time left before a running process is stopped, counted down from what the engine last said. */
-  function limitLeft(p: ProcessInfo): number {
-    return Math.max(0, (p.limit_left_ms ?? 0) - (elapsed(p) - p.running_ms));
+  function limitLeft(p: ProcessInfo, left: number): number {
+    return Math.max(0, left - (elapsed(p) - p.running_ms));
   }
 
   const key = (p: ProcessInfo): string => `${p.task}:${String(p.step)}`;
@@ -75,11 +75,10 @@
     void app.openTask(p.task);
     return () => app.closeTask(p.task);
   });
-  const allowedBy = $derived.by(() => {
-    if (!open) return null;
-    const step = app.journals[open.task]?.find((e) => e.step === open.step);
+  function allowedBy(p: ProcessInfo): string | null {
+    const step = app.journals[p.task]?.find((e) => e.step === p.step);
     return step ? allowedByText(step.allowed_by) : null;
-  });
+  }
 
   function toggle(p: ProcessInfo): void {
     openKey = openKey === key(p) ? null : key(p);
@@ -93,7 +92,7 @@
   }
 
   /** Whether it worked, and it is still the process that is open. */
-  async function act(p: ProcessInfo, f: () => Promise<{ ok: boolean; error?: { message: string } }>, done: string): Promise<boolean> {
+  async function act(p: ProcessInfo, f: () => Promise<Result>, done: string): Promise<boolean> {
     const r = await f();
     // The answer is about this process, not about the one opened meanwhile.
     if (openKey !== key(p)) return false;
@@ -101,7 +100,8 @@
       error = null;
       note = done;
     } else {
-      error = r.error?.message ?? tr('That did not work.');
+      // A failure without words is still said.
+      error = r.error.message || tr('That did not work.');
     }
     return r.ok;
   }
@@ -185,6 +185,7 @@
       </span>
     </button>
     {#if openKey === key(p)}
+      {@const allowed = allowedBy(p)}
       <div class="detail" data-testid="process-detail">
         <dl class="facts sm">
           <div><dt class="muted">{tr('Command')}</dt><dd><code class="mono" data-testid="process-line"><SafeText value={p.line} max={9000} /></code></dd></div>
@@ -201,8 +202,8 @@
             </div>
           {/if}
           {#if p.restarts}<div><dt class="muted">{tr('Restarted')}</dt><dd data-testid="process-restarts">{p.restarts === 1 ? tr('Once') : trn(p.restarts, '{n} times', '{n} times')}</dd></div>{/if}
-          {#if allowedBy}<div><dt class="muted">{tr('Allowed')}</dt><dd data-testid="process-allowed-by">{allowedBy}.</dd></div>{/if}
-          {#if p.limit_left_ms !== null && p.running}<div><dt class="muted">{tr('Time limit')}</dt><dd data-testid="process-limit-left">{tr('stops in {time}', { time: duration(limitLeft(p)) })}</dd></div>{/if}
+          {#if allowed}<div><dt class="muted">{tr('Allowed')}</dt><dd data-testid="process-allowed-by">{`${allowed}.`}</dd></div>{/if}
+          {#if p.limit_left_ms !== null && p.running}<div><dt class="muted">{tr('Time limit')}</dt><dd data-testid="process-limit-left">{tr('stops in {time}', { time: duration(limitLeft(p, p.limit_left_ms)) })}</dd></div>{/if}
           {#if p.detached}<div><dt class="muted">{tr('When Galamay quits')}</dt><dd>{tr('It keeps running.')}</dd></div>{/if}
           {#if p.log_problem}<div><dt class="muted">{tr('Log')}</dt><dd><SafeText value={say(p.log_problem)} max={300} /></dd></div>{/if}
         </dl>

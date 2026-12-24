@@ -11,7 +11,7 @@ import { PACING_SPREAD, Pacer, pacingFor, pacingMs } from './pacing.ts';
 import { PROVIDERS, BUILD_KIND } from '#providers';
 import { keepNewest } from '../shared/keep-newest.ts';
 import { siteList } from '../shared/sites.ts';
-import { LinkClient, type LinkStatus, type PairingStore, type SocketLike } from './link.ts';
+import { LinkClient, type LinkStatus, type PairingStore, type SessionMessage, type SocketLike } from './link.ts';
 import {
   CONTENT_PORT,
   GALAMAY_MARKER,
@@ -48,7 +48,7 @@ import { joinNotes } from '../content/instructions.ts';
 import { promptLine } from '../shared/prompts.ts';
 import { shortId } from '../content/trace.ts';
 import { Announcer } from './announce.ts';
-import { REPLY_MAX_CHARS, type SiteMode, type ApprovalMode, type Attachment, type DecidedCall, type EngineMessage, type SavedPrompt } from '../shared/protocol.ts';
+import { REPLY_MAX_CHARS, type SiteMode, type ApprovalMode, type Attachment, type DecidedCall, type SavedPrompt } from '../shared/protocol.ts';
 import { storagePairing } from './pairing-store.ts';
 import {
   NOT_WAITING_WORDS,
@@ -555,8 +555,8 @@ function snapshot(): Snapshot {
       live: t.live,
       ...(t.live && t.model !== undefined ? { model: t.model } : {}),
       ...(t.live && pageFiles.has(t.tab) ? { pageFile: true } : {}),
-      problems: t.live ? (t.problems ?? []) : [],
-      notes: t.live ? (t.notes ?? []) : [],
+      problems: (t.live ? t.problems : undefined) ?? [],
+      notes: (t.live ? t.notes : undefined) ?? [],
       ...(t.live && t.probeFailed === true ? { probeFailed: true } : {}),
       inUse: t.live && t.inUse === true,
       // Only the processes of the chat the tab shows now.
@@ -717,7 +717,6 @@ function onSynced(named: number): void {
   if (settleUnconfirmed(state, session)) log('tasks the app did not name after it reconnected are shown as gone');
   log(`the app named ${count(named)} task${named === 1 ? '' : 's'} after it reconnected`);
   link.releaseHeld((msg) => {
-    if (msg.type !== 'decision' && msg.type !== 'stop' && msg.type !== 'undo') return true;
     const t = state.tasks[msg.task];
     // Nothing more goes out for a task the app no longer has; an ended task can still be undone.
     return t !== undefined && t.gone !== true;
@@ -844,7 +843,7 @@ function onProbe(engineId: string, tab: number, trace: boolean): void {
   );
 }
 
-function onEngine(m: EngineMessage): void {
+function onEngine(m: SessionMessage): void {
   if (trace?.on) trace.engineMessages++;
   // Between `welcome` and `synced` the app restates what it knows. That is no news of a task:
   // a task keeps its place among its tab's tasks, so an older one restated never hides a newer one.
@@ -983,12 +982,6 @@ function onEngine(m: EngineMessage): void {
       if (req.what === 'undo' && t.undo?.pending) t.undo = null;
       break;
     }
-    case 'pair_challenge':
-    case 'paired':
-    case 'challenge':
-    case 'welcome':
-    case 'pong':
-      return;
   }
   changed();
 }
@@ -1234,7 +1227,7 @@ function onContentConnect(port: chrome.runtime.Port, provider: ProviderSpec, tab
       tab,
       setTimeout(() => {
         closeTimers.delete(tab);
-        if (!contentPorts.has(tab)) chatClosed(tab);
+        chatClosed(tab);
       }, CLOSE_GRACE_MS),
     );
   });
@@ -1305,8 +1298,8 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
     // An end of the tab's last page that still waits for the app would go out after the tab's `chat_ready`: the app would then know no such tab.
     link.takeBack((kept) => kept.type === 'chat_closed' && kept.tab === tab);
     t.state = m.state;
-    t.problems = m.problems ?? [];
-    t.notes = m.notes ?? [];
+    t.problems = m.problems;
+    t.notes = m.notes;
     // A page just loaded has not been looked at yet; it probes itself a moment after it starts.
     t.probeFailed = false;
     // A page that says hello uses Galamay in no chat until it says otherwise.
@@ -1354,8 +1347,8 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
   switch (m.k) {
     case 'state':
       t.state = m.state;
-      t.problems = m.problems ?? [];
-      t.notes = m.notes ?? [];
+      t.problems = m.problems;
+      t.notes = m.notes;
       follow(t, m);
       announce(t);
       break;

@@ -42,7 +42,6 @@ fn a_build_without_the_system_says_so_for_every_picture() {
     assert_eq!(format!("{b:?}"), "ExtraBackends { .. }");
 }
 
-#[cfg(windows)]
 #[test]
 fn text_of_the_system_is_shown_escaped() {
     assert!(!escape_for_display("a\u{202e}b").contains('\u{202e}'));
@@ -54,7 +53,7 @@ fn a_picture_too_large_as_it_is_is_scaled_until_it_fits() {
     assert!(p.png.len() <= galamay_protocol::extras::SCREEN_MAX_BYTES);
     assert!(p.width < 1_400);
     assert_eq!(p.original, Some((1_400, 1_400)));
-    let small = thumbnail(&p.png).unwrap();
+    let small = thumbnail(&p.png, galamay_protocol::wire::MAX_IMAGE_PREVIEW_BASE64).unwrap();
     assert!(small.len() <= galamay_protocol::wire::MAX_IMAGE_PREVIEW_BASE64);
 }
 
@@ -67,7 +66,7 @@ fn a_picture_without_height_or_that_is_no_picture_is_refused() {
     };
     assert!(picture(&empty).is_err());
     assert!(
-        thumbnail(b"junk")
+        thumbnail(b"junk", 1_000)
             .unwrap_err()
             .contains("preview could not be made")
     );

@@ -79,7 +79,7 @@
     {#if scope === 'any'}
       <p class="sm strong" data-testid="rule-any-warning">{RULE_WORDS.anyWarning}</p>
     {:else}
-      <label>{tr('Arguments, one per line')} <textarea rows="3" bind:value={args} data-testid="rule-args"></textarea></label>
+      <label>{`${tr('Arguments, one per line')} `}<textarea rows="3" bind:value={args} data-testid="rule-args"></textarea></label>
     {/if}
     <p class="sm muted" data-testid="rule-code-help">{RULE_WORDS.codeHelp}</p>
     <div class="actions">

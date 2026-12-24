@@ -49,10 +49,7 @@ export function connectBackground(onMessage: (m: BgToPanel) => void, onLost?: ()
     });
     p.postMessage({ k: 'subscribe' } satisfies PanelToBg);
     for (const m of held?.() ?? []) p.postMessage(m);
-    while (pending.length > 0) {
-      const m = pending.shift();
-      if (m) p.postMessage(m);
-    }
+    for (let m = pending.shift(); m !== undefined; m = pending.shift()) p.postMessage(m);
   };
 
   open();

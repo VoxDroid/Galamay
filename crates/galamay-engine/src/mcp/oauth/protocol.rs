@@ -33,12 +33,11 @@ const MAX_SCOPE: usize = 2_000;
 
 /// Whether the host of `url` is this computer.
 fn loopback(url: &Url) -> bool {
-    match url.host() {
-        Some(url::Host::Domain(d)) => d.trim_end_matches('.').eq_ignore_ascii_case("localhost"),
-        Some(url::Host::Ipv4(a)) => a.is_loopback(),
-        Some(url::Host::Ipv6(a)) => a.is_loopback(),
-        None => false,
-    }
+    url.host().is_some_and(|host| match host {
+        url::Host::Domain(d) => d.trim_end_matches('.').eq_ignore_ascii_case("localhost"),
+        url::Host::Ipv4(a) => a.is_loopback(),
+        url::Host::Ipv6(a) => a.is_loopback(),
+    })
 }
 
 /// A tool server's address as a web address: `ws` as `http`, `wss` as
@@ -448,12 +447,12 @@ pub(crate) async fn discover(net: &Net, challenge: &[String]) -> Result<Found, S
     if list("response_types_supported").is_some_and(|l| !l.contains(&"code")) {
         return Err("the authorization server does not offer the code flow".into());
     }
-    let endpoint = |k: &str| -> Result<String, String> {
+    // The address as it was judged, and as it was written.
+    let endpoint = |k: &str| {
         let raw = text(k).ok_or_else(|| format!("the authorization server names no {k}"))?;
-        net.address(raw)?;
-        Ok(raw.to_owned())
+        net.address(raw).map(|judged| (judged, raw.to_owned()))
     };
-    let authorization = net.address(&endpoint("authorization_endpoint")?)?;
+    let (authorization, _) = endpoint("authorization_endpoint")?;
     net.check_name(&authorization).await?;
     let methods = list("token_endpoint_auth_methods_supported").unwrap_or_default();
     let challenged = challenge_param(challenge, "scope");
@@ -474,13 +473,13 @@ pub(crate) async fn discover(net: &Net, challenge: &[String]) -> Result<Found, S
         wider,
         scopes,
         authorization,
-        token_endpoint: endpoint("token_endpoint")?,
+        token_endpoint: endpoint("token_endpoint")?.1,
         registration_endpoint: match text("registration_endpoint") {
-            Some(_) => Some(endpoint("registration_endpoint")?),
+            Some(_) => Some(endpoint("registration_endpoint")?.1),
             None => None,
         },
         // A revocation address that cannot be used is left out.
-        revocation_endpoint: endpoint("revocation_endpoint").ok(),
+        revocation_endpoint: endpoint("revocation_endpoint").ok().map(|(_, raw)| raw),
         secret_in_form: methods.contains(&"client_secret_post"),
         iss_required: meta
             .get("authorization_response_iss_parameter_supported")

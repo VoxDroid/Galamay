@@ -120,7 +120,10 @@
             <ChatName chat={from} tab={p.tab} />
           </p>
           {#if program}<p class="sm" data-testid="approval-from-program">{FROM_PROGRAM}</p>{/if}
-          {#if p.asked_by}<p class="sm strong" data-testid="approval-asked-by"><Tr text={'Asked by {who}'}>{#snippet who()}<SafeText value={p.asked_by ?? ''} max={200} />{/snippet}</Tr></p>{/if}
+          {#if p.asked_by}
+            {@const asker = p.asked_by}
+            <p class="sm strong" data-testid="approval-asked-by"><Tr text={'Asked by {who}'}>{#snippet who()}<SafeText value={asker} max={200} />{/snippet}</Tr></p>
+          {/if}
           {#if p.access}
             <p class="sm" data-testid="approval-access">
               <span class="muted">{program ? tr('Access of this program') : tr('Access in this chat')}</span>
@@ -154,10 +157,11 @@
 
         {#if p.calls.length > 1}
           {@const armed = armedBatches.has(bk) && !still.moved && !app.busy.has(`decide:${p.task}`)}
+          {@const failed = batchErrors[p.task]}
           <div class="batch" data-testid="batch">
             <p class="strong">{trn(p.calls.length, 'All {n} change for this request at once', 'All {n} changes for this request at once')}</p>
-            {#if batchErrors[p.task]}
-              <Alert kind="failed" text={say(batchErrors[p.task] ?? '')} ondismiss={() => (batchErrors[p.task] = undefined)} />
+            {#if failed}
+              <Alert kind="failed" text={say(failed)} ondismiss={() => (batchErrors[p.task] = undefined)} />
             {/if}
             {#if canRememberForTask(p.calls)}
               <label class="remember sm">

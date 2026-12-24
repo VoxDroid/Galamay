@@ -157,3 +157,29 @@ fn a_line_break_after_a_tag_inside_preformatted_text_stays() {
         "let a;\nlet b;"
     );
 }
+
+#[test]
+fn a_space_that_was_cut_off_the_label_of_a_link_is_kept_after_it() {
+    // The label holds 400 characters: here the space fits and the word
+    // after it does not.
+    let label = "a".repeat(399);
+    let got = body(&format!("<a href=/x>{label} b</a>c"));
+    assert_eq!(got, format!("[{label}](https://example.com/x) c"));
+}
+
+#[test]
+fn a_line_does_not_begin_with_a_space_left_over_from_a_link() {
+    let got = body("<pre><a href=/y> z </a>\n\n<a href=/w>w</a></pre>");
+    assert_eq!(
+        got,
+        "[z](https://example.com/y)\n[w](https://example.com/w)"
+    );
+}
+
+#[test]
+fn blank_lines_are_not_kept_at_the_start_and_not_doubled() {
+    assert_eq!(
+        body("<pre>\n\n\nfirst\n\n\n\nsecond</pre>"),
+        "first\n\nsecond"
+    );
+}

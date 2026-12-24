@@ -14,14 +14,14 @@
   <div class="body">
     <p class="sm muted">
       <Tr text={'Put one into the message box, or start your message with its name, like {name}. You change them in the Galamay app, under Settings, Skills.'}>
-        {#snippet name()}<span class="mono">/{prompts[0]?.name}</span>{/snippet}
+        {#snippet name()}{#each prompts.slice(0, 1) as first (first.name)}<span class="mono">{`/${first.name}`}</span>{/each}{/snippet}
       </Tr>
     </p>
     <ul>
       {#each prompts as p (p.name)}
         <li data-testid="prompt" data-name={p.name}>
           <span class="what sm">
-            <span class="mono name">/{p.name}</span>
+            <span class="mono name">{`/${p.name}`}</span>
             <span class="muted"><SafeText value={p.line} max={120} oneLine /></span>
           </span>
           <button type="button" class="btn btn-outline" data-testid="prompt-insert" aria-label={tr('Put {name} into the message box', { name: p.name })} onclick={() => oninsert(p.name)}>{tr('Insert')}</button>

@@ -151,7 +151,7 @@ fn scan_dir(
     };
     // The folder of a project's skills must itself be inside the grant: a
     // link out is not followed.
-    let real_base = std::fs::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
+    let real_base = std::fs::canonicalize(base).unwrap_or(base.to_path_buf());
     if !real_dir.starts_with(&real_base) {
         return Vec::new();
     }
@@ -225,6 +225,16 @@ pub(crate) struct Loaded {
     pub body: String,
 }
 
+/// The file may have grown since it was looked at.
+fn not_too_long(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    if bytes.len() as u64 > SKILL_FILE_MAX_BYTES {
+        return Err(format!(
+            "{SKILL_FILE} is longer than {SKILL_FILE_MAX_BYTES} bytes."
+        ));
+    }
+    Ok(bytes)
+}
+
 /// Reads and checks `<folder>/SKILL.md`: a regular file inside the folder,
 /// at most [`SKILL_FILE_MAX_BYTES`], valid UTF-8, with the strict front
 /// matter of [`parse`] and a name equal to the folder's.
@@ -237,7 +247,10 @@ pub(crate) fn load(folder: &Path, folder_name: &str) -> Result<Loaded, String> {
             "{SKILL_FILE} is a link that leads outside the folder."
         ));
     }
-    let meta = std::fs::metadata(&real).map_err(|_| format!("{SKILL_FILE} cannot be read."))?;
+    let unread = |_| format!("{SKILL_FILE} cannot be read.");
+    let meta = galamay_node::fault::at("skills.stat", &real)
+        .and_then(|()| std::fs::metadata(&real))
+        .map_err(unread)?;
     if !meta.is_file() {
         return Err(format!("{SKILL_FILE} is not a file."));
     }
@@ -247,12 +260,10 @@ pub(crate) fn load(folder: &Path, folder_name: &str) -> Result<Loaded, String> {
             meta.len()
         ));
     }
-    let bytes = std::fs::read(&real).map_err(|_| format!("{SKILL_FILE} cannot be read."))?;
-    if bytes.len() as u64 > SKILL_FILE_MAX_BYTES {
-        return Err(format!(
-            "{SKILL_FILE} is longer than {SKILL_FILE_MAX_BYTES} bytes."
-        ));
-    }
+    let bytes = galamay_node::fault::at("skills.read", &real)
+        .and_then(|()| std::fs::read(&real))
+        .map_err(unread)
+        .and_then(not_too_long)?;
     let text =
         String::from_utf8(bytes).map_err(|_| format!("{SKILL_FILE} is not valid UTF-8 text."))?;
     let (name, description, body) = parse(&text)?;
@@ -364,12 +375,15 @@ fn walk(dir: &Path, prefix: &str, depth: usize, out: &mut Vec<String>, cut: &mut
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
-    entries.sort_by_key(std::fs::DirEntry::file_name);
-    for e in entries {
+    // An entry whose kind cannot be told is left out.
+    let mut entries: Vec<_> = entries
+        .filter_map(Result::ok)
+        .filter_map(|e| e.file_type().ok().map(|t| (e, t)))
+        .collect();
+    entries.sort_by_key(|(e, _)| e.file_name());
+    for (e, t) in entries {
         let name = e.file_name().to_string_lossy().into_owned();
         let rel = format!("{prefix}{name}");
-        let Ok(t) = e.file_type() else { continue };
         if t.is_symlink() {
             continue;
         }
@@ -433,6 +447,22 @@ mod tests {
 
     fn scan_user(dir: &Path) -> Vec<Scanned> {
         scan(dir, &[], &HashSet::new(), &shown)
+    }
+
+    #[test]
+    fn a_skill_file_that_cannot_be_looked_at_or_read_or_has_grown_is_refused() {
+        let t = tempfile::tempdir().unwrap();
+        skill(t.path(), "a", &good("a", "b"));
+        let folder = std::fs::canonicalize(t.path().join("a")).unwrap();
+        for step in ["skills.stat", "skills.read"] {
+            let _armed = galamay_node::fault::arm(step, &folder, 0, std::io::ErrorKind::Other);
+            let why = load(&folder, "a").map(|l| l.body).unwrap_err();
+            assert_eq!(why, "SKILL.md cannot be read.", "{step}");
+        }
+        assert!(load(&folder, "a").is_ok());
+        let most = usize::try_from(SKILL_FILE_MAX_BYTES).unwrap();
+        assert_eq!(not_too_long(vec![0; most]).map(|b| b.len()), Ok(most));
+        assert!(not_too_long(vec![0; most + 1]).is_err());
     }
 
     #[test]

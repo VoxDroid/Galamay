@@ -49,14 +49,14 @@
   {#if warning}
     <div class="warn" class:strong-warn={warning.level === 'bypass'} data-testid="mode-warning" data-level={warning.level} role="status">
       <span class="warn-glyph"><Glyph name={warning.level === 'bypass' ? 'blocked' : 'needs-approval'} size={16} /></span>
-      <p class="sm"><span class="strong">{trKey(warning.lead)}</span> {trKey(warning.text)}</p>
+      <p class="sm"><span class="strong">{trKey(warning.lead)}</span>{` ${trKey(warning.text)}`}</p>
     </div>
   {/if}
 
   {#if lower.length > 0}
     <div class="lower">
       {#each lower as m (m)}
-        <button type="button" class="btn btn-outline" data-testid="mode-lower-{m}" disabled={!canChange || pending} onclick={() => onlower(m)}
+        <button type="button" class="btn btn-outline" data-testid={`mode-lower-${m}`} disabled={!canChange || pending} onclick={() => onlower(m)}
           >{tr('Switch to {name}', { name: trKey(MODE_WORDS[m].name) })}</button
         >
       {/each}

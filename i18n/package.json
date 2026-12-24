@@ -6,7 +6,6 @@
   "description": "The languages of Galamay's window and side panel",
   "type": "module",
   "scripts": {
-    "extract": "node scripts/extract.ts",
     "check": "node scripts/check.ts",
     "test": "vitest run",
     "coverage": "vitest run --coverage"

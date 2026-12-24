@@ -960,22 +960,23 @@ impl Core {
         }
         let now = self.wall();
         let zone = self.shared.clock.time_zone();
-        let ids: Vec<String> = self
+        // Each is looked at before any is dealt with: what is done about one
+        // changes no other.
+        let seen: Vec<(Schedule, bool, Option<Due>)> = self
             .auto
             .store
             .data
             .schedules
-            .iter()
+            .iter_mut()
             .filter(|s| !s.paused)
-            .map(|s| s.id.clone())
+            .map(|s| {
+                let moved = s.when.follow_clock(&mut s.progress, &zone, now);
+                let due = s.when.due(&s.progress, &zone, now);
+                (s.clone(), moved, due)
+            })
             .collect();
-        for id in ids {
-            let Some(s) = self.schedule_mut(&id) else {
-                continue;
-            };
-            let moved = s.when.follow_clock(&mut s.progress, &zone, now);
-            let due = s.when.due(&s.progress, &zone, now);
-            let s = s.clone();
+        for (s, moved, due) in seen {
+            let id = s.id.clone();
             if moved {
                 self.keep();
                 self.changed();
@@ -1029,9 +1030,10 @@ impl Core {
             };
             let key = id.clone();
             let sent = self.dispatch(tab, text, "a schedule", what, move |d| {
-                if let Some(s) = d.schedules.iter_mut().find(|s| s.id == key) {
-                    s.when.dealt_with(&mut s.progress, due);
-                }
+                d.schedules
+                    .iter_mut()
+                    .filter(|s| s.id == key)
+                    .for_each(|s| s.when.dealt_with(&mut s.progress, due));
             });
             match sent {
                 Ok(()) => {

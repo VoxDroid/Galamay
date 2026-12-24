@@ -31,6 +31,8 @@ export function statesIn(rows: readonly HistoryRow[]): { state: HistoryState; co
   const counts = new Map<HistoryState, number>();
   for (const r of rows) counts.set(r.state, (counts.get(r.state) ?? 0) + 1);
   return (Object.keys(TASK_LOOK) as HistoryState[])
-    .filter((s) => counts.has(s))
-    .map((s) => ({ state: s, count: counts.get(s) ?? 0 }));
+    .flatMap((s) => {
+      const count = counts.get(s);
+      return count === undefined ? [] : [{ state: s, count }];
+    });
 }

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * How Galamay works in this browser (every chat, only when the user asks, or
  * off): the setting as stored, the chats chosen, the messages that carry
@@ -6,7 +7,7 @@
  * ("switched off").
  */
 import { describe, expect, it } from 'vitest';
-import { render } from 'svelte/server';
+import { render } from './render-body.ts';
 import {
   applyTaskState,
   chipWord,

@@ -73,8 +73,7 @@
   {#if byMode}<p class="sm by-mode" data-testid="card-by-mode" data-mode={card.allowed_by_mode}>{byMode}</p>{/if}
   {#if cause}
     <p class="sm" data-testid="card-skipped-after" data-after={cause.callId}>
-      {cause.words}
-      {#if cause.summary !== null}<SafeText value={nativePathsIn(say(cause.summary), named)} max={400} />{:else}<SafeText value={cause.callId} max={64} />{/if}
+      {`${cause.words} `}{#if cause.summary !== null}<SafeText value={nativePathsIn(say(cause.summary), named)} max={400} />{:else}<SafeText value={cause.callId} max={64} />{/if}
     </p>
   {/if}
 
@@ -83,7 +82,7 @@
       <p class="sm error" data-testid="card-detail"><Glyph name="failed" size={16} /><SafeText value={nativePathsIn(text, named)} max={800} /></p>
     {:else if detail.kind === 'diff'}
       <pre class="mono well block diff" data-testid="card-detail">{#each diffLines(detail.text ?? '') as d, i (i)}<span
-            class="diff-{d.kind}"><Pieces pieces={rawParts(d.line)} />
+            class={`diff-${d.kind}`}><Pieces pieces={rawParts(d.line)} />
 </span>{/each}</pre>
     {:else if detail.kind === 'list'}
       {#if detail.text}<p class="sm" data-testid="card-detail"><SafeText value={nativePathsIn(text, [...named, ...(detail.items ?? [])])} max={400} /></p>{/if}

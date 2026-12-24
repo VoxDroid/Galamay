@@ -36,12 +36,12 @@
 
   const key = (site: string, id: string): string => JSON.stringify([site, id]);
   /** Whether a message can be sent into it: a chat of a site, not a connected program. */
-  const reachable = (c: ChatAccess): boolean => c.chat.chat !== '' && Boolean(c.chat.site) && c.chat.site !== 'program';
+  const reachable = (c: ChatAccess): c is ChatAccess & { chat: { site: string } } => c.chat.chat !== '' && Boolean(c.chat.site) && c.chat.site !== 'program';
   /** The chats a message can go to: those Galamay knows, and the one being changed. */
   const chats = $derived.by(() => {
-    const list = app.chatAccess
+    const list: { key: string; label: ChatAccess['chat'] }[] = app.chatAccess
       .filter(reachable)
-      .map((c) => ({ key: key(c.chat.site ?? '', c.chat.chat), label: c.chat }));
+      .map((c) => ({ key: key(c.chat.site, c.chat.chat), label: c.chat }));
     const own = schedules.find((s) => s.id === editing)?.chat;
     if (own && !list.some((c) => c.key === key(own.site ?? '', own.chat))) list.push({ key: key(own.site ?? '', own.chat), label: own });
     return list;
@@ -64,8 +64,8 @@
     removing = null;
     editing = s?.id ?? null;
     name = s?.name ?? '';
-    const openNow = app.chatAccess.find((c) => c.open && reachable(c))?.chat;
-    chat = s ? key(s.chat.site ?? '', s.chat.chat) : openNow ? key(openNow.site ?? '', openNow.chat) : (chats[0]?.key ?? '');
+    const openNow = app.chatAccess.filter(reachable).find((c) => c.open)?.chat;
+    chat = s ? key(s.chat.site ?? '', s.chat.chat) : openNow ? key(openNow.site, openNow.chat) : (chats[0]?.key ?? '');
     source = s?.prompt ? 'prompt' : 'text';
     text = s?.text ?? '';
     prompt = s?.prompt ?? '';
@@ -136,7 +136,7 @@
         <li class="card schedule" data-testid="schedule-row" data-id={s.id} data-paused={s.paused}>
           <p class="head"><span class="strong"><SafeText value={s.name} max={70} oneLine /></span> <span class="sm"><ChatName chat={s.chat} /></span></p>
           <p class="sm text">
-            {#if s.prompt}<span class="mono">/{s.prompt}</span>{:else}<SafeText value={s.text ?? ''} max={200} />{/if}
+            {#if s.prompt}<span class="mono">{`/${s.prompt}`}</span>{:else}<SafeText value={s.text ?? ''} max={200} />{/if}
           </p>
           <p class="sm" data-testid="schedule-when">
             {scheduleWords(s.when)}{#if !s.paused && s.next}<span class="muted">{tr(', next {time}', { time: whenMs(s.next) })}</span>{/if}
@@ -147,12 +147,12 @@
           {#if !s.chat_open}<p class="sm muted" data-testid="schedule-closed">{WORDS.notOpen}</p>{/if}
           {#if s.prompt && app.prompts !== null && !prompts.some((p) => p.name === s.prompt)}<p class="sm">{WORDS.gone(s.prompt)}</p>{/if}
           <div class="actions">
-            <button type="button" class="text-btn sm" data-testid="schedule-run" aria-label="{WORDS.runNow}: {s.name}" disabled={acting} onclick={() => void act(app.runScheduleNow(s.id))}>{WORDS.runNow}</button>
-            <button type="button" class="text-btn sm" data-testid="schedule-pause" aria-label="{s.paused ? WORDS.goOn : WORDS.pause}: {s.name}" disabled={acting} onclick={() => void act(app.pauseSchedule(s.id, !s.paused))}
+            <button type="button" class="text-btn sm" data-testid="schedule-run" aria-label={`${WORDS.runNow}: ${s.name}`} disabled={acting} onclick={() => void act(app.runScheduleNow(s.id))}>{WORDS.runNow}</button>
+            <button type="button" class="text-btn sm" data-testid="schedule-pause" aria-label={`${s.paused ? WORDS.goOn : WORDS.pause}: ${s.name}`} disabled={acting} onclick={() => void act(app.pauseSchedule(s.id, !s.paused))}
               >{s.paused ? WORDS.goOn : WORDS.pause}</button
             >
             <button type="button" class="text-btn sm" data-testid="schedule-edit" aria-label={tr('Edit {name}', { name: s.name })} disabled={acting || busy} onclick={() => void edit(s)}>{tr('Edit')}</button>
-            <button type="button" class="text-btn sm" data-testid="schedule-remove" aria-label="{removing === s.id ? WORDS.sure : tr('Remove')}: {s.name}" disabled={acting} onclick={() => void remove(s)}
+            <button type="button" class="text-btn sm" data-testid="schedule-remove" aria-label={`${removing === s.id ? WORDS.sure : tr('Remove')}: ${s.name}`} disabled={acting} onclick={() => void remove(s)}
               >{removing === s.id ? WORDS.sure : tr('Remove')}</button
             >
           </div>
@@ -178,7 +178,7 @@
         <span class="select"
           ><select bind:value={chat} data-testid="schedule-chat">
             {#each chats as c (c.key)}
-              <option value={c.key}>{chatWords(c.label).full}</option>
+              <option {...{ value: c.key }}>{chatWords(c.label).full}</option>
             {/each}
           </select></span
         >
@@ -200,7 +200,7 @@
             ><select bind:value={prompt} data-testid="schedule-prompt">
               <option value="" disabled>{prompts.length === 0 ? WORDS.noPrompts : WORDS.prompt}</option>
               {#each prompts as p (p.name)}
-                <option value={p.name}>/{p.name}</option>
+                <option {...{ value: p.name }}>{`/${p.name}`}</option>
               {/each}
             </select></span
           >

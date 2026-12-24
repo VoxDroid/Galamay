@@ -127,9 +127,8 @@ impl Gate {
                         StatusCode::TOO_MANY_REQUESTS,
                         "Too many wrong tokens. Try again later.\n",
                     );
-                    if let Ok(v) = secs.to_string().parse() {
-                        r.headers_mut().insert("retry-after", v);
-                    }
+                    r.headers_mut()
+                        .insert("retry-after", hyper::header::HeaderValue::from(secs));
                     return Err(Box::new(r));
                 }
                 g.locked_until = None;
@@ -213,9 +212,9 @@ impl Gate {
                 StatusCode::METHOD_NOT_ALLOWED,
                 &format!("Use {}.\n", names.join(" or ")),
             );
-            if let Ok(v) = names.join(", ").parse() {
+            names.join(", ").parse().ok().into_iter().for_each(|v| {
                 r.headers_mut().insert(ALLOW, v);
-            }
+            });
             return Err(Box::new(r));
         }
         Ok(in_flight)
@@ -329,11 +328,18 @@ where
     F: Future<Output = Reply> + Send + 'static,
 {
     let mut conns: JoinSet<()> = JoinSet::new();
+    // What tells this listener from others where a test makes a step fail.
+    let here = listener
+        .local_addr()
+        .map(|a| std::path::PathBuf::from(a.to_string()))
+        .unwrap_or_default();
     loop {
         while conns.try_join_next().is_some() {}
         tokio::select! {
             _ = stop.changed() => break,
             accepted = listener.accept() => {
+                let accepted = accepted
+                    .and_then(|got| galamay_node::fault::at("gate.accept", &here).map(|()| got));
                 let Ok((stream, _)) = accepted else {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                     continue;

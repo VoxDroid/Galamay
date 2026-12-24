@@ -211,8 +211,8 @@ export interface ReplyReport {
 
 export type ContentToBg =
   /** `lost`: messages this page could not keep for the worker since its last hello. */
-  | ({ k: 'hello'; state: AdapterState; inflight: string[]; lost: number; problems?: PageProblem[]; notes?: PageNote[] } & Conv)
-  | ({ k: 'state'; state: AdapterState; problems?: PageProblem[]; notes?: PageNote[] } & Conv)
+  | ({ k: 'hello'; state: AdapterState; inflight: string[]; lost: number; problems: PageProblem[]; notes: PageNote[] } & Conv)
+  | ({ k: 'state'; state: AdapterState; problems: PageProblem[]; notes: PageNote[] } & Conv)
   /** `own`: typed for a message the app sent by itself, so not the user's act. */
   | ({ k: 'user_message'; text: string; turn: number; own?: true } & Conv)
   | ({ k: 'expect'; turn: number } & Conv)
@@ -1107,6 +1107,6 @@ export function newSession(): string {
   crypto.getRandomValues(bytes);
   const abc = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-';
   let s = '';
-  for (const b of bytes) s += abc[b & 63] ?? '';
+  for (const b of bytes) s += abc.charAt(b & 63);
   return s;
 }

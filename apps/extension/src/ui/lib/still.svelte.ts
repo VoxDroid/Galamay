@@ -26,24 +26,21 @@ export class Stillness {
   /** The list moved less than ARM_DELAY_MS ago. */
   private waits = $state(false);
   private timer: ReturnType<typeof setTimeout> | undefined;
-  private box: HTMLElement | null = null;
+  /** Holds the buttons; nothing until the element is there. */
+  private box: ParentNode = new DocumentFragment();
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- compared at a press, never drawn
   private places = new Map<Element, readonly [number, number]>();
   private readonly now = $derived.by(() => this.entries().map((e) => `${JSON.stringify(e)}\n`).join(''));
   /**
    * Entries changed their place, and the timer has not started yet: true
    * already in the draw that moves them. Entries added at the end move
-   * nothing. With `fresh` every change counts, the first showing too: for a
-   * list whose entries have no lock of their own.
+   * nothing, and neither does the first showing.
    */
-  private readonly changed = $derived.by(() => (this.last === null ? this.fresh : this.fresh ? this.now !== this.last : !this.now.startsWith(this.last)));
+  private readonly changed = $derived.by(() => this.last !== null && !this.now.startsWith(this.last));
   /** Whether the buttons are locked: from a move until nothing moved for ARM_DELAY_MS. */
   readonly moved = $derived.by(() => this.waits || this.changed);
 
-  constructor(
-    private readonly entries: () => readonly string[],
-    private readonly fresh = false,
-  ) {
+  constructor(private readonly entries: () => readonly string[]) {
     $effect(() => {
       const now = this.now;
       untrack(() => {
@@ -84,7 +81,7 @@ export class Stillness {
   /** The large buttons are the ones that answer; a small one, such as "Copy the path", may shift with the text beside it. */
   private look(): void {
     // eslint-disable-next-line svelte/prefer-svelte-reactivity -- compared at a press, never drawn
-    const places = new Map([...(this.box?.querySelectorAll<HTMLElement>('.btn') ?? [])].map((b) => [b, place(b)] as const));
+    const places = new Map([...this.box.querySelectorAll<HTMLElement>('.btn')].map((b) => [b, place(b)] as const));
     const shifted = [...places].some(([b, [x, y]]) => {
       const before = this.places.get(b);
       return before !== undefined && (Math.abs(before[0] - x) > SHIFT_PX || Math.abs(before[1] - y) > SHIFT_PX);

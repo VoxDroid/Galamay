@@ -19,7 +19,7 @@
         <li class="sm" data-testid="instruction-use-file">
           {#if f.user_wide}<span class="muted">{INSTRUCTION_WORDS.userWide}</span>{/if}
           <PathText value={f.path} />
-          <span class="muted">{trn(f.chars, '{n} character', '{n} characters')}{f.cut ? INSTRUCTION_WORDS.cut : ''}{f.masked > 0 ? INSTRUCTION_WORDS.masked(f.masked) : ''}</span>
+          <span class="muted">{`${trn(f.chars, '{n} character', '{n} characters')}${f.cut ? INSTRUCTION_WORDS.cut : ''}${f.masked > 0 ? INSTRUCTION_WORDS.masked(f.masked) : ''}`}</span>
         </li>
       {/each}
     </ul>

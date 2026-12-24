@@ -61,6 +61,25 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe('a connection that closes while the script greets the background', () => {
+  it('is replaced once, and the next one gets the greeting', async () => {
+    await start();
+    let broke = false;
+    world.postFails = (m) => {
+      if (broke || m.k !== 'hello') return false;
+      broke = true;
+      // The worker goes away in the middle of the post: the browser says so first, then the post fails.
+      port().drop();
+      return true;
+    };
+    port().drop();
+    await tick(20_000);
+    expect(world.ports).toHaveLength(3);
+    expect(world.ports.map((p) => p.sent.filter((m) => m.k === 'hello').length)).toEqual([1, 0, 1]);
+    expect(port().open).toBe(true);
+  });
+});
+
 describe('where the content script runs', () => {
   it('says hello to the background on its own port, with the conversation the page shows', async () => {
     await startContent();

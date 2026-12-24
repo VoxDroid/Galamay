@@ -186,6 +186,8 @@ struct Grant {
 struct Plan {
     url: String,
     found: Found,
+    /// Judges and reaches the addresses of this sign-in.
+    net: Net,
 }
 
 struct Attempt {
@@ -265,11 +267,18 @@ fn now() -> u64 {
     u64::try_from(crate::taskstore::now_ms() / 1_000).unwrap_or(0)
 }
 
-/// `count` random bytes as text for an address.
-fn random(count: usize) -> Result<String, String> {
+fn told(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+/// `count` random bytes as text for an address. `dir` is the data folder of
+/// the sign-ins they are for.
+fn random(dir: &Path, count: usize) -> Result<String, String> {
     let mut bytes = vec![0u8; count];
-    crate::secure::fill_random(&mut bytes).map_err(|e| e.to_string())?;
-    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
+    galamay_node::fault::at("signin.random", dir)
+        .map_err(told)
+        .and_then(|()| crate::secure::fill_random(&mut bytes).map_err(told))
+        .map(|()| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
 }
 
 /// The address of a server that is reached over the network.
@@ -291,7 +300,6 @@ fn refresh_at(secs: Option<u64>) -> Option<u64> {
 fn write(dir: &Path, saved: &Saved) -> Result<(), String> {
     let path = dir.join(MCP_SIGNIN_FILE);
     let tmp = dir.join(format!("{MCP_SIGNIN_FILE}.tmp"));
-    let bytes = serde_json::to_vec_pretty(saved).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(&tmp);
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -300,9 +308,9 @@ fn write(dir: &Path, saved: &Saved) -> Result<(), String> {
         use std::os::unix::fs::OpenOptionsExt as _;
         options.mode(0o600);
     }
-    options
-        .open(&tmp)
-        .and_then(|mut f| f.write_all(&bytes))
+    serde_json::to_vec_pretty(saved)
+        .map_err(std::io::Error::from)
+        .and_then(|bytes| options.open(&tmp).and_then(|mut f| f.write_all(&bytes)))
         .and_then(|()| std::fs::rename(&tmp, &path))
         .map_err(|e| format!("the sign-in could not be saved ({e})"))
 }
@@ -481,7 +489,7 @@ impl SignIns {
                 return Err(e);
             }
         };
-        let fresh = format!("/signin/{}", random(16)?);
+        let fresh = format!("/signin/{}", random(&self.inner.dir, 16)?);
         let plan = {
             let mut st = self.state();
             let record = st
@@ -532,6 +540,7 @@ impl SignIns {
             session.plan = Some(Arc::new(Plan {
                 url: url.to_owned(),
                 found,
+                net: net.clone(),
             }));
             plan
         };
@@ -616,7 +625,6 @@ impl SignIns {
         client_secret: Option<&str>,
     ) -> Result<(String, Arc<Flow>, Listener), String> {
         let found = &plan.found;
-        let net = self.net(url)?;
         let typed = |s: Option<&str>| {
             s.map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -654,25 +662,26 @@ impl SignIns {
                 };
                 (Some(creds), path)
             }
-            None => (None, format!("/signin/{}", random(16)?)),
+            None => (None, format!("/signin/{}", random(&self.inner.dir, 16)?)),
         };
-        if own_creds.is_none() && found.registration_endpoint.is_none() {
-            return Err(
+        // The client the user typed, or where one is registered.
+        let client = own_creds
+            .map(Ok)
+            .or_else(|| found.registration_endpoint.as_ref().map(Err))
+            .ok_or_else(|| {
                 "This service does not register programs by itself. Type a client ID from it."
-                    .into(),
-            );
-        }
+                    .to_string()
+            })?;
         let listener = Listener::bind(path).await?;
         let redirect_uri = listener.redirect_uri();
-        let creds = match (own_creds, &found.registration_endpoint) {
-            (Some(c), _) => c,
-            (None, Some(endpoint)) => {
-                protocol::register(&net, endpoint, &redirect_uri, &found.scopes).await?
+        let creds = match client {
+            Ok(typed) => typed,
+            Err(endpoint) => {
+                protocol::register(&plan.net, endpoint, &redirect_uri, &found.scopes).await?
             }
-            (None, None) => return Err("Start the sign-in again.".into()),
         };
-        let state = random(32)?;
-        let verifier = random(32)?;
+        let state = random(&self.inner.dir, 32)?;
+        let verifier = random(&self.inner.dir, 32)?;
         let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .encode(crate::secure::sha256(verifier.as_bytes()));
         let mut authorize = found.authorization.url.clone();
@@ -691,7 +700,6 @@ impl SignIns {
             }
         }
         let flow = Arc::new(Flow {
-            net,
             plan: plan.clone(),
             creds,
             state,
@@ -726,7 +734,7 @@ impl SignIns {
     fn keep(&self, st: &mut State, name: &str, flow: &Flow, t: Tokens) -> Result<(), String> {
         let found = &flow.plan.found;
         let grant = Grant {
-            id: random(16)?,
+            id: random(&self.inner.dir, 16)?,
             issuer: found.issuer.clone(),
             resource: found.resource.clone(),
             token_endpoint: found.token_endpoint.clone(),
@@ -746,9 +754,10 @@ impl SignIns {
             .ok_or("the server was changed while signing in")?;
         let before = record.grant.replace(grant);
         if let Err(e) = write(&self.inner.dir, &st.saved) {
-            if let Some(r) = st.saved.servers.get_mut(name) {
-                r.grant = before;
-            }
+            st.saved
+                .servers
+                .entry(name.to_owned())
+                .and_modify(|r| r.grant = before);
             return Err(e);
         }
         Ok(())
@@ -977,7 +986,6 @@ impl SignIns {
 
 /// One sign-in between the browser opening and its answer.
 struct Flow {
-    net: Net,
     plan: Arc<Plan>,
     creds: ClientCreds,
     state: String,
@@ -1007,7 +1015,7 @@ impl Flow {
         }
         let code = answer.code?;
         protocol::token(
-            &self.net,
+            &self.plan.net,
             &found.token_endpoint,
             &self.creds,
             &found.resource,

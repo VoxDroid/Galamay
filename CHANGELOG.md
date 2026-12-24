@@ -16,6 +16,19 @@ All notable changes to Galamay. The format follows
   what goes to other chats and programs, every file Galamay keeps, and how much
   of the code the tests go through.
 
+### Fixed
+
+- A script that a tool server gets (for Blender, for example) is shown line by
+  line before you allow it, with all its spaces. It was one long line of JSON, and
+  the app left out repeated spaces, there and in text for the clipboard.
+- Gemini asks a guest to sign in after a few messages. Galamay now says so, on the
+  page and in the side panel; the chat looked idle before.
+- The app's title bar: "Connected" stands level with the buttons beside it.
+- The arm on Home no longer lies over the scrollbar.
+- With one chat open in two tabs, approving a plan could approve a newer one that
+  had just taken its place and that you had not seen. Only the plan you were shown
+  is approved now.
+
 ## [0.4.0] - 2026-12-23
 
 **Before you update.** The four new chat sites need the browser's permission, so

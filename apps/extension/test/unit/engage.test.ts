@@ -11,6 +11,8 @@ import { NOT_IN_USE, SWITCHED_OFF } from '../../src/shared/internal.ts';
 
 interface Fake extends EngageTarget {
   id: string | null;
+  /** The words the adapter would refuse with now. */
+  offError: string;
   active: boolean[];
 }
 
@@ -19,6 +21,9 @@ function setup(id: string | null = 'c1'): { t: Fake; e: Engagement; told: Array<
     id,
     active: [],
     offError: SWITCHED_OFF,
+    sayOff(words) {
+      this.offError = words;
+    },
     setActive(on) {
       this.active.push(on);
     },

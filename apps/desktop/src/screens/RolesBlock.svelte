@@ -115,7 +115,7 @@
         <span class="select"
           ><select bind:value={access} data-testid="role-access">
             {#each ACCESS_LEVELS as l (l.value)}
-              <option value={l.value}>{l.label}</option>
+              <option {...{ value: l.value }}>{l.label}</option>
             {/each}
           </select></span
         >
@@ -127,7 +127,7 @@
         <div class="groups">
           {#each TOOL_GROUPS as g (g.value)}
             <label class="group">
-              <input type="checkbox" data-testid="role-tools-{g.value}" checked={!off.includes(g.value)} onchange={(e) => group(g.value, e.currentTarget.checked)} />
+              <input type="checkbox" data-testid={`role-tools-${g.value}`} checked={!off.includes(g.value)} onchange={(e) => group(g.value, e.currentTarget.checked)} />
               <span>{g.label}</span>
             </label>
           {/each}

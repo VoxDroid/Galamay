@@ -5,11 +5,9 @@
   import Glyph from './Glyph.svelte';
   import type { GlyphName } from '../../generated/glyphs.ts';
   import { tr } from '../../generated/i18n/tr.ts';
-  import { holdText } from '../lib/text.ts';
 
   let {
-    label,
-    holdLabel,
+    words,
     glyph = null,
     disabled = false,
     // The same time as --gm-dur-hold, which the fill animates over.
@@ -17,9 +15,8 @@
     onconfirm,
     testid,
   }: {
-    label: string;
-    /** The whole words on the button, for a label `holdText` does not know. */
-    holdLabel?: string | undefined;
+    /** The whole words on the button, such as "Hold to delete" (`holdText`). */
+    words: string;
     glyph?: GlyphName | null;
     disabled?: boolean;
     holdMs?: number;
@@ -90,7 +87,7 @@
 >
   <span class="fill" aria-hidden="true"></span>
   {#if glyph}<Glyph name={glyph} size={16} />{/if}
-  <span class="label">{holdLabel ?? holdText(label)}</span>
+  <span class="label">{words}</span>
 </button>
 
 <style>

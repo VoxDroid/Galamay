@@ -87,10 +87,18 @@ pub(crate) struct CallStore {
     order: VecDeque<Key>,
     /// Lines appended since the file was last compacted.
     appended: usize,
-    /// Test hook: the next write stops after this many bytes and fails, as
-    /// on a full disk.
-    #[cfg(test)]
-    tear_after: Option<usize>,
+}
+
+/// The record's lines for `keys`.
+fn lines<'a>(keys: impl IntoIterator<Item = &'a Key>) -> std::io::Result<Vec<u8>> {
+    keys.into_iter()
+        .try_fold(Vec::new(), |mut body, k| {
+            serde_json::to_writer(&mut body, k).map(|()| {
+                body.push(b'\n');
+                body
+            })
+        })
+        .map_err(std::io::Error::from)
 }
 
 impl CallStore {
@@ -105,8 +113,6 @@ impl CallStore {
             keys: HashSet::new(),
             order: VecDeque::new(),
             appended: 0,
-            #[cfg(test)]
-            tear_after: None,
         };
         // Rewriting a record that could not be read would lose its keys.
         let mut readable = true;
@@ -150,68 +156,51 @@ impl CallStore {
     fn remember(&mut self, key: Key) {
         if self.keys.insert(key.clone()) {
             self.order.push_back(key);
-            while self.order.len() > MAX_KEPT_CALLS {
-                if let Some(old) = self.order.pop_front() {
-                    self.keys.remove(&old);
-                }
+            let over = self.order.len().saturating_sub(MAX_KEPT_CALLS);
+            for old in self.order.drain(..over) {
+                self.keys.remove(&old);
             }
         }
     }
 
     fn compact(&mut self) -> std::io::Result<()> {
-        let mut body = Vec::new();
-        for k in &self.order {
-            if let Ok(line) = serde_json::to_vec(k) {
-                body.extend_from_slice(&line);
-                body.push(b'\n');
-            }
-        }
         let tmp = self.path.with_extension("jsonl.tmp");
-        {
-            let mut f = File::create(&tmp)?;
-            f.write_all(&body)?;
-            f.sync_all()?;
-        }
-        fs::rename(&tmp, &self.path)?;
-        // Opened for writing, not appending, so that a torn write can be cut
-        // off again (see `append`).
-        self.file = Some(OpenOptions::new().write(true).open(&self.path)?);
-        self.len = body.len() as u64;
+        let (file, len) = lines(&self.order).and_then(|body| {
+            File::create(&tmp)
+                .and_then(|mut f| f.write_all(&body).and_then(|()| f.sync_all()))
+                .and_then(|()| fs::rename(&tmp, &self.path))
+                // Opened for writing, not appending, so that a torn write can
+                // be cut off again (see `append`).
+                .and_then(|()| OpenOptions::new().write(true).open(&self.path))
+                .map(|file| (file, body.len() as u64))
+        })?;
+        self.file = Some(file);
+        self.len = len;
         self.appended = 0;
         Ok(())
     }
 
-    /// Writes `body` after the last whole line and syncs it. When that
-    /// fails part way (a full disk, say), the file is cut back to its
+    /// Writes `body` after the last whole line of `file` and syncs it. When
+    /// that fails part way (a full disk, say), the file is cut back to its
     /// length before, so the next line never runs into a torn one; when
     /// even that fails, the file is closed and nothing more is written.
-    fn append(&mut self, body: &[u8]) -> std::io::Result<()> {
-        let Some(file) = self.file.as_mut() else {
-            return Err(std::io::Error::other("the file is not open"));
-        };
-        #[cfg(test)]
-        let tear = self.tear_after.take();
-        let written = (|| {
-            file.seek(SeekFrom::Start(self.len))?;
-            #[cfg(test)]
-            if let Some(n) = tear {
-                file.write_all(&body[..n.min(body.len())])?;
-                file.flush()?;
-                return Err(std::io::Error::other("no space left (test)"));
-            }
-            file.write_all(body)?;
-            file.flush()?;
-            file.sync_data()
-        })();
+    fn append(&mut self, mut file: File, body: &[u8]) -> std::io::Result<()> {
+        let written = file
+            .seek(SeekFrom::Start(self.len))
+            .and_then(|_| file.write_all(body))
+            .and_then(|()| galamay_node::fault::at("callstore.sync", &self.path))
+            .and_then(|()| file.flush())
+            .and_then(|()| file.sync_data());
         match written {
             Ok(()) => {
                 self.len += body.len() as u64;
+                self.file = Some(file);
                 Ok(())
             }
             Err(e) => {
                 let restored = file.set_len(self.len).and_then(|()| file.sync_data());
-                if restored.is_err() {
-                    self.file = None;
+                if restored.is_ok() {
+                    self.file = Some(file);
                 }
                 Err(e)
             }
@@ -228,27 +217,23 @@ impl CallStore {
     /// could not be written to disk; the reply must not be acted on then.
     /// The keys are remembered in memory either way, so they never act.
     pub(crate) fn record(&mut self, keys: &[Key]) -> Result<(), String> {
-        let mut body = Vec::new();
-        for k in keys {
-            let line = serde_json::to_vec(k).map_err(|e| e.to_string())?;
-            body.extend_from_slice(&line);
-            body.push(b'\n');
-        }
         for k in keys {
             self.remember(k.clone());
         }
-        if self.file.is_none() {
+        let Some(file) = self.file.take() else {
             return Err(format!(
                 "the record of handled replies {} is not open",
                 self.path.display()
             ));
-        }
-        self.append(&body).map_err(|e| {
-            format!(
-                "the record of handled replies {} could not be written: {e}",
-                self.path.display()
-            )
-        })?;
+        };
+        lines(keys)
+            .and_then(|body| self.append(file, &body))
+            .map_err(|e| {
+                format!(
+                    "the record of handled replies {} could not be written: {e}",
+                    self.path.display()
+                )
+            })?;
         self.appended += keys.len();
         if self.appended > MAX_KEPT_CALLS {
             // Keep the file from growing without end during a long run. The
@@ -346,10 +331,18 @@ mod tests {
         let (mut s, _) = CallStore::open(d.path());
         s.record(&[key("a", 1, "c1")]).unwrap();
         let before = fs::read(d.path().join(CALLS_FILE)).unwrap();
-        // The disk fills up part way through the next reply's keys.
-        s.tear_after = Some(12);
+        // The disk fails once the next reply's lines are in the file, before
+        // they are known to be on it.
+        let fails = galamay_node::fault::arm(
+            "callstore.sync",
+            d.path(),
+            0,
+            std::io::ErrorKind::StorageFull,
+        );
         let torn = [key("a", 2, "c1"), key("a", 2, "c2")];
         assert!(s.record(&torn).is_err());
+        assert_eq!(fails.fired(), 1);
+        drop(fails);
         assert!(s.any_seen(&torn), "remembered in memory all the same");
         assert_eq!(fs::read(d.path().join(CALLS_FILE)).unwrap(), before);
         // The next reply's keys are written whole and read back.

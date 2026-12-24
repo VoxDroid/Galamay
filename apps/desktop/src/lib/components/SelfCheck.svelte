@@ -36,7 +36,7 @@
     <ul data-testid="self-check-lines">
       {#each lines as l (l.check)}
         {@const place = SELF_CHECK_WORDS.places[l.check]}
-        <li data-testid="self-check-{l.check}" data-state={l.state}>
+        <li data-testid={`self-check-${l.check}`} data-state={l.state}>
           <Chip look={SELF_CHECK_LOOK[l.state]} />
           <div class="words">
             <p class="strong">{SELF_CHECK_WORDS.names[l.check]}</p>

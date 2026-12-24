@@ -181,7 +181,9 @@ impl Watches {
                 ));
             }
         }
-        let snap = scan(&real, &self.data_dir, recursive)?;
+        let snap = galamay_node::fault::at("watch.look", &real)
+            .map_err(|e| e.to_string())
+            .and_then(|()| scan(&real, &self.data_dir, recursive))?;
         let shown = real.to_string_lossy().replace('\\', "/");
         let mut st = self.lock();
         st.next += 1;

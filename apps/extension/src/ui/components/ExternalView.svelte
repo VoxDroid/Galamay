@@ -6,6 +6,7 @@
   // the panel, hidden characters shown as marked escapes). What the server
   // says of its tool is shown as the server's words: a server can be wrong.
   import type { ExternalPreview } from '../../shared/protocol.ts';
+  import ArgsText from './ArgsText.svelte';
   import RawText from './RawText.svelte';
   import SafeText from './SafeText.svelte';
   import { tr } from '../../generated/i18n/tr.ts';
@@ -70,13 +71,13 @@
     </div>
     <div>
       <dt class="muted">{tr('What Galamay sends it')}</dt>
-      <dd><RawText value={external.arguments} testid="external-arguments" /></dd>
+      <dd><ArgsText value={external.arguments} testid="external-arguments" /></dd>
     </div>
   </dl>
   {#if !external.complete}
     <p class="sm" data-testid="external-incomplete">{tr('Not all of it is shown: the arguments are longer than this, and the tool gets them whole.')}</p>
   {/if}
-  <p class="sm" data-testid="external-hint"><span class="muted">{tr("The server's words, not Galamay's:")}</span> {hint}</p>
+  <p class="sm" data-testid="external-hint"><span class="muted">{tr("The server's words, not Galamay's:")}</span>{` ${hint}`}</p>
   {/if}
 </div>
 

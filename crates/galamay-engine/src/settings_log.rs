@@ -21,20 +21,18 @@ pub(crate) fn append(dir: &Path, at_ms: i64, what: &[String]) -> Result<(), Stri
         return Ok(());
     }
     let path = dir.join(SETTINGS_LOG_FILE);
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .map_err(|e| format!("the settings record could not be written ({e})"))?;
     let mut text = String::new();
     for w in what {
         text.push_str(&serde_json::json!({"at": at_ms, "what": w}).to_string());
         text.push('\n');
     }
-    file.write_all(text.as_bytes())
-        .and_then(|()| file.flush())
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        // The file is closed at the end of this step, before the trim.
+        .and_then(|mut file| file.write_all(text.as_bytes()).and_then(|()| file.flush()))
         .map_err(|e| format!("the settings record could not be written ({e})"))?;
-    drop(file);
     trim(&path);
     Ok(())
 }

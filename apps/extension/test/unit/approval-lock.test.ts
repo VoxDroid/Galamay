@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * The side panel's approval buttons stay locked until the end of what a call
  * will change has been on screen, then ARM_DELAY_MS more, with the same rule
@@ -6,7 +7,7 @@
  * clicked through.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render } from 'svelte/server';
+import { render } from './render-body.ts';
 import TaskPanel from '../../src/ui/components/TaskPanel.svelte';
 import { ARM_DELAY_MS, ArmedCalls } from '../../src/ui/lib/seen.ts';
 

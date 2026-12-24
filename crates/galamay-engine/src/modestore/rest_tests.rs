@@ -31,3 +31,24 @@ fn a_record_that_cannot_be_removed_is_said() {
     assert_eq!(store.on_restart(), Some(ApprovalMode::AcceptEdits));
     drop(held);
 }
+
+#[test]
+fn a_record_that_opens_but_cannot_be_read_starts_in_manual_with_a_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut store, _, _) = ModeStore::open(dir.path());
+    store.store(ApprovalMode::Auto, true).unwrap();
+    let fails =
+        galamay_node::fault::arm("modestore.read", dir.path(), 0, std::io::ErrorKind::Other);
+    let (store, mode, warning) = ModeStore::open(dir.path());
+    assert_eq!(fails.fired(), 1);
+    assert_eq!(mode, ApprovalMode::Manual);
+    assert_eq!(store.on_restart(), None);
+    let warning = warning.unwrap();
+    assert!(warning.contains("could not be used"), "{warning}");
+}
+
+#[test]
+fn a_device_is_no_mode_record() {
+    let device = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    assert_eq!(read(Path::new(device)), Err("it is not a file".into()));
+}

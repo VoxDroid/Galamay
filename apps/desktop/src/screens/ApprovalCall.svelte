@@ -8,6 +8,7 @@
   import type { CallPreview, RuleOffers } from '../lib/types.ts';
   import Glyph from '../lib/components/Glyph.svelte';
   import Chip from '../lib/components/Chip.svelte';
+  import ExactText from '../lib/components/ExactText.svelte';
   import SafeText from '../lib/components/SafeText.svelte';
   import PathText from '../lib/components/PathText.svelte';
   import HoldButton from '../lib/components/HoldButton.svelte';
@@ -237,7 +238,7 @@
           </dl>
         {/if}
         <p class="strong sm">{question ? tr('The text to send') : tr('Arguments')}</p>
-        <pre class="mono sm args" data-testid="external-arguments"><SafeText value={external.arguments} max={13000} /><span class="end" aria-hidden="true" use:end></span></pre>
+        <pre class="mono sm args" data-testid="external-arguments"><ExactText value={external.arguments} args={!question} /><span class="end" aria-hidden="true" use:end></span></pre>
         {#if !external.complete}<p class="sm strong" data-testid="external-incomplete">{tr('Not all of it is shown.')}</p>{/if}
         {#if external.read_only || external.destructive}
           <p class="sm muted">
@@ -340,7 +341,7 @@
           <button type="button" class="btn btn-outline" data-testid="always-any" disabled={locked || !offer.any} onclick={() => void always(true)}
             >{RULE_WORDS.offerAny}</button
           >
-          <p class="sm muted" data-testid="always-note">{RULE_WORDS.offerNote} {RULE_WORDS.anyWarning}</p>
+          <p class="sm muted" data-testid="always-note">{`${RULE_WORDS.offerNote} ${RULE_WORDS.anyWarning}`}</p>
         </div>
       {:else if command && offer}
         <p class="sm muted always-none" data-testid="always-none">

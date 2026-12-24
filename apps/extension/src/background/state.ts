@@ -708,9 +708,8 @@ export function panelTasks(tasks: Record<string, TaskView>): TaskView[] {
   const out: TaskView[] = [];
   for (const list of byTab.values()) {
     list.sort(newerFirst);
-    const [latest, ...rest] = list;
-    if (latest) out.push(latest);
-    for (const t of rest.slice(0, EARLIER_TASKS_SHOWN)) out.push({ ...t, cards: [], approval: null, paths: [], undoable: undoableChanges(t) });
+    // The latest goes whole, the ones before it without their steps.
+    for (const [i, t] of list.slice(0, 1 + EARLIER_TASKS_SHOWN).entries()) out.push(i === 0 ? t : { ...t, cards: [], approval: null, paths: [], undoable: undoableChanges(t) });
   }
   return out;
 }

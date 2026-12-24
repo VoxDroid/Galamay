@@ -58,7 +58,10 @@
           oninput={(e) => (notes[id] = e.currentTarget.value)}
         ></textarea>
       </label>
-      {#if errors[id]}<Alert kind="failed" text={say(errors[id] ?? '')} ondismiss={() => (errors[id] = undefined)} testid="plan-error" />{/if}
+      {#if errors[id]}
+        {@const failed = errors[id]}
+        <Alert kind="failed" text={say(failed)} ondismiss={() => (errors[id] = undefined)} testid="plan-error" />
+      {/if}
       <div class="buttons">
         <button type="button" class="btn btn-accent" data-testid="plan-approve" disabled={busy} onclick={() => void answer(p, true)}
           ><Glyph name="approve" size={16} /> {tr('Approve the plan')}</button
