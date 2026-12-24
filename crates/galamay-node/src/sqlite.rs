@@ -259,12 +259,14 @@ fn copy_snapshot(data_dir: &Path, path: &Path) -> Result<(Snapshot, PathBuf), St
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let dir = root.join(format!("{}-{nanos}-{id}", std::process::id()));
-    fs::create_dir(&dir).map_err(|e| {
-        format!(
-            "Galamay could not make a folder for the copy: {}.",
-            io_text(&e)
-        )
-    })?;
+    crate::fault::at("sqlite.snapshot", path)
+        .and_then(|()| fs::create_dir(&dir))
+        .map_err(|e| {
+            format!(
+                "Galamay could not make a folder for the copy: {}.",
+                io_text(&e)
+            )
+        })?;
     let snapshot = Snapshot { dir: dir.clone() };
     let copy = dir.join("db.sqlite");
     fs::copy(path, &copy)
@@ -295,6 +297,19 @@ fn connect(file: &Path, flags: OpenFlags) -> rusqlite::Result<Connection> {
     Connection::open_with_flags(file, flags)
 }
 
+/// What SQLite answered, or the failure a test asks for at `point`.
+pub(crate) fn faulted<T>(
+    r: rusqlite::Result<T>,
+    point: &'static str,
+    on: &Path,
+) -> rusqlite::Result<T> {
+    r.and_then(|v| {
+        crate::fault::at(point, on)
+            .map(|()| v)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
+    })
+}
+
 fn open(data_dir: &Path, path: &Path, limits: QueryLimits) -> Result<Opened, String> {
     let shown = display(path);
     let wal = header_of(path)?;
@@ -311,10 +326,10 @@ fn open(data_dir: &Path, path: &Path, limits: QueryLimits) -> Result<Opened, Str
     // Read-only, no URI handling, no create. The copy of a WAL database is
     // opened read-only too; SQLite makes its -shm file in the private folder.
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = connect(&file, flags)
+    let conn = faulted(connect(&file, flags), "sqlite.connect", path)
         .map_err(|e| format!("Could not open {shown}: {}.", sqlite_words(&e)))?;
     let setup = |r: rusqlite::Result<()>| {
-        r.map_err(|e| {
+        faulted(r, "sqlite.setup", path).map_err(|e| {
             format!(
                 "Could not set up the read-only connection: {}.",
                 sqlite_words(&e)
@@ -353,10 +368,13 @@ fn open(data_dir: &Path, path: &Path, limits: QueryLimits) -> Result<Opened, Str
     let timed_out = Arc::new(AtomicBool::new(false));
     let t = timed_out.clone();
     let deadline = Instant::now() + limits.time;
+    let from = path.to_path_buf();
     setup(conn.progress_handler(
         1_000,
         Some(move || {
-            let over = Instant::now() >= deadline;
+            // A test can say the time ran out while SQLite works.
+            let over =
+                Instant::now() >= deadline || crate::fault::at("sqlite.progress", &from).is_err();
             if over {
                 t.store(true, Ordering::SeqCst);
             }
@@ -468,7 +486,7 @@ pub(crate) fn query(
     let mut lines: Vec<String> = Vec::new();
     let mut more = false;
     loop {
-        let row = match result.next() {
+        let row = match faulted(result.next(), "sqlite.row", path) {
             Ok(Some(r)) => r,
             Ok(None) => break,
             Err(e) => return Err(explain(&o, &e, limits)),
@@ -483,7 +501,7 @@ pub(crate) fn query(
         }
         let mut parts = Vec::with_capacity(names.len());
         for i in 0..names.len() {
-            match row.get_ref(i) {
+            match faulted(row.get_ref(i), "sqlite.cell", path) {
                 Ok(v) => parts.push(cell(v)),
                 Err(e) => return Err(explain(&o, &e, limits)),
             }
@@ -552,69 +570,92 @@ fn lossy(r: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<Option<String>> {
     })
 }
 
+/// Every row of `sql`, each read by `read`.
+fn rows_of<T>(
+    conn: &Connection,
+    sql: &str,
+    read: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> rusqlite::Result<Vec<T>> {
+    conn.prepare(sql)
+        .and_then(|mut stmt| stmt.query_map([], read).and_then(Iterator::collect))
+}
+
+/// The line for the column a row of `PRAGMA table_info` tells of.
+fn column(r: &rusqlite::Row<'_>) -> rusqlite::Result<String> {
+    let told = lossy(r, 1).and_then(|name| lossy(r, 2).map(|kind| (name, kind)));
+    let flags = r
+        .get::<_, i64>(3)
+        .and_then(|notnull| r.get::<_, i64>(5).map(|pk| (notnull, pk)));
+    told.and_then(|(name, kind)| {
+        flags.map(|(notnull, pk)| {
+            let ctype = kind.unwrap_or_default();
+            let mut c = format!(
+                "  {} {}",
+                cut_shown_end(&shown_str(&name.unwrap_or_default()), 80).0,
+                if ctype.is_empty() {
+                    "(no type)".to_owned()
+                } else {
+                    cut_shown_end(&shown_str(&ctype), 40).0
+                }
+            );
+            if pk > 0 {
+                c.push_str(" primary key");
+            }
+            if notnull != 0 {
+                c.push_str(" not null");
+            }
+            c
+        })
+    })
+}
+
+/// The line for an index on the columns `cols`; a column that is none of the
+/// table's is an expression.
+fn index_line(name: &str, unique: bool, cols: Vec<Option<String>>) -> String {
+    let cols: Vec<String> = cols
+        .into_iter()
+        .map(|c| c.map_or_else(|| "(expression)".to_owned(), |c| shown_str(&c)))
+        .collect();
+    format!(
+        "  index {}{} on ({})",
+        cut_shown_end(&shown_str(name), 120).0,
+        if unique { " (unique)" } else { "" },
+        if cols.is_empty() {
+            "columns that could not be read".to_owned()
+        } else {
+            cols.join(", ")
+        }
+    )
+}
+
 /// The lines for one table or view: itself, its columns and its indexes.
 fn describe(conn: &Connection, name: &str, kind: &str) -> rusqlite::Result<Vec<String>> {
-    let mut cols: Vec<String> = Vec::new();
-    let mut stmt = conn.prepare(&format!("PRAGMA table_info({})", quote_ident(name)))?;
-    let mut rs = stmt.query([])?;
-    while let Some(r) = rs.next()? {
-        let cname = lossy(r, 1)?.unwrap_or_default();
-        let ctype = lossy(r, 2)?.unwrap_or_default();
-        let notnull: i64 = r.get(3)?;
-        let pk: i64 = r.get(5)?;
-        let mut c = format!(
-            "  {} {}",
-            cut_shown_end(&shown_str(&cname), 80).0,
-            if ctype.is_empty() {
-                "(no type)".to_owned()
-            } else {
-                cut_shown_end(&shown_str(&ctype), 40).0
-            }
-        );
-        if pk > 0 {
-            c.push_str(" primary key");
+    let columns = format!("PRAGMA table_info({})", quote_ident(name));
+    rows_of(conn, &columns, column).and_then(|cols| {
+        let mut lines = vec![format!(
+            "{kind} {} ({} columns)",
+            cut_shown_end(&shown_str(name), 120).0,
+            cols.len()
+        )];
+        lines.extend(cols);
+        if kind != "table" {
+            return Ok(lines);
         }
-        if notnull != 0 {
-            c.push_str(" not null");
-        }
-        cols.push(c);
-    }
-    let mut lines = vec![format!(
-        "{kind} {} ({} columns)",
-        cut_shown_end(&shown_str(name), 120).0,
-        cols.len()
-    )];
-    lines.extend(cols);
-    if kind != "table" {
-        return Ok(lines);
-    }
-    let mut idx: Vec<(String, bool)> = Vec::new();
-    let mut stmt = conn.prepare(&format!("PRAGMA index_list({})", quote_ident(name)))?;
-    let mut rs = stmt.query([])?;
-    while let Some(r) = rs.next()? {
-        let unique: i64 = r.get(2)?;
-        idx.push((lossy(r, 1)?.unwrap_or_default(), unique != 0));
-    }
-    for (iname, unique) in idx {
-        let mut cols: Vec<String> = Vec::new();
-        let mut stmt = conn.prepare(&format!("PRAGMA index_info({})", quote_ident(&iname)))?;
-        let mut rs = stmt.query([])?;
-        while let Some(r) = rs.next()? {
-            let c = lossy(r, 2)?;
-            cols.push(c.map_or_else(|| "(expression)".to_owned(), |c| shown_str(&c)));
-        }
-        lines.push(format!(
-            "  index {}{} on ({})",
-            cut_shown_end(&shown_str(&iname), 120).0,
-            if unique { " (unique)" } else { "" },
-            if cols.is_empty() {
-                "columns that could not be read".to_owned()
-            } else {
-                cols.join(", ")
-            }
-        ));
-    }
-    Ok(lines)
+        let indexes = format!("PRAGMA index_list({})", quote_ident(name));
+        let index = |r: &rusqlite::Row<'_>| {
+            r.get::<_, i64>(2)
+                .and_then(|unique| lossy(r, 1).map(|n| (n.unwrap_or_default(), unique != 0)))
+        };
+        rows_of(conn, &indexes, index).and_then(|found| {
+            found.iter().try_fold(lines, |mut lines, (iname, unique)| {
+                let of = format!("PRAGMA index_info({})", quote_ident(iname));
+                rows_of(conn, &of, |r| lossy(r, 2)).map(|cols| {
+                    lines.push(index_line(iname, *unique, cols));
+                    lines
+                })
+            })
+        })
+    })
 }
 
 /// `sqlite.schema`: the tables and views with their columns and indexes.
@@ -627,23 +668,18 @@ pub(crate) fn schema(
     let shown = display(path);
     let o = open(data_dir, path, limits)?;
     let fail = |e: rusqlite::Error| explain(&o, &e, limits);
-    let mut objects: Vec<(String, String)> = Vec::new();
-    {
-        let mut stmt = o
-            .conn
-            .prepare(
-                "SELECT name, type FROM sqlite_schema WHERE type IN ('table','view') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name",
-            )
-            .map_err(fail)?;
-        let mut rs = stmt.query([]).map_err(fail)?;
-        while let Some(r) = rs.next().map_err(fail)? {
-            let name = lossy(r, 0).map_err(fail)?.unwrap_or_default();
-            let kind = lossy(r, 1).map_err(fail)?.unwrap_or_default();
-            if table.is_none_or(|t| t == name) {
-                objects.push((name, kind));
-            }
-        }
-    }
+    let named = |r: &rusqlite::Row<'_>| {
+        lossy(r, 0).and_then(|name| {
+            lossy(r, 1).map(|kind| (name.unwrap_or_default(), kind.unwrap_or_default()))
+        })
+    };
+    let mut objects = rows_of(
+        &o.conn,
+        "SELECT name, type FROM sqlite_schema WHERE type IN ('table','view') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name",
+        named,
+    )
+    .map_err(fail)?;
+    objects.retain(|(name, _)| table.is_none_or(|t| t == name));
     if let Some(t) = table {
         if objects.is_empty() {
             return Err(format!(
@@ -1480,5 +1516,134 @@ mod last_tests {
         fs::rename(&short, &p).unwrap();
         let out = ask(d.path(), &p, "SELECT a FROM t").unwrap();
         assert!(out.contains("1| 7"), "{out}");
+    }
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::*;
+    use std::io::ErrorKind::StorageFull;
+
+    /// A database of one table with a row, in a folder of its own, and a
+    /// folder for Galamay's copies.
+    fn database(sql: &str) -> (tempfile::TempDir, tempfile::TempDir, PathBuf) {
+        let d = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let p = d.path().join("t.db");
+        let c = Connection::open(&p).unwrap();
+        c.execute_batch(sql).unwrap();
+        (d, data, p)
+    }
+
+    const ONE_ROW: &str = "CREATE TABLE a(x); INSERT INTO a VALUES(1);";
+
+    fn all(data: &Path, p: &Path, sql: &str) -> Result<String, String> {
+        query(data, p, sql, 0, 50, QueryLimits::default())
+    }
+
+    #[test]
+    fn a_connection_that_cannot_be_made_or_set_up_reads_nothing() {
+        let (d, data, p) = database(ONE_ROW);
+        let sql = "SELECT x FROM a";
+        {
+            let _no = crate::fault::arm("sqlite.connect", d.path(), 0, StorageFull);
+            let why = all(data.path(), &p, sql).unwrap_err();
+            assert!(why.starts_with("Could not open "), "{why}");
+        }
+        // Every step of making the connection read-only, one after the other.
+        let mut steps = 0;
+        loop {
+            let at = crate::fault::arm("sqlite.setup", d.path(), steps, StorageFull);
+            let got = all(data.path(), &p, sql);
+            if at.fired() == 0 {
+                assert!(got.unwrap().contains("1| 1"));
+                break;
+            }
+            let why = got.unwrap_err();
+            assert!(
+                why.starts_with("Could not set up the read-only connection: "),
+                "{steps}: {why}"
+            );
+            steps += 1;
+        }
+        assert_eq!(steps, 15);
+    }
+
+    #[test]
+    fn a_row_or_a_cell_that_cannot_be_read_is_said_and_no_part_is_shown() {
+        let (d, data, p) = database(ONE_ROW);
+        for point in ["sqlite.row", "sqlite.cell"] {
+            let _no = crate::fault::arm(point, d.path(), 0, StorageFull);
+            let why = all(data.path(), &p, "SELECT x FROM a").unwrap_err();
+            assert_eq!(why, format!("SQLite said: {point} failed (test)."));
+        }
+        // And an error SQLite itself meets while it works out a row.
+        let why = all(data.path(), &p, "SELECT abs(-9223372036854775808) FROM a").unwrap_err();
+        assert!(why.contains("integer overflow"), "{why}");
+    }
+
+    #[test]
+    fn a_folder_for_the_copy_that_cannot_be_made_stops_the_read() {
+        let (d, data, p) = database("PRAGMA journal_mode=WAL; CREATE TABLE a(x);");
+        let _no = crate::fault::arm("sqlite.snapshot", d.path(), 0, StorageFull);
+        let why = all(data.path(), &p, "SELECT x FROM a").unwrap_err();
+        assert!(
+            why.starts_with("Galamay could not make a folder for the copy: "),
+            "{why}"
+        );
+    }
+
+    /// Closing the last connection takes the -wal file away, so there is
+    /// only the database to copy.
+    #[test]
+    fn a_wal_database_without_a_wal_file_is_read_from_its_copy() {
+        let (_d, data, p) = database(&format!("PRAGMA journal_mode=WAL; {ONE_ROW}"));
+        let mut wal = p.clone().into_os_string();
+        wal.push("-wal");
+        assert!(!Path::new(&wal).exists());
+        let out = all(data.path(), &p, "SELECT x FROM a").unwrap();
+        assert!(out.contains("1| 1"), "{out}");
+        assert!(out.contains("temporary copy"), "{out}");
+    }
+
+    #[test]
+    fn a_folder_of_copies_that_cannot_be_listed_is_left_alone() {
+        let d = tempfile::tempdir().unwrap();
+        remove_old_snapshots(&d.path().join("none"));
+        assert!(!d.path().join("none").exists());
+    }
+
+    #[test]
+    fn a_text_that_grows_long_when_shown_is_cut() {
+        let (_d, data, p) = database(ONE_ROW);
+        // Few characters, each shown as an escape of eight.
+        let text = "\u{202E}".repeat(CELL_CHARS / 2);
+        let out = all(data.path(), &p, &format!("SELECT '{text}' FROM a")).unwrap();
+        assert!(
+            out.contains(&format!("… ({} characters)", CELL_CHARS / 2)),
+            "{out}"
+        );
+        assert!(!out.contains('\u{202E}'));
+    }
+
+    #[test]
+    fn a_column_that_is_not_there_is_an_error_and_not_a_value() {
+        let c = Connection::open_in_memory().unwrap();
+        let why = rows_of(&c, "SELECT 1", |r| lossy(r, 5)).unwrap_err();
+        assert!(
+            matches!(why, rusqlite::Error::InvalidColumnIndex(5)),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn a_listing_stopped_in_the_middle_of_a_table_says_that_it_ran_too_long() {
+        // Enough columns that SQLite looks at the clock while it lists them.
+        let columns: Vec<String> = (0..1_500).map(|i| format!("c{i}")).collect();
+        let (d, data, p) = database(&format!("CREATE TABLE wide({});", columns.join(",")));
+        let late = crate::fault::arm("sqlite.progress", d.path(), 0, std::io::ErrorKind::TimedOut);
+        let why = schema(data.path(), &p, None, QueryLimits::default()).unwrap_err();
+        assert!(late.fired() > 0);
+        assert_eq!(why, "The query ran longer than 5 seconds and was stopped.");
     }
 }
