@@ -78,7 +78,7 @@ jobs:
       # The clipboard, the screen, the tray, a notification, the folder dialog and
       # the program itself, on a machine that is thrown away afterwards.
       - name: Tests that need a real desktop
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && !cancelled()
         shell: bash
         env:
           GALAMAY_REAL_DESKTOP: "1"
@@ -86,10 +86,31 @@ jobs:
           cargo +nightly llvm-cov --branch --no-report -p galamay-engine --lib -- --ignored extras::real
           cargo +nightly llvm-cov --branch --no-report -p galamay-desktop --lib --test real_start -- --ignored
 
+      # A notification; and the Dock icon, which only a real start on macOS has.
+      - name: Tests that need a real desktop (macOS)
+        if: runner.os == 'macOS' && !cancelled()
+        env:
+          GALAMAY_REAL_DESKTOP: "1"
+        run: |
+          cargo +nightly llvm-cov --branch --no-report -p galamay-desktop --lib -- --ignored a_notification_is_shown
+          cargo +nightly llvm-cov --branch --no-report -p galamay-desktop --test real_start -- --ignored
+
+      # Notifications go over D-Bus: to a stand-in, on a bus of its own.
+      - name: Tests that need a real desktop (Linux)
+        if: runner.os == 'Linux' && !cancelled()
+        env:
+          GALAMAY_REAL_DESKTOP: "1"
+        run: |
+          sudo apt-get install -y dbus python3-dbusmock libglib2.0-bin
+          dbus-run-session -- cargo +nightly llvm-cov --branch --no-report -p galamay-desktop --lib -- --ignored a_click_on_a_notification_is_told
+
+      # Also when a test failed: the numbers of the rest help to find the cause.
       - name: Put the measurement together
+        if: ${{ !cancelled() }}
         run: cargo +nightly llvm-cov report --branch --json --output-path rust-${{ runner.os }}.json
 
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
         with:
           name: rust-${{ runner.os }}
           path: rust-${{ runner.os }}.json

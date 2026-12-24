@@ -353,6 +353,99 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    /// Linux hands notifications to a program of the desktop over D-Bus. The one
+    /// here is `python3-dbusmock`'s, on a bus of its own (`dbus-run-session`).
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "real desktop"]
+    fn a_click_on_a_notification_is_told_apart_from_closing_it() -> Result<(), String> {
+        use std::process::{Child, Command};
+        use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+        use std::time::{Duration, Instant};
+
+        if std::env::var("GALAMAY_REAL_DESKTOP").as_deref() != Ok("1") {
+            return Err("needs GALAMAY_REAL_DESKTOP=1".into());
+        }
+        struct Desktop(Child);
+        impl Drop for Desktop {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        const NAME: &str = "org.freedesktop.Notifications";
+        const PATH: &str = "/org/freedesktop/Notifications";
+        fn call(method: &str, args: &[&str]) -> bool {
+            Command::new("gdbus")
+                .args(["call", "--session", "--dest", NAME, "--object-path", PATH])
+                .args(["--method", method])
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        }
+        fn shown() -> Receiver<()> {
+            let (tx, rx) = channel();
+            show_text(
+                "com.galamay.test",
+                "A text of the tests.".into(),
+                move || {
+                    tx.send(()).unwrap();
+                },
+            );
+            rx
+        }
+        /// Says it over and over, for the program may not listen yet, until the
+        /// notification is done with.
+        fn said(rx: &Receiver<()>, signal: &str, kinds: &str, values: &str) -> bool {
+            let end = Instant::now() + Duration::from_secs(30);
+            loop {
+                assert!(Instant::now() < end, "{signal} was never heard");
+                assert!(call(
+                    "org.freedesktop.DBus.Mock.EmitSignal",
+                    &[NAME, signal, kinds, values]
+                ));
+                match rx.recv_timeout(Duration::from_millis(200)) {
+                    Ok(()) => return true,
+                    Err(RecvTimeoutError::Disconnected) => return false,
+                    Err(RecvTimeoutError::Timeout) => {}
+                }
+            }
+        }
+
+        // No program shows notifications: Galamay goes on.
+        let nobody = shown().recv_timeout(Duration::from_secs(30));
+        assert_eq!(nobody, Err(RecvTimeoutError::Disconnected));
+
+        let _desktop = Desktop(
+            Command::new("python3")
+                .args(["-m", "dbusmock", "--template", "notification_daemon"])
+                .spawn()
+                .map_err(|e| e.to_string())?,
+        );
+        let end = Instant::now() + Duration::from_secs(30);
+        while !call(&format!("{NAME}.GetServerInformation"), &[]) {
+            assert!(Instant::now() < end, "the stand-in never came");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let first = shown();
+        assert!(said(
+            &first,
+            "ActionInvoked",
+            "us",
+            "[<uint32 1>, <'default'>]"
+        ));
+        let second = shown();
+        assert!(!said(
+            &second,
+            "NotificationClosed",
+            "uu",
+            "[<uint32 2>, <uint32 2>]"
+        ));
+        Ok(())
+    }
+
     #[test]
     fn another_language_gives_its_own_words() {
         let w = words();

@@ -237,6 +237,7 @@ fn a_portable_copy_is_shown_the_version_to_fetch_by_hand_and_installs_nothing() 
 /// The plugin runs what `before_exit` makes, and only on Windows, so it cannot
 /// be run here with a real installer. What shows that an offered update carries
 /// it is that the engine's core is held for as long as the update is on offer.
+#[cfg(windows)]
 #[test]
 fn an_offered_update_holds_on_to_the_engine_it_has_to_stop() {
     let r = rig();
