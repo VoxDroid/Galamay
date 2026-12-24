@@ -17,6 +17,7 @@
 
 <p align="center">
   <a href="https://voxdroid.github.io/Galamay/"><b>Project page</b></a> &nbsp;&middot;&nbsp;
+  <a href="#see-it-work">See it work</a> &nbsp;&middot;&nbsp;
   <a href="#install"><b>Install</b></a> &nbsp;&middot;&nbsp;
   <a href="#what-it-can-do">What it can do</a> &nbsp;&middot;&nbsp;
   <a href="#chat-sites">Chat sites</a> &nbsp;&middot;&nbsp;
@@ -42,6 +43,36 @@ before you allow it.
 > you have a copy of. If something breaks, please
 > [open an issue](https://github.com/VoxDroid/Galamay/issues) and say which
 > chat site it was.
+
+## See it work
+
+<p align="center">
+<a href="https://voxdroid.github.io/Galamay/#film"><picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/demo-poster.png" />
+  <img src="docs/images/demo.webp" alt="A recording: Gemini is asked to sort a Downloads folder, Galamay shows the seven changes in the app, they are allowed, Gemini reports what went where, and one button in History takes all seven back" width="100%" />
+</picture></a>
+</p>
+
+A real recording of version 0.4.0 with Gemini, with the waiting cut out. The
+[films on the project page](https://voxdroid.github.io/Galamay/#film) are
+smoother and sharper, and a voice explains each step: this one, a cabin built in
+Blender, and a failing test found and fixed.
+
+<table>
+<tr>
+<td width="50%"><a href="https://voxdroid.github.io/Galamay/#film-blender"><img src="docs/images/film-blender-poster.png" alt="Blender with the snowy cabin that Gemini built: wooden walls, a red roof, a chimney and pine trees" /></a></td>
+<td width="50%"><a href="https://voxdroid.github.io/Galamay/#film-code"><img src="docs/images/film-code-poster.png" alt="The app shows a change to a file before it is made: the old line in red, the new line in green" /></a></td>
+</tr>
+<tr>
+<td>"Build a snowy cabin in Blender."</td>
+<td>"The tests fail. Fix the bug and run them again."</td>
+</tr>
+</table>
+
+![The browser: Gemini has sorted the folder and says which files went where, with Galamay's side panel beside the chat](docs/images/browser-gemini.png)
+
+The extension's side panel stands beside the chat. Galamay's part of the
+conversation is folded away there, and "Show" opens it.
 
 ## What you can ask for
 
