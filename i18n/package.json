@@ -1,6 +1,6 @@
 {
   "name": "@galamay/i18n",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "license": "MIT OR Apache-2.0",
   "description": "The languages of Galamay's window and side panel",
