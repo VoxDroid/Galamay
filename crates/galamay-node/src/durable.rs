@@ -321,7 +321,7 @@ pub(crate) fn flush_file(p: &Path) -> io::Result<()> {
 }
 
 /// The entries of the folder `dir`, each of which the system may fail to give.
-fn entries(dir: &Path) -> io::Result<impl Iterator<Item = io::Result<fs::DirEntry>>> {
+pub(crate) fn entries(dir: &Path) -> io::Result<impl Iterator<Item = io::Result<fs::DirEntry>>> {
     let at = dir.to_path_buf();
     fs::read_dir(dir).map(|all| all.map(move |e| fault::at("durable.entry", &at).and(e)))
 }
