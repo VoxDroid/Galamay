@@ -287,6 +287,20 @@ pub(crate) struct TaskState {
     pub remembered: Vec<String>,
 }
 
+/// A command the journal never saw end.
+pub(crate) struct OpenRunRow {
+    pub task: String,
+    pub step: u32,
+    pub line: String,
+    pub cwd: String,
+    pub pid: Option<u32>,
+    pub log: Option<String>,
+    /// It was left running when Galamay quit.
+    pub left_running: bool,
+    pub detached: bool,
+    pub created_at: i64,
+}
+
 pub(crate) struct Db {
     conn: Connection,
     /// The journal's file, by which a test names the journal to refuse.
@@ -457,6 +471,7 @@ impl Db {
     }
 
     pub fn scopes(&self) -> Result<Vec<ScopeRow>, NodeError> {
+        asked("db.scopes", &self.at)?;
         let mut st = self.conn.prepare(
             "SELECT id, ident, path, access, added_at, commands FROM grants ORDER BY id",
         )?;
@@ -489,12 +504,36 @@ impl Db {
         Ok(())
     }
 
-    /// The journal rows of commands that never ended, in any task.
-    pub fn open_run_rows(&self) -> Result<Vec<Row>, NodeError> {
+    /// The commands that never ended, in any task.
+    pub fn open_run_rows(&self) -> Result<Vec<OpenRunRow>, NodeError> {
         Ok(self
-            .rows("WHERE tool = ?1 AND status = 'done' ORDER BY task, step", &"proc.run")?
+            .rows(
+                "WHERE tool = ?1 AND status = 'done' ORDER BY task, step",
+                &"proc.run",
+            )?
             .into_iter()
-            .filter(|r| matches!(&r.record, OpRecord::Run { end, .. } if end.as_ref().is_none_or(|e| e.left_running)))
+            .filter_map(|r| match r.record {
+                OpRecord::Run {
+                    line,
+                    cwd,
+                    pid,
+                    log,
+                    detached,
+                    end,
+                    ..
+                } if end.as_ref().is_none_or(|e| e.left_running) => Some(OpenRunRow {
+                    task: r.task,
+                    step: r.step,
+                    line,
+                    cwd,
+                    pid,
+                    log,
+                    left_running: end.is_some(),
+                    detached,
+                    created_at: r.created_at,
+                }),
+                _ => None,
+            })
             .collect())
     }
 
@@ -973,10 +1012,10 @@ mod tests {
             db.update(id, StepStatus::Done, &record, None, None)
                 .unwrap();
             if end.is_none_or(|e| e.left_running) {
-                open.push(id);
+                open.push(db.task_rows("t").unwrap().last().unwrap().step);
             }
         }
-        let got: Vec<i64> = db.open_run_rows().unwrap().iter().map(|r| r.id).collect();
+        let got: Vec<u32> = db.open_run_rows().unwrap().iter().map(|r| r.step).collect();
         assert_eq!(got, open);
         // A row that is gone cannot be updated as if it were there.
         let note = OpRecord::Note { text: "n".into() };
