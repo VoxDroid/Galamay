@@ -24,9 +24,7 @@ pub(crate) struct Listening {
 /// Every TCP socket that listens, oldest port first. A socket whose owner
 /// cannot be read is not listed.
 pub(crate) fn listening() -> Vec<Listening> {
-    let Ok(all) = listeners::get_all() else {
-        return Vec::new();
-    };
+    let all = listeners::get_all().unwrap_or_default();
     let mut out: Vec<Listening> = all
         .into_iter()
         .filter(|l| {
@@ -57,25 +55,26 @@ impl Tree {
         use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
         // sysinfo 0.40 can fail to start; with no tree no process is taken
         // for a child of another, so nothing extra is ever stopped.
-        let Ok(mut sys) = System::new() else {
-            return Tree::default();
-        };
-        sys.refresh_processes_specifics(
-            ProcessesToUpdate::All,
-            true,
-            ProcessRefreshKind::nothing(),
-        );
-        let nodes = sys
-            .processes()
-            .iter()
-            .map(|(pid, p)| {
-                (
-                    pid.as_u32(),
-                    (p.parent().map(sysinfo::Pid::as_u32), p.start_time()),
-                )
+        System::new()
+            .map(|mut sys| {
+                sys.refresh_processes_specifics(
+                    ProcessesToUpdate::All,
+                    true,
+                    ProcessRefreshKind::nothing(),
+                );
+                let nodes = sys
+                    .processes()
+                    .iter()
+                    .map(|(pid, p)| {
+                        (
+                            pid.as_u32(),
+                            (p.parent().map(sysinfo::Pid::as_u32), p.start_time()),
+                        )
+                    })
+                    .collect();
+                Tree { nodes }
             })
-            .collect();
-        Tree { nodes }
+            .unwrap_or_default()
     }
 
     /// A tree from given parents, for tests: `(pid, parent, start)`.
@@ -153,5 +152,12 @@ mod tests {
         let mine = found.iter().find(|x| x.port == port).expect("the socket");
         assert_eq!(mine.pid, std::process::id());
         assert!(Tree::read().within(std::process::id(), std::process::id()));
+    }
+
+    #[test]
+    fn a_process_that_is_listed_as_its_own_parent_ends_the_search() {
+        let t = Tree::of(&[(5, Some(5), 10)]);
+        assert!(!t.within(5, 9));
+        assert!(t.within(5, 5));
     }
 }

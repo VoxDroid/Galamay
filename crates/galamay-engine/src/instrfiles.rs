@@ -82,8 +82,7 @@ pub(crate) struct Section {
 /// above it up to the granted folder.
 pub(crate) fn candidates(folder: &Folder) -> Vec<(PathBuf, &'static str)> {
     let mut out = Vec::new();
-    let mut dir = Some(folder.working.as_path());
-    while let Some(d) = dir {
+    for d in folder.working.ancestors() {
         if !d.starts_with(&folder.root) {
             break;
         }
@@ -93,7 +92,6 @@ pub(crate) fn candidates(folder: &Folder) -> Vec<(PathBuf, &'static str)> {
         if d == folder.root {
             break;
         }
-        dir = d.parent();
     }
     out
 }
@@ -267,20 +265,23 @@ fn read_one(file: &Path, root: Option<&Path>) -> Read {
             return Read::Skip("it is a link that leads outside the granted folder");
         }
     }
-    let Ok(meta) = std::fs::metadata(&real) else {
+    let looked =
+        galamay_node::fault::at("instructions.stat", &real).and_then(|()| std::fs::metadata(&real));
+    let Ok(meta) = looked else {
         return Read::Missing;
     };
     if !meta.is_file() {
         return Read::Skip("it is not a file");
     }
-    let Ok(f) = std::fs::File::open(&real) else {
+    let opened = galamay_node::fault::at("instructions.open", &real)
+        .and_then(|()| std::fs::File::open(&real));
+    let Ok(f) = opened else {
         return Read::Skip("it could not be opened");
     };
     let mut bytes = Vec::new();
-    if f.take(READ_LIMIT as u64 + 1)
-        .read_to_end(&mut bytes)
-        .is_err()
-    {
+    let got = galamay_node::fault::at("instructions.read", &real)
+        .and_then(|()| f.take(READ_LIMIT as u64 + 1).read_to_end(&mut bytes));
+    if got.is_err() {
         return Read::Skip("it could not be read");
     }
     let long = bytes.len() > READ_LIMIT;

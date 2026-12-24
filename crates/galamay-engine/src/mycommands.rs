@@ -313,6 +313,25 @@ mod tests {
     }
 
     #[test]
+    fn a_word_too_long_to_be_a_name_is_text() {
+        let long = format!("{{{}}}", "a".repeat(MAX_NAME + 1));
+        let fits = format!("{{{}}}", "a".repeat(MAX_NAME));
+        let c = command("t", &[&long, &fits]);
+        assert_eq!(c.values(), ["a".repeat(MAX_NAME)]);
+    }
+
+    #[test]
+    fn a_word_the_command_asks_for_is_not_passed_on_to_the_run_as_well() {
+        // Saving refuses such a command; one that got here another way uses
+        // the value once, where the user left the place.
+        let c = command("t", &["{until}"]);
+        let given = json!({"until": "ready"});
+        let args = c.filled(given.as_object().unwrap()).unwrap();
+        assert_eq!(args["args"], json!(["ready"]));
+        assert!(!args.contains_key("until"));
+    }
+
+    #[test]
     fn a_call_becomes_the_command_it_stands_for() {
         let list = [command(
             "test",

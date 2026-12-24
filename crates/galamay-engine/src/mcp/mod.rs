@@ -136,7 +136,29 @@ struct Live {
     generation: u64,
 }
 
+/// How long the manager waits for a server.
+#[derive(Clone, Copy)]
+struct Limits {
+    /// To connect to an address and list its tools.
+    connect: Duration,
+    /// The same for a program.
+    start: Duration,
+    /// To say whether it has resources or prompts.
+    extras: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            connect: Duration::from_secs(CONNECT_SECS),
+            start: Duration::from_secs(START_SECS),
+            extras: Duration::from_secs(EXTRAS_SECS),
+        }
+    }
+}
+
 struct Inner {
+    limits: Limits,
     dir: std::path::PathBuf,
     app_version: String,
     handle: tokio::runtime::Handle,
@@ -661,6 +683,15 @@ impl Mcp {
         app_version: &str,
         changed: mpsc::UnboundedSender<()>,
     ) -> (Mcp, Option<String>) {
+        Mcp::open_with(dir, app_version, changed, Limits::default())
+    }
+
+    fn open_with(
+        dir: &std::path::Path,
+        app_version: &str,
+        changed: mpsc::UnboundedSender<()>,
+        limits: Limits,
+    ) -> (Mcp, Option<String>) {
         let (config, warning) = McpConfig::load(dir);
         let (signins, signin_warning) = SignIns::open(
             dir,
@@ -680,6 +711,7 @@ impl Mcp {
         let handle = tokio::runtime::Handle::current();
         let mcp = Mcp {
             inner: Arc::new(Inner {
+                limits,
                 dir: dir.to_path_buf(),
                 app_version: app_version.to_owned(),
                 handle,
@@ -724,13 +756,14 @@ impl Mcp {
             if same {
                 // Only tool settings or the call time changed.
                 let mut live = lock(&self.inner.live);
-                if let Some(l) = live.get_mut(&s.name) {
-                    for t in &mut l.tools {
+                live.get_mut(&s.name)
+                    .into_iter()
+                    .flat_map(|l| &mut l.tools)
+                    .for_each(|t| {
                         let set = s.tool(&t.name);
                         t.enabled = set.enabled;
                         t.allow = set.allow;
-                    }
-                }
+                    });
             } else {
                 self.connect(s);
             }
@@ -802,18 +835,22 @@ impl Mcp {
                 )
                 .await?;
                 let client = Arc::new(client);
-                let (tools, skipped) = list_tools(&client, &s, &hello, &notes_tx).await?;
+                let extras = me.inner.limits.extras;
+                let (tools, skipped) = list_tools(&client, &s, &hello, &notes_tx, extras).await?;
                 Ok::<_, String>((client, hello, tools, skipped))
             };
-            let secs = match s.transport {
-                config::Transport::Stdio { .. } => START_SECS,
+            let limit = match s.transport {
+                config::Transport::Stdio { .. } => me.inner.limits.start,
                 config::Transport::Http { .. } | config::Transport::WebSocket { .. } => {
-                    CONNECT_SECS
+                    me.inner.limits.connect
                 }
             };
-            let got = match tokio::time::timeout(Duration::from_secs(secs), work).await {
+            let got = match tokio::time::timeout(limit, work).await {
                 Ok(r) => r,
-                Err(_) => Err(format!("the server did not answer within {secs} seconds")),
+                Err(_) => Err(format!(
+                    "the server did not answer within {} seconds",
+                    limit.as_secs()
+                )),
             };
             {
                 let mut live = lock(&me.inner.live);
@@ -861,7 +898,10 @@ impl Mcp {
                 lock(&me.inner.live)
                     .get(&name)
                     .filter(|l| l.generation == generation)
-                    .and_then(|l| Some((l.client.clone()?, l.notes.clone()?, l.hello.clone())))
+                    .and_then(|l| {
+                        let open = l.client.clone().zip(l.notes.clone());
+                        open.map(|(client, notes)| (client, notes, l.hello.clone()))
+                    })
             };
             match note {
                 Note::ListChanged => {
@@ -871,9 +911,10 @@ impl Mcp {
                     let Some(s) = self.config().servers.into_iter().find(|s| s.name == name) else {
                         return;
                     };
+                    let limits = self.inner.limits;
                     let got = tokio::time::timeout(
-                        Duration::from_secs(CONNECT_SECS),
-                        list_tools(&client, &s, &hello, &notes),
+                        limits.connect,
+                        list_tools(&client, &s, &hello, &notes, limits.extras),
                     )
                     .await;
                     let auth = lock(&self.inner.live)
@@ -1059,13 +1100,9 @@ impl Mcp {
                 .iter()
                 .find(|t| t.name == tool)
                 .map_or(Method::Tool, |t| t.method);
-            Some((
-                l.client.clone()?,
-                l.notes.clone()?,
-                l.auth.clone()?,
-                l.generation,
-                method,
-            ))
+            // Set together when the connection is made.
+            let open = l.client.clone().zip(l.notes.clone()).zip(l.auth.clone());
+            open.map(|((client, notes), auth)| (client, notes, auth, l.generation, method))
         });
         let Some((client, notes, auth, generation, method)) = found else {
             return CallOutput::failed(format!(
@@ -1113,8 +1150,7 @@ impl Mcp {
         loop {
             if last_shown.elapsed() >= Duration::from_secs(1) {
                 let now = lock(&self.inner.progress).get(&token).cloned();
-                if now.is_some()
-                    && now != shown
+                if now != shown
                     && now
                         .as_ref()
                         .is_some_and(|p| p.done > 0 || p.message.is_some())
@@ -1323,6 +1359,7 @@ async fn list_tools(
     s: &ServerConfig,
     hello: &ServerHello,
     notes: &mpsc::UnboundedSender<Note>,
+    extras: Duration,
 ) -> Result<(Vec<ServerTool>, Vec<String>), String> {
     let mut tools = Vec::new();
     let mut skipped = Vec::new();
@@ -1355,7 +1392,7 @@ async fn list_tools(
             return false;
         }
         let ask = client.request(method, json!({}), notes);
-        let got = tokio::time::timeout(Duration::from_secs(EXTRAS_SECS), ask).await;
+        let got = tokio::time::timeout(extras, ask).await;
         matches!(got, Ok(Ok(r)) if r.get(key).and_then(Value::as_array).is_some_and(|l| !l.is_empty()))
     };
     let resources = some(hello.has_resources, "resources/list", "resources").await;
