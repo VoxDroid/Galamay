@@ -28,7 +28,10 @@ use serde_json::{Map, Value};
 
 use crate::attach::{NewFile, size_words};
 
-// Built everywhere so its tests run everywhere; Windows has its own capture.
+// Built everywhere so their tests run everywhere; Windows has its own capture,
+// and only Windows lists windows.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod desktop;
 #[cfg_attr(windows, allow(dead_code))]
 mod grab;
 mod picture;
@@ -51,8 +54,9 @@ pub(crate) fn load(dir: &std::path::Path) -> ExtraTools {
 /// Writes the settings: a temporary file, then a rename.
 pub(crate) fn save(dir: &std::path::Path, settings: &ExtraTools) -> Result<(), String> {
     let tmp = dir.join(format!("{EXTRA_TOOLS_FILE}.tmp"));
-    let bytes = serde_json::to_vec_pretty(settings).map_err(|e| e.to_string())?;
-    std::fs::write(&tmp, bytes)
+    serde_json::to_vec_pretty(settings)
+        .map_err(std::io::Error::from)
+        .and_then(|bytes| std::fs::write(&tmp, bytes))
         .and_then(|()| std::fs::rename(&tmp, dir.join(EXTRA_TOOLS_FILE)))
         .map_err(|e| format!("the extra tool settings could not be saved ({e})"))
 }
@@ -236,7 +240,7 @@ fn fail(body: impl Into<String>) -> RunOutput {
 }
 
 /// Text from the system escaped for display (section 7 item 11).
-#[cfg(windows)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn escape_for_display(s: &str) -> String {
     shown_text(s, usize::MAX / 2).0
 }
@@ -404,10 +408,7 @@ impl ExtraState {
         raw: &RawImage,
         what: String,
     ) -> Result<ExtraPreview, String> {
-        let pic = picture::picture(raw)
-            .map_err(|e| format!("Galamay could not prepare the picture: {e}."))?;
-        let thumb = picture::thumbnail(&pic.png)
-            .map_err(|e| format!("Galamay could not prepare the preview: {e}."))?;
+        let (pic, thumb) = picture::prepared(raw)?;
         let what = clip_chars(&what, MAX_IMAGE_WHAT_CHARS);
         let preview = ImagePreview {
             mime: "image/png".to_owned(),
