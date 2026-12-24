@@ -12,7 +12,7 @@ const T1 = 't0000000000000001';
 const plan: PendingPlan = { chat: chatLabel(), seq: 1, text: 'First this, then that.', at: 0 };
 
 /** The window measures nothing in jsdom, so the sizes are given here. */
-const size = { width: 1000, height: 700, pageTop: 0, railEnd: 200, words: 0 };
+const size = { width: 1000, height: 700, bar: 0, pageTop: 0, railEnd: 200, words: 0 };
 let reduce = false;
 let motionListeners: (() => void)[] = [];
 let resized: (() => void)[] = [];
@@ -20,7 +20,7 @@ const rect = (left: number, top: number, width: number, height: number): DOMRect
   ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top }) as DOMRect;
 
 beforeEach(() => {
-  Object.assign(size, { width: 1000, height: 700, pageTop: 0, railEnd: 200, words: 0 });
+  Object.assign(size, { width: 1000, height: 700, bar: 0, pageTop: 0, railEnd: 200, words: 0 });
   reduce = true;
   motionListeners = [];
   resized = [];
@@ -46,6 +46,7 @@ beforeEach(() => {
       }) as unknown as MediaQueryList,
   );
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => size.width);
+  vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(() => size.width + size.bar);
   vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => size.height);
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
     if (this.tagName === 'MAIN') return rect(0, size.pageTop, size.width, 500);
@@ -153,6 +154,15 @@ describe('Where the tag is', () => {
     app.approvals = [approval(T1, [preview(), preview({ call_id: 'c2' })])];
     await calm();
     expect(tag().hidden).toBe(true);
+  });
+
+  it('comes from behind the scrollbar of Home, and is not cut on another page', async () => {
+    size.bar = 10;
+    const { app, stage } = await open();
+    expect(stage().style.clipPath).toBe('inset(0px 10px 0px 0px)');
+    app.screen = 'history';
+    await calm();
+    expect(stage().style.clipPath).toBe('');
   });
 
   it('goes under a bar that lies over the page on Home, and scrolls with it', async () => {

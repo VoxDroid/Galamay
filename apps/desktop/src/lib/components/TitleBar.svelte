@@ -110,7 +110,9 @@
     padding-top: 2px;
   }
 
+  /* A row of its own, or the glyph would stand on the line of the words and lift them. */
   .link {
+    display: flex;
     font-weight: var(--gm-weight-strong);
   }
 
