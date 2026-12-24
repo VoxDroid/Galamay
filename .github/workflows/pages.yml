@@ -1,0 +1,62 @@
+# The project page, https://voxdroid.github.io/Galamay/. It is put together by
+# site/build.mjs from site/ and the app's own parts. A pull request only builds
+# it; main also publishes it.
+name: Page
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - site/**
+      - design/**
+      - docs/images/**
+      - apps/desktop/src/lib/stage.ts
+      - .github/workflows/pages.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: page-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build the page
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 25
+
+      - name: Build
+        run: node site/build.mjs target/site
+
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: target/site
+
+  publish:
+    name: Publish the page
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - id: publish
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
