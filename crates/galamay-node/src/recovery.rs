@@ -567,7 +567,11 @@ impl Inner {
                 let old_ok = hash_is(p, old_blob);
                 match aside.filter(|a| exists(a)) {
                     Some(a) => {
-                        if old_ok {
+                        // An empty old content looks like the empty file that
+                        // holds the name while a changed version is put back.
+                        let half_back =
+                            is_placeholder(p) && hash_file(&a).is_ok_and(|h| h != *new_hash);
+                        if old_ok && !half_back {
                             if hash_is(&a, new_hash) {
                                 let _ = remove_file_forced(&a);
                             }

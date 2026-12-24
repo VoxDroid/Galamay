@@ -476,6 +476,13 @@ fn replaced(d: &Disk) -> Value {
            "new_hash": sha("new"), "temp": d.p("temp")})
 }
 
+/// [`replaced`] for a file that was empty before.
+fn replaced_empty(d: &Disk) -> Value {
+    let mut r = replaced(d);
+    r["old_blob"] = json!(sha(""));
+    r
+}
+
 fn aside(d: &Disk) -> Option<Value> {
     Some(json!({"stage": "aside", "aside": d.p("aside"), "temp": null}))
 }
@@ -679,6 +686,28 @@ fn an_undo_that_was_open_is_judged_by_what_it_left() {
                 status: DONE,
                 note: "can be undone again",
                 left: &["f=new"],
+            },
+            Case {
+                name: "an empty old content, and a changed version half put back",
+                setup: |d| {
+                    d.file("f", "");
+                    d.file("aside", "the user's change");
+                    (replaced_empty(d), aside(d))
+                },
+                status: DONE,
+                note: "can be undone again",
+                left: &["f=the user's change"],
+            },
+            Case {
+                name: "an empty old content restored, the new one still aside",
+                setup: |d| {
+                    d.file("f", "");
+                    d.file("aside", "new");
+                    (replaced_empty(d), aside(d))
+                },
+                status: UNDONE,
+                note: "counts as undone",
+                left: &["f="],
             },
             Case {
                 name: "another file at the name, the new one aside",
