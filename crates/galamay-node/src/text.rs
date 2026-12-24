@@ -5,35 +5,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Describes an I/O error in plain language. Never a debug dump.
 pub(crate) fn io_text(e: &io::Error) -> String {
-    if let Some(code) = e.raw_os_error() {
-        #[cfg(windows)]
-        {
-            match code {
-                32 => return "it is in use by another program".into(),
-                33 => return "part of it is locked by another program".into(),
-                5 => {
-                    return "access was denied (it may be read-only, in use, or protected by Windows)"
-                        .into();
-                }
-                112 => return "the disk is full".into(),
-                206 => return "the name or path is too long".into(),
-                1920 | 1921 => return "it is a link that cannot be followed".into(),
-                _ => {}
-            }
-        }
-        #[cfg(unix)]
-        {
-            match code {
-                1 | 13 => return "permission was denied".into(),
-                16 => return "it is in use".into(),
-                28 => return "the disk is full".into(),
-                30 => return "the disk is read-only".into(),
-                36 => return "the name is too long".into(),
-                39 | 66 => return "the folder is not empty".into(),
-                _ => {}
-            }
-        }
-        let _ = code;
+    if let Some(words) = e
+        .raw_os_error()
+        .and_then(|code| code_words(std::env::consts::OS, code))
+    {
+        return words.into();
     }
     match e.kind() {
         io::ErrorKind::NotFound => "it does not exist".into(),
@@ -55,6 +31,29 @@ pub(crate) fn io_text(e: &io::Error) -> String {
             }
         }
     }
+}
+
+/// What the error number `code` means on `system`, where the number says more
+/// than the kind of error does.
+fn code_words(system: &str, code: i32) -> Option<&'static str> {
+    Some(match (system, code) {
+        ("windows", 32) => "it is in use by another program",
+        ("windows", 33) => "part of it is locked by another program",
+        ("windows", 5) => {
+            "access was denied (it may be read-only, in use, or protected by Windows)"
+        }
+        ("windows", 112) => "the disk is full",
+        ("windows", 206) => "the name or path is too long",
+        ("windows", 1920 | 1921) => "it is a link that cannot be followed",
+        ("windows", _) => return None,
+        (_, 1 | 13) => "permission was denied",
+        (_, 16) => "it is in use",
+        (_, 28) => "the disk is full",
+        (_, 30) => "the disk is read-only",
+        ("macos", 63) | ("linux", 36) => "the name is too long",
+        ("macos", 66) | ("linux", 39) => "the folder is not empty",
+        _ => return None,
+    })
 }
 
 fn lower_first(s: &str) -> String {
@@ -701,19 +700,40 @@ mod tests {
         assert_eq!(io_text(&e), "something odd");
     }
 
-    #[cfg(windows)]
     #[test]
-    fn every_code_of_the_system_has_its_own_words() {
-        for (code, words) in [
-            (32, "it is in use by another program"),
-            (33, "part of it is locked by another program"),
-            (112, "the disk is full"),
-            (206, "the name or path is too long"),
-            (1920, "it is a link that cannot be followed"),
-            (1921, "it is a link that cannot be followed"),
+    fn every_code_of_a_system_has_its_own_words() {
+        for (system, code, words) in [
+            ("windows", 32, "it is in use by another program"),
+            ("windows", 33, "part of it is locked by another program"),
+            (
+                "windows",
+                5,
+                "access was denied (it may be read-only, in use, or protected by Windows)",
+            ),
+            ("windows", 112, "the disk is full"),
+            ("windows", 206, "the name or path is too long"),
+            ("windows", 1920, "it is a link that cannot be followed"),
+            ("windows", 1921, "it is a link that cannot be followed"),
+            ("linux", 1, "permission was denied"),
+            ("macos", 13, "permission was denied"),
+            ("linux", 16, "it is in use"),
+            ("macos", 28, "the disk is full"),
+            ("linux", 30, "the disk is read-only"),
+            ("linux", 36, "the name is too long"),
+            ("macos", 63, "the name is too long"),
+            ("linux", 39, "the folder is not empty"),
+            ("macos", 66, "the folder is not empty"),
         ] {
-            assert_eq!(io_text(&io::Error::from_raw_os_error(code)), words);
+            assert_eq!(code_words(system, code), Some(words), "{system} {code}");
         }
+        // The same number means something else on the other systems.
+        for (system, code) in [("macos", 36), ("macos", 39), ("linux", 66), ("windows", 28)] {
+            assert_eq!(code_words(system, code), None, "{system} {code}");
+        }
+        // This system's own number for a full disk is read from the error.
+        let full = if cfg!(windows) { 112 } else { 28 };
+        let e = io::Error::from_raw_os_error(full);
+        assert_eq!(io_text(&e), "the disk is full");
         // Any other code is put in the system's own words, never as a dump.
         let other = io_text(&io::Error::from_raw_os_error(1117));
         assert!(other.contains("os error 1117"), "{other}");

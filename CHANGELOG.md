@@ -42,6 +42,7 @@ All notable changes to Galamay. The format follows
   name. Your version is put back now.
 - A crash at the wrong moment of a move to another drive could leave an empty file
   and a temporary one at the old place.
+- On macOS, a name that is too long is now said in plain words, not in the system's.
 
 ## [0.4.0] - 2026-12-23
 
