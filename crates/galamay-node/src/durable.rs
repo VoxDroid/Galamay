@@ -1530,6 +1530,26 @@ mod refusal_tests {
         assert!(copy.join("a").exists());
     }
 
+    /// The numbers that say "held" on Windows mean something else elsewhere,
+    /// where a rename is not tried again.
+    #[test]
+    fn only_windows_tries_a_held_file_again() {
+        for (windows, asked) in [(true, 9), (false, 1)] {
+            let tries = std::cell::Cell::new(0);
+            let e = rename_while(
+                windows,
+                || Ok(()),
+                || {
+                    tries.set(tries.get() + 1);
+                    Err(io::Error::from_raw_os_error(32))
+                },
+            )
+            .unwrap_err();
+            assert_eq!(e.raw_os_error(), Some(32));
+            assert_eq!(tries.get(), asked, "windows: {windows}");
+        }
+    }
+
     #[test]
     fn what_appears_at_the_name_between_two_tries_is_not_replaced() {
         let d = tempfile::tempdir().unwrap();
