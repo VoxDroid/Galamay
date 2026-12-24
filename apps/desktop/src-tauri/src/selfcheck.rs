@@ -261,11 +261,15 @@ fn pages(connected: bool, answers: &[(String, Option<ProbeReport>)]) -> CheckLin
 impl AppCore {
     /// Tries what Galamay needs, one line each in a fixed order.
     pub async fn self_check(&self) -> Result<Vec<CheckLine>, AppError> {
-        let status = self.status().await?;
+        // Asked for once: one that Galamay quits under goes on to its end, and
+        // the quit waits for it.
         let engine = self.engine().await?;
+        let cannot = |e: std::io::Error| EngineError::Io(e.to_string());
+        let status = galamay_node::fault::at("selfcheck.status", self.data_dir())
+            .map_err(cannot)
+            .and(engine.status().await)?;
         let dir = self.data_dir().to_path_buf();
         let stored = tokio::task::spawn_blocking(move || storage(&dir));
-        let cannot = |e: std::io::Error| EngineError::Io(e.to_string());
         let granted = galamay_node::fault::at("selfcheck.folders", self.data_dir())
             .map_err(cannot)
             .and(engine.scopes().await)?;
@@ -513,7 +517,7 @@ mod tests {
         let mut env = Env::new().await;
         let mut c = env.session().await;
         c.chat_ready(1).await;
-        for point in ["selfcheck.folders", "selfcheck.chats"] {
+        for point in ["selfcheck.status", "selfcheck.folders", "selfcheck.chats"] {
             let armed = galamay_node::fault::arm(
                 point,
                 env.data.path(),
@@ -528,11 +532,10 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_check_that_galamay_quits_under_says_the_engine_is_down() {
+    async fn a_check_that_galamay_quits_under_is_finished_and_later_ones_are_refused() {
         let env = Env::new().await;
-        // The quit asks for the engine while the check asks its first
-        // question, so it has it before the second.
         let (check, ()) = tokio::join!(biased; env.core.self_check(), env.core.shutdown());
-        assert_eq!(check, Err(AppError::engine_down()));
+        assert_eq!(check.unwrap().len(), 4);
+        assert_eq!(env.core.self_check().await, Err(AppError::engine_down()));
     }
 }

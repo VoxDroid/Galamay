@@ -417,16 +417,19 @@ fn on_tray<R: Runtime>(app: &AppHandle<R>, e: TrayIconEvent) {
 
 /// Makes the tray icon.
 pub(crate) fn build_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
-    let menu = tray_menu(app, None)?;
-    let icon = Image::from_bytes(include_bytes!("../icons/tray.png"))?;
-    TrayIconBuilder::with_id(TRAY)
-        .icon(icon)
-        .tooltip("Galamay")
-        .menu(&menu)
-        .show_menu_on_left_click(false)
-        .on_menu_event(on_menu)
-        .build(app)?;
-    Ok(())
+    let picture = Image::from_bytes(include_bytes!("../icons/tray.png"));
+    tray_menu(app, None)
+        .and_then(|menu| picture.map(|icon| (menu, icon)))
+        .and_then(|(menu, icon)| {
+            TrayIconBuilder::with_id(TRAY)
+                .icon(icon)
+                .tooltip("Galamay")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(on_menu)
+                .build(app)
+        })
+        .map(drop)
 }
 
 /// What an event asks of the app besides being told to the window.
