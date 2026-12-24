@@ -3492,6 +3492,16 @@ impl Procs {
 
     // ---- logs ---------------------------------------------------------------
 
+    /// `None` when `path` is no file a terminal line saves its state to.
+    /// Else whether the line is of this run of Galamay: then it may still
+    /// run and write it. The one rule both ways of deleting logs keep to.
+    fn state_of_this_run(&self, path: &Path) -> Option<bool> {
+        path.extension()
+            .filter(|x| *x == crate::terminal::STATE_EXT)?;
+        let name = path.file_name()?.to_string_lossy();
+        Some(name.starts_with(&self.inner.run_tag))
+    }
+
     /// Deletes logs as the retention setting and the caps say. Logs of
     /// running processes are kept.
     pub(crate) fn sweep_logs(&self) {
@@ -3524,14 +3534,10 @@ impl Procs {
                 // The state of a terminal is no log: it is deleted when its
                 // line ends, and here when Galamay ended before the line.
                 let path = e.path();
-                if path
-                    .extension()
-                    .is_none_or(|x| x != crate::terminal::STATE_EXT)
-                {
+                let Some(this_run) = self.state_of_this_run(&path) else {
                     return true;
-                }
-                let name = e.file_name().to_string_lossy().into_owned();
-                if !name.starts_with(&self.inner.run_tag) {
+                };
+                if !this_run {
                     let _ = fs::remove_file(&path);
                 }
                 false
@@ -3576,33 +3582,37 @@ impl Procs {
     /// "Clear now": deletes every log of a process that is not running.
     /// Returns how many files were deleted.
     pub(crate) fn clear_logs(&self) -> usize {
-        let keep: Vec<PathBuf> = {
-            let st = self.lock();
-            st.procs
-                .values()
-                .filter(|p| p.running())
-                .flat_map(|p| {
-                    let mut v = p.log.as_ref().map(Log::files).unwrap_or_default();
-                    v.push(
-                        self.inner
-                            .dir
-                            .join(format!("{}-p{}.out", self.inner.run_tag, p.n)),
-                    );
-                    v
-                })
-                .collect()
-        };
+        // Held to the end: a process that starts meanwhile would have a new
+        // log that is not among those to keep.
+        let mut st = self.lock();
+        let keep: Vec<PathBuf> = st
+            .procs
+            .values()
+            .filter(|p| p.running())
+            .flat_map(|p| {
+                let mut v = p.log.as_ref().map(Log::files).unwrap_or_default();
+                v.push(
+                    self.inner
+                        .dir
+                        .join(format!("{}-p{}.out", self.inner.run_tag, p.n)),
+                );
+                v
+            })
+            .collect();
         let Ok(rd) = fs::read_dir(&self.inner.dir) else {
             return 0;
         };
         let mut n = 0;
         for e in rd.filter_map(Result::ok) {
             let p = e.path();
-            if !keep.contains(&p) && p.is_file() && remove_log(&p).is_ok() {
+            if self.state_of_this_run(&p) != Some(true)
+                && !keep.contains(&p)
+                && p.is_file()
+                && remove_log(&p).is_ok()
+            {
                 n += 1;
             }
         }
-        let mut st = self.lock();
         for p in st.procs.values_mut().filter(|p| !p.running()) {
             if let Some(l) = p.log.as_mut() {
                 l.problem = Some("Log cleared.".into());

@@ -1749,3 +1749,45 @@ fn a_restart_the_node_cannot_record_is_said() {
     let why = r.procs.restart_by_user("p1").unwrap_err();
     assert!(why.contains("procs.user_run"), "{why}");
 }
+
+#[test]
+fn clear_now_leaves_the_state_file_of_a_line_that_runs() {
+    let r = rig();
+    let live = r.procs.state_file().unwrap();
+    crate::terminal::make_state_file(&live).unwrap();
+    let left_over = r
+        .dir()
+        .join(format!("20000101-000000-1.{}", crate::terminal::STATE_EXT));
+    old_file(&left_over, 1);
+    assert_eq!(r.procs.clear_logs(), 1, "only what an earlier run left");
+    assert!(live.exists(), "the line still saves its folder to it");
+    assert!(!left_over.exists());
+}
+
+#[test]
+fn clear_now_keeps_the_log_of_a_process_that_starts_while_it_clears() {
+    let r = rig();
+    let dir = r.dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    // Enough that the clearing is still under way when the process starts.
+    for i in 0..3000 {
+        std::fs::write(dir.join(format!("a{i:04}.log")), b"x").unwrap();
+    }
+    let procs = r.procs.clone();
+    let clearing = std::thread::spawn(move || procs.clear_logs());
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while dir.join("a0000.log").exists() {
+        assert!(Instant::now() < deadline, "nothing was cleared");
+        std::thread::yield_now();
+    }
+    r.put(proc(1, "c"));
+    let new = r.with(1, |p| {
+        p.log = Some(Log::create(dir.join("zz-new"), Vec::new()));
+        p.log.as_ref().map(Log::files).unwrap()
+    });
+    assert_eq!(clearing.join().unwrap(), 3000);
+    assert!(!new.is_empty());
+    for f in new {
+        assert!(f.exists(), "{}", f.display());
+    }
+}

@@ -31,6 +31,9 @@ All notable changes to Galamay. The format follows
 - When you rejected a plan with a note and the AI sent a newer plan right after,
   the call that was waiting could be told only that a newer plan took its place.
   Your answer and your note now always reach it.
+- "Clear now" for process logs no longer deletes the file a running terminal
+  line saves its folder and variables to, or the log of a program that starts
+  while the logs are being deleted.
 
 ## [0.4.0] - 2026-12-23
 
