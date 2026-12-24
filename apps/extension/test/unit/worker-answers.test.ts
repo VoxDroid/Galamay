@@ -809,13 +809,14 @@ describe('looking for the app', () => {
     world.appRuns = false;
     const before = world.tries;
     await openChat(1);
-    await pass(500);
-    const one = world.tries - before;
-    expect(one).toBeGreaterThan(0);
+    // One look at all ten ports, and the usual next try at one of them half a
+    // second later. The one after that is a second away.
+    await until(() => world.tries - before > 10);
+    expect(world.tries - before).toBe(11);
     await openChat(2);
     await openChat(3);
     await pass(200);
-    expect(world.tries - before).toBe(one);
+    expect(world.tries - before).toBe(11);
   });
 
   it('tabs that closed while the worker was not running are forgotten at its start', async () => {

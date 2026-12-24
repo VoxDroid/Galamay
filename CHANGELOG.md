@@ -6,6 +6,8 @@ All notable changes to Galamay. The format follows
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-25
+
 ### Added
 
 - A project page, with a question to answer for trying out how Galamay asks,
