@@ -44,7 +44,7 @@ fn content_listing(root: &Path) -> std::io::Result<Vec<(String, String)>> {
     let mut out = Vec::new();
     let mut stack: Vec<(PathBuf, String)> = vec![(root.to_path_buf(), String::new())];
     while let Some((dir, rel)) = stack.pop() {
-        for entry in fs::read_dir(&dir)? {
+        for entry in crate::durable::entries(&dir)? {
             let entry = entry?;
             let name = crate::hash::exact_text(&entry.file_name());
             let r = if rel.is_empty() {
@@ -52,7 +52,8 @@ fn content_listing(root: &Path) -> std::io::Result<Vec<(String, String)>> {
             } else {
                 format!("{rel}/{name}")
             };
-            let m = fs::symlink_metadata(entry.path())?;
+            let m = crate::fault::at("recovery.stat", &entry.path())
+                .and_then(|()| fs::symlink_metadata(entry.path()))?;
             if m.is_dir() {
                 out.push((r.clone(), "dir".into()));
                 stack.push((entry.path(), r));
@@ -431,9 +432,8 @@ impl Inner {
                     Reloc::CopyGone => done(rec, COPY_GONE),
                     Reloc::Lost(_) if was_copied => done(rec, LOST),
                     Reloc::NotDone(extra) => {
-                        if let Some(bin) = t.parent() {
-                            let _ = fs::remove_dir(bin);
-                        }
+                        // Its folder of its own in the trash is empty.
+                        let _ = t.parent().map(fs::remove_dir);
                         failed(
                             rec,
                             &with_extra(
@@ -615,9 +615,7 @@ impl Inner {
                 let (p, t) = (Path::new(path), Path::new(trash));
                 match reloc_recover(t, p, *is_dir, row.progress.as_ref()) {
                     Reloc::Completed(extra) => {
-                        if let Some(bin) = t.parent() {
-                            let _ = fs::remove_dir(bin);
-                        }
+                        let _ = t.parent().map(fs::remove_dir);
                         (StepStatus::Undone, rec.clone(), with_extra(FINISHED, extra))
                     }
                     Reloc::NotDone(None) => done(KEPT),
@@ -658,5 +656,49 @@ fn entry(row: &Row, status: StepStatus, note: String) -> RecoveredStep {
         summary: row.summary.clone(),
         status,
         note,
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+    use std::io::ErrorKind::PermissionDenied;
+
+    fn folder(d: &Path, name: &str) -> PathBuf {
+        let p = d.join(name);
+        fs::create_dir(&p).unwrap();
+        fs::write(p.join("f"), name).unwrap();
+        p
+    }
+
+    /// Two trees that cannot be compared may be one and the same, so nothing
+    /// is said to be a copy of the user's own.
+    #[test]
+    fn a_tree_that_cannot_be_listed_is_not_told_apart() {
+        let d = tempfile::tempdir().unwrap();
+        let (a, b) = (folder(d.path(), "a"), folder(d.path(), "b"));
+        assert!(!may_be_same(&a, &b, true));
+        for point in ["durable.entry", "recovery.stat"] {
+            let _no = crate::fault::arm(point, d.path(), 0, PermissionDenied);
+            assert!(content_listing(&a).is_err(), "{point}");
+            assert!(may_be_same(&a, &b, true), "{point}");
+        }
+    }
+
+    #[test]
+    fn a_half_made_copy_that_cannot_be_removed_is_named() {
+        let d = tempfile::tempdir().unwrap();
+        let (src, temp) = (folder(d.path(), "src"), folder(d.path(), "temp"));
+        let dst = d.path().join("dst");
+        let _held = crate::fault::arm("durable.entry", &temp, 0, PermissionDenied);
+        let progress = Progress::Copying {
+            temp: temp.to_string_lossy().into_owned(),
+            back: false,
+        };
+        let Reloc::NotDone(left) = reloc_recover(&src, &dst, true, Some(&progress)) else {
+            panic!("the source is whole");
+        };
+        assert_eq!(left, Some(crate::paths::display(&temp)));
+        assert!(src.join("f").exists() && temp.join("f").exists());
     }
 }
