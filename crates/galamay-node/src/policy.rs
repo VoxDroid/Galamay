@@ -3705,25 +3705,7 @@ mod refusal_tests {
 
         fn link(&self, rel: &str, to: &Path) -> PathBuf {
             let link = self.d.path().join(rel);
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(to, &link).unwrap();
-            // cmd takes only its own separator, and no `\\?\` prefix.
-            #[cfg(windows)]
-            let back = |p: &Path| {
-                let p = p.to_string_lossy().replace('/', "\\");
-                p.trim_start_matches("\\\\?\\").to_owned()
-            };
-            #[cfg(windows)]
-            assert!(
-                std::process::Command::new("cmd")
-                    .args(["/c", "mklink", "/J"])
-                    .arg(back(&link))
-                    .arg(back(to))
-                    .output()
-                    .unwrap()
-                    .status
-                    .success()
-            );
+            crate::test_link::dir_link(&link, to);
             link
         }
     }

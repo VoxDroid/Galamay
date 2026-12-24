@@ -2081,13 +2081,7 @@ mod coverage_tests {
         let base = fs::canonicalize(d.path()).unwrap();
         fs::write(base.join("a~1.txt"), "x").unwrap();
         fs::create_dir(base.join("target")).unwrap();
-        let made = std::process::Command::new("cmd")
-            .args(["/c", "mklink", "/J"])
-            .arg(base.join("l~1"))
-            .arg(base.join("target"))
-            .output()
-            .unwrap();
-        assert!(made.status.success(), "{made:?}");
+        crate::test_link::dir_link(&base.join("l~1"), &base.join("target"));
         for name in ["a~1.txt", "l~1", "none~1"] {
             assert_eq!(full_form(&base.join(name)), base.join(name), "{name}");
         }

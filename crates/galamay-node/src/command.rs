@@ -260,9 +260,11 @@ impl Inner {
     /// the folders of `path_var`.
     fn find_git_on(&self, windows: bool, path_var: &OsStr) -> Result<PathBuf, String> {
         let name = if windows { "git.exe" } else { "git" };
-        self.find_program_on(windows, name, Path::new(""), path_var)
+        crate::fault::at("git.find", &self.data_dir)
+            .ok()
+            .and_then(|()| self.find_program_on(windows, name, Path::new(""), path_var).ok())
             .map(|p| crate::git::plain(&p))
-            .map_err(|_| {
+            .ok_or_else(|| {
                 "Git was not found: no git program is in a folder on PATH (folders you gave the AI to change are not looked in). Install Git, or run git with proc.run.".to_string()
             })
     }
@@ -700,23 +702,7 @@ mod tests {
 mod system_tests {
     use super::*;
     use crate::node::Node;
-
-    /// A link to the folder `target`: a junction on Windows, which needs no
-    /// right to make, and a symlink elsewhere.
-    fn link_to(link: &Path, target: &Path) {
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(target, link).unwrap();
-        #[cfg(windows)]
-        {
-            let made = std::process::Command::new("cmd")
-                .args(["/c", "mklink", "/J"])
-                .arg(link)
-                .arg(target)
-                .output()
-                .unwrap();
-            assert!(made.status.success(), "{made:?}");
-        }
-    }
+    use crate::test_link::dir_link as link_to;
 
     fn args(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| (*s).to_string()).collect()

@@ -565,19 +565,7 @@ mod refusal_tests {
         let real = d.path().join("real");
         let link = d.path().join("link");
         fs::create_dir(&real).unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&real, &link).unwrap();
-        #[cfg(windows)]
-        assert!(
-            std::process::Command::new("cmd")
-                .args(["/c", "mklink", "/J"])
-                .arg(&link)
-                .arg(&real)
-                .output()
-                .unwrap()
-                .status
-                .success()
-        );
+        crate::test_link::dir_link(&link, &real);
         let why = node
             .lock()
             .unwrap()

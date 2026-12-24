@@ -2402,19 +2402,7 @@ mod refusal_tests {
         fn link(&self, name: &str) -> PathBuf {
             let real = self.folder(&format!("{name}-target"));
             let link = self.d.path().join(name);
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(&real, &link).unwrap();
-            #[cfg(windows)]
-            assert!(
-                std::process::Command::new("cmd")
-                    .args(["/c", "mklink", "/J"])
-                    .arg(&link)
-                    .arg(&real)
-                    .output()
-                    .unwrap()
-                    .status
-                    .success()
-            );
+            crate::test_link::dir_link(&link, &real);
             link
         }
     }

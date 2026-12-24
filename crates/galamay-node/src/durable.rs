@@ -1430,19 +1430,7 @@ mod refusal_tests {
             assert!(!as_made(&made, Path::new("a"), &p), "{}", p.display());
         }
         let link = d.path().join("link");
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&src, &link).unwrap();
-        #[cfg(windows)]
-        assert!(
-            std::process::Command::new("cmd")
-                .args(["/c", "mklink", "/J"])
-                .arg(&link)
-                .arg(&src)
-                .output()
-                .unwrap()
-                .status
-                .success()
-        );
+        crate::test_link::dir_link(&link, &src);
         let meta = |p: &Path| fs::symlink_metadata(p).unwrap();
         // A link is never the same as anything, on either side.
         assert!(!same_at(d.path(), Path::new("link"), &link, &meta(&link)));
