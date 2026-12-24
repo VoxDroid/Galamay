@@ -25,6 +25,9 @@ All notable changes to Galamay. The format follows
   page and in the side panel; the chat looked idle before.
 - The app's title bar: "Connected" stands level with the buttons beside it.
 - The arm on Home no longer lies over the scrollbar.
+- With one chat open in two tabs, approving a plan could approve a newer one that
+  had just taken its place and that you had not seen. Only the plan you were shown
+  is approved now.
 
 ## [0.4.0] - 2026-12-23
 

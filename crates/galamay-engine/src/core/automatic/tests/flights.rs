@@ -726,3 +726,98 @@ async fn an_end_is_not_kept_after_updates_are_switched_off() {
     assert!(r.core.auto.ends.is_empty());
     assert_eq!(said(&mut r), None);
 }
+
+/// A message the app itself refused or lost, as the tick finds it: no `say`
+/// went out for it.
+fn refused_here(r: &mut Rig, earlier: bool, spoke: bool) -> Flight {
+    let at = r.core.wall();
+    r.core.auto.store.count("chat1", at);
+    r.core
+        .auto
+        .store
+        .data
+        .alone
+        .insert("chat1".into(), "A task".into());
+    r.core.auto.store.data.unconfirmed.insert("chat1".into());
+    let (_, answer) = oneshot::channel();
+    Flight {
+        what: What::Ended { told: Vec::new() },
+        tab: 1,
+        chat: "chat1".into(),
+        task: "control".into(),
+        at,
+        mark: ("A task".into(), None),
+        text: "words".into(),
+        heard: false,
+        spoke,
+        earlier,
+        say: None,
+        code: None,
+        answer,
+    }
+}
+
+/// A chat that was busy when the message was to go is left alone for a while,
+/// and nothing is counted against it.
+#[tokio::test]
+async fn a_message_refused_because_the_chat_was_busy_holds_the_chat() {
+    let mut r = away();
+    let flight = refused_here(&mut r, false, false);
+    let busy = format!("The chat is busy ({CHAT_BUSY}).");
+    r.core.answered(flight, Err(EngineError::Refused(busy)));
+    assert_eq!(r.core.auto.held["chat1"], r.core.now() + BUSY_HOLD);
+    assert!(r.core.auto.store.data.sent.is_empty());
+    assert_eq!(r.core.alone(1), None);
+}
+
+/// Where it is not known whether the text went, it counts and the chat keeps
+/// its mark.
+#[tokio::test]
+async fn a_message_whose_answer_was_lost_without_a_say_still_counts() {
+    let mut r = away();
+    let flight = refused_here(&mut r, false, false);
+    r.core
+        .answered(flight, Err(EngineError::NoAnswer("lost".into())));
+    assert_eq!(r.core.auto.store.data.sent.len(), 1);
+    assert_eq!(r.core.alone(1), Some("A task"));
+    assert!(r.core.auto.store.data.unconfirmed.contains("chat1"));
+}
+
+/// What the user wrote gives the chat back only when no earlier message of
+/// Galamay's may still go in after it.
+#[tokio::test]
+async fn an_earlier_message_that_may_still_arrive_keeps_the_chats_mark() {
+    for earlier in [true, false] {
+        let mut r = away();
+        let flight = refused_here(&mut r, earlier, true);
+        r.core
+            .answered(flight, Err(EngineError::Refused("no".into())));
+        assert_eq!(r.core.alone(1), earlier.then_some("A task"), "{earlier}");
+    }
+}
+
+/// While another message to the chat is still on its way, one that did not go
+/// in gives nothing back.
+#[tokio::test]
+async fn a_chat_is_not_given_back_while_another_message_is_on_its_way() {
+    let mut r = away();
+    let other = refused_here(&mut r, false, false);
+    let flight = refused_here(&mut r, false, true);
+    r.core.auto.flights.push(other);
+    r.core
+        .answered(flight, Err(EngineError::Refused("no".into())));
+    assert_eq!(r.core.alone(1), Some("A task"));
+    assert!(r.core.auto.store.data.unconfirmed.contains("chat1"));
+}
+
+/// A tab that is gone holds nothing for the chat, not even the state it was in
+/// last: no message goes, for want of a tab.
+#[tokio::test]
+async fn a_tab_that_is_gone_does_not_count_as_busy() {
+    let mut r = away();
+    let tab = r.core.tabs.get_mut(&1).unwrap();
+    tab.present = false;
+    tab.state = AdapterState::Busy;
+    let why = r.core.free_tab(None, "chat1", r.core.wall()).unwrap_err();
+    assert!(!why.contains("still writing"), "{why}");
+}

@@ -2985,13 +2985,14 @@ impl Procs {
     }
 
     /// The `proc.write` call `r` with what the node needs to know of the
-    /// process it types into, or why nothing can be typed.
+    /// process it types into, and that process's number; or why nothing can
+    /// be typed.
     pub(crate) fn input_request(
         &self,
         id: &str,
         chat: &str,
         mut r: galamay_node::Request,
-    ) -> Result<galamay_node::Request, String> {
+    ) -> Result<(galamay_node::Request, u64), String> {
         let mut st = self.lock();
         let p = Self::find(&mut st, id, chat)?;
         if !p.running() {
@@ -3013,7 +3014,7 @@ impl Procs {
             cwd: p.cwd.clone(),
             pending: p.unended.clone(),
         });
-        Ok(r)
+        Ok((r, p.n))
     }
 
     /// Types an approved text into the process that was started as number

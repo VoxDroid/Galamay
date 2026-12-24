@@ -107,8 +107,9 @@ impl<T: Clone + Serialize + DeserializeOwned> ListStore<T> {
                 })?;
             }
             let tmp = dir.join(format!("{}.tmp", self.kind.file));
-            let bytes = serde_json::to_vec_pretty(&new).map_err(|e| e.to_string())?;
-            std::fs::write(&tmp, bytes)
+            serde_json::to_vec_pretty(&new)
+                .map_err(std::io::Error::from)
+                .and_then(|bytes| std::fs::write(&tmp, bytes))
                 .and_then(|()| std::fs::rename(&tmp, &file))
                 .map_err(|e| format!("your {what} could not be saved ({e})"))?;
         }

@@ -231,22 +231,20 @@ impl TaskStore {
     fn compact(&mut self) -> std::io::Result<()> {
         let mut all: Vec<&TaskRecord> = self.records.values().collect();
         all.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.task.cmp(&b.task)));
-        let mut body = Vec::new();
-        for r in all {
-            if let Ok(line) = serde_json::to_vec(r) {
-                body.extend_from_slice(&line);
-                body.push(b'\n');
-            }
-        }
+        let body: Vec<u8> = all
+            .into_iter()
+            .filter_map(|r| serde_json::to_vec(r).ok())
+            .flat_map(|mut line| {
+                line.push(b'\n');
+                line
+            })
+            .collect();
         let tmp = self.path.with_extension("jsonl.tmp");
-        {
-            let mut f = File::create(&tmp)?;
-            f.write_all(&body)?;
-            f.sync_all()?;
-        }
-        fs::rename(&tmp, &self.path)?;
-        self.file = Some(OpenOptions::new().append(true).open(&self.path)?);
-        Ok(())
+        File::create(&tmp)
+            .and_then(|mut f| f.write_all(&body).and_then(|()| f.sync_all()))
+            .and_then(|()| fs::rename(&tmp, &self.path))
+            .and_then(|()| OpenOptions::new().append(true).open(&self.path))
+            .map(|file| self.file = Some(file))
     }
 
     /// Records a task's state. Returns a warning on the first failure.
@@ -274,7 +272,9 @@ impl TaskStore {
             at,
             chat,
         };
-        let line = serde_json::to_vec(&r).ok();
+        // A record of strings and numbers is always written out; an empty
+        // line, were it ever not, is passed over when read.
+        let mut line = serde_json::to_vec(&r).unwrap_or_default();
         self.records.insert(task.to_owned(), r);
         if self.records.len() > MAX_KEPT_TASKS * 2 {
             // Keep the file from growing without end during a long run.
@@ -293,7 +293,6 @@ impl TaskStore {
             }
             return None;
         }
-        let mut line = line?;
         line.push(b'\n');
         let ok = self
             .file

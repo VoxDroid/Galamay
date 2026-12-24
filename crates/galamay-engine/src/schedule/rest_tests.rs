@@ -106,3 +106,62 @@ fn a_day_already_dealt_with_is_not_shown_as_next() {
         None
     );
 }
+
+/// A zone made to skip two whole days has no instant for a time in the gap.
+#[test]
+fn a_time_in_a_gap_longer_than_a_day_is_no_time() {
+    let zone = TimeZone::posix("AAA24BBB-24,J100/2,J200/2").unwrap();
+    let inside: DateTime = "2026-04-10T03:00".parse().unwrap();
+    assert_eq!(instant_of(inside, &zone), None);
+    assert_eq!(
+        once("2026-04-10T03:00").next_after(&Progress::default(), &zone, 0),
+        None
+    );
+}
+
+#[test]
+fn a_schedule_without_a_day_has_no_time() {
+    let never = When::Days {
+        days: Vec::new(),
+        time: "09:00".into(),
+    };
+    let zone = TimeZone::UTC;
+    let p = Progress::default();
+    assert_eq!(never.due(&p, &zone, 1_800_000_000_000), None);
+    assert_eq!(never.next_after(&p, &zone, 1_800_000_000_000), None);
+}
+
+/// On the last day of the calendar there is no next one.
+#[test]
+fn the_end_of_the_calendar_gives_no_time() {
+    let zone = TimeZone::fixed(jiff::tz::Offset::constant(25));
+    let now = Timestamp::MAX.as_second() * 1_000;
+    assert_eq!(local_date(now, &zone), Some(jiff::civil::Date::MAX));
+    let p = Progress::default();
+    assert_eq!(daily("09:00").due(&p, &zone, now), None);
+    let weekday_before = When::Days {
+        days: vec![weekday(jiff::civil::Date::MAX) % 7 + 1],
+        time: "09:00".into(),
+    };
+    assert_eq!(weekday_before.next_after(&p, &zone, now), None);
+}
+
+#[test]
+fn the_last_time_of_every_so_many_hours_is_counted_from_its_start() {
+    let zone = TimeZone::UTC;
+    let every = When::Hours { hours: 3 };
+    let p = Progress {
+        next: Some(1_000),
+        ..Progress::default()
+    };
+    for (now, at) in [
+        (1_000, 1_000),
+        (1_000 + 3 * HOUR_MS - 1, 1_000),
+        (1_000 + 3 * HOUR_MS, 1_000 + 3 * HOUR_MS),
+        (1_000 + 8 * HOUR_MS, 1_000 + 6 * HOUR_MS),
+    ] {
+        assert_eq!(every.due(&p, &zone, now).map(|d| d.at), Some(at), "{now}");
+    }
+    let never = When::Hours { hours: 0 };
+    assert_eq!(never.due(&p, &zone, 2_000), None);
+}

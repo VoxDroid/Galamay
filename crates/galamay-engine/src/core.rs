@@ -13,6 +13,7 @@
 
 mod programs;
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1010,17 +1011,18 @@ impl Core {
         if tab_of(&message).is_some_and(|tab| tab < 0) {
             return None;
         }
-        let id = self.shared.msg_id()?;
         let kind = message.type_name();
-        match frames::encode_checked(Envelope::new(id.clone(), message)) {
-            Ok(text) => Some((id.as_str().to_owned(), text)),
-            Err(len) => {
-                self.shared.emit(EngineEvent::Warning {
-                    message: frames::too_large_warning(kind, len),
-                });
-                None
+        self.shared.msg_id().and_then(|id| {
+            match frames::encode_checked(Envelope::new(id.clone(), message)) {
+                Ok(text) => Some((id.as_str().to_owned(), text)),
+                Err(len) => {
+                    self.shared.emit(EngineEvent::Warning {
+                        message: frames::too_large_warning(kind, len),
+                    });
+                    None
+                }
             }
-        }
+        })
     }
 
     /// Queues frames for the open session. A session whose queue is full
@@ -1108,9 +1110,10 @@ impl Core {
             chat,
         });
         let activity = self.tasks.get(task_id).map(|t| self.activity_of(t));
-        if let Some(t) = self.tasks.get_mut(task_id) {
-            t.activity = activity.clone();
-        }
+        self.tasks
+            .get_mut(task_id)
+            .into_iter()
+            .for_each(|t| t.activity.clone_from(&activity));
         let _ = self.send(EngineMessage::TaskState {
             tab,
             task: task_id.to_owned(),
@@ -1370,12 +1373,16 @@ impl Core {
             return;
         };
         let now = self.now();
-        if let Some(send) = self.tasks.get_mut(task_id).and_then(|t| t.send.as_mut()) {
-            send.ids.push(id.clone());
-            send.latest = Some(id.clone());
-            send.sent_at = Some(now);
-            self.send_ids.insert(id, task_id.to_owned());
-        }
+        self.tasks
+            .get_mut(task_id)
+            .and_then(|t| t.send.as_mut())
+            .into_iter()
+            .for_each(|send| {
+                send.ids.push(id.clone());
+                send.latest = Some(id.clone());
+                send.sent_at = Some(now);
+                self.send_ids.insert(id.clone(), task_id.to_owned());
+            });
     }
 
     fn drop_send(&mut self, task_id: &str) {
@@ -1560,26 +1567,26 @@ impl Core {
     }
 
     fn end_task(&mut self, task_id: &str, state: TaskState, reason: Option<String>) {
-        let Some(task) = self.tasks.get_mut(task_id) else {
+        let Some((phase, tab)) = self
+            .tasks
+            .get(task_id)
+            .filter(|t| !t.ended())
+            .map(|t| (t.phase, t.tab))
+        else {
             return;
         };
-        if task.ended() {
-            return;
-        }
         let how = match state {
             TaskState::Stopped => "was stopped",
             TaskState::Failed => "failed",
             _ => "ended",
         };
+        // It ends questions only: the task and its batch stay as they are.
         self.question_task_over(task_id, how);
-        let Some(task) = self.tasks.get_mut(task_id) else {
-            return;
-        };
-        let phase = task.phase;
-        if let Some(b) = &task.batch {
-            b.stop.store(true, Ordering::SeqCst);
-        }
-        let tab = task.tab;
+        self.tasks
+            .get(task_id)
+            .and_then(|t| t.batch.as_ref())
+            .into_iter()
+            .for_each(|b| b.stop.store(true, Ordering::SeqCst));
         match phase {
             Phase::Planning | Phase::Approving => {
                 self.mark_not_run(
@@ -1587,9 +1594,10 @@ impl Core {
                     CardStatus::Failed,
                     "Not run, because the task ended.",
                 );
-                if let Some(t) = self.tasks.get_mut(task_id) {
-                    t.batch = None;
-                }
+                self.tasks
+                    .get_mut(task_id)
+                    .into_iter()
+                    .for_each(|t| t.batch = None);
             }
             // A running call finishes; the batch's end marks the rest.
             Phase::Running => {}
@@ -1600,36 +1608,37 @@ impl Core {
         if phase != Phase::Running {
             self.extras.forget_task(task_id);
         }
-        if let Some(t) = self.tasks.get_mut(task_id) {
+        self.tasks.get_mut(task_id).into_iter().for_each(|t| {
             t.pause_after_send = None;
             if phase != Phase::Running {
                 t.phase = Phase::Idle;
             }
-        }
+        });
         self.set_state(task_id, state, reason);
-        if let Some(t) = self.tabs.get_mut(&tab) {
-            if t.open_task.as_deref() == Some(task_id) {
-                t.open_task = None;
-            }
-        }
+        self.tabs
+            .get_mut(&tab)
+            .filter(|t| t.open_task.as_deref() == Some(task_id))
+            .into_iter()
+            .for_each(|t| t.open_task = None);
         if tab < 0 {
             self.program_task_ended(tab, phase == Phase::Running);
         }
         self.ended.push_back(task_id.to_owned());
-        while self.ended.len() > MAX_ENDED_TASKS {
-            if let Some(old) = self.ended.pop_front() {
-                // Keep a task whose batch still runs; it is dropped later.
-                if self.tasks.get(&old).is_some_and(|t| t.batch.is_some()) {
-                    self.ended.push_back(old);
-                    break;
-                }
-                self.tasks.remove(&old);
+        while let Some(old) = (self.ended.len() > MAX_ENDED_TASKS)
+            .then(|| self.ended.pop_front())
+            .flatten()
+        {
+            // Keep a task whose batch still runs; it is dropped later.
+            if self.tasks.get(&old).is_some_and(|t| t.batch.is_some()) {
+                self.ended.push_back(old);
+                break;
             }
+            self.tasks.remove(&old);
         }
     }
 
     fn new_task(&mut self, tab_id: TabId) -> Option<String> {
-        let id = match new_task_id() {
+        let id = match new_task_id(&self.shared.home) {
             Ok(id) => id,
             Err(e) => {
                 self.shared.emit(EngineEvent::Warning {
@@ -1838,9 +1847,7 @@ impl Core {
                 }
                 Some(t) if t.phase == Phase::Delivering => {
                     // The chat is free now: try the held results again.
-                    if let Some(s) = t.send.as_mut() {
-                        s.retry_at = None;
-                    }
+                    t.send.iter_mut().for_each(|s| s.retry_at = None);
                     self.flush_send(&task_id);
                 }
                 _ => {}
@@ -1889,24 +1896,18 @@ impl Core {
                     return;
                 }
                 if let Some(task_id) = busy {
-                    if let Some(t) = self.tasks.get_mut(&task_id) {
+                    self.tasks.get_mut(&task_id).into_iter().for_each(|t| {
                         t.notes.push(format!(
                             "Your reply of turn {turn}, written while earlier calls ran, had a call block Galamay could not read, so none of it ran: {}",
                             quoted(&why.to_string(), 300)
                         ));
-                    }
+                    });
                     return;
                 }
                 let Some(task_id) = self.task_for_reply(tab_id, turn, re) else {
                     return;
                 };
-                let Some(task) = self.tasks.get_mut(&task_id) else {
-                    return;
-                };
-                task.format_errors += 1;
-                if task.format_errors >= MAX_FORMAT_ERRORS {
-                    task.pause_after_send = Some(FORMAT_LIMIT_REASON.to_owned());
-                }
+                self.count_format_error(&task_id);
                 self.queue_send(&task_id, format_error_message(&why));
             }
             ParseOutcome::Calls(batch) => {
@@ -1944,24 +1945,7 @@ impl Core {
                     return;
                 }
                 if let Some(task_id) = busy {
-                    let Some(t) = self.tasks.get_mut(&task_id) else {
-                        return;
-                    };
-                    if t.queued.is_none() {
-                        t.queued = Some(batch.calls);
-                    } else {
-                        let ids: Vec<&str> = batch.calls.iter().map(|c| c.id.as_str()).collect();
-                        t.notes.push(format!(
-                            "The calls of your reply of turn {turn} ({}) did not run: another call block was already waiting to run after the calls in progress. Send them again if they are still needed.",
-                            quoted(&ids.join(", "), 300)
-                        ));
-                        self.shared.emit(EngineEvent::ReplyIgnored {
-                            tab: tab_id,
-                            turn,
-                            reason: "A call block was already waiting to run; the AI is told."
-                                .into(),
-                        });
-                    }
+                    self.queue_calls(&task_id, tab_id, turn, batch.calls);
                     return;
                 }
                 let Some(task_id) = self.task_for_reply(tab_id, turn, re) else {
@@ -1970,6 +1954,28 @@ impl Core {
                 self.start_step(&task_id, batch.calls);
             }
         }
+    }
+
+    /// Calls the AI sent while a step of the task was still going wait for
+    /// it to end; only one block of them does.
+    fn queue_calls(&mut self, task_id: &str, tab_id: TabId, turn: u64, calls: Vec<Call>) {
+        let Some(t) = self.tasks.get_mut(task_id) else {
+            return;
+        };
+        if t.queued.is_none() {
+            t.queued = Some(calls);
+            return;
+        }
+        let ids: Vec<&str> = calls.iter().map(|c| c.id.as_str()).collect();
+        t.notes.push(format!(
+            "The calls of your reply of turn {turn} ({}) did not run: another call block was already waiting to run after the calls in progress. Send them again if they are still needed.",
+            quoted(&ids.join(", "), 300)
+        ));
+        self.shared.emit(EngineEvent::ReplyIgnored {
+            tab: tab_id,
+            turn,
+            reason: "A call block was already waiting to run; the AI is told.".into(),
+        });
     }
 
     /// Records a reply's keys (the reply, and its calls if any) on disk
@@ -2010,15 +2016,20 @@ impl Core {
         let Some(task_id) = self.task_for_reply(tab_id, turn, re) else {
             return;
         };
-        let Some(task) = self.tasks.get_mut(&task_id) else {
-            return;
-        };
-        task.format_errors += 1;
-        if task.format_errors >= MAX_FORMAT_ERRORS {
-            task.pause_after_send = Some(FORMAT_LIMIT_REASON.to_owned());
-        }
+        self.count_format_error(&task_id);
         // The engine states its own limit, whatever the extension sent.
         self.queue_send(&task_id, reply_too_large_message(o.chars, MAX_REPLY_CHARS));
+    }
+
+    /// A reply of the task could not be used; after two in a row the task
+    /// pauses once the AI has been told.
+    fn count_format_error(&mut self, task_id: &str) {
+        self.tasks.get_mut(task_id).into_iter().for_each(|task| {
+            task.format_errors += 1;
+            if task.format_errors >= MAX_FORMAT_ERRORS {
+                task.pause_after_send = Some(FORMAT_LIMIT_REASON.to_owned());
+            }
+        });
     }
 
     fn start_step(&mut self, task_id: &str, mut calls: Vec<Call>) {
@@ -2257,7 +2268,9 @@ impl Core {
                     // time the batch runs; the calls after it are skipped.
                     Verdict::Blocked => {
                         c.refused = Some(p.reason.clone());
-                        if change && blocked_before.is_none() {
+                        // A change after a blocked one is taken above, so
+                        // this one is the first.
+                        if change {
                             blocked_before = Some(c.call.id.as_str().to_owned());
                         }
                     }
@@ -2272,9 +2285,10 @@ impl Core {
                             Err(why) => {
                                 card_update = Some((CardStatus::Blocked, Some(why.clone())));
                                 c.refused = Some(why);
-                                if change && blocked_before.is_none() {
-                                    blocked_before = Some(c.call.id.as_str().to_owned());
-                                }
+                                // A change that could not be shown holds
+                                // back the changes after it.
+                                let held = change.then_some(c.call.id.as_str().to_owned());
+                                blocked_before = blocked_before.take().or(held);
                             }
                             Ok(Some(pv)) => {
                                 // Section 7, "Approval modes": a call the mode
@@ -2303,7 +2317,7 @@ impl Core {
                                 let why = "Galamay could not show this call for approval as it would run, so it was not run.".to_owned();
                                 card_update = Some((CardStatus::Blocked, Some(why.clone())));
                                 c.refused = Some(why);
-                                if change && blocked_before.is_none() {
+                                if change {
                                     blocked_before = Some(c.call.id.as_str().to_owned());
                                 }
                             }
@@ -2314,11 +2328,8 @@ impl Core {
             }
             card_ids.push(c.card_id.clone());
             let card_id = c.card_id.clone();
-            c.plan = Some(p);
-            if let (Some(plan), Some(card)) = (
-                c.plan.as_ref(),
-                task.cards.iter_mut().find(|x| x.id == card_id),
-            ) {
+            let plan = c.plan.insert(p);
+            if let Some(card) = task.cards.iter_mut().find(|x| x.id == card_id) {
                 mapping::apply_plan(card, plan);
                 if by_mode {
                     mapping::allow_by_mode(card, mode);
@@ -2356,9 +2367,10 @@ impl Core {
             return;
         }
         if any_offered {
-            if let Some(t) = self.tasks.get_mut(task_id) {
-                t.phase = Phase::Approving;
-            }
+            self.tasks
+                .get_mut(task_id)
+                .into_iter()
+                .for_each(|t| t.phase = Phase::Approving);
             self.set_state(task_id, TaskState::WaitingApproval, None);
             self.send_approval(task_id);
         } else {
@@ -2418,10 +2430,10 @@ impl Core {
             CardStatus::Denied,
             "Not run: your message in the chat came before these calls ran, so they were cancelled.",
         );
-        if let Some(t) = self.tasks.get_mut(task_id) {
+        self.tasks.get_mut(task_id).into_iter().for_each(|t| {
             t.batch = None;
             t.phase = Phase::Idle;
-        }
+        });
         self.set_state(task_id, TaskState::Running, None);
         self.start_queued(task_id);
     }
@@ -2614,10 +2626,11 @@ impl Core {
         let extra = extras
             .choose_window(&c.card_id, window)
             .map_err(EngineError::Refused)?;
-        let Some(plan) = c.plan.as_ref() else {
-            return Err(EngineError::Refused("That call has no plan.".into()));
-        };
-        let Some(pv) = mapping::preview_with(plan, &c.card_id, Some(extra)) else {
+        let Some(pv) = c
+            .plan
+            .as_ref()
+            .and_then(|plan| mapping::preview_with(plan, &c.card_id, Some(extra)))
+        else {
             return Err(EngineError::Refused(
                 "The preview could not be made.".into(),
             ));
@@ -2663,9 +2676,25 @@ impl Core {
         by: ModeSource,
         re: Option<&MessageId>,
     ) -> Result<(), EngineError> {
-        let previous = self.mode;
+        if mode > self.mode {
+            if let Err(why) = self.modes.store(mode, by == ModeSource::App) {
+                return Err(EngineError::Refused(format!(
+                    "The approval mode could not be saved ({why}), so it was not changed; it is still {}.",
+                    self.mode.label()
+                )));
+            }
+            self.apply_mode(mode, by, re, None);
+        } else {
+            self.keep_or_lower_mode(mode, by, re);
+        }
+        Ok(())
+    }
+
+    /// The same for a mode that is no higher than the one in force, which
+    /// cannot be refused: a lower mode only asks more.
+    fn keep_or_lower_mode(&mut self, mode: ApprovalMode, by: ModeSource, re: Option<&MessageId>) {
         let by_app = by == ModeSource::App;
-        if mode == previous {
+        if mode == self.mode {
             // Nothing changes, but a record that does not say what this
             // choice keeps (one that was unusable at start, say) is written
             // now, so its warning does not come back at every start.
@@ -2683,16 +2712,10 @@ impl Core {
                     mode,
                 });
             }
-            return Ok(());
+            return;
         }
         let mut note = None;
         if let Err(why) = self.modes.store(mode, by_app) {
-            if mode > previous {
-                return Err(EngineError::Refused(format!(
-                    "The approval mode could not be saved ({why}), so it was not changed; it is still {}.",
-                    previous.label()
-                )));
-            }
             // A lower mode only asks more, so it takes effect anyway; a
             // restart must not come back in the higher mode.
             note = Some(match self.modes.forget() {
@@ -2709,6 +2732,19 @@ impl Core {
                 ),
             });
         }
+        self.apply_mode(mode, by, re, note);
+    }
+
+    /// Takes `mode` into use once it is on record, and decides the calls
+    /// that wait by it.
+    fn apply_mode(
+        &mut self,
+        mode: ApprovalMode,
+        by: ModeSource,
+        re: Option<&MessageId>,
+        note: Option<String>,
+    ) {
+        let previous = self.mode;
         self.mode = mode;
         self.shared
             .emit(EngineEvent::ModeChanged { mode, previous, by });
@@ -2724,7 +2760,6 @@ impl Core {
         } else {
             self.take_back_by_mode();
         }
-        Ok(())
     }
 
     /// After the mode was lowered: in each batch still waiting for
@@ -2736,73 +2771,30 @@ impl Core {
     /// running is not touched.
     fn take_back_by_mode(&mut self) {
         let rules = self.rules.clone();
-        for task_id in self.approving_tasks() {
-            let Some(mode) = self.tasks.get(&task_id).map(|t| self.mode_for(t.tab)) else {
-                continue;
-            };
-            let Some(task) = self.tasks.get_mut(&task_id) else {
-                continue;
-            };
-            let Some(batch) = task.batch.as_mut() else {
-                continue;
-            };
-            let mut back = Vec::new();
-            let mut kept = Vec::new();
-            for c in batch.calls.iter_mut().filter(|c| c.by_mode.is_some()) {
-                let (still, rule) = match (&c.preview, &c.plan) {
-                    (Some(pv), Some(p)) => {
-                        let by_mode = mode_allows(mode, pv, p);
-                        let rule = if by_mode {
-                            None
-                        } else {
-                            auto_rule(mode, p, &rules)
-                        };
-                        (by_mode || rule.is_some(), rule)
-                    }
-                    _ => (false, None),
-                };
-                if still {
-                    c.by_mode = Some(mode);
-                    c.by_rule = rule.map(|r| (r.id.clone(), r.describe()));
-                    kept.push(c.card_id.clone());
-                } else {
-                    c.decision = None;
-                    c.by_mode = None;
-                    c.by_rule = None;
-                    if let Some(p) = &c.plan {
-                        back.push((c.card_id.clone(), p.clone()));
-                    }
-                }
-            }
-            for id in &kept {
-                if let Some(card) = task.card_mut(id) {
-                    mapping::allow_by_mode(card, mode);
-                }
-            }
-            for (id, plan) in &back {
-                if let Some(card) = task.card_mut(id) {
-                    mapping::apply_plan(card, plan);
-                    card.allowed_by_mode = None;
-                }
-            }
-            let ids: Vec<String> = back.iter().map(|(id, _)| id.clone()).chain(kept).collect();
+        for (task_id, tab) in self.approving_tasks() {
+            let mode = self.mode_for(tab);
+            let (again, ids) = self
+                .tasks
+                .get_mut(&task_id)
+                .map(|task| decide_again(task, mode, &rules))
+                .unwrap_or_default();
             if ids.is_empty() {
                 continue;
             }
             self.send_cards(&task_id, &ids);
-            if !back.is_empty() {
+            if again {
                 self.send_approval(&task_id);
             }
         }
     }
 
     /// The tasks with an approval open, in id order.
-    fn approving_tasks(&self) -> Vec<String> {
-        let mut waiting: Vec<String> = self
+    fn approving_tasks(&self) -> Vec<(String, TabId)> {
+        let mut waiting: Vec<(String, TabId)> = self
             .tasks
             .values()
             .filter(|t| !t.ended() && t.phase == Phase::Approving)
-            .map(|t| t.id.clone())
+            .map(|t| (t.id.clone(), t.tab))
             .collect();
         waiting.sort();
         waiting
@@ -2852,44 +2844,16 @@ impl Core {
     /// is no longer offered), and what is left is sent again. A batch that
     /// started running looks at the limit again before each call.
     fn enforce_access(&mut self) {
-        for task_id in self.approving_tasks() {
-            let Some(tab) = self.tasks.get(&task_id).map(|t| t.tab) else {
-                continue;
-            };
+        for (task_id, tab) in self.approving_tasks() {
             let ceiling = self.ceiling_of_tab(tab);
-            let Some(task) = self.tasks.get_mut(&task_id) else {
-                continue;
-            };
-            let Some(batch) = task.batch.as_mut() else {
-                continue;
-            };
-            let mut ids = Vec::new();
-            let mut whys = Vec::new();
-            for c in batch.calls.iter_mut() {
-                if c.offered
-                    && c.decision.is_none()
-                    && !ceiling.allows(
-                        &c.call.tool,
-                        &serde_json::Value::Object(c.call.args.clone()),
-                    )
-                {
-                    let why = ceiling.refusal(&c.call.tool);
-                    c.refused = Some(why.clone());
-                    c.decision = Some((false, Remember::Once));
-                    ids.push(c.card_id.clone());
-                    whys.push(why);
-                }
+            let ids = self
+                .tasks
+                .get_mut(&task_id)
+                .map(|task| refuse_above(task, &ceiling))
+                .unwrap_or_default();
+            if !ids.is_empty() {
+                self.after_decisions(&task_id, &ids);
             }
-            if ids.is_empty() {
-                continue;
-            }
-            for (id, why) in ids.iter().zip(&whys) {
-                if let Some(card) = task.card_mut(id) {
-                    card.status = CardStatus::Blocked;
-                    card.detail = mapping::text_detail(DetailKind::Error, why);
-                }
-            }
-            self.after_decisions(&task_id, &ids);
         }
     }
 
@@ -2965,11 +2929,13 @@ impl Core {
     fn would_run(&self, mode: ApprovalMode) -> usize {
         self.approving_tasks()
             .iter()
-            .filter_map(|id| self.tasks.get(id))
-            .filter_map(|t| Some((self.mode_in(t.tab, mode), t.batch.as_ref()?)))
-            .map(|(mode, b)| {
-                b.calls
-                    .iter()
+            .map(|(id, tab)| {
+                let mode = self.mode_in(*tab, mode);
+                self.tasks
+                    .get(id)
+                    .and_then(|t| t.batch.as_ref())
+                    .into_iter()
+                    .flat_map(|b| &b.calls)
                     .filter(|c| mode_decides(mode, c, &self.rules).is_some())
                     .count()
             })
@@ -2980,35 +2946,16 @@ impl Core {
     /// allows is decided as allowed, once, as if the user had allowed it.
     fn allow_waiting_by_mode(&mut self) {
         let rules = self.rules.clone();
-        for task_id in self.approving_tasks() {
-            let Some(mode) = self.tasks.get(&task_id).map(|t| self.mode_for(t.tab)) else {
-                continue;
-            };
-            let Some(task) = self.tasks.get_mut(&task_id) else {
-                continue;
-            };
-            let Some(batch) = task.batch.as_mut() else {
-                continue;
-            };
-            let mut ids = Vec::new();
-            for c in batch.calls.iter_mut() {
-                let Some(rule) = mode_decides(mode, c, &rules) else {
-                    continue;
-                };
-                c.decision = Some((true, Remember::Once));
-                c.by_mode = Some(mode);
-                c.by_rule = rule.map(|r| (r.id.clone(), r.describe()));
-                ids.push(c.card_id.clone());
-            }
+        for (task_id, tab) in self.approving_tasks() {
+            let mode = self.mode_for(tab);
+            let ids = self
+                .tasks
+                .get_mut(&task_id)
+                .map(|task| allow_waiting(task, mode, &rules))
+                .unwrap_or_default();
             if ids.is_empty() {
                 continue;
             }
-            for id in &ids {
-                if let Some(card) = task.card_mut(id) {
-                    mapping::allow_by_mode(card, mode);
-                }
-            }
-            let tab = task.tab;
             self.shared.note(
                 "approval",
                 Some(&task_id),
@@ -3025,19 +2972,22 @@ impl Core {
     }
 
     fn start_run(&mut self, task_id: &str) {
-        let (ceiling, body_chars) = match self.tasks.get(task_id) {
-            Some(t) => (self.ceiling_of_tab(t.tab), self.body_chars_of_tab(t.tab)),
-            None => return,
-        };
         let chats = self.chats.view();
         let clock_now = self.now();
-        let Some(task) = self.tasks.get_mut(task_id) else {
+        self.tasks
+            .get_mut(task_id)
+            .filter(|t| t.batch.is_some())
+            .into_iter()
+            .for_each(|t| t.phase = Phase::Running);
+        let Some((task, batch)) = self
+            .tasks
+            .get(task_id)
+            .and_then(|t| Some((t, t.batch.as_ref()?)))
+        else {
             return;
         };
-        let Some(batch) = task.batch.as_ref() else {
-            return;
-        };
-        task.phase = Phase::Running;
+        let ceiling = self.ceiling_of_tab(task.tab);
+        let body_chars = self.body_chars_of_tab(task.tab);
         let no = batch.no;
         let stop = batch.stop.clone();
         // Section 7, "Access level per chat": the limit is looked at again
@@ -3221,9 +3171,9 @@ impl Core {
             task.step_cards.insert(step, id.clone());
             if task.step_cards.len() > MAX_CARDS {
                 let oldest = task.step_cards.keys().min().copied();
-                if let Some(k) = oldest {
+                oldest.into_iter().for_each(|k| {
                     task.step_cards.remove(&k);
-                }
+                });
             }
         }
         c.outcome = Some(outcome.clone());
@@ -3252,32 +3202,28 @@ impl Core {
         let Some(task) = self.tasks.get_mut(task_id) else {
             return;
         };
-        if !task.batch.as_ref().is_some_and(|b| b.no == no) {
+        let Some(batch) = task.batch.take_if(|b| b.no == no) else {
             return;
-        }
+        };
         self.extras.forget_task(task_id);
-        if self.tasks.get(task_id).is_some_and(|t| t.tab < 0) {
+        if task.tab < 0 {
+            task.batch = Some(batch);
             self.program_batch_done(task_id);
             return;
         }
-        let Some(task) = self.tasks.get_mut(task_id) else {
-            return;
-        };
         if task.ended() {
+            task.batch = Some(batch);
             self.mark_not_run(
                 task_id,
                 CardStatus::Failed,
                 "Not run, because the task ended.",
             );
-            if let Some(t) = self.tasks.get_mut(task_id) {
+            self.tasks.get_mut(task_id).into_iter().for_each(|t| {
                 t.batch = None;
                 t.phase = Phase::Idle;
-            }
+            });
             return;
         }
-        let Some(batch) = task.batch.take() else {
-            return;
-        };
         let cards: Vec<String> = batch.calls.iter().map(|c| c.card_id.clone()).collect();
         let outcomes: Vec<Outcome> = batch
             .calls
@@ -3333,13 +3279,11 @@ impl Core {
                 )
             })
             .collect();
-        if let Some(t) = self.tasks.get_mut(task_id) {
-            t.typed.extend(typed);
-            let n = t.typed.len();
-            if n > MAX_TYPED_RESULTS {
-                t.typed.drain(..n - MAX_TYPED_RESULTS);
-            }
-        }
+        self.tasks.get_mut(task_id).into_iter().for_each(|t| {
+            t.typed.extend_from_slice(&typed);
+            let over = t.typed.len().saturating_sub(MAX_TYPED_RESULTS);
+            t.typed.drain(..over);
+        });
         let ids: Vec<&str> = cards.iter().map(String::as_str).collect();
         let attachments = self.attach.for_calls(task_id, &ids);
         let inline = inline.map(|t| {
@@ -3352,13 +3296,11 @@ impl Core {
         });
         // Calls the AI sent while these ran go next; both results are
         // typed together once they end.
-        if let Some(t) = self.tasks.get_mut(task_id) {
-            if t.queued.is_some() {
-                t.carry = Some((format!("{text}\n\n{QUEUED_LINE}"), attachments));
-                t.phase = Phase::Idle;
-                self.start_queued(task_id);
-                return;
-            }
+        if let Some(t) = self.tasks.get_mut(task_id).filter(|t| t.queued.is_some()) {
+            t.carry = Some((format!("{text}\n\n{QUEUED_LINE}"), attachments));
+            t.phase = Phase::Idle;
+            self.start_queued(task_id);
+            return;
         }
         self.queue_send_full(task_id, text, attachments, inline);
     }
@@ -3409,7 +3351,7 @@ impl Core {
         }
         let home = self.shared.ai_home.as_deref();
         let ids: Vec<&str> = cards.iter().map(String::as_str).collect();
-        for (i, o) in outcomes.iter().enumerate() {
+        for ((i, o), slot) in outcomes.iter().enumerate().zip(out.iter_mut()) {
             if matches!(o.status, Status::Blocked) {
                 continue;
             }
@@ -3436,14 +3378,12 @@ impl Core {
             };
             let first: String = full.lines().take(6).collect::<Vec<_>>().join("\n");
             let first: String = first.chars().take(600).collect();
-            if let Some(slot) = out.get_mut(i) {
-                slot.body = format!(
-                    "The result of {} is long ({chars} characters, {}). All of it is attached to this message as {}; read it there. The first lines:\n{first}",
-                    o.tool,
-                    crate::attach::size_words(bytes),
-                    a.name
-                );
-            }
+            slot.body = format!(
+                "The result of {} is long ({chars} characters, {}). All of it is attached to this message as {}; read it there. The first lines:\n{first}",
+                o.tool,
+                crate::attach::size_words(bytes),
+                a.name
+            );
             names.push(a.name);
         }
         (out, names)
@@ -3493,19 +3433,15 @@ impl Core {
         }
         match task.phase {
             Phase::Approving => self.cancel_for_user(&task_id),
-            Phase::Planning => {
-                if let Some(b) = task.batch.as_mut() {
-                    b.user_spoke = true;
-                }
-            }
+            Phase::Planning => task.batch.iter_mut().for_each(|b| b.user_spoke = true),
             // A command waiting in the foreground goes on in the background,
             // so the step ends and the AI hears of the message. Nothing
             // else is interrupted: the results still go to the chat, saying
             // they belong to the calls made before this message.
             Phase::Running => {
-                if let Some(b) = task.batch.as_mut() {
-                    b.user_spoke_running = true;
-                }
+                task.batch
+                    .iter_mut()
+                    .for_each(|b| b.user_spoke_running = true);
                 self.procs.to_background_task(&task_id);
                 self.stop_waiting(&task_id);
             }
@@ -3552,15 +3488,16 @@ impl Core {
         // after `welcome` (`sync_session`); nothing is sent again here.
         let open = self.tabs.get(&tab_id).and_then(|t| t.open_task.clone());
         // The instructions may hold a line for this site.
-        if let Some(t) = self.tabs.get_mut(&tab_id) {
-            t.site = Some(site.to_owned());
-        }
+        self.tabs
+            .get_mut(&tab_id)
+            .into_iter()
+            .for_each(|t| t.site = Some(site.to_owned()));
         if state == AdapterState::Ready {
             self.send_instructions(tab_id);
         }
-        if let Some(chat) = self.tabs.get(&tab_id).map(|t| t.chat.clone()) {
-            self.send_processes(&chat, true);
-        }
+        let chat = self.tabs.get(&tab_id).map(|t| t.chat.clone());
+        chat.into_iter()
+            .for_each(|chat| self.send_processes(&chat, true));
         if let Some(task_id) = &open {
             self.flush_send(task_id);
         }
@@ -3806,9 +3743,8 @@ impl Core {
         idle.sort();
         let extra = self.tabs.len() - MAX_TABS;
         for (_, id) in idle.into_iter().take(extra) {
-            if let Some(t) = self.tabs.remove(&id) {
-                self.release_chat(&t.chat);
-            }
+            let gone = self.tabs.remove(&id);
+            gone.into_iter().for_each(|t| self.release_chat(&t.chat));
         }
     }
 
@@ -4040,9 +3976,10 @@ impl Core {
             }
         }
         for (id, tab, state, reason, activity) in changed {
-            if let Some(t) = self.tasks.get_mut(&id) {
-                t.activity = Some(activity.clone());
-            }
+            self.tasks
+                .get_mut(&id)
+                .into_iter()
+                .for_each(|t| t.activity = Some(activity.clone()));
             self.shared.note(
                 "activity",
                 Some(&id),
@@ -4108,7 +4045,7 @@ impl Core {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let result = node
                 .undo(&task_id, step)
-                .and_then(|r| Ok((r, node.journal(&task_id)?)));
+                .and_then(|r| node.journal(&task_id).map(|journal| (r, journal)));
             let _ = tx.send(JobMsg::UndoFinished {
                 task: task_id,
                 known,
@@ -4304,9 +4241,10 @@ impl Core {
                 no_id,
             } => {
                 self.on_chat_ready(tab, chat, state, &provider, no_id);
-                if let Some(t) = self.tabs.get_mut(&tab) {
-                    t.can_attach = can_attach.unwrap_or(true);
-                }
+                self.tabs
+                    .get_mut(&tab)
+                    .into_iter()
+                    .for_each(|t| t.can_attach = can_attach.unwrap_or(true));
                 self.set_chat_label(tab, Some(provider), provider_name, title);
             }
             ExtensionMessage::ChatTitle { tab, chat, title } => {
@@ -4452,8 +4390,8 @@ impl Core {
                         self.mode.label()
                     );
                     self.reply_error(&re, ErrorCode::ModeRefused, message);
-                } else if let Err(e) = self.set_mode(mode, ModeSource::Extension, Some(&re)) {
-                    self.reply_error(&re, ErrorCode::Internal, e.to_string());
+                } else {
+                    self.keep_or_lower_mode(mode, ModeSource::Extension, Some(&re));
                 }
             }
             ExtensionMessage::ProbeResult {
@@ -4529,13 +4467,15 @@ impl Core {
         trace: Vec<galamay_protocol::wire::ProbeTraceEntry>,
     ) {
         // An answer to nothing asked (or asked too long ago) is dropped.
-        let Some(p) = self.probes.get(target).filter(|p| p.tab == tab) else {
+        let now = self.now();
+        let Entry::Occupied(asked) = self.probes.entry(target.to_owned()) else {
             return;
         };
-        let took = self.now().saturating_sub(p.sent);
-        let Some(p) = self.probes.remove(target) else {
+        if asked.get().tab != tab {
             return;
-        };
+        }
+        let p = asked.remove();
+        let took = now.saturating_sub(p.sent);
         let report = crate::probe::ProbeReport {
             tab,
             provider,
@@ -4573,47 +4513,39 @@ impl Core {
     /// Ends every probe that has waited too long, or all of them.
     fn expire_probes(&mut self, all: bool, why: &str) {
         let now = self.now();
-        let due: Vec<String> = self
+        let due: Vec<(String, PendingProbe)> = self
             .probes
-            .iter()
-            .filter(|(_, p)| all || now.saturating_sub(p.sent) >= crate::probe::PROBE_TIMEOUT)
-            .map(|(id, _)| id.clone())
+            .extract_if(|_, p| all || now.saturating_sub(p.sent) >= crate::probe::PROBE_TIMEOUT)
             .collect();
-        for id in due {
-            if let Some(p) = self.probes.remove(&id) {
-                self.shared.note(
-                    "probe",
-                    None,
-                    Some(p.tab),
-                    &format!("probe of tab {} got no answer", p.tab),
-                );
-                let _ = p.reply.send(Err(EngineError::NoAnswer(why.to_owned())));
-            }
+        for (_, p) in due {
+            self.shared.note(
+                "probe",
+                None,
+                Some(p.tab),
+                &format!("probe of tab {} got no answer", p.tab),
+            );
+            let _ = p.reply.send(Err(EngineError::NoAnswer(why.to_owned())));
         }
     }
 
     /// Ends every `say` that waited too long, or all of them.
     fn expire_says(&mut self, all: bool) {
         let now = self.now();
-        let due: Vec<String> = self
+        let due: Vec<(String, PendingSay)> = self
             .says
-            .iter()
-            .filter(|(_, s)| all || now.saturating_sub(s.sent) >= DELIVERY_TIMEOUT)
-            .map(|(id, _)| id.clone())
+            .extract_if(|_, s| all || now.saturating_sub(s.sent) >= DELIVERY_TIMEOUT)
             .collect();
-        for id in due {
-            if let Some(s) = self.says.remove(&id) {
-                self.shared.note(
-                    "control",
-                    None,
-                    Some(s.tab),
-                    &format!("the message {} sent to tab {} got no answer", s.who, s.tab),
-                );
-                let _ = s.reply.send(Err(EngineError::NoAnswer(
-                    "The extension did not answer, so it is not known whether the message was sent. Look at the chat before sending again."
-                        .into(),
-                )));
-            }
+        for (_, s) in due {
+            self.shared.note(
+                "control",
+                None,
+                Some(s.tab),
+                &format!("the message {} sent to tab {} got no answer", s.who, s.tab),
+            );
+            let _ = s.reply.send(Err(EngineError::NoAnswer(
+                "The extension did not answer, so it is not known whether the message was sent. Look at the chat before sending again."
+                    .into(),
+            )));
         }
     }
 
@@ -4666,10 +4598,9 @@ impl Core {
                 }
                 _ => format!("A task is working in this chat; a {what} would interrupt it."),
             };
-            let mut nothing = nothing.to_owned();
-            if let Some(first) = nothing.get_mut(..1) {
-                first.make_ascii_uppercase();
-            }
+            let mut letters = nothing.chars();
+            let first = letters.next().map(|c| c.to_ascii_uppercase());
+            let nothing: String = first.into_iter().chain(letters).collect();
             return refused(format!("{why} {nothing}."));
         }
         None
@@ -4842,19 +4773,15 @@ impl Core {
     /// Ends every mode request that waited too long, or all of them.
     fn expire_mode_asks(&mut self, all: bool) {
         let now = self.now();
-        let due: Vec<String> = self
+        let due: Vec<(String, PendingMode)> = self
             .mode_asks
-            .iter()
-            .filter(|(_, m)| all || now.saturating_sub(m.sent) >= DELIVERY_TIMEOUT)
-            .map(|(id, _)| id.clone())
+            .extract_if(|_, m| all || now.saturating_sub(m.sent) >= DELIVERY_TIMEOUT)
             .collect();
-        for id in due {
-            if let Some(m) = self.mode_asks.remove(&id) {
-                let _ = m.reply.send(Err(EngineError::NoAnswer(
-                    "The extension did not answer, so it is not known whether the mode changed. Look at the chat page."
-                        .into(),
-                )));
-            }
+        for (_, m) in due {
+            let _ = m.reply.send(Err(EngineError::NoAnswer(
+                "The extension did not answer, so it is not known whether the mode changed. Look at the chat page."
+                    .into(),
+            )));
         }
     }
 
@@ -4920,8 +4847,11 @@ impl Core {
         }
         if phase == Phase::Idle {
             self.pause(&task_id, words);
-        } else if let Some(t) = self.tasks.get_mut(&task_id) {
-            t.pause_after_send = Some(words);
+        } else {
+            self.tasks
+                .get_mut(&task_id)
+                .into_iter()
+                .for_each(|t| t.pause_after_send = Some(words.clone()));
         }
     }
 
@@ -5038,7 +4968,7 @@ impl Core {
                 let mut v: Vec<(TabId, ChatLabel)> = self
                     .tabs
                     .iter()
-                    .filter(|(id, t)| !t.closed && !t.chat.is_empty() && self.tabs.contains_key(id))
+                    .filter(|(_, t)| !t.closed && !t.chat.is_empty())
                     .map(|(id, _)| (*id, self.label_of(*id)))
                     .collect();
                 v.sort_by_key(|(id, _)| *id);
@@ -5384,7 +5314,7 @@ impl Core {
             self.end_task(&id, TaskState::Failed, Some(TAB_LOST_REASON.into()));
         }
         for id in late {
-            if let Some(task) = self.tasks.get(&id) {
+            self.tasks.get(&id).into_iter().for_each(|task| {
                 let attempt = task.send.as_ref().map_or(0, |s| s.ids.len());
                 self.shared.note(
                     "delivery",
@@ -5395,7 +5325,7 @@ impl Core {
                         task.tab
                     ),
                 );
-            }
+            });
             self.send_failed(&id, "no delivery answer within 30 seconds");
         }
         self.expire_says(false);
@@ -5430,6 +5360,111 @@ fn tab_of(message: &EngineMessage) -> Option<TabId> {
         | M::Settings { .. }
         | M::Error { .. } => None,
     }
+}
+
+/// The calls of `task` that the old mode decided, decided again under
+/// `mode`, with their cards. Returns whether any of them is offered again,
+/// and the ids of the cards that changed.
+fn decide_again(
+    task: &mut Task,
+    mode: ApprovalMode,
+    rules: &crate::rules::CommandRules,
+) -> (bool, Vec<String>) {
+    let mut back = Vec::new();
+    let mut kept = Vec::new();
+    let calls = task.batch.iter_mut().flat_map(|b| &mut b.calls);
+    for c in calls.filter(|c| c.by_mode.is_some()) {
+        let (still, rule) = match (&c.preview, &c.plan) {
+            (Some(pv), Some(p)) => {
+                let by_mode = mode_allows(mode, pv, p);
+                let rule = if by_mode {
+                    None
+                } else {
+                    auto_rule(mode, p, rules)
+                };
+                (by_mode || rule.is_some(), rule)
+            }
+            _ => (false, None),
+        };
+        if still {
+            c.by_mode = Some(mode);
+            c.by_rule = rule.map(|r| (r.id.clone(), r.describe()));
+            kept.push(c.card_id.clone());
+        } else {
+            c.decision = None;
+            c.by_mode = None;
+            c.by_rule = None;
+            back.push((c.card_id.clone(), c.plan.clone()));
+        }
+    }
+    for id in &kept {
+        if let Some(card) = task.card_mut(id) {
+            mapping::allow_by_mode(card, mode);
+        }
+    }
+    for (id, plan) in &back {
+        if let Some(card) = task.card_mut(id) {
+            plan.iter().for_each(|plan| mapping::apply_plan(card, plan));
+            card.allowed_by_mode = None;
+        }
+    }
+    let again = !back.is_empty();
+    let ids = back.into_iter().map(|(id, _)| id).chain(kept).collect();
+    (again, ids)
+}
+
+/// Refuses each call of `task` still waiting that is above `ceiling`, and
+/// returns the ids of their cards.
+fn refuse_above(task: &mut Task, ceiling: &Ceiling) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut whys = Vec::new();
+    for c in task.batch.iter_mut().flat_map(|b| &mut b.calls) {
+        if c.offered
+            && c.decision.is_none()
+            && !ceiling.allows(
+                &c.call.tool,
+                &serde_json::Value::Object(c.call.args.clone()),
+            )
+        {
+            let why = ceiling.refusal(&c.call.tool);
+            c.refused = Some(why.clone());
+            c.decision = Some((false, Remember::Once));
+            ids.push(c.card_id.clone());
+            whys.push(why);
+        }
+    }
+    for (id, why) in ids.iter().zip(&whys) {
+        if let Some(card) = task.card_mut(id) {
+            card.status = CardStatus::Blocked;
+            card.detail = mapping::text_detail(DetailKind::Error, why);
+        }
+    }
+    ids
+}
+
+/// Decides as allowed each call of `task` still waiting that `mode` lets
+/// run, and returns the ids of their cards.
+fn allow_waiting(
+    task: &mut Task,
+    mode: ApprovalMode,
+    rules: &crate::rules::CommandRules,
+) -> Vec<String> {
+    let mut ids = Vec::new();
+    for c in task.batch.iter_mut().flat_map(|b| &mut b.calls) {
+        let Some(rule) = mode_decides(mode, c, rules) else {
+            continue;
+        };
+        c.decision = Some((true, Remember::Once));
+        c.by_mode = Some(mode);
+        c.by_rule = rule.map(|r| (r.id.clone(), r.describe()));
+        ids.push(c.card_id.clone());
+    }
+    for id in &ids {
+        if let Some(card) = task.card_mut(id) {
+            mapping::allow_by_mode(card, mode);
+        }
+    }
+    ids
 }
 
 /// Whether raising the mode to `mode` decides `c` as allowed: a call offered
@@ -5756,25 +5791,24 @@ fn run_group(
         return out;
     }
     let (indexes, requests): (Vec<usize>, Vec<Request>) = may.into_iter().unzip();
-    let outcomes = match node.execute(task, &requests, approvals) {
-        Ok(v) if v.len() == requests.len() => v,
-        Ok(_) => requests
-            .iter()
-            .map(|r| {
-                error_outcome(
-                    r,
-                    "Nothing was run: the node gave no result for this call.".into(),
-                )
-            })
-            .collect(),
-        Err(e) => requests
-            .iter()
-            .map(|r| error_outcome(r, format!("Nothing was run: {e}")))
-            .collect(),
-    };
+    let outcomes = node_outcomes(&requests, node.execute(task, &requests, approvals));
     out.extend(indexes.into_iter().zip(outcomes));
     out.sort_by_key(|(i, _)| *i);
     out
+}
+
+/// One outcome for each request: the node's, or an error that says why it
+/// gave none.
+fn node_outcomes(requests: &[Request], told: Result<Vec<Outcome>, NodeError>) -> Vec<Outcome> {
+    let why = match told {
+        Ok(v) if v.len() == requests.len() => return v,
+        Ok(_) => "the node gave no result for this call.".to_owned(),
+        Err(e) => e.to_string(),
+    };
+    requests
+        .iter()
+        .map(|r| error_outcome(r, format!("Nothing was run: {why}")))
+        .collect()
 }
 
 /// Runs a batch on a blocking thread, one group of calls at a time (see
@@ -5810,10 +5844,10 @@ fn run_batch(
         if stop.load(Ordering::SeqCst) {
             return;
         }
-        let Some((first, _)) = items.get(group.start) else {
+        let Some((first, blocked)) = items.get(group.start) else {
             return;
         };
-        if let Some(why) = &items[group.start].1 {
+        if let Some(why) = blocked {
             let change = !reads_only(&first.tool);
             match (&failed, change) {
                 (Some(id), true) => finish(group.start, skipped_outcome(first, id)),
@@ -5962,10 +5996,9 @@ fn run_batch(
                         .after(node, task, attach_node_files(node, ctx, task, index, o))
                 }
                 Some((_, o)) => ctx.hooks.after(node, task, o),
-                None => match &failed {
-                    Some(id) => skipped_outcome(req, id),
-                    None => error_outcome(req, "Nothing was run.".into()),
-                },
+                // A call of the group with no outcome of its own was left
+                // out because of a change before it that failed.
+                None => skipped_outcome(req, failed.as_deref().unwrap_or_default()),
             };
             if outcome.status != Status::Ok && !reads_only(&outcome.tool) && failed.is_none() {
                 failed = Some(outcome.call_id.clone());
@@ -6013,23 +6046,19 @@ fn attach_node_files(
                 "at most {AI_FILES_PER_MESSAGE} files go with one message"
             ))
         } else {
-            match ctx.attach.add(
-                task,
-                &card,
-                crate::attach::NewFile {
-                    stem: f.stem,
-                    mime: f.mime,
-                    ext: f.ext,
-                    bytes: f.bytes,
-                },
-            ) {
-                Ok(a) => {
+            let file = crate::attach::NewFile {
+                stem: f.stem,
+                mime: f.mime,
+                ext: f.ext,
+                bytes: f.bytes,
+            };
+            ctx.attach
+                .add(task, &card, file)
+                .map(|a| {
                     o.body
                         .push_str(&format!("\nIt is attached to this message as {}.", a.name));
-                    None
-                }
-                Err(why) => Some(why),
-            }
+                })
+                .err()
         };
         if let Some(why) = refused {
             if attach_tool {
@@ -6137,6 +6166,24 @@ fn extra_preview(
     extras.prepare(card, &call.tool, &call.args)
 }
 
+/// Holds `file` for the message with the results and says so at the end of
+/// `body`; `false` when it cannot be attached, with why.
+fn attach_picture(
+    attach: &crate::attach::AttachStore,
+    task: &str,
+    card: &str,
+    file: crate::attach::NewFile,
+    body: &mut String,
+) -> bool {
+    let added = attach.add(task, card, file);
+    let said = match &added {
+        Ok(a) => format!(" It is attached to this message as {}.", a.name),
+        Err(why) => format!(" It could not be attached: {why}."),
+    };
+    body.push_str(&said);
+    added.is_ok()
+}
+
 /// Runs one call of an extra tool the engine runs (`sys.info`, the
 /// clipboard, the screen): through the node (the switch, approval, the check
 /// against its preview, the journal), then the work, which gives back what
@@ -6179,13 +6226,7 @@ fn run_extra_call(
     let mut body = out.body;
     let mut ok = out.ok;
     if let Some(f) = out.file {
-        match ctx.attach.add(task, &card, f) {
-            Ok(a) => body.push_str(&format!(" It is attached to this message as {}.", a.name)),
-            Err(why) => {
-                ok = false;
-                body.push_str(&format!(" It could not be attached: {why}."));
-            }
-        }
+        ok &= attach_picture(&ctx.attach, task, &card, f, &mut body);
     }
     let note = if ok { "answered" } else { body.as_str() };
     let _ = node.external_ended(task, start.step, ok, note);
@@ -6371,7 +6412,7 @@ fn restart_requests(
                     return r;
                 };
                 return match procs.input_request(&id, chat, r.clone()) {
-                    Ok(q) => {
+                    Ok((q, _)) => {
                         marks.push(Restart::No);
                         q
                     }
@@ -6447,6 +6488,7 @@ fn restart_call(
     req: &Request,
     approvals: &[Approval],
     stop: &AtomicBool,
+    id: &str,
 ) -> Outcome {
     let done = |status: Status, body: String, step: Option<u32>| Outcome {
         call_id: req.id.clone(),
@@ -6456,12 +6498,7 @@ fn restart_call(
         step,
         skipped_after: None,
     };
-    let id = match galamay_node::parse_proc_call(&req.tool, &req.args) {
-        Ok(ProcCall::Restart { id }) => id,
-        Ok(_) => return done(Status::Error, "Nothing was run.".into(), None),
-        Err(why) => return done(Status::Error, why, None),
-    };
-    let run = match ctx.procs.restart_request(&id, Some(&ctx.chat), &req.id) {
+    let run = match ctx.procs.restart_request(id, Some(&ctx.chat), &req.id) {
         Ok(r) => r,
         Err(why) => return done(Status::Blocked, format!("Nothing was run: {why}"), None),
     };
@@ -6493,8 +6530,8 @@ fn restart_call(
     }
     let n = match ctx
         .procs
-        .stop_for_restart(&id, false)
-        .and_then(|()| ctx.procs.restart(&id, &start, &rc))
+        .stop_for_restart(id, false)
+        .and_then(|()| ctx.procs.restart(id, &start, &rc))
     {
         Ok(n) => n,
         Err(why) => {
@@ -6532,6 +6569,7 @@ fn shell_call(
     req: &Request,
     approvals: &[Approval],
     stop: &AtomicBool,
+    call: &galamay_node::ShellCall,
 ) -> Outcome {
     let done = |status: Status, body: String, step: Option<u32>| Outcome {
         call_id: req.id.clone(),
@@ -6541,13 +6579,8 @@ fn shell_call(
         step,
         skipped_after: None,
     };
-    let call = match galamay_node::parse_proc_call(&req.tool, &req.args) {
-        Ok(ProcCall::Shell(c)) => c,
-        Ok(_) => return done(Status::Error, "Nothing was run.".into(), None),
-        Err(why) => return done(Status::Error, why, None),
-    };
     let terminals = ctx.procs.terminals();
-    let run = match terminals.request(&ctx.chat, &call, &req.id) {
+    let run = match terminals.request(&ctx.chat, call, &req.id) {
         Ok(r) => r,
         Err(why) => return done(Status::Blocked, format!("Nothing was run: {why}"), None),
     };
@@ -6580,7 +6613,7 @@ fn shell_call(
             label: ctx.label.clone(),
             tab: ctx.tab,
             card_id: ctx.cards.get(index).cloned().unwrap_or_default(),
-            shell: Some(terminals.start(&ctx.chat, &call, shell, state)),
+            shell: Some(terminals.start(&ctx.chat, call, shell, state)),
         };
         ctx.procs.start(&start, &rc)
     });
@@ -6607,6 +6640,16 @@ fn shell_call(
     done(status, format!("{at}{body}"), outcome.step)
 }
 
+/// What one `proc.write` call asks to have typed, and how long to read.
+struct Typing {
+    id: String,
+    text: String,
+    enter: bool,
+    end: bool,
+    wait_secs: Option<u64>,
+    until: Option<String>,
+}
+
 /// Runs one call of `proc.write`: the node checks and journals it, then the
 /// text goes to the process and its answer comes back.
 #[allow(clippy::too_many_arguments)]
@@ -6619,6 +6662,7 @@ fn write_call(
     req: &Request,
     approvals: &[Approval],
     stop: &AtomicBool,
+    typing: Typing,
 ) -> Outcome {
     let done = |status: Status, body: String, step: Option<u32>| Outcome {
         call_id: req.id.clone(),
@@ -6628,23 +6672,17 @@ fn write_call(
         step,
         skipped_after: None,
     };
-    let Ok(ProcCall::Write {
+    let Typing {
         id,
         text,
         enter,
         end,
         wait_secs,
         until,
-    }) = galamay_node::parse_proc_call(&req.tool, &req.args)
-    else {
-        return done(Status::Error, "Nothing was typed.".into(), None);
-    };
-    let full = match ctx.procs.input_request(&id, &ctx.chat, req.clone()) {
+    } = typing;
+    let (full, instance) = match ctx.procs.input_request(&id, &ctx.chat, req.clone()) {
         Ok(r) => r,
         Err(why) => return done(Status::Blocked, format!("Nothing was typed: {why}"), None),
-    };
-    let Some(galamay_node::CallContext::Input { instance, .. }) = full.context else {
-        return done(Status::Error, "Nothing was typed.".into(), None);
     };
     let started = match take_gate(gate, ctx, stop, index, req) {
         Ok(_gate) => node.execute_input(task, &full, approvals),
@@ -6684,13 +6722,19 @@ fn write_call(
         stop,
         None,
     );
-    let output = match read {
-        Ok((body, _)) => body,
-        Err(why) => why,
-    };
+    let output = read
+        .map(|(body, _)| body)
+        .unwrap_or_else(std::convert::identity);
     match typed {
         Ok(()) => done(Status::Ok, output, outcome.step),
         Err(why) => done(Status::Error, format!("{why}\n\n{output}"), outcome.step),
+    }
+}
+
+/// A watch that started as its task was being stopped ends with it.
+fn drop_watches_if_told(ctx: &ProcCtx, stop: &AtomicBool, task: &str) {
+    if stop.load(Ordering::SeqCst) {
+        ctx.watches.stop_task(task);
     }
 }
 
@@ -6720,9 +6764,7 @@ fn run_watch_call(
             let started = ctx
                 .watches
                 .start(ctx.now, &ctx.chat, &ctx.label, task, &path, recursive);
-            if stop.load(Ordering::SeqCst) {
-                ctx.watches.stop_task(task);
-            }
+            drop_watches_if_told(ctx, stop, task);
             started
         }
         WatchCall::Read { id } => ctx.watches.read(ctx.now, &ctx.chat, &id),
@@ -6891,15 +6933,6 @@ fn run_proc_call(
         step,
         skipped_after: None,
     };
-    if req.tool == "proc.restart" {
-        return restart_call(node, gate, ctx, task, index, req, approvals, stop);
-    }
-    if req.tool == "proc.shell" {
-        return shell_call(node, gate, ctx, task, index, req, approvals, stop);
-    }
-    if req.tool == "proc.write" {
-        return write_call(node, gate, ctx, task, index, req, approvals, stop);
-    }
     if req.tool.starts_with("fs.watch") {
         return run_watch_call(gate, ctx, task, index, req, stop, done);
     }
@@ -6960,19 +6993,46 @@ fn run_proc_call(
     }
     let call = match galamay_node::parse_proc_call(&req.tool, &req.args) {
         Ok(c) => c,
-        Err(why) => return done(Status::Error, why, None),
+        // What was to be typed is not told of.
+        Err(why) => {
+            let why = if req.tool == "proc.write" {
+                "Nothing was typed.".to_owned()
+            } else {
+                why
+            };
+            return done(Status::Error, why, None);
+        }
     };
     match call {
+        ProcCall::Restart { id } => {
+            restart_call(node, gate, ctx, task, index, req, approvals, stop, &id)
+        }
+        ProcCall::Shell(call) => {
+            shell_call(node, gate, ctx, task, index, req, approvals, stop, &call)
+        }
+        ProcCall::Write {
+            id,
+            text,
+            enter,
+            end,
+            wait_secs,
+            until,
+        } => {
+            let typing = Typing {
+                id,
+                text,
+                enter,
+                end,
+                wait_secs,
+                until,
+            };
+            write_call(node, gate, ctx, task, index, req, approvals, stop, typing)
+        }
         ProcCall::List => done(Status::Ok, ctx.procs.ai_list(&ctx.chat, None), None),
         ProcCall::Ports { stop } => match ctx.procs.ai_ports(&ctx.chat, stop, None) {
             Ok(body) => done(Status::Ok, body, None),
             Err(why) => done(Status::Blocked, why, None),
         },
-        ProcCall::Shell(_) | ProcCall::Write { .. } | ProcCall::Restart { .. } => done(
-            Status::Error,
-            "Nothing was run: a restart is run as its own call.".into(),
-            None,
-        ),
         ProcCall::TodoWrite { items } => done(
             Status::Ok,
             ctx.todos.write(&ctx.chat, &ctx.label, items),
@@ -7059,7 +7119,9 @@ mod tests {
     mod edges;
     mod edges2;
     mod edges3;
+    mod guards;
     mod handlers;
+    mod jobs;
     mod programs;
     pub(super) mod rig;
     mod runner;
@@ -7067,7 +7129,7 @@ mod tests {
     use super::*;
     use galamay_node::{Effect as NodeEffect, Kind, Verdict};
 
-    fn plan(effects: &[(&str, Option<&str>, Option<&str>)]) -> Planned {
+    pub(super) fn plan(effects: &[(&str, Option<&str>, Option<&str>)]) -> Planned {
         Planned {
             call_id: "c".into(),
             tool: "fs.write".into(),

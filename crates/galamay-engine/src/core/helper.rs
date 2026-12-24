@@ -619,9 +619,11 @@ impl Core {
             Ok(was) => was,
             Err(why) => return self.end_question(id, &why),
         };
-        if let Some(q) = self.helpers.questions.iter_mut().find(|q| q.id == id) {
-            q.state = State::Open { tab, seen: false };
-        }
+        self.helpers
+            .questions
+            .iter_mut()
+            .filter(|q| q.id == id)
+            .for_each(|q| q.state = State::Open { tab, seen: false });
         let what = What::Ask {
             id: id.to_owned(),
             from,
@@ -858,9 +860,11 @@ impl Core {
         if total > ANSWER_MAX {
             answer.push_str(&format!("\n(cut: the reply has {total} characters)"));
         }
-        if let Some(q) = self.helpers.questions.iter_mut().find(|q| q.id == id) {
-            q.state = State::Answered(answer);
-        }
+        self.helpers
+            .questions
+            .iter_mut()
+            .filter(|q| q.id == id)
+            .for_each(|q| q.state = State::Answered(answer.clone()));
         self.wake(|w| w.id == id);
     }
 

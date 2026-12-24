@@ -339,11 +339,15 @@ pub(crate) fn bounded(message: EngineMessage) -> EngineMessage {
 /// failed, as 0): such a frame is never sent.
 pub(crate) fn encode_checked(envelope: Envelope<EngineMessage>) -> Result<String, usize> {
     let Envelope { id, message } = envelope;
-    let text = encode(&Envelope::new(id, bounded(message))).map_err(|_| 0usize)?;
-    if text.len() > MAX_FRAME_BYTES {
-        return Err(text.len());
-    }
-    Ok(text)
+    encode(&Envelope::new(id, bounded(message)))
+        .ok()
+        .map_or(Err(0), |text| {
+            if text.len() > MAX_FRAME_BYTES {
+                Err(text.len())
+            } else {
+                Ok(text)
+            }
+        })
 }
 
 /// The warning shown when [`encode_checked`] refused a frame.

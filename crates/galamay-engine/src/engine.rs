@@ -153,29 +153,105 @@ fn commands_on(scopes: &[Scope]) -> bool {
         .any(|s| s.commands && s.access == Access::ReadWrite)
 }
 
+/// Runs a step of the engine on `data` that may block, on a thread of its
+/// own. A step that gives no answer (it panicked, or the runtime is going
+/// away) reads as a stopped engine.
 async fn blocking<T: Send + 'static>(
+    data: &Path,
     f: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, EngineError> {
-    tokio::task::spawn_blocking(f)
-        .await
-        .map_err(|_| EngineError::Stopped)
+    let ran = match galamay_node::fault::at("engine.step", data) {
+        Ok(()) => tokio::task::spawn_blocking(f)
+            .await
+            .map_err(std::io::Error::other),
+        Err(e) => Err(e),
+    };
+    ran.map_err(|_| EngineError::Stopped)
 }
 
-async fn bind(port: Option<u16>) -> Result<TcpListener, EngineError> {
+/// [`blocking`] for a step that can fail by itself.
+async fn step<T, E>(
+    data: &Path,
+    f: impl FnOnce() -> Result<T, E> + Send + 'static,
+) -> Result<T, EngineError>
+where
+    T: Send + 'static,
+    E: Send + 'static,
+    EngineError: From<E>,
+{
+    blocking(data, f)
+        .await
+        .and_then(|done| done.map_err(EngineError::from))
+}
+
+/// Binds `port` on the loopback, or else the first free port of `usual`.
+/// Returns the listener and its port.
+async fn bind(
+    port: Option<u16>,
+    usual: std::ops::RangeInclusive<u16>,
+) -> Result<(TcpListener, u16), EngineError> {
     if let Some(p) = port {
         return TcpListener::bind(("127.0.0.1", p))
             .await
+            // Port 0 is one the system picks.
+            .and_then(|l| l.local_addr().map(|a| (l, a.port())))
             .map_err(|e| EngineError::Bind {
                 port: p,
                 message: e.to_string(),
             });
     }
-    for p in FIRST_PORT..=LAST_PORT {
+    for p in usual {
         if let Ok(l) = TcpListener::bind(("127.0.0.1", p)).await {
-            return Ok(l);
+            return Ok((l, p));
         }
     }
     Err(EngineError::NoPort)
+}
+
+/// After each change in the connected servers' tools, tells the node and
+/// sends the instruction block anew.
+async fn watch_servers(
+    mut changed: mpsc::UnboundedReceiver<()>,
+    dir: std::path::PathBuf,
+    node: Arc<Node>,
+    mcp: Mcp,
+    shared: Arc<Shared>,
+    core_tx: mpsc::Sender<CoreMsg>,
+) {
+    while changed.recv().await.is_some() {
+        while changed.try_recv().is_ok() {}
+        let tools = mcp.external_tools();
+        let blocked = mcp.blocked_servers();
+        let signed_out = mcp.signin_servers();
+        let n = node.clone();
+        let scopes = step(&dir, move || {
+            n.set_external_tools(tools)
+                .and_then(|()| n.set_blocked_servers(blocked))
+                .and_then(|()| n.set_signin_servers(signed_out))
+                .and_then(|()| n.scopes())
+        })
+        .await;
+        let Ok(scopes) = scopes else {
+            continue;
+        };
+        let extras = node.extra_tools().unwrap_or_default();
+        let web_on = shared.web.get().is_none_or(|w| w.settings().enabled);
+        let instructions = instructions_for(
+            &scopes,
+            shared.ai_home.as_deref(),
+            &mcp.catalogue(),
+            web_on,
+            &extras,
+        );
+        shared.workstyle.set_roots(&scopes);
+        let _ = core_tx
+            .send(CoreMsg::Api(Api::ScopesChanged {
+                instructions,
+                commands_on: commands_on(&scopes),
+            }))
+            .await;
+        shared.emit(EngineEvent::ServersChanged {});
+    }
 }
 
 impl Engine {
@@ -194,17 +270,22 @@ impl Engine {
             opts.git = Some(crate::gitrun::runner());
         }
         let open_dir = dir.clone();
-        let (node, recovery) = blocking(move || Node::open_with(open_dir, opts)).await??;
-        let node = Arc::new(node);
         let extra_settings = crate::extras::load(&dir);
-        node.set_extra_tools(extra_settings)?;
+        let (node, recovery) = step(&dir, move || {
+            Node::open_with(open_dir, opts).and_then(|(node, recovery)| {
+                node.set_extra_tools(extra_settings)
+                    .map(|()| (node, recovery))
+            })
+        })
+        .await?;
+        let node = Arc::new(node);
         let n = node.clone();
-        let scopes = blocking(move || n.scopes()).await??;
+        let scopes = step(&dir, move || n.scopes()).await?;
         let ai_home = cfg
             .home_as_tilde
             .then(|| cfg.node_options.home.clone())
             .flatten();
-        let (changed_tx, mut changed_rx) = mpsc::unbounded_channel();
+        let (changed_tx, changed_rx) = mpsc::unbounded_channel();
         let (mcp, mcp_warning) = Mcp::open(&dir, &cfg.app_version, changed_tx);
         let attach_settings = AttachmentSettings::load(&dir);
         let (prompts, prompts_warning) =
@@ -230,18 +311,14 @@ impl Engine {
         workstyle.set_roots(&scopes);
         {
             let (ws, n) = (workstyle.clone(), node.clone());
-            blocking(move || ws.refresh_node(&n)).await?;
+            blocking(&dir, move || ws.refresh_node(&n)).await?;
         }
 
         let (pairing, warning) = Pairing::load(&dir);
         let (task_store, task_warnings) = TaskStore::open(&dir);
         let (call_store, call_warnings) = CallStore::open(&dir);
         let (mode_store, mode, mode_warning) = ModeStore::open(&dir);
-        let listener = bind(cfg.port).await?;
-        let port = listener
-            .local_addr()
-            .map_err(|e| EngineError::Io(e.to_string()))?
-            .port();
+        let (listener, port) = bind(cfg.port, FIRST_PORT..=LAST_PORT).await?;
 
         let (events, _) = broadcast::channel(1024);
         let shared = Arc::new(
@@ -259,13 +336,16 @@ impl Engine {
         );
         let web = crate::web::Web::new(web_settings, &cfg.app_version);
         let _ = shared.web.set(web.clone());
-        node.set_web_policy(web.policy())?;
+        let (n, policy) = (node.clone(), web.policy());
+        step(&dir, move || n.set_web_policy(policy)).await?;
         let cfg_elevated = cfg.elevated;
         let p_dir = dir.clone();
         let p_shared = shared.clone();
         let p_node = node.clone();
-        let (procs, procs_warning) =
-            blocking(move || Procs::open(&p_dir, p_shared, p_node, cfg_elevated)).await?;
+        let (procs, procs_warning) = blocking(&dir, move || {
+            Procs::open(&p_dir, p_shared, p_node, cfg_elevated)
+        })
+        .await?;
         let (core_tx, core_rx) = mpsc::channel(256);
         let (shutdown, shutdown_rx) = watch::channel(false);
         // The access level of each chat and the size of a result for each
@@ -303,46 +383,14 @@ impl Engine {
         );
         // A change in the servers' tools: the node learns the new list, and
         // the instruction block is sent again when its text changed.
-        let servers = {
-            let (node, mcp, shared, core_tx) =
-                (node.clone(), mcp.clone(), shared.clone(), core_tx.clone());
-            tokio::spawn(async move {
-                while changed_rx.recv().await.is_some() {
-                    while changed_rx.try_recv().is_ok() {}
-                    let tools = mcp.external_tools();
-                    let blocked = mcp.blocked_servers();
-                    let signed_out = mcp.signin_servers();
-                    let n = node.clone();
-                    let scopes = blocking(move || {
-                        n.set_external_tools(tools)?;
-                        n.set_blocked_servers(blocked)?;
-                        n.set_signin_servers(signed_out)?;
-                        n.scopes()
-                    })
-                    .await;
-                    let Ok(Ok(scopes)) = scopes else {
-                        continue;
-                    };
-                    let extras = node.extra_tools().unwrap_or_default();
-                    let web_on = shared.web.get().is_none_or(|w| w.settings().enabled);
-                    let instructions = instructions_for(
-                        &scopes,
-                        shared.ai_home.as_deref(),
-                        &mcp.catalogue(),
-                        web_on,
-                        &extras,
-                    );
-                    shared.workstyle.set_roots(&scopes);
-                    let _ = core_tx
-                        .send(CoreMsg::Api(Api::ScopesChanged {
-                            instructions,
-                            commands_on: commands_on(&scopes),
-                        }))
-                        .await;
-                    shared.emit(EngineEvent::ServersChanged {});
-                }
-            })
-        };
+        let servers = tokio::spawn(watch_servers(
+            changed_rx,
+            dir.clone(),
+            node.clone(),
+            mcp.clone(),
+            shared.clone(),
+            core_tx.clone(),
+        ));
         let accept = tokio::spawn(link::accept_loop(
             shared.clone(),
             listener,
@@ -646,7 +694,7 @@ impl Engine {
     /// The granted folders.
     pub async fn scopes(&self) -> Result<Vec<Scope>, EngineError> {
         let n = self.node.clone();
-        Ok(blocking(move || n.scopes()).await??)
+        step(&self.dir, move || n.scopes()).await
     }
 
     async fn scopes_changed(&self) -> Result<(), EngineError> {
@@ -679,14 +727,14 @@ impl Engine {
     pub async fn find_program(&self, name: &str) -> Result<Option<String>, EngineError> {
         let n = self.node.clone();
         let name = name.to_owned();
-        Ok(blocking(move || n.find_program(&name)).await??)
+        step(&self.dir, move || n.find_program(&name)).await
     }
 
     pub async fn add_scope(&self, path: &str, access: Access) -> Result<Scope, EngineError> {
         let before = self.scopes().await?;
         let n = self.node.clone();
         let p = path.to_owned();
-        let scope = blocking(move || n.add_scope(&p, access)).await??;
+        let scope = step(&self.dir, move || n.add_scope(&p, access)).await?;
         let after = self.scopes().await?;
         if instructions_for(
             &after,
@@ -706,19 +754,18 @@ impl Engine {
                 .find(|s| s.path == scope.path)
                 .map(|s| s.access);
             let p = scope.path.clone();
-            blocking(move || match earlier {
+            step(&self.dir, move || match earlier {
                 Some(old) => n.add_scope(&p, old).map(|_| ()),
                 None => n.remove_scope(&p).map(|_| ()),
             })
-            .await??;
+            .await?;
             return Err(EngineError::Refused(format!(
                 "Galamay cannot grant more folders: the list of granted folders it gives the AI \
                  would be longer than {MAX_INSTRUCTIONS_CHARS} characters. Remove a folder you no \
                  longer need, or grant a folder that holds several of them."
             )));
         }
-        self.scopes_changed().await?;
-        Ok(scope)
+        self.scopes_changed().await.map(|()| scope)
     }
 
     /// Switches commands on or off for a granted read and write folder
@@ -728,16 +775,15 @@ impl Engine {
     pub async fn set_commands(&self, path: &str, on: bool) -> Result<Scope, EngineError> {
         let n = self.node.clone();
         let p = path.to_owned();
-        let scope = blocking(move || n.set_commands(&p, on)).await??;
-        self.scopes_changed().await?;
-        Ok(scope)
+        let scope = step(&self.dir, move || n.set_commands(&p, on)).await?;
+        self.scopes_changed().await.map(|()| scope)
     }
 
     /// The AI's processes: this run's, running first, then the commands
     /// earlier runs of Galamay left open, from the journal.
     pub async fn processes(&self) -> Result<Vec<ProcessInfo>, EngineError> {
         let p = self.procs.clone();
-        blocking(move || p.list()).await
+        blocking(&self.dir, move || p.list()).await
     }
 
     /// Up to `max` lines (at most 2,000) of a process's output from line
@@ -750,7 +796,7 @@ impl Engine {
     ) -> Result<OutputPage, EngineError> {
         let p = self.procs.clone();
         let id = id.to_owned();
-        blocking(move || p.output(&id, from, max))
+        blocking(&self.dir, move || p.output(&id, from, max))
             .await?
             .map_err(EngineError::Refused)
     }
@@ -759,7 +805,7 @@ impl Engine {
     pub async fn stop_process(&self, id: &str) -> Result<(), EngineError> {
         let p = self.procs.clone();
         let id = id.to_owned();
-        blocking(move || p.stop(&id))
+        blocking(&self.dir, move || p.stop(&id))
             .await?
             .map_err(EngineError::Refused)
     }
@@ -771,7 +817,7 @@ impl Engine {
     pub async fn restart_process(&self, id: &str) -> Result<(), EngineError> {
         let p = self.procs.clone();
         let id = id.to_owned();
-        blocking(move || p.restart_by_user(&id))
+        blocking(&self.dir, move || p.restart_by_user(&id))
             .await?
             .map_err(EngineError::Refused)
     }
@@ -810,7 +856,9 @@ impl Engine {
                 "The chat that started it is not open, so nothing was sent.".into(),
             )
         };
-        let tab = p.tab.ok_or_else(not_open)?;
+        // Only a process of an earlier run has no tab; a tab that does not
+        // exist is answered as one that is not open.
+        let tab = p.tab.unwrap_or(TabId::MIN);
         let stands = if p.running {
             "it is still running".to_owned()
         } else if let Some(code) = p.exit_code {
@@ -832,7 +880,8 @@ impl Engine {
             by_user: true,
             reply,
         })
-        .await?
+        .await
+        .and_then(std::convert::identity)
         .map(|_| ())
         .map_err(|e| match e {
             EngineError::UnknownTab(_) => not_open(),
@@ -844,7 +893,7 @@ impl Engine {
     pub async fn more_time(&self, id: &str, secs: u64) -> Result<(), EngineError> {
         let p = self.procs.clone();
         let id = id.to_owned();
-        blocking(move || p.more_time(&id, secs))
+        blocking(&self.dir, move || p.more_time(&id, secs))
             .await?
             .map_err(EngineError::Refused)
     }
@@ -854,7 +903,7 @@ impl Engine {
     pub async fn to_background(&self, id: &str) -> Result<(), EngineError> {
         let p = self.procs.clone();
         let id = id.to_owned();
-        blocking(move || p.to_background(&id))
+        blocking(&self.dir, move || p.to_background(&id))
             .await?
             .map_err(EngineError::Refused)
     }
@@ -864,7 +913,7 @@ impl Engine {
     pub async fn set_process_limit(&self, id: &str, secs: Option<u64>) -> Result<(), EngineError> {
         let p = self.procs.clone();
         let id = id.to_owned();
-        blocking(move || p.set_limit(&id, secs))
+        blocking(&self.dir, move || p.set_limit(&id, secs))
             .await?
             .map_err(EngineError::Refused)
     }
@@ -892,7 +941,7 @@ impl Engine {
         }
         let m = self.mcp.clone();
         let handle = tokio::runtime::Handle::current();
-        blocking(move || {
+        blocking(&self.dir, move || {
             let _enter = handle.enter();
             m.set_config(config)
         })
@@ -929,7 +978,7 @@ impl Engine {
         self.web.set_settings(new.clone());
         let n = self.node.clone();
         let policy = new.policy();
-        blocking(move || n.set_web_policy(policy)).await??;
+        step(&self.dir, move || n.set_web_policy(policy)).await?;
         if was_on != new.enabled {
             // The instruction block lists the web tools only while they are on.
             self.scopes_changed().await?;
@@ -1028,7 +1077,7 @@ impl Engine {
     /// Replaces the roles. A chat that has one keeps it as it was given.
     pub async fn set_roles(&self, list: Vec<crate::Role>) -> Result<(), EngineError> {
         let p = self.roles.clone();
-        blocking(move || p.set(list))
+        blocking(&self.dir, move || p.set(list))
             .await?
             .map_err(|why| EngineError::Refused(format!("Nothing was saved: {why}.")))
     }
@@ -1057,8 +1106,9 @@ impl Engine {
             .chats
             .set_role(chat, label, role.as_ref())
             .map_err(EngineError::Refused)?;
-        self.access_changed(Some(chat.to_owned())).await?;
-        Ok(note)
+        self.access_changed(Some(chat.to_owned()))
+            .await
+            .map(|()| note)
     }
 
     /// The user's own commands (section 6, "Your own commands"), in their
@@ -1071,7 +1121,7 @@ impl Engine {
     /// call always uses the list as it is then.
     pub async fn set_my_commands(&self, list: Vec<crate::SavedCommand>) -> Result<(), EngineError> {
         let p = self.my_commands.clone();
-        blocking(move || p.set(list))
+        blocking(&self.dir, move || p.set(list))
             .await?
             .map_err(|why| EngineError::Refused(format!("Nothing was saved: {why}.")))?;
         self.core_tx
@@ -1102,7 +1152,7 @@ impl Engine {
     /// fails.
     pub async fn set_hooks(&self, list: Vec<crate::SavedHook>) -> Result<(), EngineError> {
         let n = self.node.clone();
-        let scopes = blocking(move || n.scopes()).await??;
+        let scopes = step(&self.dir, move || n.scopes()).await?;
         let refuse = |why: String| EngineError::Refused(format!("Nothing was saved: {why}."));
         let old = self.hooks.list();
         if let Some(why) = crate::hooks::save_problem(&old, &list, &scopes) {
@@ -1124,7 +1174,9 @@ impl Engine {
             }
         }
         let store = self.hooks.clone();
-        blocking(move || store.set(list)).await?.map_err(refuse)?;
+        blocking(&self.dir, move || store.set(list))
+            .await?
+            .map_err(refuse)?;
         for l in &lines {
             self.shared.note("settings", None, None, l);
         }
@@ -1140,7 +1192,7 @@ impl Engine {
     /// Replaces the saved prompts; the extension is told at once.
     pub async fn set_prompts(&self, list: Vec<crate::SavedPrompt>) -> Result<(), EngineError> {
         let p = self.prompts.clone();
-        blocking(move || p.set(list))
+        blocking(&self.dir, move || p.set(list))
             .await?
             .map_err(|why| EngineError::Refused(format!("Nothing was saved: {why}.")))?;
         self.core_tx
@@ -1219,7 +1271,7 @@ impl Engine {
     ) -> Result<crate::workstyle::WorkStyleSettings, EngineError> {
         let ws = self.shared.workstyle.clone();
         let node = self.node.clone();
-        blocking(move || {
+        blocking(&self.dir, move || {
             let set = ws.set_settings(settings)?;
             ws.refresh_node(&node);
             Ok(set)
@@ -1232,7 +1284,7 @@ impl Engine {
     pub async fn skills(&self) -> Result<Vec<crate::skills::SkillInfo>, EngineError> {
         let ws = self.shared.workstyle.clone();
         let node = self.node.clone();
-        blocking(move || {
+        blocking(&self.dir, move || {
             ws.refresh_node(&node);
             ws.skills()
         })
@@ -1242,7 +1294,7 @@ impl Engine {
     /// The folder of the user's own skills, made if it is not there.
     pub async fn skills_folder(&self) -> Result<std::path::PathBuf, EngineError> {
         let ws = self.shared.workstyle.clone();
-        blocking(move || ws.ensure_skills_dir())
+        blocking(&self.dir, move || ws.ensure_skills_dir())
             .await?
             .map_err(EngineError::Io)
     }
@@ -1253,7 +1305,7 @@ impl Engine {
     pub async fn skill_folder(&self, folder: &str) -> Result<std::path::PathBuf, EngineError> {
         let ws = self.shared.workstyle.clone();
         let folder = folder.to_owned();
-        blocking(move || ws.skill_folder(&folder))
+        blocking(&self.dir, move || ws.skill_folder(&folder))
             .await?
             .map_err(EngineError::Refused)
     }
@@ -1261,7 +1313,7 @@ impl Engine {
     /// The user-wide instructions as written (empty when there are none).
     pub async fn user_instructions(&self) -> Result<String, EngineError> {
         let ws = self.shared.workstyle.clone();
-        blocking(move || ws.user_instructions()).await
+        blocking(&self.dir, move || ws.user_instructions()).await
     }
 
     /// Replaces the user-wide instructions: at most
@@ -1270,7 +1322,7 @@ impl Engine {
     pub async fn set_user_instructions(&self, text: &str) -> Result<(), EngineError> {
         let ws = self.shared.workstyle.clone();
         let text = text.to_owned();
-        blocking(move || ws.set_user_instructions(&text))
+        blocking(&self.dir, move || ws.set_user_instructions(&text))
             .await?
             .map_err(EngineError::Refused)
     }
@@ -1279,7 +1331,7 @@ impl Engine {
     /// "Open file".
     pub async fn user_instructions_file(&self) -> Result<std::path::PathBuf, EngineError> {
         let ws = self.shared.workstyle.clone();
-        blocking(move || ws.ensure_user_file())
+        blocking(&self.dir, move || ws.ensure_user_file())
             .await?
             .map_err(EngineError::Io)
     }
@@ -1347,8 +1399,7 @@ impl Engine {
             .chats
             .set_default(level)
             .map_err(EngineError::Refused)?;
-        self.access_changed(None).await?;
-        Ok(note)
+        self.access_changed(None).await.map(|()| note)
     }
 
     /// Every chat with a tab or with a level or plan switch of its own, with
@@ -1372,8 +1423,9 @@ impl Engine {
             .chats
             .set_level(chat, label, level)
             .map_err(EngineError::Refused)?;
-        self.access_changed(Some(chat.to_owned())).await?;
-        Ok(note)
+        self.access_changed(Some(chat.to_owned()))
+            .await
+            .map(|()| note)
     }
 
     /// Switches a group of tools on or off in one chat. The user's switch,
@@ -1390,8 +1442,9 @@ impl Engine {
             .chats
             .set_group(chat, label, group, on)
             .map_err(EngineError::Refused)?;
-        self.access_changed(Some(chat.to_owned())).await?;
-        Ok(note)
+        self.access_changed(Some(chat.to_owned()))
+            .await
+            .map(|()| note)
     }
 
     /// Turns plan mode on or off in one chat. The user's switch, made in
@@ -1404,8 +1457,9 @@ impl Engine {
             .chats
             .set_plan(chat, label, on)
             .map_err(EngineError::Refused)?;
-        self.access_changed(Some(chat.to_owned())).await?;
-        Ok(note)
+        self.access_changed(Some(chat.to_owned()))
+            .await
+            .map(|()| note)
     }
 
     /// The plans the AI sent that the user has not answered.
@@ -1427,8 +1481,9 @@ impl Engine {
             .chats
             .answer_plan(chat, seq, approve, note)
             .map_err(EngineError::Refused)?;
-        self.access_changed(Some(chat.to_owned())).await?;
-        Ok(kept)
+        self.access_changed(Some(chat.to_owned()))
+            .await
+            .map(|()| kept)
     }
 
     async fn label_of_chat(
@@ -1464,13 +1519,14 @@ impl Engine {
         let was = self.extra_tools();
         crate::extras::save(&self.dir, &settings).map_err(EngineError::Io)?;
         let n = self.node.clone();
-        blocking(move || n.set_extra_tools(settings)).await??;
+        step(&self.dir, move || n.set_extra_tools(settings)).await?;
         if was != settings {
             self.scopes_changed().await?;
-            self.core_tx
+            return self
+                .core_tx
                 .send(CoreMsg::Api(Api::ExtraToolsChanged { settings }))
                 .await
-                .map_err(|_| EngineError::Stopped)?;
+                .map_or(Err(EngineError::Stopped), |()| Ok(settings));
         }
         Ok(settings)
     }
@@ -1532,7 +1588,7 @@ impl Engine {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = settings;
         if !settings.enabled && was.enabled {
-            self.control.apply(false).await?;
+            return self.control.apply(false).await.map(|()| settings);
         }
         Ok(settings)
     }
@@ -1597,7 +1653,7 @@ impl Engine {
         settings: ProcessSettings,
     ) -> Result<ProcessSettings, EngineError> {
         let p = self.procs.clone();
-        blocking(move || p.set_settings(settings))
+        blocking(&self.dir, move || p.set_settings(settings))
             .await?
             .map_err(EngineError::Refused)
     }
@@ -1606,7 +1662,7 @@ impl Engine {
     /// Returns how many files were deleted.
     pub async fn clear_process_logs(&self) -> Result<usize, EngineError> {
         let p = self.procs.clone();
-        blocking(move || p.clear_logs()).await
+        blocking(&self.dir, move || p.clear_logs()).await
     }
 
     /// Removes a granted folder. Returns whether it was granted. See
@@ -1628,7 +1684,7 @@ impl Engine {
     pub async fn scope_removal(&self, path: &str) -> Result<ScopeRemoval, EngineError> {
         let n = self.node.clone();
         let p = path.to_owned();
-        Ok(blocking(move || n.scope_removal(&p)).await??)
+        step(&self.dir, move || n.scope_removal(&p)).await
     }
 
     /// Removes the grant named by `path`, like [`Engine::remove_scope`], and
@@ -1637,7 +1693,7 @@ impl Engine {
     pub async fn remove_scope_report(&self, path: &str) -> Result<ScopeRemoval, EngineError> {
         let n = self.node.clone();
         let p = path.to_owned();
-        let report = blocking(move || n.remove_scope_report(&p)).await??;
+        let report = step(&self.dir, move || n.remove_scope_report(&p)).await?;
         if !report.changes.is_empty() {
             self.scopes_changed().await?;
         }
@@ -1649,7 +1705,7 @@ impl Engine {
     /// task's goal and latest state (section 9, "Engine restart").
     pub async fn tasks(&self) -> Result<Vec<TaskSummary>, EngineError> {
         let n = self.node.clone();
-        let journal = blocking(move || n.tasks()).await??;
+        let journal = step(&self.dir, move || n.tasks()).await?;
         let records = self.shared.task_store().all();
         Ok(summaries(records, journal))
     }
@@ -1689,7 +1745,7 @@ impl Engine {
     pub async fn journal(&self, task: &str) -> Result<Vec<JournalEntry>, EngineError> {
         let n = self.node.clone();
         let t = task.to_owned();
-        Ok(blocking(move || n.journal(&t)).await??)
+        step(&self.dir, move || n.journal(&t)).await
     }
 
     /// Undoes a task, or one step of it. An open task is stopped first
@@ -1974,3 +2030,6 @@ fn web_changes(
     }
     (lines, loosens)
 }
+
+#[cfg(test)]
+mod rest_tests;

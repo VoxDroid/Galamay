@@ -210,14 +210,19 @@ impl Store {
         };
         let failed = |e: std::io::Error| format!("the scheduled messages could not be saved ({e})");
         let file = dir.join(UNATTENDED_FILE);
-        if self.damaged && file.exists() {
-            std::fs::rename(&file, free_name(dir, DAMAGED_FILE)).map_err(failed)?;
-        }
+        let aside = if self.damaged && file.exists() {
+            std::fs::rename(&file, free_name(dir, DAMAGED_FILE))
+        } else {
+            Ok(())
+        };
         let tmp = dir.join(format!("{UNATTENDED_FILE}.tmp"));
-        let bytes = serde_json::to_vec_pretty(&self.data).map_err(|e| e.to_string())?;
-        // The bytes are on the disk before the name points at them.
-        std::fs::File::create(&tmp)
-            .and_then(|mut f| f.write_all(&bytes).and_then(|()| f.sync_all()))
+        aside
+            .and_then(|()| serde_json::to_vec_pretty(&self.data).map_err(std::io::Error::from))
+            // The bytes are on the disk before the name points at them.
+            .and_then(|bytes| {
+                std::fs::File::create(&tmp)
+                    .and_then(|mut f| f.write_all(&bytes).and_then(|()| f.sync_all()))
+            })
             .and_then(|()| std::fs::rename(&tmp, &file))
             .map_err(failed)?;
         self.damaged = false;
