@@ -837,3 +837,84 @@ async fn what_the_engine_refuses_is_told_and_changes_nothing() {
     refused(core.skills_folder().await.unwrap_err());
     env.stop().await;
 }
+
+/// Runs a background command again and returns once it is listed as running
+/// with no process id yet: Galamay is between noting it and the system having
+/// started it.
+async fn starting_again(env: &Env, id: &str) -> tokio::task::JoinHandle<Result<(), AppError>> {
+    loop {
+        let core = env.core.clone();
+        let again = id.to_owned();
+        let restart = tokio::spawn(async move { core.restart_process(&again).await });
+        while !restart.is_finished() {
+            let all = env.core.processes().await.unwrap();
+            if all[0].running && all[0].pid.is_none() {
+                return restart;
+            }
+        }
+        restart.await.unwrap().unwrap();
+    }
+}
+
+/// A folder where one command runs in the background, and its id.
+async fn a_background_command(env: &mut Env) -> (Client, String) {
+    let mut c = commands_chat(env).await;
+    let mut call = proc_run(env, "r", long_command(), true);
+    call["args"]["until"] = json!("ready");
+    c.calls(1, 1, json!([call])).await;
+    env.pending_task().await;
+    let (task, call) = waiting_call(env).await;
+    env.core.decide(allow(&task, &call)).await.unwrap();
+    c.deliver_next(1).await;
+    let id = env.core.processes().await.unwrap()[0].id.clone();
+    (c, id)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "fails until the engine keeps a stop that arrives while a command is being started"]
+async fn a_stop_that_arrives_while_a_command_is_being_started_ends_it() {
+    let mut env = Env::new().await;
+    let (_client, id) = a_background_command(&mut env).await;
+    let restart = starting_again(&env, &id).await;
+    env.core.stop_process(&id).await.unwrap();
+    restart.await.unwrap().unwrap();
+    until(async || env.core.running_processes().await == 0).await;
+    env.stop().await;
+}
+
+/// How long quitting takes when it comes right after a command was allowed.
+async fn quit_right_after_allowing_a_command() -> std::time::Duration {
+    let mut env = Env::new().await;
+    let mut c = commands_chat(&mut env).await;
+    let mut call = proc_run(&env, "r", long_command(), true);
+    call["args"]["until"] = json!("never");
+    c.calls(1, 1, json!([call])).await;
+    env.pending_task().await;
+    let (task, call) = waiting_call(&env).await;
+    env.core.decide(allow(&task, &call)).await.unwrap();
+    while env.core.running_processes().await == 0 {
+        tokio::task::yield_now().await;
+    }
+    let begun = std::time::Instant::now();
+    env.core.shutdown().await;
+    begun.elapsed()
+}
+
+/// The stop arrives while the system starts the command only when the
+/// computer is busy, so many run at once.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "fails until the engine keeps a stop that arrives while a command is being started"]
+async fn quitting_while_a_command_is_being_started_does_not_wait_for_it() {
+    for _ in 0..3 {
+        let all: Vec<_> = (0..64)
+            .map(|_| tokio::spawn(quit_right_after_allowing_a_command()))
+            .collect();
+        for one in all {
+            let took = one.await.unwrap();
+            assert!(
+                took < std::time::Duration::from_secs(10),
+                "quitting took {took:?}"
+            );
+        }
+    }
+}
