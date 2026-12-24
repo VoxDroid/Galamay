@@ -396,6 +396,39 @@ fn an_open_step_of_each_kind_is_closed_with_what_is_known() {
                 left: &[],
             },
             Case {
+                name: "an archive whose folder name is held and not yet taken",
+                setup: |d| {
+                    d.file("temp/f", "x");
+                    d.folder("out");
+                    (extracting(d), None)
+                },
+                status: FAILED,
+                note: "Nothing was left behind",
+                left: &[],
+            },
+            Case {
+                name: "an archive beside a folder of the user's under its name",
+                setup: |d| {
+                    d.file("temp/f", "x");
+                    d.file("out/theirs", "t");
+                    (extracting(d), None)
+                },
+                status: FAILED,
+                note: "Nothing was left behind",
+                left: &["out/", "out/theirs=t"],
+            },
+            Case {
+                name: "rename of a folder, a reservation at the target",
+                setup: |d| {
+                    d.file("a/f", "x");
+                    d.folder("b");
+                    (moving(d, true), rename())
+                },
+                status: FAILED,
+                note: "still at the original place",
+                left: &["a/", "a/f=x"],
+            },
+            Case {
                 name: "an archive that was not unpacked and has no temporary",
                 setup: |d| {
                     let r = json!({"op": "extract", "path": d.p("out"), "temp": d.p("temp"),
@@ -428,6 +461,10 @@ fn an_open_step_of_each_kind_is_closed_with_what_is_known() {
             },
         ],
     );
+}
+
+fn extracting(d: &Disk) -> Value {
+    json!({"op": "extract", "path": d.p("out"), "temp": d.p("temp"), "fingerprint": "none"})
 }
 
 fn written(d: &Disk) -> Value {
@@ -556,6 +593,39 @@ fn an_undo_that_was_open_is_judged_by_what_it_left() {
                 status: DONE,
                 note: "can be undone again",
                 left: &["new=made"],
+            },
+            Case {
+                name: "an extracted folder half put back, its name held",
+                setup: |d| {
+                    d.file("aside/changed", "c");
+                    d.folder("out");
+                    (extracting(d), aside(d))
+                },
+                status: DONE,
+                note: "so it was kept",
+                left: &["out/", "out/changed=c"],
+            },
+            Case {
+                name: "a new file half put back, its name held",
+                setup: |d| {
+                    d.file("aside", "made and more");
+                    d.file("new", "");
+                    (written(d), aside(d))
+                },
+                status: DONE,
+                note: "can be undone again",
+                left: &["new=made and more"],
+            },
+            Case {
+                name: "a new file aside unchanged, its name still held",
+                setup: |d| {
+                    d.file("aside", "made");
+                    d.file("new", "");
+                    (written(d), aside(d))
+                },
+                status: UNDONE,
+                note: "counts as undone",
+                left: &[],
             },
             Case {
                 name: "a new file already removed",

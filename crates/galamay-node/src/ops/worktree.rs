@@ -222,3 +222,31 @@ impl Inner {
         )
     }
 }
+
+#[cfg(test)]
+mod refusal_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[test]
+    fn no_worktree_is_touched_once_git_is_gone() {
+        let d = tempfile::tempdir().unwrap();
+        let (node, _) = crate::Node::open(d.path().join("data")).unwrap();
+        let mut inner = node.lock().unwrap();
+        let _gone = crate::fault::arm("git.find", &inner.data_dir, 0, std::io::ErrorKind::NotFound);
+        let request: Request =
+            serde_json::from_value(serde_json::json!({"id": "c1", "tool": "git.worktree_add"}))
+                .unwrap();
+        let top = d.path();
+        let added = inner
+            .op_worktree_add("t", &request, "s", top, top, "w", "HEAD", "HEAD")
+            .unwrap_err();
+        let removed = inner
+            .op_worktree_remove("t", &request, "s", top, "w", None)
+            .unwrap_err();
+        for why in [added, removed] {
+            assert!(why.body.starts_with("Git was not found"), "{}", why.body);
+        }
+        assert!(!top.join(".galamay").exists());
+    }
+}

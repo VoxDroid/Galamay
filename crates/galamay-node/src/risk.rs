@@ -776,7 +776,7 @@ impl Scanner {
                             self.ansi_quoted();
                         }
                         // `$$`, `$?` and `$^` are variables of PowerShell.
-                        Some(n @ ('$' | '?' | '^')) if d == Dialect::Ps => {
+                        Some(n) if d == Dialect::Ps && matches!(n, '$' | '?' | '^') => {
                             self.i += 1;
                             self.word.extend(['$', n]);
                         }
@@ -953,9 +953,10 @@ impl Scanner {
         self.d == Dialect::Ps
             && self.word == "--%"
             && (self.cmd.called || !self.cmd.words.is_empty())
-            && self.i >= 5
-            && self.c[self.i - 4..self.i - 1] == ['-', '-', '%']
-            && self.c[self.i - 5].is_whitespace()
+            && matches!(
+                self.c.get(..self.i),
+                Some([.., before, '-', '-', '%', _]) if before.is_whitespace()
+            )
     }
 
     /// After `--%`: the rest of the line goes to the program as it stands.
@@ -7126,5 +7127,23 @@ mod tests {
             ("sh", &["-c", "A=1 ls"], Caution),
             ("sh", &["-c", "RUSTC_WRAPPER=./x cargo metadata"], Caution),
         ]);
+    }
+
+    #[test]
+    fn what_looks_like_the_stop_of_parsing_and_is_not_hides_nothing() {
+        use CommandClass::Dangerous;
+        const AFTER: &str = "Remove-Item -Recurse -Force C:\\";
+        for before in ["--% x; ", "&--% x; ", "echo 'a'<b; "] {
+            let text = format!("{before}{AFTER}");
+            check(&[("pwsh", &["-Command", &text], Dangerous)]);
+        }
+        for line in ["echo $$; rm -rf /", "echo $?; rm -rf /"] {
+            check(&[("bash", &["-c", line], Dangerous)]);
+        }
+    }
+
+    #[test]
+    fn an_entry_of_no_words_gives_no_command() {
+        assert_eq!(ps_entry(&[]), None);
     }
 }

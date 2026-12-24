@@ -30,6 +30,9 @@ All notable changes to Galamay. The format follows
   is approved now.
 - A note typed for one plan stayed in the box when the AI sent a newer plan. Each
   plan starts with an empty note now.
+- Unpacking an archive could replace a file that was made under the new folder's
+  name while it was unpacking (Windows). That file is now left as it is, and
+  nothing is unpacked there.
 
 ## [0.4.0] - 2026-12-23
 

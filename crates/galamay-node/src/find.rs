@@ -417,10 +417,10 @@ pub(crate) fn op_tree(
             } else if f.is_dir {
                 "/".to_string()
             } else {
-                match fs::symlink_metadata(&f.path) {
-                    Ok(m) => format!(" ({})", crate::text::bytes(m.len())),
-                    Err(_) => String::new(),
-                }
+                // Nothing is said of a file that is gone meanwhile.
+                fs::symlink_metadata(&f.path)
+                    .map(|m| format!(" ({})", crate::text::bytes(m.len())))
+                    .unwrap_or_default()
             };
             lines.push(format!(
                 "{}{}{what}",

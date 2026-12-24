@@ -480,4 +480,18 @@ mod tests {
         assert!(s.starts_with(&"x".repeat(10)));
         assert!(s.contains("50 characters in all"), "{s}");
     }
+
+    /// Only the extra tools are planned here; anything else is refused.
+    #[test]
+    fn a_tool_that_is_no_extra_is_not_planned() {
+        let d = tempfile::tempdir().unwrap();
+        let (node, _) = crate::Node::open(d.path().join("data")).unwrap();
+        let request: Request =
+            serde_json::from_value(serde_json::json!({"id": "c1", "tool": "sys.nothing"})).unwrap();
+        let why = node.lock().unwrap().plan_extra_on(&request, false);
+        assert_eq!(
+            why.err().as_deref(),
+            Some("There is no tool named `sys.nothing`.")
+        );
+    }
 }
