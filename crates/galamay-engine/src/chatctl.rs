@@ -1358,6 +1358,19 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_to_another_plan_leaves_the_waiting_one() {
+        let c = ChatControls::in_memory();
+        c.set_plan("a", None, true).unwrap();
+        waiting_plan(&c, "a", 7);
+        for approve in [true, false] {
+            let why = c.answer_plan("a", 6, approve, Some("no")).unwrap_err();
+            assert!(why.contains("already answered or taken back"), "{why}");
+        }
+        assert_eq!(answer_in(&c, "a"), None);
+        assert!(c.ceiling_of("a").plan);
+    }
+
+    #[test]
     fn an_answer_that_was_given_is_not_changed_by_what_comes_after_it() {
         let c = ChatControls::in_memory();
         c.set_plan("a", None, true).unwrap();

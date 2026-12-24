@@ -27,11 +27,18 @@ pub(crate) fn fill_random_in(data: &Path, buf: &mut [u8]) -> Result<(), EngineEr
 /// (section 2, "Pairing"). Rejection sampling keeps every code equally
 /// likely.
 pub(crate) fn pairing_code(data: &Path) -> Result<String, EngineError> {
+    code_from(|b| fill_random_in(data, b))
+}
+
+/// The code, from random bytes as `fill` gives them.
+fn code_from(
+    mut fill: impl FnMut(&mut [u8]) -> Result<(), EngineError>,
+) -> Result<String, EngineError> {
     // 4_294_000_000 is the largest multiple of 1_000_000 that fits in u32.
     const LIMIT: u32 = 4_294_000_000;
     loop {
         let mut b = [0u8; 4];
-        fill_random_in(data, &mut b)?;
+        fill(&mut b)?;
         let n = u32::from_le_bytes(b);
         if n < LIMIT {
             return Ok(format!("{:06}", n % 1_000_000));

@@ -1,6 +1,8 @@
 //! What the core does when a connected program, its task or its call is gone
 //! by the time something about it arrives.
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::io::ErrorKind::Other;
 use std::sync::atomic::Ordering;
 
@@ -205,4 +207,22 @@ async fn a_call_taken_back_with_nothing_running_is_not_answered_twice() {
     r.core.program_batch_done(&task);
     assert_eq!(answer_of(&r, &s, "c1"), None);
     assert!(!r.core.programs[&s].taken_back);
+}
+
+#[tokio::test]
+async fn a_call_that_waits_behind_an_ended_task_is_answered_as_ended() {
+    let (mut r, s) = connected();
+    write(&mut r, &s, 1, "a.txt");
+    let task = waiting(&mut r, &s).await;
+    r.core.tasks.get_mut(&task).unwrap().state = TaskState::Stopped;
+    let p = r.core.programs.get_mut(&s).unwrap();
+    p.current = None;
+    p.queue.push_back(Call {
+        id: CallId::for_position(1),
+        tool: "fs.list".into(),
+        args: Map::new(),
+    });
+    r.core.program_next(&s);
+    assert_eq!(answer_of(&r, &s, "c1"), Some(ENDED.to_owned()));
+    assert!(r.core.programs[&s].queue.is_empty());
 }

@@ -475,3 +475,110 @@ async fn a_step_left_out_by_the_stop_of_a_waiting_batch_marks_the_batch() {
     assert!(r.core.tasks[&task].batch.is_none());
     assert_eq!(r.core.tabs[&1].open_task, None);
 }
+
+#[tokio::test]
+async fn the_allow_list_lets_only_a_command_that_may_go_by_it() {
+    let mut r = super::edges::with_rules();
+    let count = if cfg!(windows) { "-n" } else { "-c" };
+    let ping = super::edges::call(
+        "c1",
+        "proc.run",
+        json!({"program": "ping", "args": [count, "1", "127.0.0.1"],
+            "cwd": super::rig::fwd(r.root.path())}),
+    );
+    r.calls(1, 1, json!([ping]));
+    let approval = r.message("approval").await;
+    let task = approval["task"].as_str().unwrap().to_owned();
+    let call = super::edges::decided(&r, &task, "c1");
+    answer(&mut r, |reply| Api::AllowAlways {
+        task: task.clone(),
+        call,
+        any_args: false,
+        reply,
+    })
+    .unwrap();
+    let rules = r.core.rules.clone();
+    let batch = r.core.tasks[&task].batch.as_ref().unwrap();
+    let plan = batch.calls[0].plan.clone().unwrap();
+    let decides = |p: &Planned| auto_rule(ApprovalMode::Auto, p, &rules).is_some();
+    assert!(decides(&plan), "{plan:?}");
+    assert!(auto_rule(ApprovalMode::Manual, &plan, &rules).is_none());
+    // A plan that needs no approval has nothing for a rule to decide.
+    let mut other = plan.clone();
+    other.verdict = Verdict::Allowed;
+    assert!(!decides(&other));
+    // Tainted work does not go by itself where the plan says so.
+    let mut other = plan.clone();
+    other.tainted = true;
+    other.auto_run = Some("why".into());
+    assert!(!decides(&other));
+}
+
+/// A change the plan blocks holds back the changes after it, not the reads.
+#[tokio::test]
+async fn a_blocked_change_is_the_one_the_later_changes_are_skipped_after() {
+    let mut r = Rig::ready();
+    r.grant();
+    let outside = tempfile::tempdir().unwrap();
+    let path = format!("{}/x.txt", super::rig::fwd(outside.path()));
+    let blocked = json!({"id": "w0", "tool": "fs.write",
+        "args": {"path": path, "content": "x"}});
+    let write = r.write("w1", "a.txt");
+    let list = r.list("l1");
+    r.calls(1, 1, json!([blocked, write, list]));
+    let sent = text(&mut r).await;
+    let got = super::edges::result_of(&sent, "w0");
+    assert!(got.contains("status=blocked]"), "{sent}");
+    let got = super::edges::result_of(&sent, "w1");
+    assert!(got.contains("status=skipped]"), "{sent}");
+    let got = super::edges::result_of(&sent, "l1");
+    assert!(got.contains("status=ok]"), "{sent}");
+    assert!(!outside.path().join("x.txt").exists());
+    assert!(!r.root.path().join("a.txt").exists());
+}
+
+/// A batch decided partly by the mode keeps and takes back its decisions
+/// whether or not the cards are still held.
+#[tokio::test]
+async fn decisions_by_mode_are_kept_and_taken_back_without_cards() {
+    let mut r = Rig::ready();
+    let (task, _) = r.waiting_write().await;
+    let by_mode = |r: &mut Rig| {
+        let t = r.core.tasks.get_mut(&task).unwrap();
+        t.cards.clear();
+        let c = &mut t.batch.as_mut().unwrap().calls[0];
+        c.by_mode = Some(ApprovalMode::Bypass);
+        c.decision = Some((true, Remember::Once));
+    };
+    // Bypass still allows it.
+    by_mode(&mut r);
+    r.core.mode = ApprovalMode::Bypass;
+    r.core.take_back_by_mode();
+    let call = &r.core.tasks[&task].batch.as_ref().unwrap().calls[0];
+    assert_eq!(call.by_mode, Some(ApprovalMode::Bypass));
+    assert!(call.decision.is_some());
+    // Manual does not: it is offered again.
+    by_mode(&mut r);
+    r.core.mode = ApprovalMode::Manual;
+    settle(&mut r);
+    r.core.take_back_by_mode();
+    let call = &r.core.tasks[&task].batch.as_ref().unwrap().calls[0];
+    assert!(call.by_mode.is_none() && call.decision.is_none());
+    assert_eq!(r.sent_of("approval").len(), 1);
+    // Raised again, it runs, card or no card.
+    bypass(&mut r);
+    let sent = text(&mut r).await;
+    assert!(sent.contains("status=ok]"), "{sent}");
+}
+
+#[test]
+fn a_restart_that_was_refused_leaves_a_plan_that_is_not_blocked_as_it_is() {
+    let plan = super::plan(&[]);
+    let mut plans = [plan.clone(), plan.clone()];
+    plans[1].verdict = Verdict::Blocked;
+    let why = Restart::Refused("no such process".into());
+    let again = Restart::Refused("no such process".into());
+    apply_restarts(&mut plans, &[why, again]);
+    assert_eq!(plans[0].reason, plan.reason);
+    assert_eq!(plans[1].reason, "no such process");
+}

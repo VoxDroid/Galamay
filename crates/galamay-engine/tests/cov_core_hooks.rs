@@ -18,11 +18,20 @@ async fn engine() -> (tempfile::TempDir, Engine) {
 #[tokio::test]
 async fn a_save_that_does_not_come_back_says_the_engine_stopped() {
     let (data, engine) = engine().await;
-    let fails = galamay_node::fault::arm("engine.step", data.path(), 0, Other);
-    let got = engine.set_hooks(Vec::new()).await;
-    assert_eq!(fails.fired(), 1);
-    assert!(matches!(got, Err(EngineError::Stopped)), "{got:?}");
-    assert!(!data.path().join(HOOKS_FILE).exists());
+    // Each step of the save in turn, until it gets through all of them.
+    let mut steps = 0;
+    loop {
+        let fails = galamay_node::fault::arm("engine.step", data.path(), steps, Other);
+        let got = engine.set_hooks(Vec::new()).await;
+        if fails.fired() == 0 {
+            got.unwrap();
+            break;
+        }
+        assert!(matches!(got, Err(EngineError::Stopped)), "step {steps}");
+        assert!(!data.path().join(HOOKS_FILE).exists(), "step {steps}");
+        steps += 1;
+    }
+    assert_eq!(steps, 2);
     engine.stop().await;
 }
 

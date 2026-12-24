@@ -236,7 +236,8 @@ async fn a_picture_too_large_to_attach_is_said_to_be() {
 
 #[tokio::test]
 async fn a_result_too_large_for_a_file_stays_in_the_message() {
-    let r = Rig::ready();
+    let mut r = Rig::ready();
+    r.core.attach_settings.long_results_as_file = true;
     let req = request("c0", "fs.list", json!({}));
     let large = error_outcome(&req, "x".repeat(MAX_ATTACHMENT_BYTES as usize + 1));
     let large = Outcome {

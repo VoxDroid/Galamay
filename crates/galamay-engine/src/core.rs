@@ -2285,9 +2285,10 @@ impl Core {
                             Err(why) => {
                                 card_update = Some((CardStatus::Blocked, Some(why.clone())));
                                 c.refused = Some(why);
-                                if change {
-                                    blocked_before = Some(c.call.id.as_str().to_owned());
-                                }
+                                // A change that could not be shown holds
+                                // back the changes after it.
+                                let held = change.then_some(c.call.id.as_str().to_owned());
+                                blocked_before = blocked_before.take().or(held);
                             }
                             Ok(Some(pv)) => {
                                 // Section 7, "Approval modes": a call the mode
@@ -4597,10 +4598,9 @@ impl Core {
                 }
                 _ => format!("A task is working in this chat; a {what} would interrupt it."),
             };
-            let mut nothing = nothing.to_owned();
-            if let Some(first) = nothing.get_mut(..1) {
-                first.make_ascii_uppercase();
-            }
+            let mut letters = nothing.chars();
+            let first = letters.next().map(|c| c.to_ascii_uppercase());
+            let nothing: String = first.into_iter().chain(letters).collect();
             return refused(format!("{why} {nothing}."));
         }
         None

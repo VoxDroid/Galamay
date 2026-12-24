@@ -795,3 +795,17 @@ async fn an_earlier_message_that_may_still_arrive_keeps_the_chats_mark() {
         assert_eq!(r.core.alone(1), earlier.then_some("A task"), "{earlier}");
     }
 }
+
+/// While another message to the chat is still on its way, one that did not go
+/// in gives nothing back.
+#[tokio::test]
+async fn a_chat_is_not_given_back_while_another_message_is_on_its_way() {
+    let mut r = away();
+    let other = refused_here(&mut r, false, false);
+    let flight = refused_here(&mut r, false, true);
+    r.core.auto.flights.push(other);
+    r.core
+        .answered(flight, Err(EngineError::Refused("no".into())));
+    assert_eq!(r.core.alone(1), Some("A task"));
+    assert!(r.core.auto.store.data.unconfirmed.contains("chat1"));
+}
