@@ -1,10 +1,11 @@
+// @vitest-environment jsdom
 /**
  * Card and approval content comes from the user's computer and from model
  * output. These tests render the components and check that hostile content
  * comes out as escaped text, never as markup.
  */
 import { describe, expect, it } from 'vitest';
-import { render } from 'svelte/server';
+import { render } from './render-body.ts';
 import CardItem from '../../src/ui/components/CardItem.svelte';
 import TaskPanel from '../../src/ui/components/TaskPanel.svelte';
 import RawText from '../../src/ui/components/RawText.svelte';
@@ -38,7 +39,7 @@ const evilCard: Card = {
 function noMarkup(html: string): void {
   expect(html).not.toContain('<script');
   expect(html).not.toContain('<img');
-  expect(html).toContain('&lt;script>');
+  expect(html).toContain('&lt;script');
 }
 
 describe('side panel rendering', () => {
@@ -219,8 +220,8 @@ describe('approval buttons', () => {
     expect(html('write')).not.toContain('data-hold');
     for (const risk of ['delete', 'overwrite'] as const) {
       const b = html(risk);
-      expect(b).toMatch(/data-testid="allow-call" data-hold="true"/);
-      expect(b).toMatch(/data-testid="allow-all" data-hold="true"/);
+      expect(b).toMatch(/<button(?=[^>]*\sdata-hold="true")(?=[^>]*data-testid="allow-call")/);
+      expect(b).toMatch(/<button(?=[^>]*\sdata-hold="true")(?=[^>]*data-testid="allow-all")/);
       expect(b).toContain(risk === 'delete' ? 'Hold to delete' : 'Hold to replace file');
     }
   });

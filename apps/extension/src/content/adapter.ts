@@ -4107,7 +4107,8 @@ export class ChatAdapter {
       this.unstall();
       this.hooks.onStream?.(turn, text);
     }
-    const marker = this.doneMarker(el);
+    const markerAt = this.doneMarkerAt(el);
+    const marker = markerAt !== null;
     if (marker && !generating) keepWholeCode(el, this.spec.codeBlock);
     const history = !generating && !this.current.watched && (marker || (!this.spec.replyDone && text.length > 0));
     if (!this.current.traced) this.noteReplySeen(this.current, el, turn, history);
@@ -4125,9 +4126,9 @@ export class ChatAdapter {
       return;
     }
     if (!marker) this.current.watched = true;
-    if (marker && !this.current.markerNoted) {
+    if (markerAt !== null && !this.current.markerNoted) {
       this.current.markerNoted = true;
-      this.trace.add(`done_marker turn=${turn} chars=${text.length} in=${this.doneMarkerAt(el) ?? 'none'}`);
+      this.trace.add(`done_marker turn=${turn} chars=${text.length} in=${markerAt}`);
     }
     if (generating) {
       // Quiet time counts only once the page stopped writing.

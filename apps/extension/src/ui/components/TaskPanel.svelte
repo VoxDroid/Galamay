@@ -54,7 +54,7 @@
     <h2 class="state" data-palette={look.palette} data-testid="task-state"><Glyph name={look.glyph} size={16} />{gone ? GONE_TEXT : taskStateText(task.state)}</h2>
     <span class="spacer"></span>
     {#if active}
-      <button type="button" class="btn btn-outline" data-testid="stop" onclick={stop}><Glyph name="stop" size={16} /> {tr('Stop')}</button>
+      <button type="button" class="btn btn-outline" data-testid="stop" onclick={stop}><Glyph name="stop" size={16} />{` ${tr('Stop')}`}</button>
     {/if}
     {#if undoable}
       <!-- An open question belongs to the task it was asked about: another task starts without one. -->
@@ -83,7 +83,7 @@
   {#if task.undo}
     <div class="undo-report well" data-testid="undo-report" role="status">
       {#if task.undo.pending}
-        <p class="sm"><Glyph name="running" size={16} /> {tr('Undoing the changes of this task.')}</p>
+        <p class="sm"><Glyph name="running" size={16} />{` ${tr('Undoing the changes of this task.')}`}</p>
       {:else}
         <p class="sm strong" data-testid="undo-restored">{trn(task.undo.restored ?? 0, 'Restored {n} change.', 'Restored {n} changes.', { n: String(task.undo.restored ?? 0) })}</p>
         {#if task.undo.failed && task.undo.failed.length > 0}

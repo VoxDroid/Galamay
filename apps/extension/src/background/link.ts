@@ -216,7 +216,7 @@ export interface LinkEvents {
   /** Called once per session right after `welcome`, before the outbox is flushed. */
   welcome?: (info: { port: number; appVersion: string; pathStyle: PathStyle; generation: number }) => void;
   /** Validated engine messages received after `welcome` (`pong` excluded). */
-  message?: (m: EngineMessage) => void;
+  message?: (m: SessionMessage) => void;
   /** A frame that failed validation, or came at the wrong time, and was dropped. */
   invalid?: (reason: string) => void;
   /** The outbox changed (so it can be kept across a worker restart). */
@@ -226,6 +226,14 @@ export interface LinkEvents {
 }
 
 const OPEN = 1;
+
+/** What the app says after `welcome`: a message of the exchanges, or a `pong`, never gets this far. */
+export type SessionMessage = Exclude<EngineMessage, { type: 'pair_challenge' | 'pair_reply' | 'paired' | 'challenge' | 'welcome' | 'pong' }>;
+const isSessionMessage = (m: EngineMessage): m is SessionMessage => !EXCHANGE_TYPES.includes(m.type) && m.type !== 'pong';
+
+/** A `decision`, a `stop` or an `undo`: held until the session is synced. */
+export type HeldMessage = Extract<Outgoing, { type: 'decision' | 'stop' | 'undo' }>;
+const isHeld = (m: Outgoing): m is HeldMessage => HELD_UNTIL_SYNCED.includes(m.type);
 
 /**
  * Bytes the outbox may hold. With the steps of all tasks (at most 1,500,000
@@ -320,7 +328,8 @@ type Item =
  * frame is kept, so nothing that arrives while the client is busy hashing is
  * skipped: the exchange looks at each one.
  */
-class Reader {
+/** The frames of one connection, one at a time, for the exchanges. */
+export class Reader {
   readonly queue: Item[] = [];
   private waiter: ((i: Item) => void) | null = null;
   private ended = false;
@@ -664,10 +673,10 @@ export class LinkClient {
    * is synced, keeping only those `keep` accepts (the caller drops those for
    * tasks the engine no longer has). Does nothing before `synced`.
    */
-  releaseHeld(keep: (msg: Outgoing) => boolean): void {
+  releaseHeld(keep: (msg: HeldMessage) => boolean): void {
     if (!this.isSynced) return;
     const before = this.outbox.length;
-    this.outbox = this.outbox.filter((m) => !HELD_UNTIL_SYNCED.includes(m.type) || keep(m));
+    this.outbox = this.outbox.filter((m) => !isHeld(m) || keep(m));
     if (this.outbox.length !== before) this.outboxChanged();
     this.flush();
   }
@@ -728,10 +737,11 @@ export class LinkClient {
   private trimOutbox(): void {
     let bytes = 0;
     for (const m of this.outbox) bytes += this.sizeOf(m);
-    while (this.outbox.length > 0 && (this.outbox.length > this.o.outboxMax || bytes > this.o.outboxMaxBytes)) {
-      const old = this.outbox[0];
-      if (old !== undefined) bytes -= this.sizeOf(old);
-      this.dropOldest();
+    for (let old = this.outbox[0]; old !== undefined && (this.outbox.length > this.o.outboxMax || bytes > this.o.outboxMaxBytes); old = this.outbox[0]) {
+      bytes -= this.sizeOf(old);
+      this.outbox.shift();
+      this.o.log(`outbox full: dropped the oldest message (${old.type})`);
+      this.events.lost?.({ type: old.type, why: 'outbox_full' });
     }
   }
 
@@ -744,14 +754,6 @@ export class LinkClient {
       this.sizes.set(m, n);
     }
     return n;
-  }
-
-  private dropOldest(): void {
-    const old = this.outbox.shift();
-    if (old) {
-      this.o.log(`outbox full: dropped the oldest message (${old.type})`);
-      this.events.lost?.({ type: old.type, why: 'outbox_full' });
-    }
   }
 
   /** Writes one message to `socket`. Returns its id, or null when it was not written. */
@@ -1149,11 +1151,10 @@ export class LinkClient {
       this.waitingFor = () => reader.cancel();
       if (mode.kind === 'pair') {
         const out = await this.pairOn(socket, reader, port, mode.code);
-        if (out.kind === 'superseded') {
-          if (out.spent === true) spent.set(port, INCOMPLETE);
+        if (out.kind === 'superseded' || this.socket !== socket) {
+          if (out.kind === 'superseded' && out.spent === true) spent.set(port, INCOMPLETE);
           return superseded(socket);
         }
-        if (this.socket !== socket) return superseded(socket);
         if (out.kind === 'next') {
           this.o.log(`port ${port}: ${out.why}`);
           notes.push(out.note);
@@ -1281,9 +1282,7 @@ export class LinkClient {
     this.outbox = [];
     // Before `synced`, decisions, stops and undos stay, in order, for `releaseHeld`.
     const held: Outgoing[] = [];
-    for (let i = 0; i < pending.length; i++) {
-      const msg = pending[i];
-      if (msg === undefined) continue;
+    for (const [i, msg] of pending.entries()) {
       if (!this.synced && HELD_UNTIL_SYNCED.includes(msg.type)) {
         held.push(msg);
         continue;
@@ -1312,7 +1311,7 @@ export class LinkClient {
 
   private deliver(m: EngineMessage): void {
     if (m.type === 'pong') return;
-    if (EXCHANGE_TYPES.includes(m.type)) {
+    if (!isSessionMessage(m)) {
       // Only meaningful during the exchanges.
       this.events.invalid?.(`${m.type} after welcome`);
       return;
@@ -1335,7 +1334,7 @@ export class LinkClient {
 
   private lost(): void {
     this.dropSocket(1000, 'lost');
-    if (this.stopped) return;
+    // A client that was disposed of schedules nothing (`scheduleRetry`).
     this.scheduleRetry('nothing');
   }
 }

@@ -202,10 +202,7 @@ function run(spec: ProviderSpec): void {
     setActive: (on: boolean): void => adapter.setActive(on),
     // Not an id that is still being judged: that chat may be another one, which nobody chose.
     chatId: (): string | null => adapter.told().chatId,
-    get offError(): string {
-      return adapter.offError;
-    },
-    set offError(words: string) {
+    sayOff: (words: string): void => {
       adapter.offError = words;
     },
   };
@@ -213,9 +210,9 @@ function run(spec: ProviderSpec): void {
 
   function post(m: ContentToBg): void {
     if (port === null) {
-      if (outbox.length > 500) {
-        const gone = outbox.shift();
-        if (gone) adapter.note(`report_dropped kind=${gone.k} why=outbox_full`);
+      // The oldest go once more than 500 wait.
+      for (const gone of outbox.splice(0, outbox.length - 500)) {
+        adapter.note(`report_dropped kind=${gone.k} why=outbox_full`);
         lost++;
       }
       outbox.push(m);

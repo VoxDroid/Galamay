@@ -37,7 +37,7 @@
   <p class="sm">
     {#if look.lead}<span class="strong">{`${look.lead} `}</span>{/if}<SafeText value={shown} max={800} />
     {#if look.urgent}<CopyButton
-        text={`${look.lead ? `${look.lead} ` : ''}${piecesText(proseParts(shown))}`}
+        text={[look.lead, piecesText(proseParts(shown))].filter(Boolean).join(' ')}
         what={tr('Copy the message')}
         testid={testid ? `${testid}-copy` : undefined}
       />{/if}

@@ -55,11 +55,12 @@
   const task = $derived(tabTasks[0] ?? null);
   const earlier = $derived(tabTasks.slice(1, 1 + EARLIER_TASKS_SHOWN));
   const connected = $derived(snapshot?.link.kind === 'connected');
-  const notices = $derived((snapshot?.notices ?? []).filter((n) => n.tab === null || n.tab === activeTab).reverse());
+  /** What is said about the tab shown, and about no tab in particular, newest first. */
+  const noticesOf = (s: Snapshot) => s.notices.filter((n) => n.tab === null || n.tab === activeTab).reverse();
   /** The tab shows a chat page Galamay can work in: the "Use Galamay in this chat" button is offered only there. */
   const chatPage = $derived(tabInfo !== null && tabInfo.live && !tabInfo.problems.includes('off_route') ? { inUse: tabInfo.inUse } : null);
 
-  const filesNote = $derived(snapshot ? filesNoteText(snapshot.appSettings, snapshot.providers.find((p) => p.id === tabInfo?.provider) ?? null) : null);
+  const filesNoteOf = (s: Snapshot) => filesNoteText(s.appSettings, s.providers.find((p) => p.id === tabInfo?.provider) ?? null);
 
   /** Paths are drawn with the app's separators; everything that shows one is drawn again when that changes. */
   function withPathStyle(style: PathStyle): PathStyle {
@@ -147,8 +148,8 @@
     return new Promise((resolve) => {
       const req = ++attachReq;
       attaching.set(req, resolve);
-      if (bg === null) attachAnswered(req, ATTACH_LOST);
-      else bg.post({ k: 'attach_page', req, tab, name, text });
+      // The connection is there from the start of the page, before anything can be attached.
+      bg?.post({ k: 'attach_page', req, tab, name, text });
     });
   }
 
@@ -234,8 +235,7 @@
       {/if}
       {#if tabInfo.live && tabInfo.probeFailed === true && !tabInfo.problems.includes('off_route')}
         <p class="sm muted" data-testid="probe-problem">
-          {PROBE_PROBLEM_TEXT}
-          <button type="button" class="text-btn sm" data-testid="probe-again" onclick={checkAgain}>{tr('Check again')}</button>
+          {`${PROBE_PROBLEM_TEXT} `}<button type="button" class="text-btn sm" data-testid="probe-again" onclick={checkAgain}>{tr('Check again')}</button>
         </p>
       {/if}
       {#if tabInfo.pageFile === true}
@@ -244,11 +244,12 @@
       {/if}
       {#if tabInfo.live}
         {#each tabInfo.notes as note (note)}
-          <Alert kind="note" text={pageNoteText(note, tabInfo.providerName)} testid="page-note-{note}" />
+          <Alert kind="note" text={pageNoteText(note, tabInfo.providerName)} testid={`page-note-${note}`} />
         {/each}
       {/if}
     {/if}
     {#key activeTab}
+    {@const known = snapshot}
     <Switches
       settings={snapshot.settings}
       site={tabInfo ? { id: tabInfo.provider, name: tabInfo.providerName } : null}
@@ -263,6 +264,7 @@
       onpacing={setPacing}
     >
       {#snippet more()}
+        {@const filesNote = filesNoteOf(known)}
         {#if filesNote !== null}<p class="sm muted" data-testid="files-note">{filesNote}</p>{/if}
       {/snippet}
     </Switches>
@@ -305,7 +307,7 @@
         {trn(snapshot.waiting, '{n} message waits for the app and goes out once it is connected.', '{n} messages wait for the app and go out once it is connected.')}
       </p>
     {/if}
-    {#each notices as n (n.id)}
+    {#each noticesOf(snapshot) as n (n.id)}
       <div class="tab-notice" data-testid="tab-notice" data-kind={n.kind}>
         <Alert kind={noticeAlertKind(n.kind)} text={n.text} />
         <button type="button" class="text-btn sm" data-testid="dismiss-notice" onclick={() => bg?.post({ k: 'dismiss', id: n.id })}>{tr('Dismiss')}</button>

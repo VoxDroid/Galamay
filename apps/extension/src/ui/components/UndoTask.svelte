@@ -21,7 +21,7 @@
     cancelLabel={tr('Keep the changes')}
     changesFiles
     busy={task.undo?.pending === true}
-    testid="{testid}-confirm"
+    testid={`${testid}-confirm`}
     onconfirm={() => {
       asking = false;
       undo();
@@ -40,6 +40,6 @@
     bind:this={button}
     data-testid={testid}
     disabled={!connected || task.undo?.pending === true}
-    onclick={() => (asking = true)}><Glyph name="undo" size={16} /> {tr('Undo this task')}</button
+    onclick={() => (asking = true)}><Glyph name="undo" size={16} />{` ${tr('Undo this task')}`}</button
   >
 {/if}

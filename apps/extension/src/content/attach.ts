@@ -129,7 +129,8 @@ export function pickInput(win: Window & typeof globalThis, composer: Element, fi
 
 /** What is near the composer and in the page's toasts, to tell what a way changed. */
 interface Seen {
-  mentions: number[];
+  /** For each file, how many elements near the composer name it. */
+  mentions: Array<{ file: File; times: number }>;
   previews: number;
   toasts: Set<string>;
   text: string;
@@ -166,7 +167,7 @@ export async function attachGeneric(env: AttachEnv, files: readonly File[], time
     Array.from(scope.querySelectorAll('img[src^="blob:"], img[src^="data:"]')).filter((el) => !inComposer(el) && env.visible(el));
   const toasts = (): Element[] => Array.from(doc.querySelectorAll(TOAST)).filter((el) => !inComposer(el) && env.visible(el));
   const look = (scope: Element): Seen => ({
-    mentions: files.map((f) => naming(scope, f).length),
+    mentions: files.map((file) => ({ file, times: naming(scope, file).length })),
     previews: previews(scope).length,
     toasts: new Set(toasts().map((t) => t.textContent.trim())),
     text: env.readComposer(),
@@ -182,14 +183,13 @@ export async function attachGeneric(env: AttachEnv, files: readonly File[], time
     return null;
   };
   const taken = (scope: Element, before: Seen): boolean => {
-    const now = look(scope);
     let unnamedImages = 0;
-    for (let i = 0; i < files.length; i++) {
-      if ((now.mentions[i] ?? 0) > (before.mentions[i] ?? 0)) continue;
-      if (!isImage(files[i] as File)) return false;
+    for (const { file, times } of before.mentions) {
+      if (naming(scope, file).length > times) continue;
+      if (!isImage(file)) return false;
       unnamedImages++;
     }
-    return now.previews - before.previews >= unnamedImages;
+    return previews(scope).length - before.previews >= unnamedImages;
   };
   const uploading = (scope: Element): boolean =>
     Array.from(scope.querySelectorAll('[role="progressbar"], progress')).some((el) => !inComposer(el) && env.visible(el));

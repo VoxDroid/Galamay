@@ -76,7 +76,7 @@
   {#if !external.complete}
     <p class="sm" data-testid="external-incomplete">{tr('Not all of it is shown: the arguments are longer than this, and the tool gets them whole.')}</p>
   {/if}
-  <p class="sm" data-testid="external-hint"><span class="muted">{tr("The server's words, not Galamay's:")}</span> {hint}</p>
+  <p class="sm" data-testid="external-hint"><span class="muted">{tr("The server's words, not Galamay's:")}</span>{` ${hint}`}</p>
   {/if}
 </div>
 

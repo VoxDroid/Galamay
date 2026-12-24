@@ -73,8 +73,7 @@
   {#if byMode}<p class="sm by-mode" data-testid="card-by-mode" data-mode={card.allowed_by_mode}>{byMode}</p>{/if}
   {#if cause}
     <p class="sm" data-testid="card-skipped-after" data-after={cause.callId}>
-      {cause.words}
-      {#if cause.summary !== null}<SafeText value={nativePathsIn(say(cause.summary), named)} max={400} />{:else}<SafeText value={cause.callId} max={64} />{/if}
+      {`${cause.words} `}{#if cause.summary !== null}<SafeText value={nativePathsIn(say(cause.summary), named)} max={400} />{:else}<SafeText value={cause.callId} max={64} />{/if}
     </p>
   {/if}
 

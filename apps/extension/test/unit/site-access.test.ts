@@ -1,10 +1,11 @@
+// @vitest-environment jsdom
 /**
  * The side panel's note about chat sites the browser has not allowed
  * (Firefox only): what it says, that it asks only from a click, and that it
  * shows nothing where nothing is missing.
  */
 import { describe, expect, it, vi } from 'vitest';
-import { render } from 'svelte/server';
+import { render } from './render-body.ts';
 import SiteAccess from '../../src/ui/components/SiteAccess.svelte';
 import { siteName, watchSiteAccess, type SiteAccessState } from '../../src/ui/lib/site-access.ts';
 import type { BrowserApi } from '../../src/shared/browser.ts';

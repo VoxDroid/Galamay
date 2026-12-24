@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * The side panel's second round of fixes: the deny warning, a skipped card
  * naming the call it was skipped after, the tab's earlier tasks with Undo
@@ -6,7 +7,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { render } from 'svelte/server';
+import { render } from './render-body.ts';
 import CardItem from '../../src/ui/components/CardItem.svelte';
 import EarlierTasks from '../../src/ui/components/EarlierTasks.svelte';
 import TaskPanel from '../../src/ui/components/TaskPanel.svelte';
