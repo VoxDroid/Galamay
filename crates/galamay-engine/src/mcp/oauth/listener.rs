@@ -39,10 +39,14 @@ impl Listener {
     /// Listens on `127.0.0.1` for `path`.
     pub(crate) async fn bind(path: String) -> Result<Listener, String> {
         let fail = |e: std::io::Error| format!("Galamay could not wait for the answer ({e})");
-        let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        let (socket, port) = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
+            .and_then(|socket| {
+                galamay_node::fault::at("signin.listen", std::path::Path::new(&path))
+                    .and_then(|()| socket.local_addr())
+                    .map(|at| (socket, at.port()))
+            })
             .map_err(fail)?;
-        let port = socket.local_addr().map_err(fail)?.port();
         Ok(Listener { socket, path, port })
     }
 
@@ -60,6 +64,10 @@ impl Listener {
             tokio::select! {
                 got = self.socket.accept(), if reading.len() < MAX_CONNECTIONS => {
                     let (socket, _) = got
+                        .and_then(|got| {
+                            let at = std::path::Path::new(&self.path);
+                            galamay_node::fault::at("signin.accept", at).map(|()| got)
+                        })
                         .map_err(|e| format!("Galamay could not take the answer ({e})"))?;
                     let (path, host, state) = (self.path.clone(), host.clone(), state.to_owned());
                     reading.spawn(async move {
@@ -122,7 +130,7 @@ fn read(head: &[u8], path: &str, host: &str, state: &str) -> Option<Answer> {
     if named.value != host.as_bytes() {
         return None;
     }
-    let (at, query) = request.path?.split_once('?')?;
+    let (at, query) = request.path.and_then(|p| p.split_once('?'))?;
     if at != path {
         return None;
     }
@@ -201,6 +209,38 @@ mod tests {
         assert_eq!(
             denied.code,
             Err("the sign-in was refused in the browser".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_cannot_be_waited_for_is_said() {
+        let arm = |point, path: &str| {
+            galamay_node::fault::arm(
+                point,
+                std::path::Path::new(path),
+                0,
+                std::io::ErrorKind::PermissionDenied,
+            )
+        };
+        let armed = arm("signin.listen", "/c/no-listen");
+        let why = Listener::bind("/c/no-listen".into()).await.err().unwrap();
+        assert!(
+            why.starts_with("Galamay could not wait for the answer ("),
+            "{why}"
+        );
+        drop(armed);
+
+        let listener = Listener::bind("/c/no-accept".into()).await.unwrap();
+        let _armed = arm("signin.accept", "/c/no-accept");
+        let at = url::Url::parse(&listener.redirect_uri()).unwrap();
+        let answer = tokio::spawn(listener.answer("s1"));
+        let _browser = TcpStream::connect(("127.0.0.1", at.port().unwrap()))
+            .await
+            .unwrap();
+        let why = answer.await.unwrap().err().unwrap();
+        assert!(
+            why.starts_with("Galamay could not take the answer ("),
+            "{why}"
         );
     }
 }
