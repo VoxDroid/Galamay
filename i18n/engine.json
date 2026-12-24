@@ -743,7 +743,6 @@
   {"key": "The decision names no call."},
   {"key": "The description must be 1 to {limit} characters on one line."},
   {"key": "The drive or network share {name} cannot be reached: {inner}."},
-  {"key": "The edited notebook would not be valid ({reason}). Nothing was changed."},
   {"key": "The edited notebook would not be valid JSON. Nothing was changed."},
   {"key": "The edits for fs.edit are too large (at most {limit} bytes in all are accepted)."},
   {"key": "The edits for notebook.edit are too large (at most {limit} bytes in all are accepted)."},

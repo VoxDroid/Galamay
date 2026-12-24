@@ -2003,7 +2003,6 @@
  "The decision names no call.": "判断の対象となる呼び出しが指定されていません。",
  "The description must be 1 to {limit} characters on one line.": "説明は、1行で1～{limit}文字にする必要があります。",
  "The drive or network share {name} cannot be reached: {inner}.": "ドライブまたはネットワーク共有{name}にアクセスできません：{inner}。",
- "The edited notebook would not be valid ({reason}). Nothing was changed.": "編集後のノートブックが無効になります（{reason}）。何も変更されていません。",
  "The edited notebook would not be valid JSON. Nothing was changed.": "編集後のノートブックが有効なJSONになりません。何も変更されていません。",
  "The edits for fs.edit are too large (at most {limit} bytes in all are accepted).": "fs.editの編集内容が大きすぎます（合計で最大{limit}バイトまで受け付けます）。",
  "The edits for notebook.edit are too large (at most {limit} bytes in all are accepted).": "notebook.editの編集内容が大きすぎます（合計で最大{limit}バイトまで受け付けます）。",

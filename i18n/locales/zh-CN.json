@@ -2003,7 +2003,6 @@
  "The decision names no call.": "该决定未指明任何调用。",
  "The description must be 1 to {limit} characters on one line.": "说明必须是一行 1 到 {limit} 个字符。",
  "The drive or network share {name} cannot be reached: {inner}.": "无法访问驱动器或网络共享 {name}：{inner}。",
- "The edited notebook would not be valid ({reason}). Nothing was changed.": "编辑后的笔记本将无效（{reason}）。没有进行任何更改。",
  "The edited notebook would not be valid JSON. Nothing was changed.": "编辑后的笔记本将不是有效的 JSON。没有进行任何更改。",
  "The edits for fs.edit are too large (at most {limit} bytes in all are accepted).": "fs.edit 的编辑内容过大（总计最多接受 {limit} 字节）。",
  "The edits for notebook.edit are too large (at most {limit} bytes in all are accepted).": "notebook.edit 的编辑内容过大（总计最多接受 {limit} 字节）。",

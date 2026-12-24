@@ -2069,7 +2069,6 @@
  "The decision names no call.": "La decisione non indica nessuna chiamata.",
  "The description must be 1 to {limit} characters on one line.": "La descrizione deve essere di 1-{limit} caratteri su una sola riga.",
  "The drive or network share {name} cannot be reached: {inner}.": "L'unità o la condivisione di rete {name} non è raggiungibile: {inner}.",
- "The edited notebook would not be valid ({reason}). Nothing was changed.": "Il notebook modificato non sarebbe valido ({reason}). Non è stato modificato nulla.",
  "The edited notebook would not be valid JSON. Nothing was changed.": "Il notebook modificato non sarebbe un JSON valido. Non è stato modificato nulla.",
  "The edits for fs.edit are too large (at most {limit} bytes in all are accepted).": "Le modifiche per fs.edit sono troppo grandi (si accettano al massimo {limit} byte in tutto).",
  "The edits for notebook.edit are too large (at most {limit} bytes in all are accepted).": "Le modifiche per notebook.edit sono troppo grandi (si accettano al massimo {limit} byte in tutto).",

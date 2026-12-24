@@ -2102,7 +2102,6 @@
  "The decision names no call.": "В решении не указан ни один вызов.",
  "The description must be 1 to {limit} characters on one line.": "Описание должно содержать от 1 до {limit} символов в одну строку.",
  "The drive or network share {name} cannot be reached: {inner}.": "Диск или сетевая папка {name} недоступны: {inner}.",
- "The edited notebook would not be valid ({reason}). Nothing was changed.": "Отредактированный блокнот был бы недействительным ({reason}). Ничего не изменено.",
  "The edited notebook would not be valid JSON. Nothing was changed.": "Отредактированный блокнот не был бы допустимым JSON. Ничего не изменено.",
  "The edits for fs.edit are too large (at most {limit} bytes in all are accepted).": "Правки для fs.edit слишком велики (всего принимается не более {limit} байт).",
  "The edits for notebook.edit are too large (at most {limit} bytes in all are accepted).": "Правки для notebook.edit слишком велики (всего принимается не более {limit} байт).",

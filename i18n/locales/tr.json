@@ -2036,7 +2036,6 @@
  "The decision names no call.": "Kararda çağrı belirtilmiyor.",
  "The description must be 1 to {limit} characters on one line.": "Açıklama tek satırda 1 ile {limit} karakter olmalıdır.",
  "The drive or network share {name} cannot be reached: {inner}.": "{name} sürücüsüne veya ağ paylaşımına erişilemiyor: {inner}.",
- "The edited notebook would not be valid ({reason}). Nothing was changed.": "Düzenlenen not defteri geçerli olmazdı ({reason}). Hiçbir şey değiştirilmedi.",
  "The edited notebook would not be valid JSON. Nothing was changed.": "Düzenlenen not defteri geçerli JSON olmazdı. Hiçbir şey değiştirilmedi.",
  "The edits for fs.edit are too large (at most {limit} bytes in all are accepted).": "fs.edit düzenlemeleri çok büyük (toplamda en fazla {limit} bayt kabul edilir).",
  "The edits for notebook.edit are too large (at most {limit} bytes in all are accepted).": "notebook.edit düzenlemeleri çok büyük (toplamda en fazla {limit} bayt kabul edilir).",
