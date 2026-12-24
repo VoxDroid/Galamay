@@ -70,3 +70,54 @@ fn a_user_file_that_cannot_be_made_is_said() {
     let why = ws.ensure_user_file().unwrap_err();
     assert!(why.contains("could not be made"), "{why}");
 }
+
+#[test]
+fn a_folder_that_is_gone_after_the_node_looked_at_it_is_said() {
+    let (_data, root, ws, node) = granted();
+    let real = std::fs::canonicalize(root.path()).unwrap();
+    let path = root.path().to_string_lossy().into_owned();
+    // The folder itself, then the granted folder it is in.
+    for passes in [0, 1] {
+        let _armed =
+            galamay_node::fault::arm("workstyle.folder", &real, passes, std::io::ErrorKind::Other);
+        assert_eq!(
+            ws.project_instructions(&node, Some(&path), false)
+                .map(|p| p.0),
+            Err("That folder could not be found.".to_owned()),
+            "{passes}"
+        );
+    }
+}
+
+#[test]
+fn the_line_before_the_files_is_written_without_files_only_when_asked_for() {
+    let (_data, _root, ws, _node) = granted();
+    let nothing = Gathered::default();
+    assert_eq!(ws.render_project(&nothing, false), "");
+    assert!(
+        ws.render_project(&nothing, true)
+            .starts_with("Instructions from the user's own files.")
+    );
+}
+
+#[test]
+fn a_skill_that_stops_being_readable_after_it_was_listed_is_said() {
+    let (data, _root, ws, node) = granted();
+    let folder = data.path().join("skills").join("tidy");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("SKILL.md"),
+        "---\nname: tidy\ndescription: Tidies\n---\nSweep.\n",
+    )
+    .unwrap();
+    assert!(ws.skills_read(&node, "tidy").unwrap().contains("Sweep."));
+    let real = std::fs::canonicalize(&folder).unwrap();
+    // The file is read to tell the node which skill folders it may read, then
+    // to list the skills, and then for the text asked for.
+    let armed = galamay_node::fault::arm("skills.read", &real, 2, std::io::ErrorKind::Other);
+    assert_eq!(
+        ws.skills_read(&node, "tidy"),
+        Err("SKILL.md cannot be read.".to_owned())
+    );
+    assert_eq!(armed.fired(), 1);
+}
