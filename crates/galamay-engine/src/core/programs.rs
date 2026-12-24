@@ -171,7 +171,7 @@ pub(super) struct Program {
     current: Option<String>,
     /// Every call still unanswered, and the latest answered ones.
     calls: VecDeque<Asked>,
-    next_call: u64,
+    next_call: usize,
     /// When each of its steps was made, since the user's last Continue.
     steps: VecDeque<Duration>,
     /// Its task started with steps of other connections.
@@ -198,9 +198,10 @@ impl Program {
         }
         let answered = |c: &Asked| c.answer.borrow().is_some();
         while self.calls.iter().filter(|c| answered(c)).count() > ANSWERS_KEPT {
-            if let Some(at) = self.calls.iter().position(answered) {
+            let at = self.calls.iter().position(answered);
+            at.into_iter().for_each(|at| {
                 self.calls.remove(at);
-            }
+            });
         }
     }
 
@@ -456,6 +457,23 @@ impl Core {
         }
     }
 
+    /// Does `change` to the connection `session`, when it is still there.
+    fn with_program(&mut self, session: &str, change: impl FnOnce(&mut Program)) {
+        if let Some(p) = self.programs.get_mut(session) {
+            change(p);
+        }
+    }
+
+    /// Gives `answer` to the call of the connection that runs, if one does.
+    fn answer_current(&mut self, session: &str, answer: Answer) {
+        self.with_program(session, |p| {
+            let current = p.current.take();
+            current
+                .into_iter()
+                .for_each(|id| p.finish(&id, answer.clone()));
+        });
+    }
+
     /// The program takes back the call of the request `request`: one that has
     /// not started is withdrawn, one that runs is stopped.
     fn program_cancel(&mut self, session: &str, request: &Value) {
@@ -481,14 +499,14 @@ impl Core {
             match self.tasks.get(&task).map(|t| t.phase) {
                 Some(Phase::Planning | Phase::Approving) => {
                     self.mark_not_run(&task, CardStatus::Skipped, CANCELLED_CARD);
-                    if let Some(t) = self.tasks.get_mut(&task) {
+                    self.tasks.get_mut(&task).into_iter().for_each(|t| {
                         t.batch = None;
                         t.phase = Phase::Idle;
-                    }
-                    if let Some(p) = self.programs.get_mut(session) {
+                    });
+                    self.with_program(session, |p| {
                         p.current = None;
                         p.finish(&id, refused(CANCELLED));
-                    }
+                    });
                     self.set_state(&task, TaskState::Running, None);
                     self.program_next(session);
                 }
@@ -496,15 +514,17 @@ impl Core {
                 // one call, so the whole of it is told to stop: a command it
                 // waits for ends too.
                 Some(Phase::Running) => {
-                    if let Some(b) = self.tasks.get(&task).and_then(|t| t.batch.as_ref()) {
-                        b.stop.store(true, Ordering::SeqCst);
-                        for c in &b.calls {
-                            c.call_stop.store(true, Ordering::SeqCst);
-                        }
-                    }
-                    if let Some(p) = self.programs.get_mut(session) {
-                        p.taken_back = true;
-                    }
+                    self.tasks
+                        .get(&task)
+                        .and_then(|t| t.batch.as_ref())
+                        .into_iter()
+                        .for_each(|b| {
+                            b.stop.store(true, Ordering::SeqCst);
+                            for c in &b.calls {
+                                c.call_stop.store(true, Ordering::SeqCst);
+                            }
+                        });
+                    self.with_program(session, |p| p.taken_back = true);
                 }
                 _ => return,
             }
@@ -536,10 +556,8 @@ impl Core {
         tool: String,
         args: Map<String, Value>,
     ) -> Started {
-        if !self.program_seen(session) {
-            return Started::NoSession;
-        }
-        let Some(p) = self.programs.get(session) else {
+        self.program_seen(session);
+        let Some(p) = self.programs.get_mut(session) else {
             return Started::NoSession;
         };
         if let Some(task) = &p.task {
@@ -556,17 +574,13 @@ impl Core {
                 "Not run: {TOOL_SERVER_CALLS} calls of this program already wait or run. Wait for one with galamay_wait before you send another."
             ));
         }
-        let Some(p) = self.programs.get_mut(session) else {
-            return Started::NoSession;
-        };
-        let id = format!("c{}", p.next_call);
-        let Ok(call_id) = CallId::new(&id) else {
-            return Started::Refused("The call could not be numbered.".to_owned());
-        };
+        let call_id = CallId::for_position(p.next_call);
+        let id = call_id.as_str().to_owned();
         p.next_call += 1;
+        let (answer, waits) = watch::channel(None);
         p.calls.push_back(Asked {
             id: id.clone(),
-            answer: watch::channel(None).0,
+            answer,
             request: Some(request),
         });
         p.queue.push_back(Call {
@@ -574,9 +588,8 @@ impl Core {
             tool,
             args,
         });
-        let started = p.started(&id);
         self.program_next(session);
-        started.unwrap_or(Started::NoSession)
+        Started::Call { id, answer: waits }
     }
 
     /// Starts the next waiting call, when none runs.
@@ -597,19 +610,20 @@ impl Core {
                 Some(t) => t,
                 None => {
                     let Some(t) = self.new_task(tab) else {
-                        if let Some(p) = self.programs.get_mut(session) {
+                        self.with_program(session, |p| {
                             p.finish(&id, refused("Not run: Galamay could not start a task."));
-                        }
+                        });
                         continue;
                     };
                     let before = self.program_steps_before();
-                    if let Some(p) = self.programs.get_mut(session) {
+                    self.with_program(session, |p| {
                         p.task = Some(t.clone());
                         p.carried = before > 0;
-                    }
-                    if let Some(task) = self.tasks.get_mut(&t) {
-                        task.steps = before;
-                    }
+                    });
+                    self.tasks
+                        .get_mut(&t)
+                        .into_iter()
+                        .for_each(|task| task.steps = before);
                     if before >= MAX_STEPS {
                         self.pause(&t, STEPS_AT_ONCE.to_owned());
                     }
@@ -622,27 +636,21 @@ impl Core {
                 _ => Some(ENDED),
             };
             if let Some(why) = why {
-                if let Some(p) = self.programs.get_mut(session) {
-                    p.finish(&id, refused(why));
-                }
+                self.with_program(session, |p| p.finish(&id, refused(why)));
                 continue;
             }
-            if let Some(p) = self.programs.get_mut(session) {
-                p.current = Some(id.clone());
-            }
+            self.with_program(session, |p| p.current = Some(id.clone()));
             self.start_step(&task, vec![call]);
             // A step over the limit pauses the task and starts nothing.
             if self.tasks.get(&task).is_some_and(|t| t.batch.is_none()) {
-                if let Some(p) = self.programs.get_mut(session) {
+                self.with_program(session, |p| {
                     p.current = None;
                     p.finish(&id, refused(STEPS_ANSWER));
-                }
+                });
                 continue;
             }
             let now = self.now();
-            if let Some(p) = self.programs.get_mut(session) {
-                p.steps.push_back(now);
-            }
+            self.with_program(session, |p| p.steps.push_back(now));
             return;
         }
     }
@@ -685,12 +693,8 @@ impl Core {
             .into_iter()
             .filter_map(|c| Some((c.card_id, c.outcome?)))
             .collect();
-        if taken_back && results.is_empty() {
-            if let Some(p) = session.and_then(|s| self.programs.get_mut(&s)) {
-                if let Some(id) = p.current.take() {
-                    p.finish(&id, refused(CANCELLED));
-                }
-            }
+        if let Some(session) = session.filter(|_| taken_back && results.is_empty()) {
+            self.answer_current(&session, refused(CANCELLED));
         }
         self.program_results(task_id, &results);
     }
@@ -730,11 +734,7 @@ impl Core {
         let Some(session) = self.program_session(tab) else {
             return;
         };
-        if let Some(p) = self.programs.get_mut(&session) {
-            if let Some(id) = p.current.take() {
-                p.finish(&id, answer);
-            }
-        }
+        self.answer_current(&session, answer);
         if pause {
             let carried = self.programs.get(&session).is_some_and(|p| p.carried);
             let why = if carried { STEPS_CARRIED } else { STEPS };
@@ -746,10 +746,10 @@ impl Core {
     /// A program's task ended: the calls that will not run are answered. A
     /// call that runs now is answered when its batch ends.
     pub(super) fn program_task_ended(&mut self, tab: TabId, running: bool) {
-        let Some(session) = self.program_session(tab) else {
-            return;
-        };
-        let Some(p) = self.programs.get_mut(&session) else {
+        let Some(p) = self
+            .program_session(tab)
+            .and_then(|session| self.programs.get_mut(&session))
+        else {
             return;
         };
         let mut gone: Vec<String> = p
@@ -810,14 +810,16 @@ impl Core {
             // Once more: the batch may have started one before it was told.
             self.procs.stop_task(&task);
         }
-        if let Some(mut p) = self.programs.remove(session) {
-            // The call that still ran ends with its batch, which finds no
-            // one to tell.
-            if let Some(id) = p.current.take() {
-                p.finish(&id, refused("This connection ended before the call did."));
-            }
-            self.program_limits.steps.append(&mut p.steps);
-        }
+        // The call that still ran ends with its batch, which finds no one to
+        // tell.
+        self.answer_current(
+            session,
+            refused("This connection ended before the call did."),
+        );
+        self.programs
+            .remove(session)
+            .into_iter()
+            .for_each(|mut p| self.program_limits.steps.append(&mut p.steps));
         self.tabs.remove(&tab);
         self.release_chat(&chat);
         self.chats.forget(&chat);
@@ -881,3 +883,6 @@ impl Core {
             .map(|_| ErrorCode::UnknownTask)
     }
 }
+
+#[cfg(test)]
+mod rest_tests;
