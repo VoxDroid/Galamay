@@ -38,6 +38,8 @@ All notable changes to Galamay. The format follows
 - Asking for the facts of the system could wait far past its time limit when a
   program asked for its version left a helper running. What such a program
   starts is now ended with it.
+- A Stop or a Quit that came just while a command was being started was lost: the
+  command went on, and quitting could take 20 seconds.
 - A note typed for one plan stayed in the box when the AI sent a newer plan. Each
   plan starts with an empty note now.
 - Unpacking an archive could replace a file that was made under the new folder's

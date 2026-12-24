@@ -1924,3 +1924,68 @@ async fn a_group_whose_number_now_belongs_to_another_process_is_not_signalled() 
     other.start_kill().unwrap();
     other.inner_mut().wait().await.unwrap();
 }
+
+/// The system takes a moment to start a program, and Stop, Quit and the end of
+/// its task can come in that moment.
+#[test]
+fn an_end_asked_for_while_a_process_was_being_started_is_told_once_it_runs() {
+    type Ask = fn(&Rig);
+    let asks: [(&str, Ask); 4] = [
+        ("the user's Stop", |r| r.procs.stop("p1").unwrap()),
+        ("the Stop of its task", |r| r.procs.stop_task("t")),
+        ("a call that ends", |r| r.procs.stop_run(1)),
+        ("Quit", |r| r.procs.shutdown()),
+    ];
+    for (name, ask) in asks {
+        let r = rig();
+        r.put(proc(1, "c"));
+        std::thread::scope(|s| {
+            // Quitting waits for the end, so the start goes on beside it.
+            let asked = s.spawn(|| ask(&r));
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while r.with(1, |p| p.stop_by.is_none()) {
+                assert!(Instant::now() < deadline, "{name}: never asked");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let (control, mut told) = unbounded_channel();
+            let closed = r.procs.lock().closed;
+            r.with(1, |p| p.take_hold(control, closed));
+            assert_eq!(told.try_recv(), Ok(Control::Kill), "{name}");
+            r.with(1, |p| p.ended = Some(Instant::now()));
+            asked.join().unwrap();
+        });
+    }
+    // Nobody asked: it runs, and can be ended later.
+    let r = rig();
+    r.put(proc(1, "c"));
+    let (control, mut told) = unbounded_channel();
+    r.with(1, |p| p.take_hold(control, false));
+    assert!(told.try_recv().is_err());
+    r.procs.stop("p1").unwrap();
+    assert_eq!(told.try_recv(), Ok(Control::Kill));
+}
+
+/// Set to go on after Galamay, and started just as Galamay quits.
+#[test]
+fn a_process_left_running_while_it_was_being_started_is_let_go_of() {
+    use tokio::sync::mpsc::error::TryRecvError::Disconnected;
+    let r = rig();
+    r.put(Proc {
+        detached: true,
+        ..proc(1, "c")
+    });
+    r.procs.shutdown();
+    let (control, mut told) = unbounded_channel();
+    r.with(1, |p| p.take_hold(control, true));
+    // Not told to end, and nothing keeps the one that watches over it.
+    assert_eq!(told.try_recv(), Err(Disconnected));
+    // While Galamay goes on, it stays in hand like any other.
+    r.put(Proc {
+        detached: true,
+        ..proc(2, "c")
+    });
+    let (control, mut told) = unbounded_channel();
+    r.with(2, |p| p.take_hold(control, false));
+    r.procs.stop("p2").unwrap();
+    assert_eq!(told.try_recv(), Ok(Control::Kill));
+}

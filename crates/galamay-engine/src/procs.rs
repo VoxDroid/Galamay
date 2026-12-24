@@ -842,6 +842,17 @@ impl Proc {
         self.ended.is_none()
     }
 
+    /// Keeps `control`, the way to end the process, now that the system has
+    /// started it. It counted as running before that, so its end may have been
+    /// asked for with nobody there to hear it: it is told now. One that Galamay
+    /// left running because it quits meanwhile (`closed`) is not held on to.
+    fn take_hold(&mut self, control: tokio::sync::mpsc::UnboundedSender<Control>, closed: bool) {
+        if self.stop_by.is_some() {
+            let _ = control.send(Control::Kill);
+        }
+        self.control = (!(closed && self.detached)).then_some(control);
+    }
+
     fn short_command(&self, max: usize) -> String {
         let name = self
             .program
@@ -1826,8 +1837,9 @@ impl Procs {
         }
         {
             let mut st = self.lock();
+            let closed = st.closed;
             st.procs.get_mut(&n).into_iter().for_each(|p| {
-                p.control = Some(tx.clone());
+                p.take_hold(tx.clone(), closed);
                 p.streams_open = streams;
                 p.stdin = stdin.clone();
                 if let Some(s) = shell {
