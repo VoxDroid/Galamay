@@ -6,12 +6,12 @@
 mod common;
 
 use std::fs;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use common::*;
-use galamay_node::{Checkpoint, NodeOptions, Outcome, Status};
+use galamay_node::{Checkpoint, NodeOptions, Outcome, Status, fault};
 use serde_json::json;
 
 /// Most bytes one archive may hold, as the program has it.
@@ -354,6 +354,90 @@ fn a_source_larger_than_an_archive_holds_is_refused() {
     let o = zip_to(&e, &["big.bin"], "out.zip");
     refused(&e, &o, "these sources hold more");
     assert!(!e.sp("out.zip").exists());
+}
+
+/// The scope folder with a file and a folder to pack.
+fn something_to_pack(e: &Env) {
+    fs::write(e.sp("a.txt"), "a").unwrap();
+    fs::create_dir(e.sp("d")).unwrap();
+    fs::write(e.sp("d/b.txt"), "b").unwrap();
+}
+
+/// Refuses `point` the first time, then the second, and so on until the call
+/// gets through; each refusal must leave nothing behind. How many there were.
+fn every_refusal(e: &Env, point: &'static str, call: impl Fn() -> Outcome, made: &str) -> usize {
+    let under = fs::canonicalize(&e.scope).unwrap();
+    for passes in 0.. {
+        let at = fault::arm(point, &under, passes, ErrorKind::StorageFull);
+        let o = call();
+        if at.fired() == 0 {
+            assert_eq!(o.status, Status::Ok, "{}", o.body);
+            return passes;
+        }
+        assert_eq!(o.status, Status::Error, "{point} {passes}: {}", o.body);
+        assert!(o.body.contains("Nothing was changed."), "{}", o.body);
+        assert!(!e.sp(made).exists(), "{point} {passes}: {}", o.body);
+        assert_no_temps(&e.scope);
+    }
+    unreachable!()
+}
+
+#[test]
+fn an_archive_the_system_refuses_at_any_step_is_not_made() {
+    let e = Env::new();
+    something_to_pack(&e);
+    let zip = || zip_to(&e, &["a.txt", "d"], "new.zip");
+    for point in ["archive.io", "archive.zip", "archive.hash", "durable.place"] {
+        assert!(every_refusal(&e, point, zip, "new.zip") >= 1, "{point}");
+        fs::remove_file(e.sp("new.zip")).unwrap();
+    }
+    // The journal refuses to record what was made.
+    let at = fault::arm(
+        "db.update",
+        &fs::canonicalize(&e.data).unwrap(),
+        0,
+        ErrorKind::StorageFull,
+    );
+    let o = zip();
+    assert!(at.fired() > 0);
+    assert!(
+        o.body
+            .starts_with("Galamay could not record the archive in its journal ("),
+        "{}",
+        o.body
+    );
+    assert!(!e.sp("new.zip").exists());
+    assert_no_temps(&e.scope);
+}
+
+#[test]
+fn an_extraction_the_system_refuses_at_any_step_leaves_no_folder() {
+    let e = Env::new();
+    something_to_pack(&e);
+    e.ok1(
+        "t",
+        "fs.zip",
+        json!({"paths": [e.p("a.txt"), e.p("d")], "to": e.p("in.zip")}),
+    );
+    let out = || unzip(&e, "in.zip");
+    for point in ["archive.extract", "archive.print", "archive.place"] {
+        assert!(every_refusal(&e, point, out, "out") >= 1, "{point}");
+        assert_eq!(fs::read_to_string(e.sp("out/d/b.txt")).unwrap(), "b");
+        fs::remove_dir_all(e.sp("out")).unwrap();
+    }
+    let at = fault::arm(
+        "db.update",
+        &fs::canonicalize(&e.data).unwrap(),
+        0,
+        ErrorKind::StorageFull,
+    );
+    let o = out();
+    assert!(at.fired() > 0);
+    refused(
+        &e,
+        &o,
+        "Galamay could not record the extraction in its journal (",
+    );
 }
 
 #[test]

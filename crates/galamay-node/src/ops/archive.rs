@@ -5,6 +5,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
+use zip::result::{ZipError, ZipResult};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
@@ -13,6 +14,7 @@ use crate::db::OpRecord;
 use crate::durable::{
     place_dir_no_clobber, place_file_no_clobber, remove_temp, remove_tree, sync_dir, temp_in,
 };
+use crate::fault;
 use crate::find;
 use crate::hash::{self, hash_file};
 use crate::node::Inner;
@@ -102,7 +104,7 @@ impl Inner {
                 format!("Could not make {shown}: {e}. Nothing was changed."),
             ));
         }
-        let hash = match hash_file(&temp) {
+        let hash = match fault::at("archive.hash", &temp).and_then(|()| hash_file(&temp)) {
             Ok(h) => h,
             Err(e) => {
                 remove_temp(&temp);
@@ -361,7 +363,7 @@ impl Inner {
             let _ = remove_tree(&temp);
             this.fail_row(id, step, rec, format!("{msg} Nothing was changed."))
         };
-        if let Err(e) = fs::create_dir(&temp) {
+        if let Err(e) = fault::at("archive.extract", &temp).and_then(|()| fs::create_dir(&temp)) {
             return Err(fail(
                 self,
                 &rec,
@@ -396,7 +398,7 @@ impl Inner {
                 .and_then(|mut out| {
                     let room = ARCHIVE_BYTES_MAX - written;
                     let n = io::copy(&mut (&mut entry).take(room + 1), &mut out)?;
-                    out.sync_all()?;
+                    fault::at("archive.extract", &dest).and_then(|()| out.sync_all())?;
                     Ok(n)
                 });
             match res {
@@ -433,7 +435,9 @@ impl Inner {
             }
             files += 1;
         }
-        let print = match hash::fingerprint(&temp, true) {
+        let printed =
+            fault::at("archive.print", &temp).and_then(|()| hash::fingerprint(&temp, true));
+        let print = match printed {
             Ok(p) => p,
             Err(e) => {
                 return Err(fail(
@@ -456,7 +460,8 @@ impl Inner {
             ));
         }
         // A plain rename would replace a file made under this name meanwhile.
-        if let Err(e) = place_dir_no_clobber(&temp, to) {
+        let placed = fault::at("archive.place", to).and_then(|()| place_dir_no_clobber(&temp, to));
+        if let Err(e) = placed {
             let msg = if exists(to) {
                 format!(
                     "{ts} appeared while Galamay was extracting, so Galamay did not replace it."
@@ -481,37 +486,129 @@ impl Inner {
     }
 }
 
+/// A step on the new archive that the system can refuse, in plain words.
+fn stored<T>(r: io::Result<T>, path: &Path) -> Result<T, String> {
+    r.and_then(|v| fault::at("archive.io", path).map(|()| v))
+        .map_err(|e| io_text(&e))
+}
+
+/// A step of the archive's own format that can fail, in the zip library's
+/// words.
+fn zipped<T>(r: ZipResult<T>, path: &Path) -> Result<T, String> {
+    r.and_then(|v| {
+        fault::at("archive.zip", path)
+            .map(|()| v)
+            .map_err(ZipError::Io)
+    })
+    .map_err(|e| e.to_string())
+}
+
 /// Writes the archive of `items` to the new file `path`.
 fn write_zip(path: &Path, items: &[Item]) -> Result<(), String> {
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|e| io_text(&e))?;
-    let mut z = ZipWriter::new(file);
+    let new = OpenOptions::new().write(true).create_new(true).open(path);
+    let mut z = ZipWriter::new(stored(new, path)?);
     let opts = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Deflated)
         .large_file(true);
     let mut buf = vec![0u8; 256 * 1024];
     for it in items {
         if it.is_dir {
-            z.add_directory(it.name.as_str(), opts)
-                .map_err(|e| e.to_string())?;
+            zipped(z.add_directory(it.name.as_str(), opts), path)?;
             continue;
         }
         let mut src = File::open(&it.path)
             .map_err(|e| format!("{} could not be read ({})", display(&it.path), io_text(&e)))?;
-        z.start_file(it.name.as_str(), opts)
-            .map_err(|e| e.to_string())?;
+        zipped(z.start_file(it.name.as_str(), opts), path)?;
         loop {
-            let k = src.read(&mut buf).map_err(|e| io_text(&e))?;
+            let k = stored(src.read(&mut buf), path)?;
             if k == 0 {
                 break;
             }
-            z.write_all(&buf[..k]).map_err(|e| io_text(&e))?;
+            stored(z.write_all(&buf[..k]), path)?;
         }
     }
-    let file = z.finish().map_err(|e| e.to_string())?;
-    file.sync_all().map_err(|e| io_text(&e))?;
-    Ok(())
+    let file = zipped(z.finish(), path)?;
+    stored(file.sync_all(), path)
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    fn node() -> (tempfile::TempDir, crate::Node) {
+        let d = tempfile::tempdir().unwrap();
+        let (node, _) = crate::Node::open(d.path().join("data")).unwrap();
+        (d, node)
+    }
+
+    /// The top of a drive has no name an entry of an archive could have.
+    #[test]
+    fn a_source_without_a_name_is_refused() {
+        let (_d, node) = node();
+        let top = Path::new(if cfg!(windows) { "C:\\" } else { "/" });
+        let why = node
+            .lock()
+            .unwrap()
+            .zip_items(&[top.to_path_buf()])
+            .map(|_| ())
+            .unwrap_err();
+        assert!(
+            why.body.ends_with("has a name an archive cannot hold."),
+            "{}",
+            why.body
+        );
+    }
+
+    #[test]
+    fn a_source_that_became_a_link_is_not_followed() {
+        let (d, node) = node();
+        let real = d.path().join("real");
+        let link = d.path().join("link");
+        fs::create_dir(&real).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        #[cfg(windows)]
+        assert!(
+            std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .arg(&link)
+                .arg(&real)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        let why = node
+            .lock()
+            .unwrap()
+            .zip_items(&[link])
+            .map(|_| ())
+            .unwrap_err();
+        assert!(
+            why.body.contains("is a link; fs.zip does not follow links"),
+            "{}",
+            why.body
+        );
+    }
+
+    /// A path with no folder above it never gets this far from a call; it
+    /// is refused all the same, and nothing is recorded.
+    #[test]
+    fn a_target_without_a_folder_above_it_is_refused() {
+        let (_d, node) = node();
+        let request = Request::new("c", "fs.zip", serde_json::json!({}));
+        let mut inner = node.lock().unwrap();
+        let why = inner
+            .op_zip("t", &request, "s", &[], Path::new(""))
+            .map(|_| ())
+            .unwrap_err();
+        assert!(why.body.ends_with("has no parent folder."), "{}", why.body);
+        let why = inner
+            .op_unzip("t", &request, "s", Path::new("a.zip"), Path::new(""))
+            .map(|_| ())
+            .unwrap_err();
+        assert!(why.body.ends_with("has no parent folder."), "{}", why.body);
+        drop(inner);
+        assert!(node.tasks().unwrap().is_empty());
+    }
 }

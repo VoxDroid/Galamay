@@ -1,6 +1,6 @@
 //! The SQLite journal: scopes, tasks, remembered approvals and journal rows.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
@@ -289,6 +289,14 @@ pub(crate) struct TaskState {
 
 pub(crate) struct Db {
     conn: Connection,
+    /// The journal's file, by which a test names the journal to refuse.
+    at: PathBuf,
+}
+
+/// The refusal a test asks for at a step of the journal. `fault` does
+/// nothing in what is shipped.
+fn asked(point: &'static str, journal: &Path) -> Result<(), NodeError> {
+    crate::fault::at(point, journal).map_err(|e| NodeError::Database(e.to_string()))
 }
 
 /// A row's chat, record and progress as the journal keeps them.
@@ -442,7 +450,10 @@ impl Db {
         if has_chat == 0 {
             conn.execute_batch("ALTER TABLE journal ADD COLUMN chat TEXT;")?;
         }
-        Ok(Db { conn })
+        Ok(Db {
+            conn,
+            at: path.to_path_buf(),
+        })
     }
 
     pub fn scopes(&self) -> Result<Vec<ScopeRow>, NodeError> {
@@ -635,6 +646,7 @@ impl Db {
         } = row;
         let by = allowed_by.map(AllowedBy::to_db);
         let now = now_secs();
+        asked("db.insert", &self.at)?;
         let ((chat, data, prog), tx) =
             encoded(chat, record, progress).and_then(|row| Ok((row, self.conn.transaction()?)))?;
         tx.execute(
@@ -670,6 +682,7 @@ impl Db {
         progress: Option<&Progress>,
         note: Option<&str>,
     ) -> Result<(), NodeError> {
+        asked("db.update", &self.at)?;
         let n = encoded(None, record, progress).and_then(|(_, data, prog)| {
             Ok(self.conn.execute(
                 "UPDATE journal SET status = ?2, data = ?3, progress = ?4, note = ?5, updated_at = ?6
