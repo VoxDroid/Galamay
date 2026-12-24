@@ -2692,6 +2692,13 @@ mod refusal_tests {
         ] {
             assert!(why.ends_with("is not a regular file."), "{why}");
         }
+        let walk = find::Walk {
+            pattern: None,
+            depth: 1,
+            all: false,
+        };
+        let why = said(inner.op_count(&socket, &walk));
+        assert!(why.ends_with("is not a file or folder."), "{why}");
     }
 
     #[test]
