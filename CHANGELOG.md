@@ -18,6 +18,9 @@ All notable changes to Galamay. The format follows
 
 ### Fixed
 
+- A script that a tool server gets (for Blender, for example) is shown line by
+  line before you allow it, with all its spaces. It was one long line of JSON, and
+  the app left out repeated spaces, there and in text for the clipboard.
 - The app's title bar: "Connected" stands level with the buttons beside it.
 - The arm on Home no longer lies over the scrollbar.
 
