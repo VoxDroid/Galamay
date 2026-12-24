@@ -1,84 +1,70 @@
 # What the tests cover, and what they do not
 
-The goal is that the tests go through every line and every branch of the
-program. They do not yet. This page says how far they get, what is left and why,
-so that nobody has to take a badge's word for it.
+The tests go through every line, branch, region and function of the program's
+own code, on Windows, Linux and macOS together. A check on GitHub measures it for
+every pull request and fails when something new is left out. This page says how it
+is counted, and what the number does not say.
 
 A covered line is a line that ran during a test. It is not a line that is
 proven right. The tests here check what the program does, not only that it runs,
-but a high number is still no promise.
+but a full number is still no promise.
 
 ## The numbers
 
-Measured on Windows on 2026-12-24, on the code of version 0.4.0. Test code is
-left out of the count. Code that is compiled twice, for two test programs, counts
-once.
+On 2026-12-24 every one of them ran. This is how many there are, rounded. Test code
+is left out of the count, and code that is compiled twice, for two test programs,
+counts once.
 
 | Part | Lines | Branches | Regions | Functions |
 | --- | --- | --- | --- | --- |
-| `crates/galamay-protocol`: the messages and the calls in a chat's reply | 99.6 % | 99.8 % | 99.6 % | 99.4 % |
-| `crates/galamay-node`: files, commands, rules, undo | 97.5 % | 97.2 % | 97.6 % | 97.7 % |
-| `crates/galamay-engine`: tasks, approvals, tool servers, the link | 96.7 % | 93.2 % | 96.4 % | 96.3 % |
-| `apps/desktop/src-tauri`: the desktop app's own Rust code | 77.3 % | 74.7 % | 82.2 % | 84.1 % |
-| `apps/desktop/src`: the window | 99.9 % | 96.8 % | | 100 % |
-| `apps/extension`: the browser extension | 99.7 % | 98.3 % | | 99.9 % |
-| `i18n/src`: the languages | 100 % | 100 % | | 100 % |
+| `crates/galamay-protocol`: the messages and the calls in a chat's reply | 3,200 | 580 | 3,500 | 320 |
+| `crates/galamay-node`: files, commands, rules, undo | 21,100 | 6,500 | 26,300 | 2,300 |
+| `crates/galamay-engine`: tasks, approvals, tool servers, the link | 25,900 | 5,500 | 29,800 | 3,700 |
+| `apps/desktop/src-tauri`: the desktop app's own Rust code | 3,700 | 490 | 4,500 | 990 |
+| `apps/desktop/src`: the window | 11,300 | 3,800 | | 3,800 |
+| `apps/extension`: the browser extension | 12,300 | 8,600 | | 2,500 |
+| `i18n/src`: the languages | 260 | 200 | | 35 |
 
 A region is a piece of a line that can run by itself; only the Rust tools count
-them. For the window and the extension, "lines" are statements. Not measured: the
-scripts in `i18n/scripts` and `scripts`, and what the real-window and browser
-suites reach on top of the unit tests.
+them. For the window, the extension and the languages, "lines" are statements.
 
-## What is left
+## How it is counted
 
-**Guards that cannot trigger.** The largest group in the engine and the node. A
-task, a tab or a card that was looked up a moment ago is looked up again, and the
-code says what happens if it were gone. A path always has a parent there; a text
-was already checked when the call was read. They stay, because they cost nothing
-and catch a mistake in a later change. Many were followed one by one to be sure;
-others only look like it, and one of them may turn out to be a way in after all.
-Most of `core.rs`, `core/programs.rs`,
-`procs.rs`, `ops.rs`, `node.rs`, `policy.rs` and `undo.rs` that is left is this.
+**Three systems count as one.** Some code runs only on Windows, some only on Linux
+or macOS. What ran on any of the three counts as run. So a number from one
+computer is lower: on Windows alone, the parts for the other two are missing.
 
-**Failures of the system.** A disk that is full in the middle of a write that
-just succeeded, a random number the system refuses to give, a database that
-breaks between two statements, a program that vanishes between a check and its
-start. The tests cause many such failures on purpose, at every point where a
-change to a file can be cut off. What is left cannot be caused from outside:
-parts of `durable.rs`, `db.rs`, `sqlite.rs`, `ops/archive.rs`, `callstore.rs`,
-`taskstore.rs`, `mcp/client.rs` and `link.rs`.
+**There is no list of exceptions.** `scripts/coverage/gaps.ts` leaves out test
+code and nothing else, and no part of the code is marked to be skipped.
 
-**Code for another system.** The numbers are from Windows. The code for Linux and
-macOS in `command.rs`, `childenv.rs`, `paths.rs`, `allow.rs`, `procs.rs`,
-`hooks.rs` and `extras/grab.rs` counts as missed there. The same tests run on
-Linux and macOS for every pull request, but nothing is measured on them.
+**Failures are caused on purpose.** A full disk, a file another program holds or a
+database that breaks between two statements cannot be asked for from outside. The
+file handling has points where a test can make a step fail. They are in test builds
+only, and `scripts/release/no-faults.ts` stops a release that has them.
 
-**The real clipboard and screen.** `extras/real.rs` reads and writes the
-clipboard and takes pictures of the screen. The tests use stand-ins, so that a
-test run never touches yours.
+**The real clipboard, screen, tray, notifications and folder dialog**, and the
+start of the program itself, are used only by tests that are switched off. The
+check on GitHub runs them on machines that are thrown away afterwards, so a test
+run on your computer never touches yours.
 
-**The app around the window.** Making windows, the tray, notifications, starting
-with the system, opening a page in the browser and installing an update need a
-real desktop: most of `shell.rs`, `updates.rs`, `opener.rs`, `autostart.rs` and a
-part of `commands.rs` and `notify.rs`. The real-window tests go through some of
-it, and the rest is tried by hand before a release.
+## What is not measured
 
-**Waits that take too long for a test.** Time limits of 30 seconds and more in
-`hooks.rs`, `mcp/client.rs` and `procs.rs`, where the clock cannot be moved.
-
-**The network outside.** A redirect from a real internet server to this computer,
-and a name that changes its address between two requests, in `web/net.rs` and
-`web/mod.rs`. The tests talk only to servers on this computer.
-
-**Ways no input reaches.** In the window and the extension, mostly fallbacks the
-type checker or the Svelte compiler asks for.
+- The scripts in `scripts` and `i18n/scripts`: tools for making Galamay, not a part
+  of it.
+- What Svelte and the build make from the source.
+- What the real-window and the browser suites reach on top of the unit tests.
 
 ## What the numbers do not say
 
+- Some lines run in a test that cannot see all of what they do: that the updater
+  calls the engine's stop before an installer starts, and that a click on the tray
+  icon arrives. The tests check that both are connected, not the click or the
+  installer itself.
 - The chat sites change their pages without notice. The tests use recordings of
   the pages; [providers.md](providers.md) says what was tried on the real sites,
   and when.
 - Linux was tried on a server, and macOS only by the tests.
+- The tests talk only to servers on their own computer, never to the internet.
 - The translations were made by a computer. The tests check that every sentence
   is there and that its placeholders fit, not that it reads well.
 - When Galamay itself crashes on Linux or macOS, the commands it started go on.
@@ -90,14 +76,21 @@ The Rust parts need the nightly compiler for the branches, and
 [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov):
 
 ```
-cargo +nightly llvm-cov --branch --workspace --no-fail-fast --html
+cargo +nightly llvm-cov --branch --workspace --no-fail-fast --json --output-path rust.json
 ```
-
-Its own summary counts generic code once for every type it is made for, and code
-compiled for two test programs twice, so it shows lower numbers than the table.
 
 In `apps/extension`, `apps/desktop` and `i18n`:
 
 ```
 pnpm coverage
 ```
+
+This lists every place that did not run, from one or more of these files:
+
+```
+node scripts/coverage/gaps.ts --list rust.json apps/extension/coverage/coverage-final.json
+```
+
+`cargo llvm-cov` has a summary of its own. It counts generic code once for every
+type it is made for, and code compiled for two test programs twice, so it shows
+lower numbers.

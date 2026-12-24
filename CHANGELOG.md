@@ -14,8 +14,9 @@ All notable changes to Galamay. The format follows
 ### Changed
 
 - The documents match version 0.4.0: what each approval mode asks about, hooks,
-  what goes to other chats and programs, every file Galamay keeps, and how much
-  of the code the tests go through.
+  what goes to other chats and programs, and every file Galamay keeps.
+- The tests go through every line, branch, region and function of the program on
+  Windows, Linux and macOS together, and a check on GitHub keeps it so.
 
 ### Fixed
 
