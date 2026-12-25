@@ -74,6 +74,8 @@ export const mistralProvider: ProviderSpec = {
   userText: { selector: '.ProseMirror[contenteditable="false"]', lines: 'p' },
   fold: { body: '.ProseMirror[contenteditable="false"]', lines: 'p', request: '.markdown-fenced-code-root' },
   assistantContent: '[data-message-part-type="answer"]',
+  // 2026-12-25, read live: a reply that thinks twice has an answer part after each thought, and the request may be in the second.
+  assistantContentAll: true,
   replyIgnore: 'button, [role="img"], [data-message-part-type="reasoning"]',
   codeBlock: {
     block: '[data-testid="code-block"]',

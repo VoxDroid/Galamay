@@ -335,6 +335,37 @@ async fn when_the_site_cannot_take_the_file_the_result_is_sent_as_text_once() {
     env.stop().await;
 }
 
+#[tokio::test]
+async fn a_file_the_site_does_not_take_twice_is_left_out_and_the_ai_is_told() {
+    const REFUSED: &str = "The Site did not take a file Galamay attached (tried: paste, drop). Nothing was attached or sent.";
+    let (env, mut c) = setup().await;
+    std::fs::write(env.path("a.txt"), "hello").unwrap();
+    c.calls(
+        1,
+        1,
+        json!([call("a", "fs.attach", json!({"path": env.at("a.txt")}))]),
+    )
+    .await;
+    let first = c.send_text(1).await;
+    assert_eq!(first["attachments"].as_array().unwrap().len(), 1, "{first}");
+    c.fail_delivery(&first, REFUSED).await;
+    // Once more with the file, then without it.
+    let second = c.send_text(1).await;
+    assert_eq!(second["attachments"], first["attachments"]);
+    c.fail_delivery(&second, REFUSED).await;
+    let third = c.send_text(1).await;
+    let text = third["text"].as_str().unwrap();
+    assert!(third.get("attachments").is_none(), "{third}");
+    assert!(
+        text.starts_with(first["text"].as_str().unwrap())
+            && text.contains("did not take")
+            && text.contains("a.txt"),
+        "{text}"
+    );
+    c.deliver(&third).await;
+    env.stop().await;
+}
+
 fn notes_of(v: &Value) -> Option<String> {
     v.get("notes").and_then(Value::as_str).map(str::to_owned)
 }

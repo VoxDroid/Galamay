@@ -729,6 +729,8 @@ Three things put a file into the chat, all through the `attachments` of `send_te
 
 The setting "Send long results as an attached text file" (off by default, the user's alone) turns a result longer than 3,000 characters into a text file named `<tool>-result-<n>.txt`, with the result in the message replaced by a short summary: what it is, its size, the file's name and its first lines. The file holds the result as it would have been typed (secrets masked, the home folder as `~`). Nothing changes with the setting off, on a site that cannot attach, or when the message already holds 8 files. If the site then fails to take the file (a `delivery` error ending in ` Nothing was attached or sent.`), the engine sends the same results once as text.
 
+Files the AI asked for (`fs.attach`, an image it read, a file of a tool server) have no such text. After the second `delivery` error over them the results go without the files, with a line that names them and says that the AI has not seen them, and the task goes on.
+
 ### Task list
 
 `todo.write` (`items`: 1 to 50 objects with exactly `text`, 1 to 300 characters on one line, and `status`, one of `todo`, `doing`, `done`) replaces the AI's task list of the chat; `todo.read` returns it. The engine keeps one list per chat, for the 200 chats written most recently, in `todos.json` in the data folder. The result of either is the list, numbered, with `[ ]`, `[>]` or `[x]` for each status and a count of those done; the card of the call shows the same text.

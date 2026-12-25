@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mistralProvider as spec } from '../../src/providers/mistral.ts';
 import { ChatAdapter } from '../../src/content/adapter.ts';
+import { readReply } from '../../src/content/extract.ts';
 import { chatKey } from '../../src/shared/internal.ts';
 import { $, CALL, ESCAPES, NUMBERS, UNTAGGED, UUID, flush, load, proseMirror, replies, start, stop } from './provider-fixtures.ts';
 
@@ -111,6 +112,28 @@ describe('Mistral Le Chat', () => {
       NUMBERS,
       UNTAGGED,
     ]);
+  });
+
+  it('a reply that thinks twice is read in all its parts, the request in the second one too (read live on 2026-12-25)', () => {
+    const el = document.createElement('div');
+    el.setAttribute('data-message-author-role', 'assistant');
+    const part = (kind: string, ...inside: Node[]): HTMLElement => {
+      const p = document.createElement('div');
+      p.setAttribute('data-message-part-type', kind);
+      p.append(...inside);
+      return p;
+    };
+    const words = (text: string): HTMLElement => Object.assign(document.createElement('p'), { textContent: text });
+    const pre = document.createElement('pre');
+    pre.append(Object.assign(document.createElement('code'), { textContent: CALL }));
+    const box = document.createElement('div');
+    box.setAttribute('data-testid', 'code-block');
+    box.append(pre);
+    el.append(part('reasoning', words('hm')), part('answer', words('It shows a circle.')), part('reasoning', words('next')), part('answer', box));
+    const text = readReply(el, spec);
+    expect(text).toContain('It shows a circle.');
+    expect(text).toContain(CALL);
+    expect(text).not.toContain('hm');
   });
 
   it('a user message is read line by line from its paragraphs', () => {

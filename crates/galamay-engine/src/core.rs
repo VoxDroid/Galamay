@@ -726,6 +726,8 @@ const QUEUED_LINE: &str =
 pub const CHAT_BUSY: &str = "chat_busy";
 /// How every `delivery` error over files ends (section 9, "Delivery").
 const ATTACH_FAILED_END: &str = " Nothing was attached or sent.";
+/// After this many tries over the same files the results go without them.
+const ATTACH_TRIES: u32 = 2;
 /// Most files the AI may have attached to one message (`fs.attach` and
 /// images it reads), whatever the user's other settings.
 const AI_FILES_PER_MESSAGE: usize = 4;
@@ -1460,6 +1462,21 @@ impl Core {
             return;
         }
         send.failures += 1;
+        // The site takes none of the files the AI asked for: the results go
+        // without them, and say so, instead of ending the task.
+        if error.ends_with(ATTACH_FAILED_END)
+            && send.failures >= ATTACH_TRIES
+            && !send.attachments.is_empty()
+        {
+            let files = std::mem::take(&mut send.attachments);
+            send.text = without_files(&send.text, &files);
+            send.failures = 0;
+            send.sent_at = None;
+            send.latest = None;
+            send.retry_at = None;
+            self.flush_send(task_id);
+            return;
+        }
         if send.failures >= MAX_SEND_FAILURES {
             task.held = Some((send.text.clone(), send.attachments.clone()));
             self.drop_send(task_id);
@@ -6006,6 +6023,18 @@ fn run_batch(
             finish(index, outcome);
         }
     }
+}
+
+/// The results `text`, which went without `files` because the site took none
+/// of them, with a line that says so.
+fn without_files(text: &str, files: &[galamay_protocol::wire::Attachment]) -> String {
+    let names: Vec<_> = files.iter().map(|f| f.name.as_str()).collect();
+    let line = format!(
+        "\n\nThis chat site did not take the attached files ({}), so they are not in this message and you have not seen them. A text file can be read with fs.read. If you need a picture, ask the user to add it to the chat.",
+        names.join(", ")
+    );
+    let room = galamay_protocol::wire::MAX_SEND_TEXT_CHARS.saturating_sub(line.chars().count());
+    text.chars().take(room).chain(line.chars()).collect()
 }
 
 /// Files a call of the node brought (an image it read, `fs.attach`) go into
