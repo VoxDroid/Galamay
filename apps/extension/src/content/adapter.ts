@@ -440,6 +440,10 @@ export class ChatAdapter {
   private noExpectNoted = false;
   /** Reply elements the trace has seen before (a reply drawn again is `known`). */
   private readonly repliesSeen = new WeakSet<Element>();
+  /** Replies reported, with the text reported: such an element with the same text is never the reply of a later turn. */
+  private readonly repliesTold = new WeakMap<Element, { turn: number; text: string }>();
+  /** The user messages that were on the page when the message whose reply is awaited was: none of them is that message. */
+  private olderUsers = new WeakSet<Element>();
   /** Collapses Galamay's own text in the chat into a chip (display only; see fold.ts). */
   private readonly fold: Fold | null;
   /** The user's setting: collapse Galamay's own text. */
@@ -3467,13 +3471,14 @@ export class ChatAdapter {
    * message with the same text (`text`, a key). Where the text sent is known
    * (`sent`) and no message has that key, a message that looks like it by the
    * tolerant rule counts (`looksLikeSent`); that is noted as `looseMatch`.
+   * Of several with the same text it is the newest.
    */
   private findAgain(m: MsgRef, sel: string, text?: string, sent: string | null = null): Element | null {
     if (m.el.isConnected && this.matches(m.el, sel)) return m.el;
     const all = this.all(sel);
     if (m.id !== null) return all.find((e) => this.msgId(e) === m.id) ?? null;
     if (text === undefined || text === '') return null;
-    const exact = all.find((e) => this.textKey(this.userTextOf(e)) === text);
+    const exact = all.findLast((e) => this.textKey(this.userTextOf(e)) === text);
     if (exact !== undefined || sent === null) return exact ?? null;
     const alike = all.findLast((e) => this.looksLike(e, sent));
     if (alike !== undefined) this.looseMatch = true;
@@ -3899,6 +3904,7 @@ export class ChatAdapter {
     this.noteCleared('superseded', 'superseded');
     this.trace.add(`expect set turn=${turn} by=${by}`);
     this.expect = { turn, live: true, ask: this.ref(ask), again: false, sent };
+    this.olderUsers = new WeakSet(this.all(this.spec.userMessage).filter((u) => u !== ask));
     this.asks.push({ key: chatKey(this.conv()), turn, ask: this.ref(ask), compact: this.textKey(this.userTextOf(ask)) });
     if (this.asks.length > 200) this.asks.shift();
     this.current = null;
@@ -4274,7 +4280,7 @@ export class ChatAdapter {
     if (ask === null) return null;
     const follows = (a: Element, b: Element): boolean => (a.compareDocumentPosition(b) & 4) !== 0;
     const next = this.all(this.spec.userMessage).find((u) => follows(ask, u));
-    const el = this.assistants().find((a) => follows(ask, a) && (next === undefined || follows(a, next))) ?? null;
+    const el = this.assistants().find((a) => follows(ask, a) && (next === undefined || follows(a, next)) && !this.toldBefore(a, cur.turn)) ?? null;
     if (el !== null) {
       const ref = this.ref(el);
       // The element followed was let go or is gone, and this one takes its place.
@@ -4298,17 +4304,38 @@ export class ChatAdapter {
     if (!history) this.trace.add(`reply_followed turn=${turn}`);
   }
 
-  /** The message that asked for the reply awaited; after a reload (not seen asked), the newest user message. */
+  /** Whether `a` is the reply reported for an earlier turn, unchanged. */
+  private toldBefore(a: Element, turn: number): boolean {
+    const told = this.repliesTold.get(a);
+    return told !== undefined && told.turn < turn && told.text === this.readReply(a);
+  }
+
+  /**
+   * The message that asked for the reply awaited; after a reload (not seen
+   * asked), the newest user message. Null while the page has taken it out: a
+   * page may draw the newest exchange again as new elements a moment later
+   * (ChatGPT, 2026-12-25), and the message before it has a reply of its own.
+   */
   private askElement(): Element | null {
+    const last = this.all(this.spec.userMessage).at(-1) ?? null;
     const ask = this.expect?.ask ?? null;
-    if (ask !== null) {
-      const again = this.findAgain(ask, this.spec.userMessage, this.textKey(this.userTextOf(ask.el)));
-      if (again !== null) {
-        ask.el = again;
-        return again;
-      }
+    if (ask === null) return last;
+    const key = this.textKey(this.userTextOf(ask.el));
+    const again = this.findAgain(ask, this.spec.userMessage, key);
+    if (again !== null && !this.olderUsers.has(again)) {
+      ask.el = again;
+      return again;
     }
-    return this.all(this.spec.userMessage).at(-1) ?? null;
+    return last === null || this.isOlder(last, key) ? null : last;
+  }
+
+  /** Whether `el` is a message from before the one awaited (`key`, its text): on the page then, or one of those sent before, drawn again. */
+  private isOlder(el: Element, key: string): boolean {
+    if (this.olderUsers.has(el)) return true;
+    const text = this.textKey(this.userTextOf(el));
+    const turn = this.expect?.turn ?? 0;
+    const chat = chatKey(this.conv());
+    return text !== key && this.asks.some((a) => a.key === chat && a.turn < turn && a.compact === text);
   }
 
   private finish(el: Element, turn: number, text: string): void {
@@ -4345,6 +4372,7 @@ export class ChatAdapter {
     }
     const before = this.lastReply.get(key);
     this.lastReply.set(key, { turn, text });
+    this.repliesTold.set(el, { turn, text });
     if (again && before?.turn === turn && before.text === text) {
       this.trace.add(`reply_dropped turn=${turn} why=same_text_again`);
       return;

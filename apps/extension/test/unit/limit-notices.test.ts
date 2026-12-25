@@ -37,6 +37,8 @@ describe('ChatGPT: the notices that it takes no more messages (2026-12-15)', () 
 
   it('tells a chat too long, a wait and the hourly limit', () => {
     expect(told('<aside role="status"><h3>Context window full</h3><button>New chat</button></aside>')).toBe(true);
+    // Read live on 2026-12-25.
+    expect(told('<aside role="status" aria-live="polite"><h3>Chat memory full</h3><div>Start a new chat with an automatic summary of this conversation, or upgrade to continue here with expanded memory in every chat.</div><button>New chat</button><button>Upgrade to Plus</button></aside>')).toBe(true);
     expect(told('<aside role="status"><div>We\'re doing a quick check to keep ChatGPT reliable. Try again after 8:51 PM.</div></aside>')).toBe(true);
     expect(told('<aside role="alert"><div>You\'ve reached our limit of messages per hour. Please try again later.</div><button>Retry</button></aside>')).toBe(
       true,

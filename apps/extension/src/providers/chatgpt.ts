@@ -115,13 +115,13 @@ export const chatGptProvider: ProviderSpec = {
   },
   newChatButton: 'button[aria-label="New chat"]',
   // 2026-12-15, seen live: the site's own notices that it takes no more messages. Above the message box: a chat too long ("Context window
-  // full", with "New chat" and an upgrade button) and a wait ("Try again after" a time). In the chat, after the refused message: "You've
+  // full", since 2026-12-25 "Chat memory full", with "New chat" and an upgrade button) and a wait ("Try again after" a time). In the chat, after the refused message: "You've
   // reached our limit of messages per hour", with "Retry". Told by their words (English only; unconfirmed in other languages). Galamay
   // presses nothing in them.
   states: {
     messageCapText: {
       selector: 'aside[role="status"], aside[role="alert"]',
-      pattern: 'context window full|limit of messages per hour|try again after',
+      pattern: 'context window full|chat memory full|limit of messages per hour|try again after',
     },
     // 2026-12-15, seen live: now and then the site writes two versions of a reply and asks which is better ("I prefer this option",
     // "Skip"). The choice is the user's, except that Galamay presses Skip by itself (`skipCard`, unless the user turned that off).
