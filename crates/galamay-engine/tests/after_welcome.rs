@@ -166,7 +166,10 @@ async fn ended_tasks_are_named_with_their_state_and_reason() {
     assert_eq!(synced["tasks"], 1);
     assert_eq!(types(&before), ["task_state", "cards"], "{before:?}");
     assert_eq!(before[0]["state"], "stopped");
-    assert_eq!(before[0]["reason"], "Stopped by the user.");
+    let reason = before[0]["reason"].as_str().unwrap();
+    assert!(reason.starts_with("Stopped by the user."), "{reason}");
+    // Told again after a new `welcome`, it is no news: the page is left alone.
+    assert!(before[0].get("by_user").is_none(), "{}", before[0]);
     assert!(
         before[1]["cards"]
             .as_array()

@@ -1505,6 +1505,126 @@ async fn an_old_task_can_be_undone_after_the_engine_restarts() {
     env.stop().await;
 }
 
+/// A read step is under way in the chat: its results were typed, and the AI
+/// is writing its next reply.
+async fn ai_at_work() -> (Env, common::Client, String) {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    let mut c = env.ready(1).await;
+    let st = c
+        .step(
+            1,
+            1,
+            json!([{"id": "c1", "tool": "fs.list", "args": {"path": env.dir()}}]),
+        )
+        .await;
+    let task = task_of(&st);
+    (env, c, task)
+}
+
+fn one_more(env: &Env, id: &str) -> serde_json::Value {
+    json!([{"id": id, "tool": "fs.mkdir", "args": {"path": env.at("A")}}])
+}
+
+#[tokio::test]
+async fn after_a_stop_the_reply_the_ai_was_writing_starts_nothing() {
+    let (mut env, mut c, task) = ai_at_work().await;
+    env.engine().stop_task(&task).await.unwrap();
+    let s = c.task_state("stopped").await;
+    // The page is told to stop the AI too.
+    assert_eq!(s["by_user"], true, "{s}");
+    // It finished all the same.
+    c.calls(1, 2, one_more(&env, "c2")).await;
+    env.event(|e| matches!(e, EngineEvent::ReplyIgnored { turn: 2, reason, .. } if reason.starts_with("Stopped by the user.")))
+        .await;
+    // Nor does a reply it writes unasked, or one that cannot be read.
+    c.calls(1, 3, one_more(&env, "c3")).await;
+    c.reply(1, 4, "```galamay\n{\"calls\":\n```").await;
+    c.none_of("approval").await;
+    c.none_of("send_text").await;
+    assert_eq!(env.engine().tasks().await.unwrap().len(), 1);
+    // The user writes: the chat works again.
+    c.user(1, "Go on, please.").await;
+    c.calls(1, 5, one_more(&env, "c5")).await;
+    let ask = c.approval(1).await;
+    assert_ne!(task_of(&ask), task);
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_stop_from_the_extension_and_an_undo_hold_the_same_way() {
+    let (env, mut c, task) = ai_at_work().await;
+    c.send(json!({"type": "stop", "task": task})).await;
+    assert_eq!(c.task_state("stopped").await["by_user"], true);
+    c.calls(1, 2, one_more(&env, "c2")).await;
+    c.none_of("approval").await;
+    env.stop().await;
+
+    let (env, mut c, task) = ai_at_work().await;
+    env.engine().undo(&task, None).await.unwrap();
+    assert_eq!(c.task_state("stopped").await["by_user"], true);
+    c.calls(1, 2, one_more(&env, "c2")).await;
+    c.none_of("approval").await;
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_stop_belongs_to_the_conversation_and_not_to_its_tab() {
+    let (mut env, mut c, task) = ai_at_work().await;
+    let chat = c.chat(1);
+    env.engine().stop_task(&task).await.unwrap();
+    c.task_state("stopped").await;
+    // Another conversation in the tab is not the one that was stopped.
+    c.new_chat(1, "another").await;
+    c.calls(1, 1, one_more(&env, "n1")).await;
+    c.approval(1).await;
+    // Back in the first one, and in a second tab that shows it: still stopped.
+    c.new_chat(1, &chat).await;
+    c.reply_in(1, &chat, 2, &block(one_more(&env, "c2"))).await;
+    c.new_chat(2, &chat).await;
+    c.reply_in(2, &chat, 3, &block(one_more(&env, "c3"))).await;
+    c.none_of("approval").await;
+    // Also after a restart.
+    env.restart().await;
+    let mut c = env.session().await;
+    c.new_chat(1, &chat).await;
+    c.reply_in(1, &chat, 4, &block(one_more(&env, "c4"))).await;
+    c.none_of("approval").await;
+    c.user(1, "Go on, please.").await;
+    c.reply_in(1, &chat, 5, &block(one_more(&env, "c5"))).await;
+    c.approval(1).await;
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_stop_that_comes_when_the_task_has_ended_still_holds() {
+    let (env, mut c, task) = ai_at_work().await;
+    c.reply(1, 2, "One moment.").await;
+    c.task_state("done").await;
+    env.engine().stop_task(&task).await.unwrap();
+    c.calls(1, 3, one_more(&env, "c3")).await;
+    c.none_of("approval").await;
+    // Not while newer work of the user's goes on there.
+    c.user(1, "Something else.").await;
+    c.calls(1, 4, one_more(&env, "c4")).await;
+    let ask = c.approval(1).await;
+    env.engine().stop_task(&task).await.unwrap();
+    c.decide(&task_of(&ask), &["c4"], false, "once").await;
+    c.send_text(1).await;
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_task_that_ended_by_itself_leaves_the_chat_as_it_was() {
+    let (env, mut c, _) = ai_at_work().await;
+    c.reply(1, 2, "All done.").await;
+    let s = c.task_state("done").await;
+    assert!(s.get("by_user").is_none(), "{s}");
+    c.calls(1, 3, one_more(&env, "c3")).await;
+    c.approval(1).await;
+    env.stop().await;
+}
+
 #[tokio::test]
 async fn undo_through_the_api_stops_an_open_task_first() {
     let mut env = Env::new().await;

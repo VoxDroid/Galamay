@@ -10,6 +10,10 @@ All notable changes to Galamay. The format follows
 
 ### Fixed
 
+- Stop holds: when the AI finished the reply it was writing, its next calls were taken
+  for a new task and carried out. Nothing runs in that chat now until you write
+  there again. Stop and Undo in the app's window also stop the AI on the page, as
+  Stop in the side panel does.
 - ChatGPT: right after a message the page draws the newest exchange again, and the
   reply before could be taken for the new one, so an earlier call was carried out
   once more. That reply is never taken twice now.

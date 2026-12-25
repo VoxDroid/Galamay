@@ -395,6 +395,9 @@ function run(spec: ProviderSpec): void {
         break;
       }
       case 'stop_reply':
+        // Results still held for a free chat, or to be typed again after a speed limit, are not typed any more.
+        holds.letGo();
+        cap.forget();
         adapter.stop();
         break;
       case 'chip':

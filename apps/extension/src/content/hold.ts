@@ -73,6 +73,11 @@ export async function sendWhenFree(t: HoldTarget, maxMs = HOLD_MAX_MS, cancelled
 export class Holds {
   private readonly byTask = new Map<string, { key: string; cancelled: boolean }>();
 
+  /** The user stopped the work here: what is held is let go untyped. */
+  letGo(): void {
+    for (const h of this.byTask.values()) h.cancelled = true;
+  }
+
   /** Delivers send `key` of `task`; a held send of the same task with another key is let go untyped. */
   async deliver(task: string, key: string, t: HoldTarget, maxMs = HOLD_MAX_MS): Promise<HoldResult> {
     const before = this.byTask.get(task);

@@ -406,7 +406,11 @@ impl Core {
         if out {
             data.unconfirmed.insert(chat.to_owned());
         }
-        if mark.is_some() || out {
+        let stopped = data.stopped.contains(left);
+        if stopped {
+            data.stopped.insert(chat.to_owned());
+        }
+        if mark.is_some() || out || stopped {
             self.keep();
         }
     }
@@ -473,18 +477,24 @@ impl Core {
     /// the user may copy its words. Anything else that no control client sent
     /// is the user writing.
     pub(super) fn heard_user_message(&mut self, tab: TabId, text: &str, own: bool) -> bool {
+        let chat = self.chat_id_of(tab);
         if own {
+            // A message the user arranged is a new request, once it is in the
+            // chat; an update after a process ended is not.
+            if !squeeze(text).starts_with(ENDED_LINE) {
+                self.free_chat(&chat);
+            }
             self.say_seen(tab, text);
             self.question_heard(tab);
             return true;
         }
+        self.free_chat(&chat);
         let words = squeeze(text);
         if let Some(i) = self.auto.others.iter().position(|t| echoes(t, &words)) {
             self.auto.others.remove(i);
             self.question_interrupted(tab, false, false);
             return false;
         }
-        let chat = self.chat_id_of(tab);
         let held = self.still_out(&chat);
         if !held && self.auto.store.data.alone.remove(&chat).is_some() {
             self.keep();
@@ -492,6 +502,27 @@ impl Core {
         self.user_answered(tab);
         self.question_interrupted(tab, true, !held);
         false
+    }
+
+    /// The user stopped the work in `chat`: no reply there starts a task
+    /// until there is a new request (section 9, "Stop"). Kept in the record,
+    /// so it holds in every tab of the chat and after a restart.
+    pub(super) fn hold_chat(&mut self, chat: &str) {
+        if self.auto.store.data.stopped.insert(chat.to_owned()) {
+            self.keep();
+        }
+    }
+
+    /// A new request stands in `chat`.
+    fn free_chat(&mut self, chat: &str) {
+        if self.auto.store.data.stopped.remove(chat) {
+            self.keep();
+        }
+    }
+
+    /// Whether the user stopped the work in `chat` and asked for nothing since.
+    pub(super) fn is_stopped(&self, chat: &str) -> bool {
+        self.auto.store.data.stopped.contains(chat)
     }
 
     /// The name for a task of `tab` that answers a message of Galamay's own,

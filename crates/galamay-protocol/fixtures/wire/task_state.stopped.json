@@ -1,0 +1,10 @@
+{
+  "v": 3,
+  "type": "task_state",
+  "id": "e9",
+  "tab": 12,
+  "task": "t1",
+  "state": "stopped",
+  "reason": "Stopped by the user.",
+  "by_user": true
+}

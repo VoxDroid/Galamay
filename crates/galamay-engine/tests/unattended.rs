@@ -12,7 +12,7 @@ use std::time::Duration;
 use common::*;
 use galamay_engine::{
     Access, ApprovalMode, Clock as _, EngineEvent, RunResult, SavedPrompt, ScheduleDraft,
-    ScheduleInfo, UNATTENDED_FILE, When,
+    ScheduleInfo, TaskState, UNATTENDED_FILE, When,
 };
 use jiff::tz::TimeZone;
 use serde_json::{Value, json};
@@ -1183,6 +1183,74 @@ async fn a_message_of_its_own_seen_in_the_chat_is_not_the_users_act() {
     c.sync().await;
     settle().await;
     assert!(env.engine().pending_approvals().await.unwrap().is_empty());
+    env.stop().await;
+}
+
+/// The AI's calls of `turn`, and whether the user is asked about them.
+async fn asks(env: &Env, c: &mut Client, turn: u64) -> bool {
+    let dir = format!("{}/new{turn}", env.dir());
+    c.calls(
+        1,
+        turn,
+        json!([{"id": format!("m{turn}"), "tool": "fs.mkdir", "args": {"path": dir}}]),
+    )
+    .await;
+    c.sync().await;
+    settle().await;
+    !env.engine().pending_approvals().await.unwrap().is_empty()
+}
+
+#[tokio::test]
+async fn an_update_does_not_lift_the_users_stop_and_a_schedule_does() {
+    let (mut env, mut c) = away().await;
+    // A process goes on in the background after its task is done.
+    start_process(&mut env, &mut c, 1).await;
+    c.reply(1, 2, "It runs.").await;
+    c.task_state("done").await;
+    c.user(1, "Look around.").await;
+    c.step(
+        1,
+        3,
+        json!([{"id": "l", "tool": "fs.list", "args": {"path": env.dir()}}]),
+    )
+    .await;
+    let tasks = env.engine().tasks().await.unwrap();
+    let open = tasks
+        .iter()
+        .find(|t| t.state == Some(TaskState::Running))
+        .unwrap();
+    env.engine().stop_task(&open.id).await.unwrap();
+    c.task_state("stopped").await;
+    all_ended(&env).await;
+    later(&env, 31).await;
+    let say = take(&env, &mut c).await;
+    echo(&mut c, &say).await;
+    assert!(!asks(&env, &mut c, 4).await, "an update lifted the stop");
+
+    let id = env
+        .engine()
+        .save_schedule(draft("later", 1, When::Hours { hours: 24 }))
+        .await
+        .unwrap();
+    // One the page did not type is no request.
+    later(&env, 61).await;
+    let engine = env.engine();
+    let (ran, ()) = tokio::join!(engine.run_schedule_now(&id), async {
+        let say = c.expect_type("say").await;
+        c.send(delivery(&say, Some("composer_not_found"))).await;
+    });
+    assert!(ran.is_err());
+    assert!(!asks(&env, &mut c, 5).await, "nothing was typed");
+    // One that is in the chat is.
+    later(&env, 3600).await;
+    let engine = env.engine();
+    let (ran, ()) = tokio::join!(engine.run_schedule_now(&id), async {
+        let say = c.expect_type("say").await;
+        echo(&mut c, &say).await;
+        c.send(delivery(&say, None)).await;
+    });
+    ran.unwrap();
+    assert!(asks(&env, &mut c, 6).await);
     env.stop().await;
 }
 

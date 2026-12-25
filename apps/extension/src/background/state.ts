@@ -78,6 +78,8 @@ export interface TabRecord {
   delivered: Record<string, string>;
   expect: { key: string; turn: number } | null;
   reported: Record<string, number>;
+  /** The conversation (`chat`) where the user pressed Stop in the side panel and has not written since: its replies are not passed on. */
+  stopped?: string;
   /** Galamay is used in the conversation the page shows (the page says so; see `Mode`). */
   inUse?: boolean;
   /** The conversation's title as the page last said; told to the app only while Galamay is used here. */
@@ -428,7 +430,8 @@ export function noteModel(s: PersistedState, t: TabRecord, raw: string, now: num
 function taskRecord(s: PersistedState, task: string, tab: number, now: number, session: string | null): TaskView {
   let t = s.tasks[task];
   if (!t) {
-    t = { task, tab, state: null, reason: null, cards: [], approval: null, undo: null, error: null, errorCode: null, updatedAt: now, startedAt: now };
+    const chat = s.tabs[String(tab)]?.chat;
+    t = { task, tab, ...(chat === undefined ? {} : { chat }), state: null, reason: null, cards: [], approval: null, undo: null, error: null, errorCode: null, updatedAt: now, startedAt: now };
     s.tasks[task] = t;
     pruneTasks(s);
   }

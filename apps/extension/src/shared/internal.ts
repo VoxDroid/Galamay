@@ -429,6 +429,8 @@ export function partsMissing(a: ApprovalView): number {
 export interface TaskView {
   task: string;
   tab: number;
+  /** The conversation (wire `chat`) its tab showed when the app first spoke of it. */
+  chat?: string;
   state: TaskState | null;
   reason: string | null;
   /** The app's own words for what the task does now (`task_state.activity`), when it sends them. */

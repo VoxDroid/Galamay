@@ -616,7 +616,7 @@ function buildEngine(o: Obj): EngineMessage {
         // A reason this version does not know is left out, not refused.
         if (has(a, 'why') && (ACTIVITY_WHYS as readonly unknown[]).includes(a['why'])) activity.why = a['why'] as ActivityWhy;
       }
-      return { ...m, ...(reason === undefined ? {} : { reason }), ...(activity === undefined ? {} : { activity }) };
+      return { ...m, ...(reason === undefined ? {} : { reason }), ...(o['by_user'] === true ? { by_user: true } : {}), ...(activity === undefined ? {} : { activity }) };
     }
     case 'undo_report': {
       const m = {
