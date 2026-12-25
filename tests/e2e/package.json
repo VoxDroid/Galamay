@@ -1,6 +1,6 @@
 {
   "name": "@galamay/e2e",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "private": true,
   "license": "MIT OR Apache-2.0",
   "description": "Cross-component end-to-end and break-it tests: real galamayd, real extension in Chromium, mock chat, real files",

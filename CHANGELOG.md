@@ -6,7 +6,7 @@ All notable changes to Galamay. The format follows
 
 ## [Unreleased]
 
-## [Unreleased]
+## [0.4.2] - 2026-12-25
 
 ### Fixed
 
