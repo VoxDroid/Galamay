@@ -267,11 +267,12 @@ test.describe('the full loop', () => {
     await expect(panel.getByTestId('card').first()).toHaveAttribute('data-card-id', 'k1');
   });
 
-  test('stop: sends stop for the task and stops the reply on the page', async ({ context, extensionId, engine }) => {
+  test('stop: sends stop for the task, stops the reply on the page and passes none of it on', async ({ context, extensionId, engine }) => {
     await pair(context, extensionId, engine);
     const { page, tab } = await openChat(context, engine);
     const panel = await openPanel(context, extensionId, tab);
-    await enqueue(page, { text: 'a long reply '.repeat(40), chunks: 40, delayMs: 150 });
+    // Half a minute long, so only the stop can end it in time.
+    await enqueue(page, { text: 'a long reply '.repeat(200), chunks: 200, delayMs: 150 });
     await userSends(page, 'do something long');
     await engine.waitFor('user_message');
     engine.send({ type: 'task_state', tab, task: 't3', state: 'running' });
@@ -279,8 +280,10 @@ test.describe('the full loop', () => {
     await panel.getByTestId('stop').click();
     const stop = await engine.waitFor('stop');
     expect(stop.task).toBe('t3');
-    const done = await engine.waitFor('assistant_done');
-    expect(done.complete).toBe(false);
+    // The page ends the reply, and what was written of it is not passed on: nothing more is done for this chat.
+    await expect(page.locator('#stop')).toBeHidden();
+    await page.waitForTimeout(3000);
+    expect(engine.received.filter((m) => m.type === 'assistant_done')).toHaveLength(0);
     engine.send({ type: 'task_state', tab, task: 't3', state: 'stopped', reason: 'You pressed stop.' });
     await expect(panel.getByTestId('task-state')).toHaveText('Stopped');
     await expect(panel.getByTestId('task-reason')).toHaveText('You pressed stop.');

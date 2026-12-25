@@ -140,7 +140,8 @@ async function hugeReply(g: Harness): Promise<{ page: Page; dir: string; d: stri
   // Only the huge reply is queued; whatever happens to it, no later reply is consumed by it.
   await mock.enqueue(page, { text: reply([{ id: 'huge', tool: 'fs.write', args: { path: `${d}/huge.txt`, content } }]), chunks: 8, delayMs: 50 });
   await userSends(page, 'write a huge file');
-  await expect(page.locator('[data-role="assistant"] .msg-actions')).toBeVisible({ timeout: 60_000 });
+  // The first reply: on a slow computer Galamay's answer and the next reply can be there before this looks.
+  await expect(page.locator('[data-role="assistant"] .msg-actions').first()).toBeVisible({ timeout: 60_000 });
   await sleep(6000);
   return { page, dir, d, tab };
 }
