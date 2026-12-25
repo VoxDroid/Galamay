@@ -95,6 +95,19 @@ const BLOCK_END = new RegExp(INSTRUCTIONS_END.replace(/[.*+?^${}()|[\]\\/]/g, '\
 const C_RESULTS_START = compact(RESULTS_START);
 const C_RESULTS_END = compact(RESULTS_END);
 
+const ESCAPED_START = /^\s*\\\[galamay (?:instructions|results)\\\]/;
+const ESCAPE = /\\([!-/:-@[-`{-~])/g;
+
+/**
+ * The parts of a message as they were sent. Mistral (read live on
+ * 2026-12-25) shows a chat's first message with markdown's escapes, as
+ * `\[galamay instructions\]`. Only a message that starts so is read without
+ * them: anywhere else a backslash is the user's own.
+ */
+export function unescaped(parts: readonly string[]): string[] {
+  return ESCAPED_START.test(parts.join('')) ? parts.map((p) => p.replace(ESCAPE, '$1')) : [...parts];
+}
+
 export type FoldClass = 'results' | 'instructions' | 'instructions_first' | null;
 
 /**
@@ -620,7 +633,7 @@ export class Fold {
     } catch {
       return null;
     }
-    const texts = lines.map((l) => this.readers.line(l));
+    const texts = unescaped(lines.map((l) => this.readers.line(l)));
     // Every word of the message is in one of the lines, so what is not hidden is all that is left.
     if (compact(texts.join('')) !== compact(text)) return null;
     const end = blockLineEnd(texts);

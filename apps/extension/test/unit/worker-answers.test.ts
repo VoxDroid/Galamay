@@ -238,6 +238,26 @@ describe('stop, undo and continue', () => {
     expect(told('stop')).toHaveLength(2);
   });
 
+  it('a stop in the app stops the reply on the page too, and one from here is not told twice', async () => {
+    const p = await openChat(1);
+    const side = await openPanel();
+    app(running(1, 't1'));
+    app(running(1, 't1', { state: 'stopped', reason: 'Stopped by the user.', by_user: true }));
+    await pass(200);
+    expect(p.of('stop_reply')).toHaveLength(1);
+    // One that ended for another reason leaves the page alone.
+    app(running(1, 't2'));
+    app(running(1, 't2', { state: 'stopped', reason: 'A new conversation started in this chat tab.' }));
+    app(running(1, 't3'));
+    await pass(200);
+    expect(p.of('stop_reply')).toHaveLength(1);
+    side.say({ k: 'stop', task: 't3' });
+    await pass(200);
+    app(running(1, 't3', { state: 'stopped', by_user: true }));
+    await pass(200);
+    expect(p.of('stop_reply')).toHaveLength(2);
+  });
+
   it('stop while the app is away is kept, said so, and goes out only if the app still has the task', async () => {
     await openChat(1);
     const side = await openPanel();
@@ -256,6 +276,89 @@ describe('stop, undo and continue', () => {
     await until(connected);
     await pass(200);
     expect(told('stop').map((m) => m['task'])).toEqual(['t1']);
+  });
+
+  it('after a stop no reply of the chat is passed on until the next message, also when the app was away and lost the task', async () => {
+    const p = await openChat(1);
+    const side = await openPanel();
+    const reply = (turn: number): Msg => ({ k: 'assistant_done', ...conv(1), turn, text: 'call', chars: 4, complete: true });
+    app(running(1, 't1'));
+    await pass(200);
+    quitApp();
+    await pass(50);
+    side.say({ k: 'stop', task: 't1' });
+    await pass(50);
+    // The site did not stop: the reply ends all the same.
+    p.say(reply(1));
+    await appAgain();
+    expect(told('stop')).toEqual([]);
+    expect(told('assistant_done')).toEqual([]);
+    p.say(reply(2));
+    await pass(200);
+    expect(told('assistant_done')).toEqual([]);
+    p.say({ k: 'user_message', ...conv(1), turn: 3, text: 'go on' });
+    p.say(reply(3));
+    await pass(200);
+    expect(only(told('assistant_done'))).toMatchObject({ turn: 3 });
+  });
+
+  it('a reply that waits for the app is not passed on once the user pressed Stop', async () => {
+    const p = await openChat(1);
+    const side = await openPanel();
+    app(running(1, 't1'));
+    await pass(200);
+    quitApp();
+    await pass(50);
+    p.say({ k: 'assistant_done', ...conv(1), turn: 1, text: 'call', chars: 4, complete: true });
+    await pass(50);
+    side.say({ k: 'stop', task: 't1' });
+    world.restated = [running(1, 't1')];
+    world.appRuns = true;
+    await until(connected);
+    await pass(200);
+    expect(only(told('stop'))).toMatchObject({ task: 't1' });
+    expect(told('assistant_done')).toEqual([]);
+  });
+
+  it('a stop of a task the app named before its page was known reaches the page', async () => {
+    await until(connected);
+    app(running(1, 't1'));
+    await pass(200);
+    const p = await openChat(1);
+    app(running(1, 't1', { state: 'stopped', by_user: true }));
+    await pass(200);
+    expect(p.of('stop_reply')).toHaveLength(1);
+  });
+
+  it('a stop for a conversation the tab no longer shows leaves the one it shows alone', async () => {
+    const p = await openChat(1, { chatId: 'abc' });
+    const side = await openPanel();
+    app(running(1, 't1'));
+    await pass(200);
+    quitApp();
+    await pass(50);
+    p.say({ k: 'state', chatId: 'other', session: 'another-session-01', state: 'ready' });
+    side.say({ k: 'stop', task: 't1' });
+    await pass(200);
+    expect(p.of('stop_reply')).toEqual([]);
+    p.say({ k: 'assistant_done', chatId: 'other', session: 'another-session-01', turn: 1, text: 'hi', chars: 2, complete: true });
+    await appAgain();
+    expect(only(told('assistant_done'))).toMatchObject({ text: 'hi' });
+  });
+
+  it('a stop whose page is gone is told to it by the app\'s word when it is back', async () => {
+    const p = await openChat(1);
+    const side = await openPanel();
+    app(running(1, 't1'));
+    await pass(200);
+    p.broken = true;
+    side.say({ k: 'stop', task: 't1' });
+    await pass(200);
+    expect(p.of('stop_reply')).toEqual([]);
+    const back = await openChat(1);
+    app(running(1, 't1', { state: 'stopped', by_user: true }));
+    await pass(200);
+    expect(back.of('stop_reply')).toHaveLength(1);
   });
 
   it('undo is shown as under way, then with what came of it, and taken back when refused', async () => {
@@ -768,7 +871,9 @@ describe('looking for the app', () => {
   const soon = async (): Promise<void> => {
     const at = Date.now();
     await until(connected);
-    expect(Date.now() - at).toBeLessThan(1000);
+    // The usual next try is more than seven seconds away. The made-up clock moves on while
+    // the encryption works, so on a slow machine a connection made at once takes a second of it.
+    expect(Date.now() - at).toBeLessThan(4000);
   };
 
   it('a chat page that opens looks at once, not more than once in two seconds', async () => {

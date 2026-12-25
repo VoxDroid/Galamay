@@ -50,6 +50,7 @@ The five inks of the icon. They belong to the mark and to illustrations. Don't u
 | `--gm-text-faint` | `#6E5C52` | `#9A887B` | placeholders, timestamps |
 | `--gm-accent` | `#A63E25` | `#E5805F` | madder: buttons that change files, the running arm |
 | `--gm-accent-strong` | `#8E3220` | `#F0A084` | accent hover and pressed |
+| `--gm-accent-held` | `#4A1A0F` | `#FFE4D6` | how far a press-and-hold has got, on an accent button |
 | `--gm-on-accent` | `#FFF8EE` | `#1C1214` | text on an accent fill |
 | `--gm-accent-tint` | `#F5DDD3` | `#3A1D15` | accent wash behind escapes and selected text |
 
@@ -107,6 +108,8 @@ Text pairs need 4.5:1. Control borders, glyphs and spines need 3:1. Decorative h
 | `--gm-accent-strong` | `--gm-surface` | 7.5 | 8.3 | 4.5 |
 | `--gm-on-accent` | `--gm-accent` | 6.0 | 6.6 | 4.5 |
 | `--gm-on-accent` | `--gm-accent-strong` | 7.6 | 8.8 | 4.5 |
+| `--gm-on-accent` | `--gm-accent-held` | 13.8 | 15.1 | 4.5 |
+| `--gm-accent-held` | `--gm-accent` | 2.3 | 2.3 | not text: the edge of the fill also has a keyline |
 | `--gm-text` | `--gm-accent-tint` | 14.1 | 12.6 | 4.5 |
 | `--gm-accent` | `--gm-accent-tint` | 4.8 | 5.6 | 4.5 |
 | `--gm-line-strong` | `--gm-surface` | 4.1 | 3.2 | 3 |
@@ -213,7 +216,7 @@ Weights: `--gm-weight-regular` 400, `--gm-weight-strong` 600, `--gm-weight-displ
 - **Reach and settle.** Things enter with a short fade and a 4 px drop into place (the `gm-reach` animation, `--gm-dur-reach`, `--gm-ease-reach`). There is no bounce or overshoot: careful hands don't wobble. (A tag hanging from the arm does swing, because it hangs; see The arm.)
 - **Running** is a wave, not a spinner: a band of `--gm-status-running-bg` travels down the spine from root to tip every `--gm-dur-wave`, like a contraction moving along an arm. It is the only looping animation in the product. At rest nothing moves and nothing is drawn.
 - **Undo** (not built yet: undo has no motion of its own so far) is to reverse whatever happened. A moved row slides back to where it came from, a deleted row reappears from where it left, and the card's spine retracts and re-extends in the `done` colour.
-- **Hold to approve deletes.** For deletes and overwrites the approve button fills from left to right in `--gm-accent-strong` over `--gm-dur-hold` while it is held, and releasing early cancels. Keyboard: hold Enter or Space for the same time. It stands for the grip of the suckers: a delete needs a deliberate hold, not a twitch.
+- **Hold to approve deletes.** For deletes and overwrites the approve button fills from left to right in `--gm-accent-held`, with a keyline at the front of the fill, over `--gm-dur-hold` while it is held (the button keeps its colour under the pointer, or the fill could not be seen), and releasing early cancels. Keyboard: hold Enter or Space for the same time. It stands for the grip of the suckers: a delete needs a deliberate hold, not a twitch.
 - **The menu and the pages** (desktop). The marker beside the menu stretches towards the new place and draws in behind it; the page's parts come in one after another from the side of the menu they were chosen from, and from the other side on the way back.
 - **Ink** (desktop). Changing between light and dark spreads the new colours from the button as a blot with an uneven edge (`apps/desktop/src/lib/ink.ts`).
 - **Reduced motion.** `tokens.css` sets every animation duration to 0. `--gm-dur-hold` stays, because it is a safety delay, not an animation. The running wave becomes a static spine in `--gm-status-running-mark`, and the word "running" stays.

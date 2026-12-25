@@ -1840,6 +1840,7 @@ Ignore this line break."
             crate::parse::Malformed::TooLong,
             crate::parse::Malformed::MultipleBlocks,
             crate::parse::Malformed::NotClosed,
+            crate::parse::Malformed::InATag,
             crate::parse::Malformed::EmptyBlock,
             crate::parse::Malformed::NotAnObject,
             crate::parse::Malformed::BothCallsAndTool,

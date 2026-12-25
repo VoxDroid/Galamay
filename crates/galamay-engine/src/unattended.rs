@@ -111,6 +111,10 @@ pub(crate) struct Saved {
     /// message does not give the chat back (sections 12 and 13).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub unconfirmed: BTreeSet<String>,
+    /// The chats where the user stopped the work and asked for nothing since:
+    /// no reply there starts a task (section 9, "Stop").
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub stopped: BTreeSet<String>,
     /// The chats the user let ask other chats (section 13).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub may_ask: BTreeSet<String>,

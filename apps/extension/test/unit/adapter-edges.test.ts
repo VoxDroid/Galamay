@@ -482,7 +482,7 @@ describe('a site with modes', () => {
     $('#task-mode').hidden = true;
     expect(await wait(a.setMode('task', false))).toBe('not_available');
     a.setActive(false);
-    expect(await wait(a.setMode('task', false))).toBe('not_available');
+    expect(await wait(a.setMode('task', false))).toBe('off');
     a.dispose();
     const without = make();
     expect(without.a.pageMode()).toBeNull();

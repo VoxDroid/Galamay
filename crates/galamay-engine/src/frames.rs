@@ -307,12 +307,14 @@ pub(crate) fn bounded(message: EngineMessage) -> EngineMessage {
             task,
             state,
             reason,
+            by_user,
             activity,
         } => M::TaskState {
             tab,
             task,
             state,
             reason: reason.map(|r| clip(&r, MAX_NOTE_CHARS)),
+            by_user,
             activity: activity.map(|a| galamay_protocol::wire::Activity {
                 kind: a.kind,
                 text: clip(&a.text, galamay_protocol::wire::MAX_ACTIVITY_CHARS),
@@ -536,6 +538,7 @@ mod tests {
                 task: task(),
                 state: TaskState::WaitingApproval,
                 reason: Some(String::new()),
+                by_user: true,
                 activity: Some(galamay_protocol::wire::Activity {
                     kind: galamay_protocol::wire::ActivityKind::WaitingForChat,
                     text: String::new(),
@@ -938,6 +941,7 @@ mod tests {
                 task: worst_task(),
                 state: TaskState::Failed,
                 reason: Some(rep(c, 1_000_000)),
+                by_user: true,
                 activity: Some(galamay_protocol::wire::Activity {
                     kind: galamay_protocol::wire::ActivityKind::Paused,
                     text: rep(c, 1_000_000),

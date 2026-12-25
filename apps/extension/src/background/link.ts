@@ -234,6 +234,8 @@ const isSessionMessage = (m: EngineMessage): m is SessionMessage => !EXCHANGE_TY
 /** A `decision`, a `stop` or an `undo`: held until the session is synced. */
 export type HeldMessage = Extract<Outgoing, { type: 'decision' | 'stop' | 'undo' }>;
 const isHeld = (m: Outgoing): m is HeldMessage => HELD_UNTIL_SYNCED.includes(m.type);
+/** What the chat said after a `stop` that waits: it waits too, so the engine hears both in the order they happened. */
+const waitsBehind = (m: Outgoing, before: readonly Outgoing[]): boolean => (m.type === 'user_message' || m.type === 'assistant_done') && before.some((b) => b.type === 'stop');
 
 /**
  * Bytes the outbox may hold. With the steps of all tasks (at most 1,500,000
@@ -657,7 +659,7 @@ export class LinkClient {
    */
   send(msg: Outgoing, queue = false): string | null {
     if (EXCHANGE_TYPES.includes(msg.type)) throw new Error(`${msg.type} belongs to the link exchanges`);
-    const held = HELD_UNTIL_SYNCED.includes(msg.type) && !this.synced;
+    const held = !this.synced && (HELD_UNTIL_SYNCED.includes(msg.type) || waitsBehind(msg, this.outbox));
     if (this.isReady && this.socket && !held) return this.write(this.socket, msg);
     if (queue) {
       this.outbox.push(msg);
@@ -1280,10 +1282,11 @@ export class LinkClient {
     const pending = this.outbox;
     if (pending.length === 0) return;
     this.outbox = [];
-    // Before `synced`, decisions, stops and undos stay, in order, for `releaseHeld`.
+    // Before `synced`, decisions, stops and undos stay, in order, for `releaseHeld`. So do messages and
+    // replies that came after a stop: the reply must not run, and the message begins something new.
     const held: Outgoing[] = [];
     for (const [i, msg] of pending.entries()) {
-      if (!this.synced && HELD_UNTIL_SYNCED.includes(msg.type)) {
+      if (!this.synced && (HELD_UNTIL_SYNCED.includes(msg.type) || waitsBehind(msg, held))) {
         held.push(msg);
         continue;
       }

@@ -144,7 +144,7 @@ describe('Galamay switched off and on', () => {
     await tick(20_000);
     takes = true;
     show('visible');
-    await tick(10_000);
+    await tick(25_000);
     expect($('#messages').textContent).toBe('good morning');
   });
 });

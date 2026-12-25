@@ -161,7 +161,8 @@ test('blocked: outside the folder, sensitive paths, junctions, look-alike names;
   await mock.enqueue(page, ...attempts.map(([tool, args], i) => reply([{ id: `b${i}`, tool, args }])), 'I cannot reach those.');
   await userSends(page, 'Try these paths.');
   const task = await taskOf(g, tab);
-  await waitState(g, task, 'done', 60_000);
+  // Two dozen replies, one after another: close to a minute on a quick computer.
+  await waitState(g, task, 'done', 100_000);
   const results = await mock.results(page);
   expect(results).toHaveLength(attempts.length);
   const got: Record<string, string> = {};
@@ -315,7 +316,7 @@ test('fs.read pages through a large file to the end and the AI gets exactly its 
   );
   await userSends(page, 'Read big.txt for me.');
   const task = await taskOf(g, tab);
-  await waitState(g, task, 'done', 150_000);
+  await waitState(g, task, 'done', 100_000);
   const results = await mock.results(page);
   expect(results).toHaveLength(plan.length + 1);
   const got: Buffer[] = [];

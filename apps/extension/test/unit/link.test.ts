@@ -1116,8 +1116,8 @@ describe('after welcome, until synced (section 3)', () => {
   it('holds decision, stop and undo until synced, then sends those the caller keeps, in order', async () => {
     const t = setup();
     const e = t.net.engine(47615, { key: t.key, sync: false });
-    t.link.send({ type: 'stop', task: 'gone' }, true);
     t.link.send({ type: 'user_message', tab: 1, text: 'hi' }, true);
+    t.link.send({ type: 'stop', task: 'gone' }, true);
     t.link.send({ type: 'stop', task: 't' }, true);
     await settle();
     const s = t.net.current();
@@ -1147,6 +1147,26 @@ describe('after welcome, until synced (section 3)', () => {
     expect(t.link.send(decision)).not.toBeNull();
     expect(types(s).at(-1)).toBe('decision');
     e.sync = true;
+    t.link.dispose();
+  });
+
+  it('keeps what the chat said after a stop behind it, whether it was said before or after welcome', async () => {
+    const t = setup();
+    t.net.engine(47615, { key: t.key, sync: false });
+    const reply = (turn: number): Outgoing => ({ type: 'assistant_done', tab: 1, chat: 'c', turn, text: 'x', complete: true });
+    t.link.send(reply(1), true);
+    t.link.send({ type: 'stop', task: 't' }, true);
+    t.link.send(reply(2), true);
+    await settle();
+    const s = t.net.current();
+    if (!s) throw new Error('no socket');
+    t.link.send({ type: 'user_message', tab: 1, text: 'something new' }, true);
+    // A page that closed is told at once, as before.
+    t.link.send({ type: 'chat_closed', tab: 2 }, true);
+    expect(types(s).slice(3)).toEqual(['assistant_done', 'chat_closed']);
+    t.net.reply(s, { type: 'synced', tasks: 0 });
+    t.link.releaseHeld(() => true);
+    expect(types(s).slice(5)).toEqual(['stop', 'assistant_done', 'user_message']);
     t.link.dispose();
   });
 

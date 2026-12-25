@@ -843,6 +843,23 @@ function onProbe(engineId: string, tab: number, trace: boolean): void {
   );
 }
 
+/**
+ * The user stopped `task`: the page that shows its conversation stops the AI, and no reply there is passed on
+ * until the next message. The app holds the stop too, once it hears of it; it may be away now, or have lost the
+ * task when it is back. False when the page was not reached or shows another conversation by now.
+ */
+function stopPage(task: string, tab: number): boolean {
+  const t = state.tabs[String(tab)];
+  if (t === undefined || (state.tasks[task]?.chat ?? t.chat) !== t.chat) return false;
+  t.stopped = t.chat;
+  // A reply that ended before the Stop and waits for the app does not go out after it.
+  link.takeBack((msg) => msg.type === 'assistant_done' && msg.tab === t.tab && msg.chat === t.chat);
+  return toTab(t.tab, { k: 'stop_reply' });
+}
+
+/** Tasks stopped in the side panel whose page was told already: the app's word on them stops nothing a second time. */
+const stoppedHere = new Set<string>();
+
 function onEngine(m: SessionMessage): void {
   if (trace?.on) trace.engineMessages++;
   // Between `welcome` and `synced` the app restates what it knows. That is no news of a task:
@@ -912,6 +929,8 @@ function onEngine(m: SessionMessage): void {
     case 'task_state':
       applyTaskState(state, m, now, session);
       if (trace?.on) trace.states[m.task] = { state: m.state, at: Date.now() };
+      // Stopped in the app: the page stops the AI too, as it does at once for a Stop in the side panel.
+      if (m.by_user === true && !stoppedHere.delete(m.task)) stopPage(m.task, m.tab);
       break;
     case 'synced':
       onSynced(m.tasks);
@@ -1099,6 +1118,11 @@ function onSendText(engineId: string, tab: number, task: string, seq: number, te
           // The user opened another chat while it waited: results of one chat never go into another.
           if (page === undefined || page.chat !== chat) {
             settleSend(key, false, 'chat_changed');
+            return false;
+          }
+          // The user stopped the work while it waited: nothing more is typed for it.
+          if (page.stopped === page.chat) {
+            settleSend(key, false, 'chat_busy');
             return false;
           }
           const handed =
@@ -1358,6 +1382,7 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       const own = m.own === true;
       if (!own) notSentUntil.delete(tab);
       const userChat = follow(t, m);
+      delete t.stopped;
       bgTrace.add(tab, `bg user_message turn=${m.turn} chat=${shortId(userChat)}`);
       useTurn(userChat, m.turn);
       t.expect = { key: chatKey(m), turn: m.turn };
@@ -1394,6 +1419,10 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       if ((t.reported[k] ?? 0) < m.turn) t.reported[k] = m.turn;
       useTurn(chat, m.turn);
       if (t.expect && t.expect.turn <= m.turn) t.expect = null;
+      if (t.stopped === chat) {
+        bgTrace.add(tab, `bg assistant_done turn=${m.turn} sent=false why=stopped`);
+        break;
+      }
       if (m.text === null || m.text.length > REPLY_MAX_CHARS) {
         // Protocol section 3, "Reply size": sent without its text, never cut.
         const chars = m.text === null ? m.chars : m.text.length;
@@ -1602,7 +1631,7 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
         clearTaskError(t);
         // Stop closes the waiting request, all its parts: nothing of it can be answered any more.
         t.approval = null;
-        toTab(t.tab, { k: 'stop_reply' });
+        if (stopPage(m.task, t.tab)) stoppedHere.add(m.task);
         t.reason = link.isSynced ? t.reason : en(trMark('Stop will be sent when the app is back.'));
         changed();
       }

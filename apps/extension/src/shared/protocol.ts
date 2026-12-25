@@ -690,6 +690,8 @@ export interface TaskStateMsg extends Base<'task_state'> {
   task: string;
   state: TaskState;
   reason?: string;
+  /** The user just ended it, with Stop or Undo, in the app or here. */
+  by_user?: boolean;
   activity?: TaskActivity;
 }
 /**

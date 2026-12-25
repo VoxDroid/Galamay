@@ -453,7 +453,7 @@ describe("Galamay's own message pressed in a background tab", () => {
     expect(result).toBeNull();
     ignore = false;
     setVisibility('visible');
-    await tick(4000);
+    await tick(22_000);
     expect(result).toEqual({ ok: true });
     expect(document.querySelectorAll('[data-role="user"]')).toHaveLength(1);
   });

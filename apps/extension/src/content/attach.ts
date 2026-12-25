@@ -62,6 +62,8 @@ export const WAY_WORDS: Record<AttachWay, string> = { input: 'the file input', p
 /** A toast or alert that turns a file down. */
 const REFUSAL = /too (?:large|big)|exceed|not supported|unsupported|file type|sign ?in|log ?in|upgrade|subscri|\bplans?\b|limit/i;
 const TOAST = '[role="alert"], [role="alertdialog"], [role="status"], [aria-live="assertive"], [aria-live="polite"], [class*="toast" i], [class*="snackbar" i], [data-sonner-toast]';
+/** What only tells how far the site is, for a screen reader: "Processing shapes-1.png" (ChatGPT, read live on 2026-12-25). */
+const STATUS = '[role="status"], [aria-live="polite"]';
 /** A remove control's name or text; the two marks are a multiplication sign and a ballot x, as escapes. */
 const REMOVE = new RegExp('remove|delete|clear|discard|close|\\u00d7|\\u2715', 'i');
 const IMAGE_EXT = /\.(?:png|jpe?g|gif|webp|bmp|svg|avif|heic)$/i;
@@ -172,13 +174,13 @@ export async function attachGeneric(env: AttachEnv, files: readonly File[], time
     toasts: new Set(toasts().map((t) => t.textContent.trim())),
     text: env.readComposer(),
   });
-  /** A new toast that turns a file down, in its own words (cut). */
+  /** A new toast that turns a file down, in its own words (cut). One that names a file counts as such, unless it is a status line. */
   const refusal = (before: Seen): string | null => {
     for (const t of toasts()) {
       const text = t.textContent.replace(/\s+/g, ' ').trim();
       if (text === '' || before.toasts.has(t.textContent.trim())) continue;
       const low = text.toLowerCase();
-      if (REFUSAL.test(text) || files.some((f) => names(f).some((n) => low.includes(n)))) return text.length > 160 ? `${text.slice(0, 159)}…` : text;
+      if (REFUSAL.test(text) || (!t.matches(STATUS) && files.some((f) => names(f).some((n) => low.includes(n))))) return text.length > 160 ? `${text.slice(0, 159)}…` : text;
     }
     return null;
   };

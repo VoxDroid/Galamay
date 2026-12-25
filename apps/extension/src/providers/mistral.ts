@@ -33,6 +33,9 @@
  *   and an upgrade button, with no stable attribute. It is told by the first
  *   line's words, in a `p` outside every message. The saved page shows no stop
  *   control then, and the only submit button with an icon is disabled.
+ * - 2026-12-25, read live: the first message of a chat is shown with markdown's
+ *   escapes (`\[galamay instructions\]`), still one `p` per line; the later ones
+ *   are not. Galamay reads its own text without them (src/content/fold.ts).
  * - Labels are in English where no other mark exists (Stop generation).
  */
 import type { ProviderSpec } from './spec.ts';
@@ -74,6 +77,8 @@ export const mistralProvider: ProviderSpec = {
   userText: { selector: '.ProseMirror[contenteditable="false"]', lines: 'p' },
   fold: { body: '.ProseMirror[contenteditable="false"]', lines: 'p', request: '.markdown-fenced-code-root' },
   assistantContent: '[data-message-part-type="answer"]',
+  // 2026-12-25, read live: a reply that thinks twice has an answer part after each thought, and the request may be in the second.
+  assistantContentAll: true,
   replyIgnore: 'button, [role="img"], [data-message-part-type="reasoning"]',
   codeBlock: {
     block: '[data-testid="code-block"]',

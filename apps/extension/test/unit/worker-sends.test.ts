@@ -158,6 +158,19 @@ describe('a result for the chat', () => {
     expect(answerTo(second)).toMatchObject({ ok: false, error: 'page_left_during_send' });
   });
 
+  it('is not typed when the user stopped the task before its turn came', async () => {
+    const p = await openChat(1);
+    app(running(1, 't1'));
+    send(1);
+    await pass(50);
+    delivered(p);
+    send(1, 2);
+    await pass(50);
+    app(running(1, 't1', { state: 'stopped', by_user: true }));
+    await pass(10_000);
+    expect(p.of('send_text')).toHaveLength(1);
+  });
+
   it('is for the chat it came for: another chat opened while it waited its turn gets nothing', async () => {
     const p = await openChat(1, { chatId: 'abc' });
     send(1);

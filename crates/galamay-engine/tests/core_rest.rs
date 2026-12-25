@@ -211,6 +211,8 @@ async fn background(env: &mut Env, seconds: &str) -> Client {
         "program": program, "args": args, "cwd": dir, "background": true, "wait_secs": 0}}]);
     let st = c.step(1, 1, run).await;
     c.deliver(&st).await;
+    // Until the engine has read that, the chat counts as busy.
+    c.sync().await;
     c
 }
 

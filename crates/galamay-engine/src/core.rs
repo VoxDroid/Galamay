@@ -712,6 +712,10 @@ struct Session {
 const BY_CONTROL: &str = "a control client";
 const STEP_LIMIT_REASON: &str = "The task reached 40 steps. Send a message in the chat to let it go on; the count starts again.";
 const FORMAT_LIMIT_REASON: &str = "The AI sent two replies in a row that Galamay could not read (malformed tool calls, or replies too large). Send a message in the chat to let it go on.";
+/// Why a task ended by the user's own act.
+const STOPPED_REASON: &str =
+    "Stopped by the user. Nothing runs in this chat until the user sends a message there.";
+const UNDONE_REASON: &str = "Stopped, because the user asked to undo it. Nothing runs in this chat until the user sends a message there.";
 const PAGE_LEFT_REASON: &str = "The page reloaded or closed while Galamay was typing, so its message may or may not be in the chat. Check the chat, then send a message to let the task go on.";
 const ATTACHMENT_REASON: &str = "The chat site turned Galamay's message into an attached file instead of text, so Galamay removed it and nothing was sent; the AI has not seen it. Send a message in the chat to let the task go on.";
 const CHAT_CHANGED_REASON: &str = "The tab showed another chat before Galamay's message was sent, so nothing was sent; the AI has not seen it. Go back to the chat and send a message there to let the task go on.";
@@ -726,6 +730,8 @@ const QUEUED_LINE: &str =
 pub const CHAT_BUSY: &str = "chat_busy";
 /// How every `delivery` error over files ends (section 9, "Delivery").
 const ATTACH_FAILED_END: &str = " Nothing was attached or sent.";
+/// After this many tries over the same files the results go without them.
+const ATTACH_TRIES: u32 = 2;
 /// Most files the AI may have attached to one message (`fs.attach` and
 /// images it reads), whatever the user's other settings.
 const AI_FILES_PER_MESSAGE: usize = 4;
@@ -1118,6 +1124,7 @@ impl Core {
             tab,
             task: task_id.to_owned(),
             state,
+            by_user: is_users_stop(reason.as_deref()),
             reason,
             activity,
         });
@@ -1460,6 +1467,21 @@ impl Core {
             return;
         }
         send.failures += 1;
+        // The site takes none of the files the AI asked for: the results go
+        // without them, and say so, instead of ending the task.
+        if error.ends_with(ATTACH_FAILED_END)
+            && send.failures >= ATTACH_TRIES
+            && !send.attachments.is_empty()
+        {
+            let files = std::mem::take(&mut send.attachments);
+            send.text = without_files(&send.text, &files);
+            send.failures = 0;
+            send.sent_at = None;
+            send.latest = None;
+            send.retry_at = None;
+            self.flush_send(task_id);
+            return;
+        }
         if send.failures >= MAX_SEND_FAILURES {
             task.held = Some((send.text.clone(), send.attachments.clone()));
             self.drop_send(task_id);
@@ -1567,11 +1589,11 @@ impl Core {
     }
 
     fn end_task(&mut self, task_id: &str, state: TaskState, reason: Option<String>) {
-        let Some((phase, tab)) = self
+        let Some((phase, tab, chat)) = self
             .tasks
             .get(task_id)
             .filter(|t| !t.ended())
-            .map(|t| (t.phase, t.tab))
+            .map(|t| (t.phase, t.tab, t.chat.chat.clone()))
         else {
             return;
         };
@@ -1614,12 +1636,17 @@ impl Core {
                 t.phase = Phase::Idle;
             }
         });
+        let by_user = is_users_stop(reason.as_deref());
         self.set_state(task_id, state, reason);
         self.tabs
             .get_mut(&tab)
             .filter(|t| t.open_task.as_deref() == Some(task_id))
             .into_iter()
             .for_each(|t| t.open_task = None);
+        // A connected program has no conversation; it is held by its connection.
+        if by_user && tab >= 0 {
+            self.hold_chat(&chat);
+        }
         if tab < 0 {
             self.program_task_ended(tab, phase == Phase::Running);
         }
@@ -1710,6 +1737,7 @@ impl Core {
             task: id.clone(),
             state: TaskState::Running,
             reason: None,
+            by_user: false,
             activity: None,
         });
         Some(id)
@@ -1719,6 +1747,16 @@ impl Core {
     /// task if there is none. `None` (with an event) when the reply must be
     /// left alone.
     fn task_for_reply(&mut self, tab_id: TabId, turn: u64, re: &MessageId) -> Option<String> {
+        // What the AI was still writing when the user pressed Stop, or wrote
+        // again without being asked, in whatever tab shows the conversation.
+        if self.is_stopped(&self.chat_id_of(tab_id)) {
+            self.shared.emit(EngineEvent::ReplyIgnored {
+                tab: tab_id,
+                turn,
+                reason: STOPPED_REASON.into(),
+            });
+            return None;
+        }
         let open = self.tabs.get(&tab_id).and_then(|t| t.open_task.clone());
         let Some(task_id) = open else {
             return self.new_task(tab_id);
@@ -3705,6 +3743,7 @@ impl Core {
                 task: id.clone(),
                 state,
                 reason,
+                by_user: false,
                 activity,
             });
             let Some(task) = self.tasks.get(&id) else {
@@ -4000,6 +4039,7 @@ impl Core {
                 task: id,
                 state,
                 reason,
+                by_user: false,
                 activity: Some(activity),
             });
         }
@@ -4011,13 +4051,20 @@ impl Core {
         };
         if !task.ended() {
             self.procs.stop_task(task_id);
-            self.end_task(
-                task_id,
-                TaskState::Stopped,
-                Some("Stopped by the user.".into()),
-            );
+            self.end_task(task_id, TaskState::Stopped, Some(STOPPED_REASON.into()));
             // Once more: the batch may have started one before it was told.
             self.procs.stop_task(task_id);
+        } else if task.tab >= 0 {
+            // It ended while the Stop was on its way. The user meant the work
+            // in that chat; a message there since came after the Stop.
+            let chat = task.chat.chat.clone();
+            if !self
+                .tasks
+                .values()
+                .any(|t| t.chat.chat == chat && !t.ended())
+            {
+                self.hold_chat(&chat);
+            }
         }
         Ok(())
     }
@@ -4028,11 +4075,7 @@ impl Core {
         // undone (the report says so for each).
         self.procs.stop_task(&task_id);
         if self.tasks.get(&task_id).is_some_and(|t| !t.ended()) {
-            self.end_task(
-                &task_id,
-                TaskState::Stopped,
-                Some("Stopped, because the user asked to undo it.".into()),
-            );
+            self.end_task(&task_id, TaskState::Stopped, Some(UNDONE_REASON.into()));
         }
         // Once more: the batch may have started one before it was told.
         self.procs.stop_task(&task_id);
@@ -6006,6 +6049,23 @@ fn run_batch(
             finish(index, outcome);
         }
     }
+}
+
+/// The results `text`, which went without `files` because the site took none
+/// of them, with a line that says so.
+fn without_files(text: &str, files: &[galamay_protocol::wire::Attachment]) -> String {
+    let names: Vec<_> = files.iter().map(|f| f.name.as_str()).collect();
+    let line = format!(
+        "\n\nThis chat site did not take the attached files ({}), so they are not in this message and you have not seen them. A text file can be read with fs.read. If you need a picture, ask the user to add it to the chat.",
+        names.join(", ")
+    );
+    let room = galamay_protocol::wire::MAX_SEND_TEXT_CHARS.saturating_sub(line.chars().count());
+    text.chars().take(room).chain(line.chars()).collect()
+}
+
+/// Whether a task that ended for `reason` was ended by the user's Stop or Undo.
+fn is_users_stop(reason: Option<&str>) -> bool {
+    matches!(reason, Some(STOPPED_REASON | UNDONE_REASON))
 }
 
 /// Files a call of the node brought (an image it read, `fs.attach`) go into

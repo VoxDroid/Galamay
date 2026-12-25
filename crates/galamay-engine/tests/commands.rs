@@ -197,6 +197,8 @@ async fn the_user_tells_the_ai_about_a_process_in_its_own_chat_only() {
         )
         .await;
     assert_eq!(status_of(st["text"].as_str().unwrap(), "r"), "ok");
+    // Until the engine has read the delivery, the chat counts as busy.
+    c.sync().await;
     let engine = env.engine();
 
     // The message names the process and how it stands, and holds none of its output.

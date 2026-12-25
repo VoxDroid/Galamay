@@ -90,6 +90,8 @@ export interface ProviderSpec {
   sendButton: string;
   /** Present and visible while the provider is writing a reply. */
   stopButton: string;
+  /** The site asks whether to stop after `stopButton` is pressed: the control that says yes. Pressed once, only right after Galamay's own press for the user's Stop. */
+  stopConfirm?: string;
   /**
    * Regular expression on the text of `stopButton`. Set when the site uses
    * one control for both send and stop (it reads "Run" or "Stop"): the
@@ -371,6 +373,8 @@ export interface ProviderSpec {
    * page, and pressed by `setMode` only; nothing else presses it.
    */
   modeSwitch?: { chat: string; task: string; pressed: string };
+  /** What the page holds only while the chat is in the Task mode, for a chat that shows no switch. Read only. */
+  taskMode?: string;
   /**
    * A selector for what Galamay never presses, whatever else it decides: the
    * site's own permission card ("Allow", "Don't allow"). Every press of the

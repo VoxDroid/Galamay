@@ -2439,6 +2439,11 @@ pub enum EngineMessage {
         /// Why.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+        /// The user just ended it, with Stop or Undo: the extension stops
+        /// what the AI is still writing. Written only when true, and never
+        /// for a state told again after `welcome`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        by_user: bool,
         /// What Galamay is doing for the task now. Sent again whenever it
         /// changes, with the same `state`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4089,6 +4094,7 @@ mod tests {
                 task: "t1".into(),
                 state: TaskState::WaitingApproval,
                 reason: None,
+                by_user: false,
                 activity: None,
             },
         );

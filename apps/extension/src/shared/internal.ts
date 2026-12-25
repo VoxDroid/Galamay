@@ -134,7 +134,7 @@ export const SWITCHED_OFF = 'Galamay is switched off in the browser';
 export const NOT_IN_USE = 'Galamay is not in use in this chat';
 
 /** What the page answers a request to press the site's mode switch (`set_mode`): the adapter's `SetModeResult`, and `not_ready` for a chat that is not idle. */
-export const PAGE_MODE_RESULTS = ['ok', 'already', 'not_available', 'not_start_page', 'not_ready'] as const;
+export const PAGE_MODE_RESULTS = ['ok', 'already', 'off', 'not_available', 'not_start_page', 'not_ready'] as const;
 export type PageModeResult = (typeof PAGE_MODE_RESULTS)[number];
 
 /**
@@ -142,6 +142,7 @@ export type PageModeResult = (typeof PAGE_MODE_RESULTS)[number];
  * agent (`page_mode_result.error`): plain, and none of them quotes the page.
  */
 export const PAGE_MODE_WORDS: Record<Exclude<PageModeResult, 'ok' | 'already'>, string> = {
+  off: 'Galamay is switched off for this site, or not in use in this chat. The user can turn it on in the side panel.',
   not_available: 'The page has no mode switch to press now, or pressing it did not change the mode.',
   not_start_page: 'This chat already has messages, and the user has not allowed switching in such a chat.',
   not_ready: 'The chat is not idle: the AI is writing, or the message box is in use.',
@@ -428,6 +429,8 @@ export function partsMissing(a: ApprovalView): number {
 export interface TaskView {
   task: string;
   tab: number;
+  /** The conversation (wire `chat`) its tab showed when the app first spoke of it. */
+  chat?: string;
   state: TaskState | null;
   reason: string | null;
   /** The app's own words for what the task does now (`task_state.activity`), when it sends them. */

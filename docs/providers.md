@@ -197,6 +197,20 @@ composer is shown (a variant of the spec; the trace says `variant task`)
 and reads the Chat design otherwise. The app does not see which design a
 chat is in.
 
+**Since 2026-12-25 a Task chat uses the Chat design.** On the live page, signed in
+to a free account, a Task chat was drawn with the same message box, messages and
+reply buttons as a Chat, so the table above holds for it. `chat-window` has the class
+`is-remy-mode` in a Task chat and on the start page once Task is pressed; Galamay
+reads the mode from it. A line above the reply sums up the work and is not part of
+what Galamay reads. **Gemini can ask a question of its own there:**
+`remy-elicitation-card` takes the place of the message box, and the reply gets its
+buttons only after the answer. The chat is `needs_user` then, the side panel says
+that Gemini is asking, and Galamay presses nothing in the card. Stop asks "Cancel response generation?" first
+(`response-generation-cancel-dialog`); after the user's Stop in Galamay, Galamay presses
+its "Yes, cancel" (`stopConfirm`) and nothing else there. How Gemini asks for a
+permission in this design was not seen. A guest who presses Task gets a page that
+offers to sign in. The design below stays supported in case the site still shows it.
+
 | Point | Task design | Backed by |
 | --- | --- | --- |
 | Pages and chat id | The same as the Chat design | Recorded address of a Task chat |
@@ -282,7 +296,7 @@ page as a design it does not support; that selector is **unconfirmed**.
 | Lists and inline code | Read as markdown lists and backticks | **Unconfirmed**: not produced |
 | Turns out of view | Unmounted by the page; Galamay follows the newest turn and never counts turns by what is drawn | Recorded |
 | Signed out, bot check, message limit | Not mapped | **Unconfirmed**: not seen |
-| A chat too long, "Context window full" (2026-12-15) | The site puts a notice above the message box (`aside[role="status"]`, with "New chat" and an upgrade button) and takes no more messages in that chat. Galamay tells it by the heading's words (`states.messageCapText`; English wording only, unconfirmed in other languages), reports `message_cap` and presses nothing in it. Not seen live with the rule loaded. |
+| A chat too long, "Context window full" (2026-12-15), "Chat memory full" (2026-12-25) | The site puts a notice above the message box (`aside[role="status"]`, with "New chat" and an upgrade button) and takes no more messages in that chat. Galamay tells it by the heading's words (`states.messageCapText`; English wording only, unconfirmed in other languages), reports `message_cap` and presses nothing in it. Not seen live with the rule loaded. |
 | Two versions of a reply and "Which option do you prefer?" (2026-12-15) | Now and then the site writes two versions of a reply and asks which is better. The last turn holds `div[data-paragen-layer="true"]` with the card (`[data-paragen-exit-chrome]`: a heading, the tabs Option 1 and Option 2 as `div[role="radiogroup"]`, the buttons "I prefer this option" and "Skip") and both versions, each in a `div[role="region"]` holding a `[data-chatgpt-assistant-response]`; the one not shown is `inert`, `aria-hidden="true"` and `invisible`. While the card is shown the chat is `needs_user` (`states.needsUser`, with the page note that the site is asking). By default Galamay presses "Skip" by itself (`skipCard`): the one enabled `button[type="button"]` in the card whose own trimmed text is `skip` (any case), once per card, 1.5 s after the card is shown (a hidden tab waits until it is shown). It presses nothing else in the card: `neverPress` still bars the tabs and "I prefer this option" (the trace says `site_card skip pressed`, or `site_card skip none` when no single such button is found). The user's switch "Skip a site's 'which reply is better' question" in the side panel turns this off (on by default); off, or with the card still there 5 s after the press, the user answers it. While a Skip is still to come, and up to 5 s after it, a finished reply is held (`reply_held why=site_card`), as the site may keep the other version; the version not shown is never read, counted or reported as the reply (`assistantIgnoreWithin`: `[inert], [aria-hidden="true"]`). English wording only: in another language no button matches and the user answers. Which version the site keeps after Skip is **not known** | Seen live and in a saved page (2026-12-15); the press and the hold are tested with a page of the same shape; **unconfirmed live** with Galamay |
 | The words of an earlier reply shown for a moment (2026-12-15) | Seen live: after Galamay sent a tool result, the page showed for about a second the words of an earlier reply (the one holding the call) in the place of the new reply, with its end marker there and the stop button gone. Galamay reported it at once (`waited=0`), so the same call ran again and its same result was sent, six times, until the page drew the real reply. Rule: a finished reply whose words are the same as the last reply reported in this chat, for another turn, is held for 2.5 s (`SAME_REPLY_WAIT_MS`; trace `reply_held why=same_as_last`) and read again; if its words change it goes by the usual rule (the same words for 1.2 s); after the 2.5 s it is reported whatever it says, since an AI may truly repeat itself (so such a repeat comes 2.5 s late). Held per chat. What on the page does this is **not understood**: only the defence is known to work, in tests with a page of the same shape | Seen live; the hold is tested; **unconfirmed live** |
 
@@ -786,10 +800,16 @@ result or an instruction that was pressed there and not seen sent is neither
 judged as failed nor pressed a second time: the page tells the background that
 it waits (`parked`), the task goes on waiting, and the app hears `chat_busy`
 for anything else meant for that chat. When the tab is shown the message is
-seen sent, or, if its text still stands in the box, pressed again. Seen live on
+seen sent, or, if its text still stands in the box after 20 seconds, pressed again. Seen live on
 Qwen on 2026-12-22: pressed once, sent once, and the task went on when the tab
 was shown. Seen live on Z.ai on 2026-12-23: a result of 7,084 characters, sent
 once, and taken up when the tab was shown.
+
+**A slow page.** The text can stay in the box long after the page took the press:
+on 2026-12-25, on a very busy computer, Gemini made a chat of each of three presses
+of one message. So the button is pressed a second time, and never a third, after 5 seconds and only on a page
+that runs well. One that froze since the press, or was in the background, gets
+20 seconds.
 
 **A reply that ends in a hidden tab.** Qwen stops drawing there part of the way
 and still shows the reply as finished: a request of 120 characters was read as

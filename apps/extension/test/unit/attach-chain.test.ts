@@ -155,6 +155,22 @@ describe('what does not count', () => {
     expect(chips.querySelectorAll('.chip')).toHaveLength(0);
   });
 
+  it.each([
+    ['role', 'status', 'Processing notes.txt', { ok: true, via: 'input' }],
+    ['aria-live', 'polite', 'Processing notes.txt', { ok: true, via: 'input' }],
+    ['role', 'status', 'notes.txt is too large', { ok: false, refusal: 'notes.txt is too large' }],
+  ])('a line for a screen reader (%s=%s) that says "%s"', async (name, value, words, outcome) => {
+    const { input, chips, env } = page();
+    input.addEventListener('change', () => {
+      const line = document.createElement('div');
+      line.setAttribute(name, value);
+      line.textContent = words;
+      document.body.append(line);
+      chip(chips, 'notes.txt');
+    });
+    expect(await attachGeneric(env, [txt], TIMES)).toMatchObject(outcome);
+  });
+
   it('a toast that was already shown before is not this attempt\'s refusal', async () => {
     const { input, chips, env } = page();
     const old = document.createElement('div');

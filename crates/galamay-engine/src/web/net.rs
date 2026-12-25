@@ -572,11 +572,10 @@ mod tests {
     async fn a_connection_that_cannot_be_made_says_why_in_plain_words() {
         let none = why(Names(Some(Vec::new())), "http://gone.invalid/").await;
         assert!(none.contains("was not found"), "{none}");
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        // Taken and not listened on, so that no other test can answer there.
+        let taken = tokio::net::TcpSocket::new_v4().unwrap();
+        taken.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let port = taken.local_addr().unwrap().port();
         let shut = why(here(), &format!("http://site.invalid:{port}/")).await;
         assert!(shut.contains("could not connect to site.invalid"), "{shut}");
         assert!(shut.contains(&format!("127.0.0.1:{port}")), "{shut}");

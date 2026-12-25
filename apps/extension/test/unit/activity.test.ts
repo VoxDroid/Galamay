@@ -233,6 +233,19 @@ describe('a send held while the chat is busy', () => {
     await expect(other).resolves.toEqual({ ok: true });
   });
 
+  it('is let go untyped when the user stops the work', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const c = chat(2000);
+    const holds = new Holds();
+    const held = holds.deliver('t1', 'k1', c.target('results'));
+    await vi.advanceTimersByTimeAsync(500);
+    holds.letGo();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect(held).resolves.toEqual({ ok: false, error: CHAT_BUSY });
+    expect(c.typed).toEqual([]);
+  });
+
   it('never holds a real failure', async () => {
     await expect(sendWhenFree({ send: () => Promise.resolve({ ok: false, error: 'provider_signed_out' }), isFree: () => true, held: () => undefined })).resolves.toEqual({
       ok: false,

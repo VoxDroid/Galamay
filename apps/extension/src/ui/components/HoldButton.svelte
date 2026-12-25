@@ -104,18 +104,19 @@
     background: var(--gm-accent);
   }
 
+  /* How far the hold has got: a colour of its own that moves in from the left behind the words, with a keyline at its front. */
   .fill {
     position: absolute;
-    inset: 0;
+    inset: 0 -3px 0 0;
     z-index: -1;
-    background: var(--gm-accent-strong);
-    transform: scaleX(0);
-    transform-origin: left center;
+    background: var(--gm-accent-held);
+    border-right: 3px solid var(--gm-on-accent);
+    transform: translateX(-101%);
     transition: transform var(--gm-dur-tap) var(--gm-ease-return);
   }
 
   .holding .fill {
-    transform: scaleX(1);
+    transform: none;
     transition: transform var(--gm-dur-hold) linear;
   }
 
