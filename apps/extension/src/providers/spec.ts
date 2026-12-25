@@ -371,6 +371,8 @@ export interface ProviderSpec {
    * page, and pressed by `setMode` only; nothing else presses it.
    */
   modeSwitch?: { chat: string; task: string; pressed: string };
+  /** What the page holds only while the chat is in the Task mode, for a chat that shows no switch. Read only. */
+  taskMode?: string;
   /**
    * A selector for what Galamay never presses, whatever else it decides: the
    * site's own permission card ("Allow", "Don't allow"). Every press of the

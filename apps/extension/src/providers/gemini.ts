@@ -37,6 +37,18 @@
  * the Task design's composer is still named as a design Galamay does not
  * support (the selector is unconfirmed).
  *
+ * Since then the site has changed: on 2026-12-25 a Task chat on the live page
+ * was drawn with the Chat design's elements (the Quill composer,
+ * `user-query`, `model-response`, `message-actions`). What tells it apart is
+ * the class `is-remy-mode` on `chat-window`, also on the start page once Task is
+ * pressed. A Task reply has a line above it that sums up the work
+ * (`spark-thinking-steps`), outside `message-content`. Gemini can ask a
+ * question there: `remy-elicitation-card` takes the place of the composer, the
+ * reply has no `message-actions` until it is answered, and the answer is a
+ * user message of its own ("Responded to 1 question"). The card is only read,
+ * never pressed. `spark-waiting-for-user-banner` was empty in every reply;
+ * how a permission is asked for in this design was not seen (unconfirmed).
+ *
  * Task design, recorded on 2026-12-15 from three saved pages only (the start
  * page with the switch, a Task start page, and a Task chat of ten turns with
  * three permission cards). Nothing of it was seen live. What those pages
@@ -101,6 +113,9 @@ const COMPOSER_TASK = 'div[data-test-id="prompt-input"][data-lexical-editor="tru
 const GUEST_LIMIT = 'sign-in-nudge-dialog';
 /** The site's own permission card: never pressed. */
 const CARD = '[data-test-id="confirmation-action-card"]';
+/** A question of Gemini's own in a Task chat, in the place of the composer, and the banner that says it waits: never pressed. */
+const QUESTION = 'remy-elicitation-card';
+const WAITING = 'spark-waiting-for-user-banner';
 
 export const geminiProvider: ProviderSpec = {
   id: 'gemini',
@@ -148,6 +163,9 @@ export const geminiProvider: ProviderSpec = {
     unsupported: '[data-lexical-editor]',
     // 2026-12-24, read live as a guest.
     signedOut: `${GUEST_LIMIT} [data-test-id="gem-dialog-title"]`,
+    // 2026-12-25, read live: the question. The banner's content and the card in this design are unconfirmed.
+    needsUser: `${QUESTION}, ${WAITING} > *, ${CARD} button[data-test-id*="-button-"]:not([disabled])`,
+    needsUserAsks: true,
   },
   // The Task design marks the end of a reply with an attribute (see the variant).
   observe: ['data-turn-status'],
@@ -158,8 +176,10 @@ export const geminiProvider: ProviderSpec = {
     task: 'gem-segmented-button[data-value="40"] button.gem-segmented-button-action',
     pressed: 'aria-pressed',
   },
-  // The site's own permission card (Task design) and a guest's sign-in dialog: never pressed, whatever else is decided.
-  neverPress: `${CARD}, ${GUEST_LIMIT}`,
+  // 2026-12-25, read live.
+  taskMode: 'chat-window.is-remy-mode',
+  // The site's own permission card and question, and a guest's sign-in dialog: never pressed, whatever else is decided.
+  neverPress: `${CARD}, ${QUESTION}, ${WAITING}, ${GUEST_LIMIT}`,
   extract: 'markdown',
   settleMs: 1000,
   stallMs: 90_000,

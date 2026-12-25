@@ -197,6 +197,18 @@ composer is shown (a variant of the spec; the trace says `variant task`)
 and reads the Chat design otherwise. The app does not see which design a
 chat is in.
 
+**Since 2026-12-25 a Task chat uses the Chat design.** On the live page, signed in
+to a free account, a Task chat was drawn with the same message box, messages and
+reply buttons as a Chat, so the table above holds for it. `chat-window` has the class
+`is-remy-mode` in a Task chat and on the start page once Task is pressed; Galamay
+reads the mode from it. A line above the reply sums up the work and is not part of
+what Galamay reads. **Gemini can ask a question of its own there:**
+`remy-elicitation-card` takes the place of the message box, and the reply gets its
+buttons only after the answer. The chat is `needs_user` then, the side panel says
+that Gemini is asking, and Galamay presses nothing in the card. How Gemini asks for a
+permission in this design was not seen. A guest who presses Task gets a page that
+offers to sign in. The design below stays supported in case the site still shows it.
+
 | Point | Task design | Backed by |
 | --- | --- | --- |
 | Pages and chat id | The same as the Chat design | Recorded address of a Task chat |

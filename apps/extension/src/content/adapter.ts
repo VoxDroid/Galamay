@@ -1652,7 +1652,8 @@ export class ChatAdapter {
    * Which mode of the site the page is in, for the sites that have more than
    * one (`mode`, `modeSwitch` of the spec): the mode the site's own switch
    * shows as chosen, while it is on the page (the start page of a new chat);
-   * else the mode of the design picked. Null for a site without modes.
+   * else Task, when the page says so (`taskMode`); else the mode of the design
+   * picked. Null for a site without modes.
    */
   private readMode(): SiteMode | null {
     const sw = this.spec.modeSwitch;
@@ -1662,6 +1663,8 @@ export class ChatAdapter {
       const task = chosen(sw.task);
       if (chat !== task) return chat ? 'chat' : 'task';
     }
+    const task = this.spec.taskMode;
+    if (task !== undefined && this.anywhere(task).some((el) => this.visible(el))) return 'task';
     return this.spec.mode ?? null;
   }
 
