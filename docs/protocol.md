@@ -497,6 +497,8 @@ Shorthand: a single object `{"tool":"…","args":{…}}` counts as one call. An 
 
 A fence that opens a call block and is never closed is **malformed**.
 
+So is a reply without a call block whose prose holds a request in a tag, `<galamay>` with an object that names `calls` or `tool` right after it: some models write that instead of the fence. It is never run; the AI is told to use a fenced block.
+
 More than one call block in a reply is **malformed**: nothing runs, and the AI is told to send one block.
 
 The content is read in two layers:

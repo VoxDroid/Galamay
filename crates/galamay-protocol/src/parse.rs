@@ -184,6 +184,9 @@ pub enum Malformed {
     MultipleBlocks,
     /// The call block's fence is never closed.
     NotClosed,
+    /// The request stands in a `<galamay>` tag, outside any code block
+    /// (DeepSeek writes this now and then).
+    InATag,
     /// The `galamay` block is empty.
     EmptyBlock,
     /// The block is not JSON, even after the repairs.
@@ -226,6 +229,9 @@ impl fmt::Display for Malformed {
                 f.write_str("the reply has more than one call block; put all calls in one block")
             }
             Self::NotClosed => f.write_str("the code block is never closed"),
+            Self::InATag => f.write_str(
+                "it stands in a <galamay> tag; write it as a fenced code block with the language galamay instead, starting with three backquotes",
+            ),
             Self::EmptyBlock => f.write_str("the block is empty"),
             Self::InvalidJson(detail) => write!(f, "the block is not valid JSON ({detail})"),
             Self::NotAnObject => f.write_str("the block must hold one JSON object"),
@@ -289,6 +295,8 @@ pub enum ParseOutcome {
 ///   mentions `calls` or `tool`.
 /// - Input longer than [`MAX_REPLY_BYTES`] is handled as that constant
 ///   describes.
+/// - A request in a `<galamay>` tag outside every code block is malformed
+///   with [`Malformed::InATag`] when the reply has no call block.
 ///
 /// Never panics, for any input.
 pub fn parse_reply(text: &str, complete: bool) -> ParseOutcome {
@@ -317,6 +325,7 @@ pub fn parse_reply(text: &str, complete: bool) -> ParseOutcome {
     }
 
     match (candidates.pop(), candidates.is_empty()) {
+        (None, _) if in_a_tag(text, &blocks) => ParseOutcome::Malformed(Malformed::InATag),
         (None, _) => ParseOutcome::None,
         (Some(candidate), true) => match read_candidate(candidate) {
             Ok(batch) => ParseOutcome::Calls(batch),
@@ -516,6 +525,26 @@ fn looks_like_call_start(text: &str, blocks: &[Block<'_>], include_closed: bool)
         Tag::Other => false,
     });
     fenced || mentions_call(text)
+}
+
+/// Whether the prose of the reply, outside every code block, holds a request
+/// in a `<galamay>` tag. It is never run: the AI is told the right form.
+fn in_a_tag(text: &str, blocks: &[Block<'_>]) -> bool {
+    let tagged = |prose: &str| {
+        prose
+            .split("<galamay")
+            .skip(1)
+            .any(|after| mentions_call(after.trim_start_matches(['>', '`'])))
+    };
+    let mut rest = text;
+    for block in blocks {
+        let (before, after) = rest.split_once(block.source).unwrap_or((rest, ""));
+        if tagged(before) {
+            return true;
+        }
+        rest = after;
+    }
+    tagged(rest)
 }
 
 // ---------------------------------------------------------------------------
@@ -1170,6 +1199,31 @@ mod tests {
         assert_eq!(malformed(text), Malformed::MultipleBlocks);
     }
 
+    // --- A tag in place of a fence
+
+    #[test]
+    fn a_request_in_a_tag_is_told_and_never_run() {
+        let call = r#"{"calls":[{"id":"c1","tool":"tools.list","args":{"server":"x"}}]}"#;
+        // As DeepSeek wrote them on 2026-12-25, plain and as inline code.
+        for text in [
+            format!("<galamay> {call} </galamay>"),
+            format!("<galamay\n{call}\n</galamay>"),
+            format!("I'll look.\n\n`<galamay>` {call} `</galamay>`"),
+            format!("```text\nfirst\n```\n<galamay>{call}</galamay>"),
+            format!("<galamay>{call}</galamay>\n\n```text\nafter\n```"),
+        ] {
+            assert_eq!(malformed(&text), Malformed::InATag, "{text}");
+        }
+        // Words about the tag, and an example in a code block of another language.
+        none("Write <galamay> and then your request, or {\"calls\"} for short.");
+        none(&format!("```html\n<galamay>{call}</galamay>\n```"));
+        // A real block beside it is the request.
+        assert_eq!(
+            calls(&format!("<galamay>\n\n```galamay\n{call}\n```\n")).len(),
+            1
+        );
+    }
+
     // --- Fences
 
     #[test]
@@ -1723,6 +1777,7 @@ mod tests {
             Malformed::TooLong,
             Malformed::MultipleBlocks,
             Malformed::NotClosed,
+            Malformed::InATag,
             Malformed::EmptyBlock,
             Malformed::InvalidJson("x".into()),
             Malformed::NotAnObject,
