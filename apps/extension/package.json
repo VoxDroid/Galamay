@@ -1,6 +1,6 @@
 {
   "name": "@galamay/extension",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "private": true,
   "license": "MIT OR Apache-2.0",
   "description": "Galamay browser extension (Manifest V3, Chrome, Edge and Firefox)",
