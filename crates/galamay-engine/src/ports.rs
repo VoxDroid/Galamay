@@ -155,6 +155,15 @@ mod tests {
     }
 
     #[test]
+    fn a_process_whose_parent_has_ended_belongs_to_nothing_else() {
+        // 11 says its parent is 10, and 10 is not in the list any more.
+        let t = Tree::of(&[(11, Some(10), 110), (9, None, 0)]);
+        assert!(!t.within(11, 9));
+        assert!(!t.within(11, 10));
+        assert!(t.within(11, 11));
+    }
+
+    #[test]
     fn a_process_that_is_listed_as_its_own_parent_ends_the_search() {
         let t = Tree::of(&[(5, Some(5), 10)]);
         assert!(!t.within(5, 9));
