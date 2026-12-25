@@ -388,11 +388,11 @@ interface LastSent {
 
 /**
  * What `setMode` answers: pressed and read back (`ok`), already the mode
- * (`already`), no switch to press (`not_available`), not the start page of an
+ * (`already`), Galamay does nothing in this chat (`off`), no switch to press (`not_available`), not the start page of an
  * empty new chat (`not_start_page`), or, when asked for any chat, a chat that
  * is not idle (`not_ready`).
  */
-export type SetModeResult = 'ok' | 'already' | 'not_available' | 'not_start_page' | 'not_ready';
+export type SetModeResult = 'ok' | 'already' | 'off' | 'not_available' | 'not_start_page' | 'not_ready';
 
 /** How long `setMode` waits for the switch to read as pressed after its press. */
 export const MODE_SET_WAIT_MS = 3000;
@@ -1726,7 +1726,8 @@ export class ChatAdapter {
 
   private async setModeNow(mode: SiteMode, anyChat: boolean): Promise<SetModeResult> {
     const sw = this.spec.modeSwitch;
-    if (sw === undefined || !this.on || !this.started) return 'not_available';
+    if (sw === undefined || !this.started) return 'not_available';
+    if (!this.on) return 'off';
     if (this.typing > 0 || this.expect !== null) return anyChat ? 'not_ready' : 'not_start_page';
     if (anyChat) {
       if (!this.onRoute() || this.state() !== 'ready') return 'not_ready';
