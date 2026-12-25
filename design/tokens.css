@@ -89,6 +89,7 @@
   --gm-text-faint: #6E5C52;
   --gm-accent: #A63E25;
   --gm-accent-strong: #8E3220;
+  --gm-accent-held: #4A1A0F;
   --gm-on-accent: #FFF8EE;
   --gm-accent-tint: #F5DDD3;
   --gm-status-waiting-fg: #5E5049;
@@ -136,6 +137,7 @@
   --gm-text-faint: #9A887B;
   --gm-accent: #E5805F;
   --gm-accent-strong: #F0A084;
+  --gm-accent-held: #FFE4D6;
   --gm-on-accent: #1C1214;
   --gm-accent-tint: #3A1D15;
   --gm-status-waiting-fg: #BFAE9F;
@@ -184,6 +186,7 @@
     --gm-text-faint: #9A887B;
     --gm-accent: #E5805F;
     --gm-accent-strong: #F0A084;
+    --gm-accent-held: #FFE4D6;
     --gm-on-accent: #1C1214;
     --gm-accent-tint: #3A1D15;
     --gm-status-waiting-fg: #BFAE9F;
