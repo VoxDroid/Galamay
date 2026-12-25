@@ -26,7 +26,9 @@ browser tests that serve the copies at the site's real address. Galamay has
 been run on the first ten live sites: on 2026-12-15 Gemini, Google AI Studio,
 claude.ai and T3 Chat passed the long test in full, and DeepSeek, Kimi,
 Mistral Le Chat and OpenRouter ran until the site's own limit for free use;
-ChatGPT and Grok were run by hand on 2026-12-09. On Z.ai, Perplexity
+ChatGPT and Grok were run by hand on 2026-12-09, and on 2026-12-25 the ten
+single steps of the long test went through on ChatGPT and five of them on
+Grok, until each site's own limit. On Z.ai, Perplexity
 and Duck.ai the long test ran on 2026-12-23 until the site's own limit; on Qwen
 most of it passed. Most tools added after those runs have been tested with the
 mock chat only. On DeepSeek and Perplexity the side panel
@@ -490,11 +492,20 @@ this; see `ProviderSpec` in `src/providers/spec.ts`.
   sent, however it goes out: the send button, the user pressing Enter on it,
   or the user sending it later after `not_sent`. It counts as that send and
   is never reported as a user message. If the composer empties without the
-  text being seen sent within 10 seconds, the send is `not_sent` (final),
-  unless the site has taken it: the box is empty after the press and the
+  text being seen sent within 10 seconds (28 on a page that froze or was in
+  the background), the send is `not_sent` (final), unless the site has taken
+  it: the box is empty after the press and the
   address got a chat id, or the stop control showed. Then the row is waited
   for up to 28 seconds from the start of the send (the engine counts a send as
   unanswered after 30), and no error is reported for a missing list meanwhile.
+- A press of the send button that the page does not act on is repeated once,
+  after 5 seconds, or after 20 on a page that froze or was in the background;
+  never a third time.
+- After the user's Stop or Undo, from the side panel or the app, the page's own
+  stop control is pressed too, and results still waiting to be typed are let
+  go. A Stop pressed while the app is away holds at once: no reply of that
+  chat is passed on until the next message there (`docs/protocol.md`
+  section 9, "Stop").
 - A message the user sends counts when it is seen on the page and matches
   what was sent (white space aside); every quick send is reported. The
   instruction block counts as delivered only when the message with it is
