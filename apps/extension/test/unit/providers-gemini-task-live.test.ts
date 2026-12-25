@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /** A Gemini Task chat as read live on 2026-12-25: the Chat design's elements, a question of Gemini's own, and what tells the mode. */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { geminiProvider as spec } from '../../src/providers/gemini.ts';
 import { start, stop } from './provider-fixtures.ts';
 
@@ -53,6 +53,25 @@ describe('a Gemini Task chat with the Chat design', () => {
   it('waits for the user while the banner in a reply says something', () => {
     page({ turns: reply('', '', '<div>Waiting for you<button>Allow</button></div>') });
     expect(start(spec).a.state()).toBe('needs_user');
+  });
+
+  it('says yes when Gemini asks whether to cancel the reply, and presses nothing when it does not ask', async () => {
+    vi.useFakeTimers();
+    try {
+      page({ box: `${COMPOSER}<div class="send-button stop"><button aria-label="Stop response">Stop</button></div>` });
+      const { a } = start(spec);
+      const pressed: string[] = [];
+      document.addEventListener('click', (e) => pressed.push((e.target as HTMLElement).textContent));
+      expect(a.stop()).toBe(true);
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(pressed).toEqual(['Stop']);
+      expect(a.stop()).toBe(true);
+      document.body.append(...nodes('<mat-dialog-container role="dialog"><response-generation-cancel-dialog><button data-test-id="close-button">No</button><button data-test-id="confirm-cancel-button">Yes, cancel</button></response-generation-cancel-dialog></mat-dialog-container>'));
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(pressed).toEqual(['Stop', 'Stop', 'Yes, cancel']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('types nothing while the question is open, and never presses in it', async () => {

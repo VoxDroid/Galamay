@@ -158,4 +158,22 @@ describe('claude.ai', () => {
     expect(pasted).toEqual([fits.length]);
     expect(document.querySelector('[data-testid="file-thumbnail"]')).toBeNull();
   });
+
+  it('a picture in a message already sent is not a file waiting in the message box (read live on 2026-12-25)', () => {
+    load('claudeai', 'idle', '/new');
+    const { a } = start(spec);
+    const thumb = (): HTMLElement => {
+      const t = document.createElement('button');
+      t.setAttribute('data-testid', 'file-thumbnail');
+      return t;
+    };
+    const row = document.createElement('article');
+    row.setAttribute('data-transcript-row', '');
+    row.append(thumb());
+    document.body.prepend(row);
+    expect(a.isFree()).toBe(true);
+    // One in the box itself still counts.
+    $('[data-testid="chat-input"]').parentElement?.append(thumb());
+    expect(a.isFree()).toBe(false);
+  });
 });

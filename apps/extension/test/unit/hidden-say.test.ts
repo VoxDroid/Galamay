@@ -183,7 +183,10 @@ describe('a say the site took while the tab is in the background', () => {
     const { run, page } = await ignored();
     setVisibility('visible');
     await flush();
-    await tick(5000);
+    // The page may still act on the first press: it gets 20 seconds.
+    await tick(18_000);
+    expect(presses(run)).toBe(1);
+    await tick(4000);
     expect(box().value).toBe('');
     page.drawRow();
     await flush();
@@ -231,7 +234,7 @@ describe('a say the site took while the tab is in the background', () => {
     expect(presses(run)).toBe(1);
     setVisibility('visible');
     await flush();
-    await tick(5000);
+    await tick(22_000);
     expect(presses(run)).toBe(2);
     expect(page.text()).not.toBe('');
   });

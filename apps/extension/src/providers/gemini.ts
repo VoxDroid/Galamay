@@ -139,6 +139,8 @@ export const geminiProvider: ProviderSpec = {
   model: '[data-test-id="bard-mode-menu-button"] .picker-primary-text',
   sendButton: '.send-button.submit button, button[aria-label="Send message"]',
   stopButton: '.send-button.stop button, button[aria-label="Stop response"]',
+  // 2026-12-25, read live: a Task chat asks "Cancel response generation?" first.
+  stopConfirm: 'response-generation-cancel-dialog button[data-test-id="confirm-cancel-button"]',
   messageList: 'infinite-scroller[data-test-id="chat-history-container"], infinite-scroller.chat-history, #chat-history',
   userMessage: 'user-query',
   assistantMessage: 'model-response',

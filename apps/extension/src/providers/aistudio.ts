@@ -92,6 +92,8 @@ export const aiStudioProvider: ProviderSpec = {
   assistantContent: '.turn-content',
   replyDone: '.has-response-feedback',
   settleAfterDone: true,
+  // 2026-12-25, seen live: a reply that ended in a background tab had its end mark and no text; the text was drawn in pieces once the tab was shown.
+  drawsOnlyShown: true,
   replyIgnore:
     '.author-label, .turn-separator, .actions-container, mat-expansion-panel-header, button, mat-icon, .material-symbols-outlined',
   codeBlock: {

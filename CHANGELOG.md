@@ -6,6 +6,32 @@ All notable changes to Galamay. The format follows
 
 ## [Unreleased]
 
+## [Unreleased]
+
+### Fixed
+
+- ChatGPT: right after a message the page draws the newest exchange again, and the
+  reply before could be taken for the new one, so an earlier call was carried out
+  once more. That reply is never taken twice now.
+- A page that reacts slowly to the send button got it pressed again, and could send
+  one message two or three times (seen on Gemini). A slow page is given much
+  longer now.
+- Files: ChatGPT's "Processing" line was read as a refusal, so nothing could be
+  attached there. On Claude a picture in a sent message was taken for a file
+  still in the message box, and nothing more was sent in that chat.
+- When a site does not take a file, the AI is told and the task goes on. It was
+  paused before.
+- Mistral: a reply in several parts is read whole; a request in the second part was
+  missed.
+- Google AI Studio: a reply is no longer cut short when the page freezes while it is
+  drawn.
+- Gemini: chats in its new Task design are known as such. A question Gemini asks in
+  one is told in the side panel, and Stop also answers "Cancel response
+  generation?".
+- ChatGPT's notice "Chat memory full" is told.
+- Switching Gemini's mode through the control server says so when Galamay is off in
+  that chat.
+
 ## [0.4.1] - 2026-12-25
 
 ### Added

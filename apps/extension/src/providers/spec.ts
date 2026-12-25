@@ -90,6 +90,8 @@ export interface ProviderSpec {
   sendButton: string;
   /** Present and visible while the provider is writing a reply. */
   stopButton: string;
+  /** The site asks whether to stop after `stopButton` is pressed: the control that says yes. Pressed once, only right after Galamay's own press for the user's Stop. */
+  stopConfirm?: string;
   /**
    * Regular expression on the text of `stopButton`. Set when the site uses
    * one control for both send and stop (it reads "Run" or "Stop"): the

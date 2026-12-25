@@ -205,7 +205,9 @@ reads the mode from it. A line above the reply sums up the work and is not part 
 what Galamay reads. **Gemini can ask a question of its own there:**
 `remy-elicitation-card` takes the place of the message box, and the reply gets its
 buttons only after the answer. The chat is `needs_user` then, the side panel says
-that Gemini is asking, and Galamay presses nothing in the card. How Gemini asks for a
+that Gemini is asking, and Galamay presses nothing in the card. Stop asks "Cancel response generation?" first
+(`response-generation-cancel-dialog`); after the user's Stop in Galamay, Galamay presses
+its "Yes, cancel" (`stopConfirm`) and nothing else there. How Gemini asks for a
 permission in this design was not seen. A guest who presses Task gets a page that
 offers to sign in. The design below stays supported in case the site still shows it.
 
@@ -798,10 +800,16 @@ result or an instruction that was pressed there and not seen sent is neither
 judged as failed nor pressed a second time: the page tells the background that
 it waits (`parked`), the task goes on waiting, and the app hears `chat_busy`
 for anything else meant for that chat. When the tab is shown the message is
-seen sent, or, if its text still stands in the box, pressed again. Seen live on
+seen sent, or, if its text still stands in the box after 20 seconds, pressed again. Seen live on
 Qwen on 2026-12-22: pressed once, sent once, and the task went on when the tab
 was shown. Seen live on Z.ai on 2026-12-23: a result of 7,084 characters, sent
 once, and taken up when the tab was shown.
+
+**A slow page.** The text can stay in the box long after the page took the press:
+on 2026-12-25, on a very busy computer, Gemini made a chat of each of three presses
+of one message. So the button is pressed again after 2.5 seconds only on a page
+that runs well. One that froze since the press, or was in the background, gets
+20 seconds.
 
 **A reply that ends in a hidden tab.** Qwen stops drawing there part of the way
 and still shows the reply as finished: a request of 120 characters was read as
