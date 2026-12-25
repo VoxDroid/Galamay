@@ -78,7 +78,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Stop a task while its command runs, on a real chat (Gemini, 2026-12-25) | done |
 | Stop one command while the task goes on, on a real chat (ChatGPT, 2026-12-25) | done |
 | A reply that ends while its page is reloaded is picked up again: Galamay waits for it and then takes it for an old one. It must be sure that it is the reply to the message it sent, and that no call runs twice | next |
-| Roblox Studio as a tool server | next |
+| Roblox Studio as a tool server: a part from a script and a picture of it that the AI read, on Mistral on 2026-12-25 | done |
 
 ## C. File tools
 
