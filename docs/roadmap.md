@@ -19,7 +19,7 @@ Not seen working outside tests:
 - Firefox on the chat sites besides Gemini (a real Firefox goes the whole way on a mock chat in every CI run).
 - The real clipboard, screen capture and system information (tests use stand-ins).
 - A fetch over https (the tests use plain http).
-- Attaching an image or a file on each site.
+- Attaching an image or a file on Gemini, Grok, Kimi, OpenRouter, Perplexity, Z.ai and Duck.ai.
 - The resend after a speed limit on DeepSeek and OpenRouter.
 - Gemini's Chat and Task switch in a chat that already has messages.
 
@@ -50,12 +50,12 @@ Built and tested; each still needs the user's own try on the real site (see B).
 
 | Item | Status |
 | --- | --- |
-| Deep test of each site's adapter through the control server, with a stress run (ten files one step at a time, a 600-line read, five calls in one reply, an exact copy, an edit and its undo). Passed in full on 2026-12-15: Gemini (Chat and Task), AI Studio, T3 Chat, Claude. Stopped by the site's own limit, which Galamay now reports: DeepSeek, Kimi, Mistral, OpenRouter (free models). Not run again: ChatGPT, Grok | now |
-| Gemini's agent design (another message box and other message elements, with its own Allow card): an adapter for it, and a notice when the site itself asks the user to allow something. Galamay never answers that card | next |
+| Deep test of each site's adapter through the control server, with a stress run (ten files one step at a time, a 600-line read, five calls in one reply, an exact copy, an edit and its undo). Passed in full on 2026-12-15: Gemini (Chat and Task), AI Studio, T3 Chat, Claude. Stopped by the site's own limit, which Galamay now reports: DeepSeek, Kimi, Mistral, OpenRouter (free models). On 2026-12-25 ChatGPT did the ten steps and Grok five of them, until each site's limit | done |
+| Gemini's agent design, now called Task: built on 2026-12-15. On 2026-12-25 the site drew it with the elements of a normal chat; the mode, a question Gemini asks in it and its extra step for Stop are known. A reading task and a command went through. How it asks for a permission there was not seen. Galamay never answers that card | done |
 | A site's own stop is named on the chip and in the side panel ("needs you" and why): a bot check, a dialog, a message limit, signed out | done |
 | Limit notices read by their words: Mistral, DeepSeek, OpenRouter; Kimi's dialog; T3 Chat's bot check. English wording only | done |
 | DeepSeek and Kimi: the new notices seen on the live site | next |
-| ChatGPT: the "start a new session" notice (a saved page is needed) | next |
+| ChatGPT: the notice of a full chat, "Chat memory full" (read live on 2026-12-25) | done |
 | Gemini's Chat and Task switch pressed when an agent asks for a mode (a control tool, a wire field) | done |
 | A send taken in a hidden tab answers "sent, waiting for the tab" to a control client, not "not sent" | done |
 | The app says when a chat waits because its tab is hidden (a wire field) | done |
@@ -66,7 +66,8 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | A command, a background server and stop, on Qwen on 2026-12-22 | done |
 | A command that fails, and one that reaches its time limit (both seen on Grok on 2026-12-23) | done |
 | Blender through a tool server: a render and an image result | next |
-| Attachments on each supported site | next |
+| Attachments: a picture and a text file read back by the AI on ChatGPT, Claude, AI Studio, Mistral, DeepSeek and Qwen on 2026-12-25. T3 Chat offers no way in for a file | done |
+| Attachments on Gemini, Grok, Kimi, OpenRouter, Perplexity, Z.ai and Duck.ai | next |
 | Chat title trimming on Claude and Mistral, also DeepSeek and Grok (2026-12-22) | done |
 | Chat title trimming on AI Studio (its list of chats asks for access to Google Drive) | next |
 | Two chats on two sites at once: DeepSeek and Qwen on 2026-12-22 | done |
@@ -74,7 +75,9 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | "Attach a page" in a real browser: Brave with Qwen on 2026-12-22 | done |
 | Gemini and AI Studio: results sent in a brand-new chat | done |
 | Grok: the first message folds into the chip | done |
-| Stop one call and Continue, on a real long call | next |
+| Stop a task while its command runs, on a real chat (Gemini, 2026-12-25) | done |
+| Stop one command while the task goes on, on a real chat | next |
+| A reply that ends while its page is reloaded is picked up again: Galamay waits for it and then takes it for an old one. It must be sure that it is the reply to the message it sent, and that no call runs twice | next |
 | Roblox Studio as a tool server | next |
 
 ## C. File tools

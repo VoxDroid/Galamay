@@ -94,7 +94,13 @@ describe('a page that is slow to act on the send button', () => {
 
   it('is pressed again soon when the page runs well and ignored the press', async () => {
     const { site } = begin(60_000);
-    await tick(3200);
+    // A new chat on Gemini took 2.9 seconds to show the message, with the text in the box until then.
+    await tick(4500);
+    expect(site.presses()).toBe(1);
+    await tick(1500);
+    expect(site.presses()).toBe(2);
+    // Never more than that.
+    await tick(60_000);
     expect(site.presses()).toBe(2);
   });
 });

@@ -807,7 +807,7 @@ once, and taken up when the tab was shown.
 
 **A slow page.** The text can stay in the box long after the page took the press:
 on 2026-12-25, on a very busy computer, Gemini made a chat of each of three presses
-of one message. So the button is pressed again after 2.5 seconds only on a page
+of one message. So the button is pressed a second time, and never a third, after 5 seconds and only on a page
 that runs well. One that froze since the press, or was in the background, gets
 20 seconds.
 

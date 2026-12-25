@@ -431,7 +431,7 @@ describe('send and reply', () => {
     const res = a.send('[galamay results]\nr1');
     await flush();
     expect(composerEl().value).toBe('[galamay results]\nr1');
-    await vi.advanceTimersByTimeAsync(2500);
+    await vi.advanceTimersByTimeAsync(5500);
     await flush();
     await expect(res).resolves.toEqual({ ok: true });
     expect(ignored).toBe(1);
@@ -456,8 +456,8 @@ describe('send and reply', () => {
     await flush();
     await vi.advanceTimersByTimeAsync(10_000);
     await expect(res).resolves.toEqual({ ok: false, error: 'not_sent' });
-    // Three presses in all, then it stopped; the text is still there for the user.
-    expect(presses).toBe(3);
+    // Two presses in all, then it stopped; the text is still there for the user.
+    expect(presses).toBe(2);
     expect(composerEl().value).toBe('[galamay results]\nr3');
     dead = false;
     expect(a.sendTyped()).toBe(true);

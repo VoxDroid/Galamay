@@ -131,8 +131,8 @@ const LATE_PRESS_MS = 10 * 60_000;
 /** How long text Galamay typed but could not see sent is still recognised as its own when it goes out later. */
 const OWN_KEEP_MS = 30 * 60_000;
 /** A press of the send button the page did not act on is repeated after this long, up to `SEND_PRESSES` presses. */
-const SEND_REPRESS_MS = 2500;
-const SEND_PRESSES = 3;
+const SEND_REPRESS_MS = 5000;
+const SEND_PRESSES = 2;
 /** How long a press is waited for in all. */
 const SEND_WAIT_MS = 10_000;
 /**
