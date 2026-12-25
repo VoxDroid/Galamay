@@ -527,6 +527,28 @@ async fn stopping_the_other_task_ends_the_question() {
 }
 
 #[tokio::test]
+async fn a_stop_goes_with_a_chat_that_gets_a_new_name() {
+    let (env, mut c) = two_chats().await;
+    put_question(&env, &mut c, 1, "Help.").await;
+    c.calls(2, 1, delete(&env, "d1", "a.txt")).await;
+    let ask = c.approval(2).await;
+    env.engine()
+        .stop_task(ask["task"].as_str().unwrap())
+        .await
+        .unwrap();
+    let now = "Zq0vYxXyvNewSessionToken";
+    shows(&mut c, now, Some(true)).await;
+    c.reply_in(2, now, 2, &block(delete(&env, "d2", "a.txt")))
+        .await;
+    c.none_of("approval").await;
+    c.user(2, "Go on.").await;
+    c.reply_in(2, now, 3, &block(delete(&env, "d3", "a.txt")))
+        .await;
+    c.approval(2).await;
+    env.stop().await;
+}
+
+#[tokio::test]
 async fn stopping_the_asking_task_ends_the_question_and_types_nothing() {
     let (env, mut c) = two_chats().await;
     env.engine()

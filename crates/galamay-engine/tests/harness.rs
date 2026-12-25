@@ -1599,6 +1599,10 @@ async fn a_stop_belongs_to_the_conversation_and_not_to_its_tab() {
 #[tokio::test]
 async fn a_stop_that_comes_when_the_task_has_ended_still_holds() {
     let (env, mut c, task) = ai_at_work().await;
+    // Work in another chat has nothing to do with it.
+    c.chat_ready(2).await;
+    c.calls(2, 1, one_more(&env, "other")).await;
+    c.approval(2).await;
     c.reply(1, 2, "One moment.").await;
     c.task_state("done").await;
     env.engine().stop_task(&task).await.unwrap();

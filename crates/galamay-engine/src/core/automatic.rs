@@ -406,12 +406,11 @@ impl Core {
         if out {
             data.unconfirmed.insert(chat.to_owned());
         }
-        let stopped = data.stopped.contains(left);
-        if stopped {
-            data.stopped.insert(chat.to_owned());
-        }
-        if mark.is_some() || out || stopped {
+        if mark.is_some() || out {
             self.keep();
+        }
+        if self.is_stopped(left) {
+            self.hold_chat(chat);
         }
     }
 

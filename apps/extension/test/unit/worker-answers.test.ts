@@ -320,6 +320,16 @@ describe('stop, undo and continue', () => {
     expect(told('assistant_done')).toEqual([]);
   });
 
+  it('a stop of a task the app named before its page was known reaches the page', async () => {
+    await until(connected);
+    app(running(1, 't1'));
+    await pass(200);
+    const p = await openChat(1);
+    app(running(1, 't1', { state: 'stopped', by_user: true }));
+    await pass(200);
+    expect(p.of('stop_reply')).toHaveLength(1);
+  });
+
   it('a stop for a conversation the tab no longer shows leaves the one it shows alone', async () => {
     const p = await openChat(1, { chatId: 'abc' });
     const side = await openPanel();

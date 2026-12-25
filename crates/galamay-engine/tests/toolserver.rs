@@ -597,6 +597,8 @@ async fn the_user_stops_a_programs_work_and_nothing_more_runs_on_it() {
     assert!(env.engine().pending_approvals().await.unwrap().is_empty());
     let (text, failed) = p.call("fs_read", json!({"path": env.at("a.txt")})).await;
     assert!(failed && text.contains("connect again"), "{text}");
+    // Pressed again, there is nothing left to stop.
+    env.engine().stop_task(&a[0].task).await.unwrap();
     assert!(!env.path("b.txt").exists());
     env.stop().await;
 }

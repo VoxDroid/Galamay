@@ -65,7 +65,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | The status chip's place checked on each site (moved below the header on AI Studio). Looked at on 2026-12-22 on eleven sites; on Kimi's start page it touched the site's plan button, and on Duck.ai the line about the daily limit: since 2026-12-23 it moves below them | done |
 | A command, a background server and stop, on Qwen on 2026-12-22 | done |
 | A command that fails, and one that reaches its time limit (both seen on Grok on 2026-12-23) | done |
-| Blender through a tool server: a render and an image result | next |
+| Blender through a tool server: a scene from a script and a picture of it that the AI read, on ChatGPT on 2026-12-25 | done |
 | Attachments: a picture and a text file read back by the AI on ChatGPT, Claude, AI Studio, Mistral, DeepSeek and Qwen on 2026-12-25. T3 Chat offers no way in for a file | done |
 | Attachments on Gemini, Grok, Kimi, OpenRouter, Perplexity, Z.ai and Duck.ai | next |
 | Chat title trimming on Claude and Mistral, also DeepSeek and Grok (2026-12-22) | done |
@@ -76,7 +76,7 @@ Built and tested; each still needs the user's own try on the real site (see B).
 | Gemini and AI Studio: results sent in a brand-new chat | done |
 | Grok: the first message folds into the chip | done |
 | Stop a task while its command runs, on a real chat (Gemini, 2026-12-25) | done |
-| Stop one command while the task goes on, on a real chat | next |
+| Stop one command while the task goes on, on a real chat (ChatGPT, 2026-12-25) | done |
 | A reply that ends while its page is reloaded is picked up again: Galamay waits for it and then takes it for an old one. It must be sure that it is the reply to the message it sent, and that no call runs twice | next |
 | Roblox Studio as a tool server | next |
 
