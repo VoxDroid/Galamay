@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mistralProvider as spec } from '../../src/providers/mistral.ts';
 import { ChatAdapter } from '../../src/content/adapter.ts';
 import { readReply } from '../../src/content/extract.ts';
+import { unescaped } from '../../src/content/fold.ts';
 import { chatKey } from '../../src/shared/internal.ts';
 import { $, CALL, ESCAPES, NUMBERS, UNTAGGED, UUID, flush, load, proseMirror, replies, start, stop } from './provider-fixtures.ts';
 
@@ -145,6 +146,21 @@ describe('Mistral Le Chat', () => {
     const body = last.querySelector(spec.userText?.selector ?? '');
     const lines = Array.from(body?.querySelectorAll(spec.userText?.lines ?? '') ?? []).map((p) => p.textContent);
     expect(lines.join('\n')).toBe('Repeat these three lines back to me exactly, inside a code block:\nalpha\n[galamay results]\nomega');
+  });
+
+  it('a first message shown with markdown escapes is known, and only the instructions in it are folded (read live on 2026-12-25)', async () => {
+    load('mistral', 'finished-plain', `/work/${UUID}`);
+    const lines = ['\\[galamay instructions\\]', 'Galamay lets you use tools.', '\\`\\`\\`galamay', '{"calls":\\[\\]}', '\\`\\`\\`', '\\[/galamay instructions\\]', '', 'Read C:\\\\Users\\\\me, please.'];
+    const body = $('.ProseMirror[contenteditable="false"]');
+    body.replaceChildren(...lines.map((l) => Object.assign(document.createElement('p'), { textContent: l })));
+    const { a } = start(spec);
+    a.setCollapse(true);
+    await flush();
+    await vi.advanceTimersByTimeAsync(1000);
+    const closed = [...body.querySelectorAll('p')].map((p) => p.hasAttribute('data-galamay-fold-line'));
+    expect(closed).toEqual([true, true, true, true, true, true, true, false]);
+    // Words of the user's with a backslash are left as they are.
+    expect(unescaped(['a \\[link\\]'])).toEqual(['a \\[link\\]']);
   });
 
   it('a reply ends once Stop is gone and the answer was quiet for 1 s; its temporary id is no id', async () => {

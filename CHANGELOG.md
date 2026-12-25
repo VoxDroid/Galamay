@@ -33,6 +33,11 @@ All notable changes to Galamay. The format follows
   one is told in the side panel, and Stop also answers "Cancel response
   generation?".
 - ChatGPT's notice "Chat memory full" is told.
+- Mistral: Galamay's instructions in the first message are folded into one line again.
+- A request the AI writes in a `<galamay>` tag instead of a code block (seen on
+  DeepSeek) is answered with the right form. The task ended without a word before.
+- The buttons you press and hold (delete, replace) show how far the hold has got.
+  In the app's window nothing could be seen of it while the pointer was on the button.
 - Switching Gemini's mode through the control server says so when Galamay is off in
   that chat.
 

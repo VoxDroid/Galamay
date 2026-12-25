@@ -43,7 +43,7 @@ import { expandPrompt, fillPrompt } from '../shared/prompts.ts';
 import { cleanModelName } from '../shared/model-name.ts';
 import { specForVariant, specRegExp, type AttachSpec, type Insertion, type ProviderSpec, type SiteMode, type SpecVariant } from '../providers/spec.ts';
 import { codeLost, firstTextLine, keepWholeCode, readCodeBox, readEditable, readReply, toPlainText } from './extract.ts';
-import { Fold } from './fold.ts';
+import { Fold, unescaped } from './fold.ts';
 import { PageHold } from './page-hold.ts';
 import { Trace, shortId, type TraceEntry } from './trace.ts';
 import type { MarkUrls } from './mark.ts';
@@ -2696,7 +2696,7 @@ export class ChatAdapter {
     const at = this.within(el, u.selector);
     if (at === null) return '';
     const t = u.lines ? this.lineTexts(at, u.lines) : u.markdown ? this.markdownText(at) : u.breaks ? readEditable(at) : toPlainText(at, u.ignore);
-    return (this.userStripRe ? t.replace(this.userStripRe, '') : t).trim();
+    return unescaped([(this.userStripRe ? t.replace(this.userStripRe, '') : t).trim()])[0] as string;
   }
 
   /**

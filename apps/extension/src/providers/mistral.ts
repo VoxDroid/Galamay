@@ -33,6 +33,9 @@
  *   and an upgrade button, with no stable attribute. It is told by the first
  *   line's words, in a `p` outside every message. The saved page shows no stop
  *   control then, and the only submit button with an icon is disabled.
+ * - 2026-12-25, read live: the first message of a chat is shown with markdown's
+ *   escapes (`\[galamay instructions\]`), still one `p` per line; the later ones
+ *   are not. Galamay reads its own text without them (src/content/fold.ts).
  * - Labels are in English where no other mark exists (Stop generation).
  */
 import type { ProviderSpec } from './spec.ts';
