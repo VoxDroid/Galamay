@@ -186,6 +186,23 @@ describe('a page that draws the newest exchange again', () => {
     expect(texts(seen)).toEqual(['write the file', 'read the file']);
   });
 
+  it('the same results twice, and the older message drawn again: its reply is known and not taken again', async () => {
+    const { a, seen } = make();
+    await exchange(a, '[galamay results] it exists already', 'write the file');
+    const r = a.send('[galamay results] it exists already');
+    await tick(5000);
+    expect(await r).toEqual({ ok: true });
+    const back = takeOut();
+    const first = users()[0] as HTMLElement;
+    first.replaceWith(first.cloneNode(true));
+    await tick(3000);
+    expect(texts(seen)).toEqual(['write the file']);
+    back();
+    reply('read the file');
+    await tick(5000);
+    expect(texts(seen)).toEqual(['write the file', 'read the file']);
+  });
+
   it('the same words in a new reply are a new reply', async () => {
     const { a, seen } = make();
     await exchange(a, '[galamay results] one', 'again');

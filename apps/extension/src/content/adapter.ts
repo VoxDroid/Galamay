@@ -4337,7 +4337,7 @@ export class ChatAdapter {
         cur.text = '';
       }
     }
-    const ask = this.askElement();
+    const ask = this.askElement(cur.turn);
     if (ask === null) return null;
     const follows = (a: Element, b: Element): boolean => (a.compareDocumentPosition(b) & 4) !== 0;
     const next = this.all(this.spec.userMessage).find((u) => follows(ask, u));
@@ -4377,24 +4377,25 @@ export class ChatAdapter {
    * page may draw the newest exchange again as new elements a moment later
    * (ChatGPT, 2026-12-25), and the message before it has a reply of its own.
    */
-  private askElement(): Element | null {
+  private askElement(turn: number): Element | null {
     const last = this.all(this.spec.userMessage).at(-1) ?? null;
     const ask = this.expect?.ask ?? null;
-    if (ask === null) return last;
+    if (ask === null || last === null) return last;
     const key = this.textKey(this.userTextOf(ask.el));
-    const again = this.findAgain(ask, this.spec.userMessage, key);
+    // Without ids, of several with the same words the newest is meant: an older one, drawn again, was followed while it was out.
+    const newest = ask.id === null && !this.olderUsers.has(last) && this.textKey(this.userTextOf(last)) === key;
+    const again = newest ? last : this.findAgain(ask, this.spec.userMessage, key);
     if (again !== null && !this.olderUsers.has(again)) {
       ask.el = again;
       return again;
     }
-    return last === null || this.isOlder(last, key) ? null : last;
+    return this.isOlder(last, key, turn) ? null : last;
   }
 
-  /** Whether `el` is a message from before the one awaited (`key`, its text): on the page then, or one of those sent before, drawn again. */
-  private isOlder(el: Element, key: string): boolean {
+  /** Whether `el` is a message from before the one awaited (`key`, its text, and `turn`): on the page then, or one of those sent before, drawn again. */
+  private isOlder(el: Element, key: string, turn: number): boolean {
     if (this.olderUsers.has(el)) return true;
     const text = this.textKey(this.userTextOf(el));
-    const turn = this.expect?.turn ?? 0;
     const chat = chatKey(this.conv());
     return text !== key && this.asks.some((a) => a.key === chat && a.turn < turn && a.compact === text);
   }
