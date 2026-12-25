@@ -228,6 +228,8 @@ async fn a_message_about_a_process_says_how_it_stands() {
         "program": program, "args": args, "cwd": dir, "background": true, "wait_secs": 0}}]);
     let st = c.step(1, 1, run).await;
     c.deliver(&st).await;
+    // Until the engine has read that, the chat counts as busy.
+    c.sync().await;
 
     let long = "x".repeat(2_001);
     let why = refused(env.engine().tell_about_process("p1", &long).await);
