@@ -51,7 +51,7 @@ engine.stop().await;                         // releases the data folder
 | `live_tasks()` | Tasks that are not ended, with state, goal and step count. |
 | `pending_approvals()` | Calls waiting for a decision, per task; each `CallPreview` carries its `preview` token and, for a folder, its `contents`. |
 | `decide(task, calls, allow, remember)` | Approves or denies calls, exactly like the extension's `decision`. `calls` are `DecidedCall { call_id, preview }`; a preview that is not the one of the call now waiting gives `EngineError::PreviewMismatch` and decides nothing; a call decided already (here or in the extension) gives `EngineError::Refused` and decides nothing. When calls are left undecided, the extension gets an `approval` with only those calls and `ApprovalPending` is emitted with the same calls; the same happens after a `decision` from the extension. |
-| `stop_task(task)` | Like the extension's stop button. |
+| `stop_task(task)` | Like the extension's stop button. The stop holds: no reply in that conversation starts a task until there is a new request there (`docs/protocol.md` section 9, "Stop"). |
 | `undo(task, step)` | Undoes a task or one step; an open task is stopped first. |
 | `set_commands(path, on)` | Turns commands on or off for a granted read and write folder (`docs/protocol.md` section 6, "Commands"); sends the instruction block again. Processes already running go on. |
 | `processes()` | `ProcessInfo` for each of the AI's processes: this run's, running first, then commands earlier runs left open (`earlier: true`, from the journal, for example "left running when Galamay quit; Galamay can no longer stop it", with `pid` and `log`). |
@@ -349,15 +349,18 @@ details are noted.
   note) is at most 24,000 characters (section 5); the instruction block is
   at most 100,000, and a grant that would make it longer is refused.
 - **Delivery.** A `send_text` that fails (`delivery` `ok: false`, or no
-  answer in 30 seconds) is sent once more with the same `seq`; a second
-  failure pauses the task. `page_left_during_send` and
+  answer in 30 seconds) is sent again with the same `seq`, at once and then
+  after 5, 10, 15 and 20 seconds; the sixth failure pauses the task.
+  `chat_busy` is no failure. `page_left_during_send`, `chat_changed` and
   `pasted_as_attachment` are final: nothing is sent again and the task
   pauses at once. `not_recorded` and `not_inserted` (nothing was typed) are
-  retried once like any other error. The pause reason is plain words for
-  these four and quotes any other error as the extension wrote it; the
-  user's next message in the chat lets the task go on. The strings are
-  exported as `PAGE_LEFT_DURING_SEND`, `PASTED_AS_ATTACHMENT`,
-  `NOT_RECORDED` and `NOT_INSERTED`.
+  retried like any other error. When the site takes none of the files the AI
+  asked for, the results go without them after the second failure, with a
+  line that says so, and the task goes on. The pause reason is plain words
+  for these five and quotes any other error as the extension wrote it; the
+  user's next message in the chat lets the task go on. The strings of all
+  but `chat_changed` are exported as `PAGE_LEFT_DURING_SEND`,
+  `PASTED_AS_ATTACHMENT`, `NOT_RECORDED` and `NOT_INSERTED`.
 - **Card statuses.** A call not run because an earlier call failed is
   `skipped`. A call not run because its task ended is `failed` with an
   explanation.
