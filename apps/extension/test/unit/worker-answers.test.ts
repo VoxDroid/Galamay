@@ -871,7 +871,9 @@ describe('looking for the app', () => {
   const soon = async (): Promise<void> => {
     const at = Date.now();
     await until(connected);
-    expect(Date.now() - at).toBeLessThan(1000);
+    // The usual next try is more than seven seconds away. The made-up clock moves on while
+    // the encryption works, so on a slow machine a connection made at once takes a second of it.
+    expect(Date.now() - at).toBeLessThan(4000);
   };
 
   it('a chat page that opens looks at once, not more than once in two seconds', async () => {
