@@ -268,8 +268,7 @@
       </div>
     {:else if command}
       <div class="change" data-testid="command-call">
-        <CommandView {command} folder={runFolder} />
-        <p class="sm strong" data-testid="command-warning">{COMMAND_SENTENCE}</p>
+        <CommandView {command} folder={runFolder} warning={COMMAND_SENTENCE} />
         <div class="end" aria-hidden="true" use:end></div>
       </div>
     {:else}
@@ -408,8 +407,8 @@
     min-width: 0;
   }
 
-  .row-effects .effect {
-    grid-template-columns: 120px minmax(0, 1fr);
+  .row-effects .op {
+    min-width: 7.5rem;
   }
 
   .row-buttons {
@@ -492,19 +491,22 @@
     overflow-y: auto;
   }
 
+  /* The path goes under its word where there is no room beside it. */
   .effect {
-    display: grid;
-    grid-template-columns: 150px minmax(0, 1fr);
-    gap: var(--gm-space-4);
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--gm-space-1) var(--gm-space-4);
     align-items: baseline;
   }
 
   .op {
     color: var(--gm-text-muted);
+    min-width: 11rem;
   }
 
   .paths {
     display: grid;
+    flex: 1 1 22ch;
     gap: var(--gm-space-1);
     min-width: 0;
   }

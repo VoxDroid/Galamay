@@ -12,7 +12,8 @@
   import Tr from '../../generated/i18n/Tr.svelte';
   import { say, tr, trn } from '../../generated/i18n/tr.ts';
 
-  let { command, folder }: { command: CommandPreview; folder: string | null } = $props();
+  /** `warning`: what every command can do, said above the folded details. */
+  let { command, folder, warning }: { command: CommandPreview; folder: string | null; warning?: string } = $props();
 
   const classLook = $derived(commandClassLook(command.class));
 
@@ -67,6 +68,9 @@
   {/if}
   {#if command.background && !command.input}
     <p class="sm strong" data-testid="command-how">{how}</p>
+  {/if}
+  {#if warning}
+    <p class="sm strong" data-testid="command-warning">{warning}</p>
   {/if}
   {#if !command.input}
     <details class="more sm" data-testid="command-details">
