@@ -181,9 +181,8 @@ describe('The question before quitting', () => {
   it('says how many stop when only some are left running', async () => {
     const { target } = await asked([proc({ detached: true }), proc({ id: 'p2', task: 't2' })]);
     const text = byTestId(target, 'quit-running').textContent.replace(/\s+/g, ' ');
-    expect(text).toContain('2 processes started by the AI are still running.');
-    expect(text).toContain('Quitting Galamay stops 1 of them.');
-    expect(text).toContain('1 background process is left running');
+    expect(text).toContain('Quitting stops 1 program the AI started.');
+    expect(text).toContain('1 program keeps running');
   });
 });
 

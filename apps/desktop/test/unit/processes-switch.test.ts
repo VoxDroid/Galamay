@@ -44,30 +44,28 @@ function held<T>(): { promise: Promise<T>; done: (v: T) => void; fail: (e: unkno
   return { promise, done, fail };
 }
 
-describe('Another process opened while the first one is being stopped', () => {
-  it('does not say under the second one that it was stopped', async () => {
-    const { backend, target, open } = await screen();
-    const stop = held<undefined>();
-    backend.stopProcess.mockReturnValueOnce(stop.promise);
-    await open(0);
-    await press(byTestId(target, 'process-stop'));
-    await press(byTestId(target, 'process-stop-confirm-yes'));
-    await open(1);
-    stop.done(undefined);
+describe('Another process opened while the first one is being restarted', () => {
+  const restartable = async () => {
+    const s = await screen([{ ...first, can_restart: true }, second]);
+    const answer = held<undefined>();
+    s.backend.restartProcess.mockReturnValueOnce(answer.promise);
+    await s.open(0);
+    await press(byTestId(s.target, 'process-restart'));
+    await s.open(1);
+    return { ...s, answer };
+  };
+
+  it('does not say under the second one that it was started again', async () => {
+    const { backend, target, answer } = await restartable();
+    answer.done(undefined);
     await settle();
-    expect(backend.stopProcess).toHaveBeenCalledWith('p1');
+    expect(backend.restartProcess).toHaveBeenCalledWith('p1');
     expect(byTestId(target, 'process-line').textContent).toBe(second.line);
     expect(absent(target, 'process-note')).toBe(true);
   });
   it('does not show the failure of the first one under the second', async () => {
-    const { backend, target, open } = await screen();
-    const stop = held<undefined>();
-    backend.stopProcess.mockReturnValueOnce(stop.promise);
-    await open(0);
-    await press(byTestId(target, 'process-stop'));
-    await press(byTestId(target, 'process-stop-confirm-yes'));
-    await open(1);
-    stop.fail({ code: 'failed', message: 'The first one would not stop.' });
+    const { target, answer } = await restartable();
+    answer.fail({ code: 'failed', message: 'The first one would not start.' });
     await settle();
     expect(absent(target, 'process-error')).toBe(true);
   });
@@ -79,11 +77,9 @@ describe('What was typed for one process', () => {
     const sent = held<undefined>();
     backend.tellAboutProcess.mockReturnValueOnce(sent.promise);
     await open(0);
-    await press(byTestId(target, 'process-tell'));
     type(byTestId(target, 'process-tell-note'), 'Look at the first one.');
     await press(byTestId(target, 'process-tell-send'));
     await open(1);
-    await press(byTestId(target, 'process-tell'));
     type(byTestId(target, 'process-tell-note'), 'A long message about the second one.');
     sent.done(undefined);
     await settle();
@@ -131,40 +127,13 @@ describe('Output that comes while earlier output is being read', () => {
   });
 });
 
-describe('Output followed to its end', () => {
-  it('stops being followed when the user scrolls up, and not while at the end', async () => {
-    const { app, backend, p, texts } = await output();
-    backend.processOutput.mockResolvedValueOnce(page(1, ['one', 'two'], 2));
-    const { target } = render(ProcessOutput, { app, process: p });
-    await settle();
-    expect(texts(target)).toEqual(['one', 'two']);
-    const box = byTestId(target, 'output-lines');
-    const follow = byTestId<HTMLInputElement>(target, 'output-follow');
-    Object.defineProperties(box, {
-      scrollHeight: { value: 500, configurable: true },
-      clientHeight: { value: 100, configurable: true },
-      scrollTop: { value: 400, writable: true, configurable: true },
-    });
-    box.dispatchEvent(new Event('scroll'));
-    flushSync();
-    expect(follow.checked).toBe(true);
-    box.scrollTop = 100;
-    box.dispatchEvent(new Event('scroll'));
-    flushSync();
-    expect(follow.checked).toBe(false);
-    // Once off, more scrolling changes nothing by itself.
-    box.scrollTop = 400;
-    box.dispatchEvent(new Event('scroll'));
-    flushSync();
-    expect(follow.checked).toBe(false);
-  });
-
+describe('The processes of earlier runs', () => {
   it('lists the older processes under their own heading, without controls for them', async () => {
     const { target, open } = await screen([proc({ earlier: true, running: false, state: 'ended', exit_code: 1 })]);
     expect(allByTestId(byTestId(target, 'earlier-list'), 'process-row')).toHaveLength(1);
     await open(0);
     expect(absent(target, 'process-output')).toBe(true);
-    expect(absent(target, 'process-tell')).toBe(true);
+    expect(absent(target, 'process-tell-form')).toBe(true);
   });
 });
 

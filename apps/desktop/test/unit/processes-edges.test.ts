@@ -36,12 +36,11 @@ afterEach(() => {
 
 describe('An opened process', () => {
   it('shows what there is to know of it', async () => {
-    const p = proc({ restarts: 1, detached: true, log_problem: 'The log is full.', limit_left_ms: 90_000, exit_code: null });
+    const p = proc({ detached: true, log_problem: 'The log is full.', limit_left_ms: 90_000, exit_code: null });
     const s = await started(snapshot({ processes: [p] }));
     s.backend.journal.mockResolvedValue([entry({ step: 1, tool: 'proc.run', allowed_by: { by: 'user' } })]);
     const { target } = render(ProcessesScreen, { app: s.app });
     await openFirst(target);
-    expect(byTestId(target, 'process-restarts').textContent).toBe('Once');
     expect(byTestId(target, 'process-allowed-by').textContent).toBe('You allowed this.');
     expect(byTestId(target, 'process-limit-left').textContent).toContain('stops in 1 min');
     expect(byTestId(target, 'process-detail').textContent).toContain('It keeps running.');
@@ -117,30 +116,12 @@ describe('An opened process', () => {
     expect(byTestId(target, 'process-error').textContent).toContain(refused.message);
   });
 
-  it('leaves it alone when a question is answered with no', async () => {
-    const { backend, target } = await screen([proc()]);
-    await openFirst(target);
-    await press(byTestId(target, 'process-stop'));
-    await press(buttonByText(byTestId(target, 'process-stop-confirm'), 'Cancel'));
-    expect(backend.stopProcess).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(byTestId(target, 'process-stop'));
-    await press(byTestId(target, 'process-restart'));
-    await press(buttonByText(byTestId(target, 'process-restart-confirm'), 'Cancel'));
-    expect(backend.restartProcess).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(byTestId(target, 'process-restart'));
-    await press(byTestId(target, 'process-tell'));
-    await press(buttonByText(byTestId(target, 'process-tell-form'), 'Cancel'));
-    expect(backend.tellAboutProcess).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(byTestId(target, 'process-tell'));
-  });
-
   it('stays open when a restart gives it a new step', async () => {
     const { backend, target } = await screen([proc()]);
     await openFirst(target);
-    backend.processes.mockResolvedValue([proc({ step: 9, restarts: 1 })]);
+    backend.processes.mockResolvedValue([proc({ step: 9, line: 'the second start' })]);
     await press(byTestId(target, 'process-restart'));
-    await press(byTestId(target, 'process-restart-confirm-yes'));
-    expect(byTestId(target, 'process-restarts').textContent).toBe('Once');
+    expect(byTestId(target, 'process-line').textContent).toBe('the second start');
     expect(byTestId(target, 'process-note').textContent).toContain('Started again.');
   });
 
@@ -238,10 +219,9 @@ describe('The output of a process', () => {
     expect(absent(target, 'output-error')).toBe(true);
   });
 
-  it('stops following the end once the reader scrolls up, and follows again when asked', async () => {
-    const { target } = await output(whole([line(1), line(2)]), 2);
+  it('follows the end while the box is scrolled to it, and not once scrolled up', async () => {
+    const { app, target } = await output(whole([line(1), line(2)]), 2);
     const box = byTestId(target, 'output-lines');
-    const follow = byTestId<HTMLInputElement>(target, 'output-follow');
     const scrolled = vi.fn();
     box.scrollTo = scrolled;
     Object.defineProperties(box, { scrollHeight: { value: 500, configurable: true }, clientHeight: { value: 100, configurable: true } });
@@ -250,14 +230,11 @@ describe('The output of a process', () => {
       box.dispatchEvent(new Event('scroll'));
       await settle();
     };
-    await at(400);
-    expect(follow.checked).toBe(true);
     await at(100);
-    expect(follow.checked).toBe(false);
-    await at(100);
+    app.outputLines = { p1: 3 };
+    await settle();
     expect(scrolled).not.toHaveBeenCalled();
-    await press(follow);
-    expect(follow.checked).toBe(true);
+    await at(400);
     expect(scrolled).toHaveBeenCalledWith({ top: 500 });
   });
 });

@@ -609,12 +609,6 @@ export function countdown(ms: number): string {
   return `${String(Math.floor(s / 60))}:${String(s % 60).padStart(2, '0')}`;
 }
 
-/** The ports a process listens on, each once: `port 8765` or `ports 5173, 24678`. */
-export function portsText(ports: readonly { port: number }[]): string {
-  const each = [...new Set(ports.map((p) => p.port))];
-  return trn(each.length, 'port {list}', 'ports {list}', { list: each.join(', ') });
-}
-
 /** A length of time in words: "9 min 57 s", "2 h 5 min", "12 s". */
 export function duration(ms: number): string {
   const s = Math.floor(Math.max(0, ms) / 1000);
@@ -1346,6 +1340,8 @@ export const UPDATE_EXTENSION = tr('Update the Galamay extension: this version c
 
 export const SCHEDULE_WORDS = {
   title: tr('Scheduled messages'),
+  /** The section's name on the Running page. */
+  section: tr('Scheduled'),
   explain:
     tr('Galamay types a message into a chat at a set time and sends it as yours, with a first line that says Galamay sent it and you may be away. It does this only while it runs, and only into a chat that is open: it opens no tab and no new chat.'),
   limits:
@@ -1353,7 +1349,7 @@ export const SCHEDULE_WORDS = {
   sites: tr("The chat site counts these messages like your own. Some sites do not allow automatic use, so know their rules before you save one."),
   none: tr('No scheduled messages yet.'),
   noChat: tr('Open a chat on one of the sites first: a message goes into a chat that is already there.'),
-  add: tr('Add a message'),
+  add: tr('Schedule a message'),
   name: 'Name',
   chat: tr('Chat'),
   source: tr('Message'),

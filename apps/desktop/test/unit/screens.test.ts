@@ -19,7 +19,7 @@ import ContentView from '../../src/lib/components/ContentView.svelte';
 import { ARM_DELAY_MS } from '../../src/lib/approval.ts';
 import { AppFailure } from '../../src/lib/backend.ts';
 import type { CallPreview, ServerStatus, SignInPlan } from '../../src/lib/types.ts';
-import { PATH_SHOWN_WHOLE, portsText } from '../../src/lib/text.ts';
+import { PATH_SHOWN_WHOLE } from '../../src/lib/text.ts';
 import type { AppState } from '../../src/lib/state.svelte.ts';
 import type { AllowedBy, CommandPreview, PendingApproval, StatusView } from '../../src/lib/types.ts';
 import { observed, showAll } from './setup.ts';
@@ -1871,10 +1871,10 @@ describe('Processes', () => {
   it('says when there are none', async () => {
     const { app } = await started();
     const { target } = render(ProcessesScreen, { app });
-    expect(byTestId(target, 'processes-empty').textContent).toContain('No processes yet.');
+    expect(byTestId(target, 'processes-empty').textContent).toBe('Nothing is running.');
   });
 
-  it('lists running and earlier ones, ticks the time, and stops one only after asking', async () => {
+  it('lists running and earlier ones, ticks the time, and stops one with one press', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'Date'] });
     try {
       const earlier = proc({ id: '', task: 't0', step: 4, running: false, earlier: true, state: 'left running when Galamay quit; Galamay can no longer stop it', pid: 777 });
@@ -1893,9 +1893,6 @@ describe('Processes', () => {
       expect(byTestId(target, 'process-pid').textContent).toBe('4242');
       click(byTestId(target, 'process-stop'));
       await settle();
-      expect(backend.stopProcess).not.toHaveBeenCalled();
-      click(byTestId(target, 'process-stop-confirm-yes'));
-      await settle();
       expect(backend.stopProcess).toHaveBeenCalledWith('p1');
     } finally {
       vi.useRealTimers();
@@ -1908,12 +1905,10 @@ describe('Processes', () => {
     const rows = [...target.querySelectorAll('.row-btn')];
     click(rows[0] as Element);
     await settle();
-    click(byTestId(target, 'process-tell'));
-    await settle();
     const box = byTestId<HTMLTextAreaElement>(target, 'process-tell-note');
-    expect(document.activeElement).toBe(box);
     box.value = 'Use port 5000';
     box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
     vi.mocked(backend.tellAboutProcess).mockRejectedValueOnce({ code: 'refused', message: 'The chat is busy.' });
     click(byTestId(target, 'process-tell-send'));
     await settle();
@@ -1923,38 +1918,33 @@ describe('Processes', () => {
     await settle();
     expect(backend.tellAboutProcess).toHaveBeenLastCalledWith('p1', 'Use port 5000');
     expect(byTestId(target, 'process-note').textContent).toContain('Sent to the chat.');
-    expect(target.querySelector('[data-testid="process-tell-form"]')).toBeNull();
+    expect(box.value).toBe('');
     // Not for one of an earlier run: its chat is not known.
     click(rows[1] as Element);
     await settle();
-    expect(target.querySelector('[data-testid="process-tell"]')).toBeNull();
+    expect(target.querySelector('[data-testid="process-tell-form"]')).toBeNull();
+    expect(target.querySelector('[data-testid="process-ask"]')).toBeNull();
   });
 
-  it('restarts a background process only after asking, and not one that ran in the foreground or an earlier run', async () => {
+  it('restarts a background process, and not one that ran in the foreground or an earlier run', async () => {
     const { app, backend } = await started(
-      snapshot({ processes: [proc({ restarts: 2 }), proc({ id: 'p2', task: 't2', background: false, can_restart: false, running: false }), proc({ id: '', task: 't0', step: 4, running: false, earlier: true, can_restart: false })] }),
+      snapshot({ processes: [proc(), proc({ id: 'p2', task: 't2', background: false, can_restart: false, running: false }), proc({ id: '', task: 't0', step: 4, running: false, earlier: true, can_restart: false })] }),
     );
     const { target } = render(ProcessesScreen, { app });
     const rows = [...target.querySelectorAll('.row-btn')];
     click(rows[0] as Element);
     await settle();
-    expect(byTestId(target, 'process-restarts').textContent).toBe('2 times');
     click(byTestId(target, 'process-restart'));
-    await settle();
-    expect(backend.restartProcess).not.toHaveBeenCalled();
-    expect(byTestId(target, 'process-restart-confirm').textContent).toContain('the same program starts again');
-    click(byTestId(target, 'process-restart-confirm-yes'));
     await settle();
     expect(backend.restartProcess).toHaveBeenCalledWith('p1');
     for (const r of rows.slice(1)) {
-      click(rows[0] as Element);
       click(r);
       await settle();
       expect(target.querySelector('[data-testid="process-restart"]')).toBeNull();
     }
   });
 
-  it('shows the ports a process listens on in its row and in its detail, and reads the list again while one runs', async () => {
+  it('shows the ports a process listens on in its row and in its details, and reads the list again while one runs', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'Date'] });
     try {
       const ports = [
@@ -1965,9 +1955,8 @@ describe('Processes', () => {
       const { app, backend } = await started(snapshot({ processes: [proc({ ports }), proc({ id: 'p2', task: 't2', running: false })] }));
       const { target } = render(ProcessesScreen, { app });
       const rows = target.querySelectorAll('[data-testid="process-row"]');
-      expect(rows[0]?.querySelector('[data-testid="process-ports"]')?.textContent).toBe('ports 5173, 24678');
-      expect(portsText(ports.slice(0, 2))).toBe('port 5173');
-      expect(rows[1]?.querySelector('[data-testid="process-ports"]')).toBeNull();
+      expect(Array.from(rows[0]?.querySelectorAll('[data-testid="process-port"]') ?? [], (b) => b.textContent)).toEqual(['localhost:5173', 'localhost:24678']);
+      expect(rows[1]?.querySelector('[data-testid="process-port"]')).toBeNull();
       click(rows[0]?.querySelector('.row-btn') as Element);
       await settle();
       const detail = byTestId(target, 'process-ports-detail').textContent;
@@ -2067,7 +2056,7 @@ describe('Quitting while processes run', () => {
     backend.emit({ kind: 'quit_requested' });
     expect(app.quitAsked).toBe(true);
     const { target } = render(QuitNotice, { app });
-    expect(byTestId(target, 'quit-running').textContent.trim()).toBe('2 processes started by the AI are still running. Quitting Galamay stops them.');
+    expect(byTestId(target, 'quit-running').textContent.trim()).toBe('Quitting stops 2 programs the AI started.');
     expect(document.activeElement).toBe(byTestId(target, 'quit-cancel'));
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     expect(app.quitAsked).toBe(false);
@@ -2082,8 +2071,7 @@ describe('Quitting while processes run', () => {
     const { app } = await started(snapshot({ processes: [proc({ detached: true })] }));
     app.quitAsked = true;
     const { target } = render(QuitNotice, { app });
-    expect(byTestId(target, 'quit-running').textContent).toContain('1 background process is left running');
-    expect(byTestId(target, 'quit-running').textContent).toContain('can no longer stop or watch them');
+    expect(byTestId(target, 'quit-running').textContent).toContain('1 program keeps running, and Galamay can no longer stop it.');
   });
 });
 

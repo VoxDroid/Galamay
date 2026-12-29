@@ -1,17 +1,20 @@
 <script lang="ts">
   // Messages Galamay sends into a chat at a set time (protocol section 12).
-  // Only this window makes or changes them.
+  // Only this window makes or changes them. They stand under Running as one
+  // section (`inline`), and as a page of their own, which a notification
+  // opens.
   import type { AppState } from '../lib/state.svelte.ts';
   import type { ChatAccess, ScheduleInfo, When } from '../lib/types.ts';
   import ChatName from '../lib/components/ChatName.svelte';
   import SafeText from '../lib/components/SafeText.svelte';
+  import Glyph from '../lib/components/Glyph.svelte';
   import Alert from '../lib/components/Alert.svelte';
   import { chatWords } from '../lib/chat.ts';
   import { SCHEDULE_WORDS as WORDS, UPDATE_EXTENSION, WEEKDAYS, lastRunWords, scheduleWords, whenMs } from '../lib/text.ts';
   import { onMount, tick } from 'svelte';
   import { say, tr } from '../generated/i18n/tr.ts';
 
-  let { app }: { app: AppState } = $props();
+  let { app, inline = false }: { app: AppState; inline?: boolean } = $props();
 
   let error = $state<string | null>(null);
   /** The schedule the form changes, or null for a new one; undefined while it is closed. */
@@ -120,16 +123,26 @@
 </script>
 
 <section aria-labelledby="schedules-title" class="screen" data-testid="schedules">
-  <h1 id="schedules-title" class="display d0">{WORDS.title}</h1>
-  <p class="explain">{WORDS.explain}</p>
-  <p class="explain sm muted">{WORDS.limits}</p>
+  {#if inline}
+    <h2 id="schedules-title" class="display d1">{WORDS.section}</h2>
+  {:else}
+    <div>
+      <button type="button" class="text-btn" data-testid="schedules-back" onclick={() => (app.screen = 'processes')}><span class="left"><Glyph name="expand" size={16} /></span>{` ${tr('Running')}`}</button>
+    </div>
+    <h1 id="schedules-title" class="display d2">{WORDS.title}</h1>
+  {/if}
+  <!-- Under Running the rules are said where they matter: beside the form. -->
+  {#if !inline || editing !== undefined}
+    <p class="explain">{WORDS.explain}</p>
+    <p class="explain sm muted">{WORDS.limits}</p>
+  {/if}
   {#if app.unattended?.update_extension}<Alert kind="failed" text={UPDATE_EXTENSION} testid="schedules-update-extension" />{/if}
   {#if app.unattendedError}<Alert kind="failed" text={say(app.unattendedError)} testid="schedules-load-error" />{/if}
   {#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} testid="schedules-error" />{/if}
 
   {#if app.unattended !== null && schedules.length === 0}
-    <p class="muted" data-testid="schedules-empty">{WORDS.none}</p>
-  {:else}
+    {#if !inline}<p class="muted" data-testid="schedules-empty">{WORDS.none}</p>{/if}
+  {:else if schedules.length > 0}
     <ul class="list">
       {#each schedules as s (s.id)}
         {@const acting = app.busy.has(`schedule:${s.id}`)}
@@ -246,7 +259,13 @@
 <style>
   .screen {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--gm-space-4);
+  }
+
+  .left {
+    display: inline-grid;
+    transform: rotate(90deg);
   }
 
   .explain {

@@ -356,21 +356,26 @@ describe('Chats in History', () => {
 });
 
 describe('Chats on Processes', () => {
-  it('names the site and the chat of a process, in the row and in its details', async () => {
-    const { app } = await started(snapshot({ processes: [proc({ chat: 'chat2', tab: 2, chat_label: GEMINI })] }));
-    const { target } = render(ProcessesScreen, { app });
-    expect(byTestId(target, 'process-chat').textContent).toBe('Gemini: Plan the release');
-    click(target.querySelector('.row-btn') as Element);
-    await settle();
-    expect(byTestId(target, 'process-chat-full').textContent).toBe('Gemini: Plan the release');
-  });
-
-  it('names a process of an earlier run, or without a label, by its chat and tab', async () => {
+  it('names the site and the chat of each program when several chats have programs', async () => {
     const { app } = await started(
-      snapshot({ processes: [proc({ chat: 'chat2', tab: 2 }), proc({ id: '', task: 't0', step: 2, chat: 'chat5', tab: null, chat_label: { chat: '' }, running: false, earlier: true })] }),
+      snapshot({ processes: [proc({ chat: 'chat2', tab: 2, chat_label: GEMINI }), proc({ id: 'p2', task: 't2', chat: 'chat3', tab: 3 })] }),
     );
     const { target } = render(ProcessesScreen, { app });
-    expect(allByTestId(target, 'process-chat').map((c) => c.textContent)).toEqual(['chat2, tab 2', 'chat5']);
+    expect(allByTestId(target, 'process-chat').map((c) => c.textContent)).toEqual(['Gemini: Plan the release', 'chat3, tab 3']);
+  });
+
+  it('names a chat without a label by its id, and none of an earlier run', async () => {
+    const { app } = await started(
+      snapshot({
+        processes: [
+          proc({ chat: '', tab: 2 }),
+          proc({ id: 'p2', task: 't2', chat: 'chat5', tab: null, chat_label: { chat: '' } }),
+          proc({ id: '', task: 't0', step: 2, chat: 'chat9', running: false, earlier: true }),
+        ],
+      }),
+    );
+    const { target } = render(ProcessesScreen, { app });
+    expect(allByTestId(target, 'process-chat').map((c) => c.textContent)).toEqual(['tab 2', 'chat5']);
   });
 });
 
