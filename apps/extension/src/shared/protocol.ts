@@ -305,7 +305,11 @@ export interface ProcessEntry {
   state: string;
   started_at: number;
   running_ms: number;
+  /** How an ended process ended. An older app sends none; the state's words are read then. */
+  ended?: ProcessEnd;
 }
+export const PROCESS_ENDS = ['ok', 'failed', 'stopped'] as const;
+export type ProcessEnd = (typeof PROCESS_ENDS)[number];
 export const PROCESSES_MAX = 16;
 export const PROCESS_ID_CHARS = 16;
 export const PROCESS_COMMAND_CHARS = 256;
@@ -524,6 +528,16 @@ export interface DecisionMsg extends Base<'decision'> {
 export interface StopMsg extends Base<'stop'> {
   task: string;
 }
+/**
+ * The user stopped one program the AI started, from the side panel. `tab` is
+ * the chat tab it belongs to and `process` its id as `processes` named it; the
+ * app stops it only if it belongs to that tab's chat. An older app answers
+ * `unknown_type`.
+ */
+export interface StopProcessMsg extends Base<'stop_process'> {
+  tab: number;
+  process: string;
+}
 /** Continue: lets a paused task go on. */
 export interface ResumeMsg extends Base<'resume'> {
   task: string;
@@ -602,6 +616,7 @@ export type ExtensionMessage =
   | DeliveryMsg
   | DecisionMsg
   | StopMsg
+  | StopProcessMsg
   | ResumeMsg
   | StopCallMsg
   | UndoMsg
@@ -693,7 +708,26 @@ export interface TaskStateMsg extends Base<'task_state'> {
   /** The user just ended it, with Stop or Undo, in the app or here. */
   by_user?: boolean;
   activity?: TaskActivity;
+  /**
+   * The AI's to-do list for this task, sent after each `todo.write` and again
+   * after `welcome`. Absent: nothing new about it (an older app never sends it).
+   */
+  todo?: TaskTodo;
 }
+
+/** The states of one item of the AI's to-do list. */
+export const TODO_STATUSES = ['todo', 'doing', 'done'] as const;
+export type TodoStatus = (typeof TODO_STATUSES)[number];
+export interface TodoItem {
+  text: string;
+  status: TodoStatus;
+}
+export interface TaskTodo {
+  items: TodoItem[];
+}
+/** At most this many items, each of at most this many characters (after masking). */
+export const TODO_ITEMS_MAX = 50;
+export const TODO_TEXT_CHARS = 1024;
 /**
  * Ends what the engine sends right after `welcome` (section 3, "After
  * welcome"): every task it knows was named before it, so a task the

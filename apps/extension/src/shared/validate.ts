@@ -113,6 +113,12 @@ import {
   type UndoFailure,
   type TaskStateMsg,
   type ActivityWhy,
+  PROCESS_ENDS,
+  TODO_ITEMS_MAX,
+  TODO_STATUSES,
+  TODO_TEXT_CHARS,
+  type ProcessEnd,
+  type TaskTodo,
   PROMPT_CHARS,
   PROMPT_NAME_CHARS,
   PROMPTS_CHARS,
@@ -465,9 +471,23 @@ function attachment(v: unknown, path: string): Attachment {
   return { id, name, mime: chars(o, 'mime', path, 1, ATTACHMENT_MIME_CHARS), bytes: intUpTo(o, 'bytes', path, 0, ATTACHMENT_BYTES_MAX), sha256 };
 }
 
-function processEntry(v: unknown, path: string): ProcessEntry {
+function todoList(v: unknown, path: string): TaskTodo {
   const o = obj(v, path);
   return {
+    items: arr(o, 'items', path, 0, TODO_ITEMS_MAX).map((e, i) => {
+      const at = `${path}.items[${i}]`;
+      const item = obj(e, at);
+      return { text: chars(item, 'text', at, 0, TODO_TEXT_CHARS), status: oneOf(item, 'status', at, TODO_STATUSES) };
+    }),
+  };
+}
+
+function processEntry(v: unknown, path: string): ProcessEntry {
+  const o = obj(v, path);
+  // A way of ending this version does not know is left out, not refused.
+  const ended = own(o, 'ended');
+  return {
+    ...((PROCESS_ENDS as readonly unknown[]).includes(ended) ? { ended: ended as ProcessEnd } : {}),
     id: chars(o, 'id', path, 1, PROCESS_ID_CHARS),
     command: chars(o, 'command', path, 0, PROCESS_COMMAND_CHARS),
     running: bool(o, 'running', path),
@@ -616,7 +636,8 @@ function buildEngine(o: Obj): EngineMessage {
         // A reason this version does not know is left out, not refused.
         if (has(a, 'why') && (ACTIVITY_WHYS as readonly unknown[]).includes(a['why'])) activity.why = a['why'] as ActivityWhy;
       }
-      return { ...m, ...(reason === undefined ? {} : { reason }), ...(o['by_user'] === true ? { by_user: true } : {}), ...(activity === undefined ? {} : { activity }) };
+      const todo = has(o, 'todo') ? { todo: todoList(o['todo'], `${p}.todo`) } : {};
+      return { ...m, ...(reason === undefined ? {} : { reason }), ...(o['by_user'] === true ? { by_user: true } : {}), ...(activity === undefined ? {} : { activity }), ...todo };
     }
     case 'undo_report': {
       const m = {
@@ -827,6 +848,8 @@ function buildExtension(o: Obj): ExtensionMessage {
     case 'stop':
     case 'resume':
       return { ...base, type, task: task(o, p) };
+    case 'stop_process':
+      return { ...base, type, tab: tab(o, p), process: chars(o, 'process', p, 1, PROCESS_ID_CHARS) };
     case 'stop_call':
       return { ...base, type, task: task(o, p), call_id: chars(o, 'call_id', p, 1, CALL_ID_CHARS) };
     case 'undo':
