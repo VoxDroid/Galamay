@@ -1,13 +1,14 @@
 <script lang="ts">
-  // One call waiting for approval. What will change comes first; the buttons
+  // One call waiting for approval: what happens and where, the lines that
+  // change, then the buttons; why it asks is one click away. The buttons
   // stay locked until the end of that list has been on screen and a moment
   // has passed, so an approval that appears under the pointer cannot be
   // clicked through. Nothing is pre-selected. Deletes and replacements need a
-  // press and hold. A folder to delete or move shows what it holds.
+  // press and hold. A folder to delete or move shows what it holds. After an
+  // answer the page moves the focus on.
   import type { AppState } from '../lib/state.svelte.ts';
   import type { CallPreview, RuleOffers } from '../lib/types.ts';
   import Glyph from '../lib/components/Glyph.svelte';
-  import Chip from '../lib/components/Chip.svelte';
   import ExactText from '../lib/components/ExactText.svelte';
   import SafeText from '../lib/components/SafeText.svelte';
   import PathText from '../lib/components/PathText.svelte';
@@ -25,11 +26,12 @@
     WEB_SENTENCE,
     WEB_SERVER,
     canRememberForTask,
+    effectsSayAll,
     listableHost,
     needsHold,
     webTarget,
   } from '../lib/approval.ts';
-  import { OP_WORDS, RULE_WORDS, allowLabel, folderContentsLine, kindOfChange, nativePathsIn, toolInfo } from '../lib/text.ts';
+  import { OP_WORDS, RULE_WORDS, allowLabel, folderContentsLine, kindOfChange, nativePathsIn, toolInfo, visibleProse } from '../lib/text.ts';
   import { seen } from '../lib/seen.ts';
   import type { Stillness } from '../lib/still.svelte.ts';
   import { say, tr, trn } from '../generated/i18n/tr.ts';
@@ -42,6 +44,10 @@
     row = null,
     still,
     onseen,
+    after = 0,
+    remember = false,
+    onremember,
+    answering,
   }: {
     app: AppState;
     task: string;
@@ -52,6 +58,14 @@
     /** Whether the list has just moved: another request may have come under the pointer. */
     still: Stillness;
     onseen: () => void;
+    /** How many of the calls listed after this one do not run when it is denied. */
+    after?: number;
+    /** The user asked not to be asked again for changes of this kind. */
+    remember?: boolean;
+    /** Given when this card holds the box for that: the request has no other card. */
+    onremember?: ((on: boolean) => void) | undefined;
+    /** Called as the answer is sent; what it returns, once the answer was taken. */
+    answering: (card: HTMLElement) => () => void;
   } = $props();
 
   const tool = $derived(toolInfo(call.tool));
@@ -77,11 +91,15 @@
   // A screenshot of a window cannot be allowed until the user has picked the window here.
   const needsWindow = $derived(extra?.choose_window === true);
   const runFolder = $derived(call.effects.find((e) => e.op === 'run')?.path ?? null);
+  // The summary is said only where it alone names something.
+  const summarised = $derived(!command && !extra && !effectsSayAll(call));
+  const name = $derived(visibleProse(nativePathsIn(say(call.summary), paths)));
+  const denyLabel = $derived(after > 0 ? trn(after, 'Deny, skips {n} later step', 'Deny, skips {n} later steps') : tr('Deny'));
+  let card = $state<HTMLElement | null>(null);
   const changedNote = $derived(app.changedNote(task, call.call_id));
 
   let listSeen = $state(false);
   let armed = $state(false);
-  let remember = $state(false);
   let sent = $state(false);
   let error = $state<string | null>(null);
 
@@ -152,11 +170,13 @@
 
   /** The answer itself: also the last step of "Always allow", whose press was aimed at this call whatever moved since. */
   async function send(allow: boolean): Promise<void> {
-    if (held || (allow && needsWindow)) return;
-    const r = await app.decide(task, [call], allow, allow && remember ? 'task' : 'once');
+    if (held || !card || (allow && needsWindow)) return;
+    const answered = answering(card);
+    const r = await app.decide(task, [call], allow, allow && remember && rememberable ? 'task' : 'once');
     if (r.ok) {
       sent = true;
       error = null;
+      answered();
     } else if (r.error.code !== 'busy' && r.error.code !== 'changed') {
       // A changed request is reported by the app with the new request.
       error = r.error.message;
@@ -184,7 +204,7 @@
 {/snippet}
 
 {#if row}
-<article class="card row" data-palette="approval" data-testid="approval-call" data-call={call.call_id} data-armed={armed} data-row>
+<article class="card row" bind:this={card} tabindex="-1" aria-label={name} data-palette="approval" data-testid="approval-call" data-call={call.call_id} data-armed={armed} data-row>
   {#if changedNote}
     <Alert text={changedNote} kind="note" ondismiss={() => app.dismissChanged(task, call.call_id)} testid="request-changed" />
   {/if}
@@ -192,7 +212,7 @@
     <ul class="row-effects" data-testid="effects">{@render changes(undefined)}</ul>
     <div class="row-buttons">
       <button type="button" class="btn btn-accent" data-testid="allow" disabled={allowLocked} onclick={() => void answer(true)}>{allowLabel(call)}</button>
-      <button type="button" class="btn btn-outline" data-testid="deny" disabled={locked} onclick={() => void answer(false)}>{tr('Deny')}</button>
+      <button type="button" class="btn btn-outline" data-testid="deny" disabled={locked} onclick={() => void answer(false)}>{denyLabel}</button>
     </div>
   </div>
   {#if call.reason !== row.reason}
@@ -203,19 +223,17 @@
   <div class="end" aria-hidden="true" use:end></div>
 </article>
 {:else}
-<article class="card call" data-palette="approval" data-testid="approval-call" data-call={call.call_id} data-armed={armed}>
+<article class="card call" bind:this={card} tabindex="-1" aria-label={name} data-palette="approval" data-testid="approval-call" data-call={call.call_id} data-armed={armed}>
   <header class="head">
     <span class="tool-glyph"><Glyph name={tool.glyph} size={16} /></span>
     <span class="strong sm tool">{tool.words}</span>
-    <span class="spacer"></span>
-    <Chip look={{ palette: 'approval', glyph: 'needs-approval', word: tr('needs approval') }} />
   </header>
 
   <div class="prompt raised">
     {#if changedNote}
       <Alert text={changedNote} kind="note" ondismiss={() => app.dismissChanged(task, call.call_id)} testid="request-changed" />
     {/if}
-    <p class="lg question" data-testid="approval-summary"><SafeText value={nativePathsIn(say(call.summary), paths)} max={400} /></p>
+    {#if summarised}<p class="lg question" data-testid="approval-summary"><SafeText value={nativePathsIn(say(call.summary), paths)} max={400} /></p>{/if}
 
     {#if extra}
       <div class="change" data-testid="extra-section">
@@ -250,14 +268,13 @@
       </div>
     {:else if command}
       <div class="change" data-testid="command-call">
-        <p class="strong">{tr('Run a command.')}</p>
-        <p class="sm strong" data-testid="command-warning">{COMMAND_SENTENCE}</p>
         <CommandView {command} folder={runFolder} />
+        <p class="sm strong" data-testid="command-warning">{COMMAND_SENTENCE}</p>
         <div class="end" aria-hidden="true" use:end></div>
       </div>
     {:else}
     <div class="change">
-      <p class="strong sm">{call.effects.length > 1 ? trn(call.effects.length, 'What will change ({n} item)', 'What will change ({n} items)') : tr('What will change')}</p>
+      {#if call.effects.length > 1}<p class="strong sm">{trn(call.effects.length, 'What will change ({n} item)', 'What will change ({n} items)')}</p>{/if}
       <ul class="effects" class:long data-testid="effects">
         {@render changes(tr('Copy the path'))}
         {#if long}<li class="end" aria-hidden="true" use:end></li>{/if}
@@ -287,26 +304,14 @@
     </div>
     {/if}
 
-    <dl class="facts sm">
-      <div>
-        <dt class="muted">{tr('Kind of change')}</dt>
-        <dd class="strong">{kindOfChange(call)}</dd>
-      </div>
-      <div>
-        <dt class="muted">{tr('Undo')}</dt>
-        <dd>{call.reversible ? tr('Can be undone from History') : tr('Cannot be undone')}</dd>
-      </div>
-      <div>
-        <dt class="muted">{tr('Why it asks')}</dt>
-        <dd><SafeText value={nativePathsIn(say(call.reason), paths)} max={400} /></dd>
-      </div>
-    </dl>
+    <!-- A command and a tool of a server say so in their own sentence above. -->
+    {#if !call.reversible && !command && !external}<p class="sm strong" data-testid="cannot-undo">{tr('Cannot be undone')}</p>{/if}
 
     {#if error}<Alert kind="failed" text={nativePathsIn(say(error), paths)} ondismiss={() => (error = null)} testid="approval-error" />{/if}
 
-    {#if rememberable}
+    {#if rememberable && onremember}
       <label class="remember sm">
-        <input type="checkbox" bind:checked={remember} disabled={allowLocked} data-testid="remember-task" />
+        <input type="checkbox" checked={remember} disabled={allowLocked} data-testid="remember-task" onchange={(e) => onremember(e.currentTarget.checked)} />
         <span>{REMEMBER_TEXT}</span>
       </label>
     {/if}
@@ -331,7 +336,7 @@
         >
       {/if}
       <button type="button" class="btn btn-outline" data-testid="deny" disabled={locked} onclick={() => void answer(false)}
-        ><Glyph name="deny" size={16} /> {tr('Deny')}</button
+        ><Glyph name="deny" size={16} /> {denyLabel}</button
       >
       {#if command && offer && (offer.exact || offer.any)}
         <div class="always" data-testid="always">
@@ -358,6 +363,25 @@
         >
       {/if}
     </div>
+
+    <!-- In Bypass nothing should ask, so a request says why without being opened. -->
+    <details class="why sm" open={app.mode === 'bypass'} data-testid="why">
+      <summary>{tr('Why')}</summary>
+      <dl class="facts">
+        <div>
+          <dt class="muted">{tr('Why it asks')}</dt>
+          <dd><SafeText value={nativePathsIn(say(call.reason), paths)} max={400} /></dd>
+        </div>
+        <div>
+          <dt class="muted">{tr('Kind of change')}</dt>
+          <dd>{kindOfChange(call)}</dd>
+        </div>
+        <div>
+          <dt class="muted">{tr('Undo')}</dt>
+          <dd>{call.reversible ? tr('Can be undone from History') : tr('Cannot be undone')}</dd>
+        </div>
+      </dl>
+    </details>
   </div>
 </article>
 {/if}
@@ -406,7 +430,14 @@
 
   .call {
     display: grid;
-    gap: var(--gm-space-4);
+    gap: var(--gm-space-2);
+  }
+
+  /* An answered card hands the focus to the next one. */
+  .call:focus-visible,
+  .row:focus-visible {
+    outline: var(--gm-border-key) solid var(--gm-keyline);
+    outline-offset: var(--gm-focus-offset);
   }
 
   .head {
@@ -428,14 +459,10 @@
     white-space: nowrap;
   }
 
-  .spacer {
-    flex: 1;
-  }
-
   .prompt {
     display: grid;
-    gap: var(--gm-space-4);
-    padding: var(--gm-space-5);
+    gap: var(--gm-space-3);
+    padding: var(--gm-space-4) var(--gm-space-5);
     min-width: 0;
   }
 
@@ -523,6 +550,21 @@
   .always-none {
     flex-basis: 100%;
     margin: 0;
+  }
+
+  .why > summary {
+    width: fit-content;
+    min-height: var(--gm-hit-min);
+    display: flex;
+    align-items: center;
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .why > summary:focus-visible {
+    outline: var(--gm-border-key) solid var(--gm-keyline);
+    outline-offset: var(--gm-focus-offset);
   }
 
   .buttons {

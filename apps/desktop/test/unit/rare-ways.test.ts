@@ -185,7 +185,7 @@ describe('An answer given while "always allow this host" is being saved', () => 
     backend.webSettings.mockResolvedValue(web);
     await app.loadWebSettings();
     const still = { holds: () => true, moved: false } as unknown as Stillness;
-    const { target } = render(ApprovalCall, { app, task: 't1', call, offer: undefined, row: null, still, onseen: nothing });
+    const { target } = render(ApprovalCall, { app, task: 't1', call, offer: undefined, row: null, still, onseen: nothing, answering: () => nothing });
     await settle();
     showAll();
     vi.advanceTimersByTime(2_000);
@@ -240,8 +240,8 @@ describe('A question opened while a drawing had the focus', () => {
 
 describe('The settings', () => {
   it('take an answer to a mode switch that comes after the page was left: it only must not throw', async () => {
-    const { app, backend } = await started(snapshot({ status: status({ mode: 'manual' }) }));
-    const shown = render(SettingsScreen, { app });
+    const { app, backend } = await started(snapshot({ status: status({ mode: 'manual' }), approvals: [{ task: 't1', tab: 1, calls: [preview()] }] }));
+    const shown = render(SettingsScreen, { app, part: 'privacy' });
     await settle();
     await press(byTestId(shown.target, 'mode-auto'));
     const answer = later<ApprovalMode>();

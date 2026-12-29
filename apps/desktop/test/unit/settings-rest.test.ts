@@ -5,6 +5,7 @@ import type { Component } from 'svelte';
 import { flushSync } from 'svelte';
 import { describe, expect, it, vi } from 'vitest';
 import AccessSettings from '../../src/screens/AccessSettings.svelte';
+import SiteSizes from '../../src/screens/SiteSizes.svelte';
 import ChatAccessBlock from '../../src/screens/ChatAccessBlock.svelte';
 import CommandRules from '../../src/screens/CommandRules.svelte';
 import CommandsBlock from '../../src/screens/CommandsBlock.svelte';
@@ -116,7 +117,7 @@ describe('Access and result size', () => {
   }
 
   it('keeps the size in force in the box when it could not be changed or reset, and says why', async () => {
-    const { target, backend } = await screen(AccessSettings, { site_sizes: [size] });
+    const { target, backend } = await screen(SiteSizes, { site_sizes: [size] });
     backend.setSiteResultChars.mockRejectedValueOnce(refused);
     await change(target, '5000');
     expect(field(target, 'site-size-input').value).toBe('9000');
@@ -322,7 +323,7 @@ describe('Settings while the engine is not running', () => {
     const s = await started(snapshot());
     s.backend.webSettings.mockRejectedValue(refused);
     await s.app.loadWebSettings();
-    const { target } = render(SettingsScreen, { app: s.app, go: vi.fn() });
+    const { target } = render(SettingsScreen, { app: s.app, go: vi.fn(), part: 'privacy' });
     await settle();
     expect(target.querySelector<HTMLInputElement>('[data-testid="search-searxng"]')?.checked ?? false).toBe(false);
   });
@@ -330,7 +331,7 @@ describe('Settings while the engine is not running', () => {
   it('lets the words about control by other programs be put away', async () => {
     const control = { enabled: true, allow_send: false, allow_mode_switch: true, endpoint: ENDPOINT };
     const s = await started(snapshot({ control }));
-    const { target } = render(SettingsScreen, { app: s.app, go: vi.fn() });
+    const { target } = render(SettingsScreen, { app: s.app, go: vi.fn(), part: 'developers' });
     await settle();
     s.backend.setControlSettings.mockRejectedValueOnce(refused);
     await press(byTestId(target, 'control-server'));

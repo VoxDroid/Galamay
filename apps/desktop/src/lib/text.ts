@@ -938,11 +938,11 @@ export const STEP_LOOK: Record<StepStatus, StatusLook> = {
 export function todoLook(status: string): StatusLook {
   switch (status) {
     case 'doing':
-      return { palette: 'running', glyph: 'running', word: 'in progress' };
+      return { palette: 'running', glyph: 'running', word: tr('in progress') };
     case 'done':
-      return { palette: 'done', glyph: 'done', word: 'done' };
+      return { palette: 'done', glyph: 'done', word: tr('done') };
     default:
-      return { palette: 'waiting', glyph: 'waiting', word: 'to do' };
+      return { palette: 'waiting', glyph: 'waiting', word: tr('to do') };
   }
 }
 
@@ -976,34 +976,32 @@ export const TASK_STATE_SENTENCE: Record<HistoryState, string> = {
 /** What Settings says about masking values that look like secrets. */
 export const SAFETY_WORDS = {
   label: tr('Mask values that look like secrets'),
-  help: tr('Before results are typed into a chat, Galamay replaces values that look like passwords, keys or tokens with [masked by Galamay]. The files on your computer are not changed. It works by pattern and can miss a secret of an unusual shape.'),
+  help: tr('Before a result is typed into a chat, values that look like passwords, keys or tokens become [masked by Galamay]. Your files are not changed. It can miss an unusual one.'),
   offQuestion: tr('Turn masking off?'),
-  offDetail: tr('Results typed into a chat can then contain passwords, keys and tokens from your files and command output.'),
+  offDetail: tr('Chats can then receive passwords, keys and tokens from your files and command output.'),
   offConfirm: tr('Turn masking off'),
   modelLabel: tr('Pause the task when the model changes'),
-  modelHelp: tr('A task that runs is paused when the chat page shows another model than before; a step in progress is finished first. Galamay can read the model on Mistral Le Chat, Qwen, Z.ai and Duck.ai, and never changes it.'),
+  modelHelp: tr('A running task pauses when the chat page shows another model, after the step in progress. Some sites show no model.'),
 } as const;
 
 /** What Safety settings and the approval say about the Auto allow-list. */
 export const RULE_WORDS = {
   heading: tr('Commands that run without asking'),
-  intro:
-    tr('In Auto mode a command asks for your answer unless it matches a rule here. A rule names a program and the arguments it may have. A dangerous command always asks, whatever rules there are, and only you can add or remove a rule.'),
-  empty: tr('There are no rules. Every command asks.'),
+  intro: tr('For Auto mode: a command that matches a rule runs without asking, unless it is dangerous. Only you can add or remove a rule.'),
+  empty: tr('No rules yet.'),
   nameHelp: (): string =>
     tr(
-      'Write a program name such as git, and Galamay lets through only the program it finds through PATH under that name, never a file of that name in a folder the AI can write to. Or write the full path of one program, such as {example}; that file must lie outside the folders you gave the AI to read and change.',
+      'A name such as git means the program found through PATH, never a file in a folder the AI can write to. Or give a full path, such as {example}, outside the folders the AI can change.',
       { example: onWindows() ? 'C:/Tools/lint.exe' : '/usr/local/bin/lint' },
     ),
   codeHelp:
-    tr('A shell, an interpreter, or a tool that runs a project\'s own scripts (cmd, powershell, python, node, npm, cargo, make and the like) can only have a rule with exact arguments, because the AI can write what they run.'),
-  anyWarning: tr('With any arguments, Auto mode runs every command of a program Galamay does not know, unless it is dangerous. For a program it knows, such as git, it runs only the commands that read; the rest still asks.'),
+    tr('Shells, interpreters and script runners (cmd, powershell, python, node, npm, cargo, make) can only have exact rules, because the AI can write what they run.'),
+  anyWarning: tr('With any arguments, Auto runs every command of a program Galamay does not know, unless it is dangerous. For one it knows, such as git, only the commands that read.'),
   offerExact: tr('Always allow this program with these arguments'),
   offerAny: tr('Always allow this program with any arguments'),
-  offerNote: tr('Auto mode will then run it without asking. You can remove the rule in Settings, under Commands.'),
-  offerDangerous: tr('A dangerous command always asks, so no rule can allow it.'),
-  offerNone:
-    tr('No rule is offered for this program: it runs code the AI can write, or it lies in a folder the AI can change.'),
+  offerNote: tr('Auto mode then runs it without asking. You can remove the rule under Settings, Permissions.'),
+  offerDangerous: tr('No rule can allow a dangerous command.'),
+  offerNone: tr('No rule is offered: this program runs code the AI can write, or lies in a folder the AI can change.'),
 } as const;
 
 /** A rule in plain words, as the engine states it in the journal. */
@@ -1024,10 +1022,10 @@ export function ruleText(r: { program: string; scope: 'exact' | 'prefix' | 'any'
 export const INSTRUCTION_WORDS = {
   legend: tr('Instruction files'),
   label: tr('Give the AI my instruction files at the start of a chat'),
-  help: tr('A file named GALAMAY.md, AGENTS.md or .galamay/instructions.md in a folder you gave Galamay, and in the folders above it up to that folder, is read as text and given to the AI once, marked as your instructions. At most 12,000 characters go in; the rest is cut. A file can ask the AI for things, but cannot widen what Galamay allows. Includes with @ are not followed. Chats that start later use this setting.'),
+  help: tr('GALAMAY.md, AGENTS.md or .galamay/instructions.md in your folders go into each new chat once, as your instructions, up to 12,000 characters. They cannot widen what Galamay allows.'),
   userLabel: tr('Instructions for every chat'),
-  userHelp: tr('Kept in Galamay\'s own folder and given first, before any file of a folder. At most 12,000 characters.'),
-  saved: tr('The instructions were saved. New chats get them.'),
+  userHelp: tr('Every new chat gets these first. At most 12,000 characters.'),
+  saved: tr('Saved. New chats get them.'),
   opened: tr('The file is open in Notepad. Save it there; new chats then get the change.'),
   useTitle: tr('Instructions this chat was given'),
   userWide: tr('Your own:'),
@@ -1039,10 +1037,9 @@ export const INSTRUCTION_WORDS = {
 /** What the Skills screen says of the prompt library. */
 export const PROMPT_WORDS = {
   title: tr('Your prompts'),
-  explain:
-    tr('Texts you send again and again. In a chat, start your message with the name, like /review, and Galamay sends the text in its place. The side panel can also put one into the message box for you to change first.'),
+  explain: tr('Texts you send again and again. Start a message with the name, like /review, and Galamay sends the text in its place.'),
   none: tr('No prompts yet.'),
-  name: 'Name',
+  name: tr('Name'),
   nameHelp: tr('Up to 32 of a-z, 0-9, - and _.'),
   text: tr('Text'),
   textHelp: tr('Write {input} where the rest of your message should go. Without it, the rest goes at the end.'),
@@ -1052,10 +1049,9 @@ export const PROMPT_WORDS = {
 /** What the block of roles and the role picker of a chat say. */
 export const ROLE_WORDS = {
   title: tr('Your roles'),
-  explain:
-    tr('A role sets up a chat for one kind of work in one step: what the AI may do, which tools are off, and a few words about what you want. Give a chat its role on Home, under Chats.'),
+  explain: tr('A role sets up a chat in one step: what the AI may do, which tools are off and a few words. Pick one on Home, under Chats.'),
   none: tr('No roles yet.'),
-  name: 'Name',
+  name: tr('Name'),
   nameHelp: tr('Up to 40 characters.'),
   words: tr('What the AI is told'),
   wordsHelp: tr('Up to 1,500 characters. Leave it empty to set only what the AI may do.'),
@@ -1071,8 +1067,7 @@ export const ROLE_WORDS = {
 /** What the block of the user's own commands says. */
 export const COMMAND_WORDS = {
   title: tr('Your commands'),
-  explain:
-    tr('Commands you want the AI to have at hand, such as building a project or running one test. The AI asks for one by its name. It is approved and run like any other command: you see the whole command line first.'),
+  explain: tr('Commands the AI can ask for by name, such as running one test. Each runs like any other command of the AI.'),
   none: tr('No commands yet.'),
   off: tr('Commands are off for every folder, so the AI is not told of these. Turn them on for a folder under Folders.'),
   nameHelp: tr('Up to 32 of a-z, 0-9, - and _. The AI calls it my.name.'),
@@ -1095,9 +1090,8 @@ export function commandLine(c: { program: string; args: string[] }): string {
 export const HOOK_WORDS = {
   title: tr('Your hooks'),
   explain:
-    tr('A hook is a program of yours that Galamay runs by itself before or after a tool, to check a change or to tidy a file. Before a tool it can only stop the call: unless it ends with exit code 0 in its time, the call is not run. After a tool it can only add a note to the result. While a hook runs before a call, the calls of other chats wait.'),
-  trust:
-    tr('You are not asked before a hook runs, in any approval mode. It gets the call as JSON on its standard input, with the arguments whole, and starts in the folder of its program, without a shell. Keep the program and its scripts where the AI cannot write.'),
+    tr('Your own program, run by Galamay before or after a tool. Before, it stops the call unless it ends with exit code 0 in its time. After, it can only add a note. While one runs before a call, other chats wait.'),
+  trust: tr('A hook runs without asking. It gets the call as JSON on its standard input. Keep it where the AI cannot write.'),
   none: tr('No hooks yet.'),
   on: tr('On'),
   before: tr('Before the tool'),
@@ -1125,11 +1119,9 @@ export function hookLine(h: { when: 'before' | 'after'; tools: string[]; timeout
 
 /** What the Skills screen says. */
 export const SKILL_WORDS = {
-  explain:
-    tr('A skill is a folder with a SKILL.md file of instructions for one kind of task. The AI is told each skill\'s name and one line, and reads the rest only when a task fits.'),
-  trust:
-    tr('A skill is text instructions that can ask the AI to run commands. Commands still need your approval as usual, but only add skills you trust.'),
-  where: tr('Skills in a granted folder are found in its .galamay/skills folder.'),
+  explain: tr('A skill is a folder with a SKILL.md file for one kind of task. The AI reads it when a task fits.'),
+  trust: tr('A skill can ask the AI to run commands. Only add skills you trust.'),
+  where: tr('A folder of yours can hold skills in .galamay/skills.'),
   none: tr('No skills yet. Put a folder with a SKILL.md file in the skills folder.'),
   userSource: tr('Yours, for every chat'),
   projectSource: tr('From a granted folder'),
@@ -1139,24 +1131,22 @@ export const SKILL_WORDS = {
 
 /** What Settings says about the web tools. */
 export const WEB_WORDS = {
-  legend: tr('Web access'),
-  label: tr('Let the AI search the web, read web pages and send web requests'),
-  help: tr('Every call asks first, with the full address shown. Galamay refuses addresses on this computer and your network unless you allow them below, and never reaches the cloud metadata address.'),
-  localLabel: tr('Allow addresses on this computer and network'),
-  localHelp: tr('Such a call asks every time, in every mode except Bypass, and an allowed host below never covers it.'),
+  legend: tr('Web'),
+  label: tr('Let the AI use the web'),
+  help: tr('Searches, pages and web requests. Addresses on this computer and your network are refused unless you allow them below.'),
+  localLabel: tr('Allow this computer and your network'),
+  localHelp: tr('The host lists never cover these. Except in Bypass, each such call asks.'),
   localQuestion: tr('Allow web calls to this computer and your network?'),
-  localDetail: tr('A page the AI reads could point it at your router, a local service or a program on this computer. Each call still asks, with the address shown.'),
+  localDetail: tr('A page the AI reads could point it at your router or a program on this computer. In Bypass nothing asks first.'),
   localConfirm: tr('Allow local addresses'),
-  readLabel: tr('Hosts that may be read without asking in Auto mode'),
-  writeLabel: tr('Hosts that may also be changed without asking in Auto mode'),
-  hostHelp: tr('Host names such as docs.rs, one per line. *.docs.rs means every host below docs.rs.'),
+  readLabel: tr('Hosts Auto mode may read without asking'),
+  writeLabel: tr('Hosts Auto mode may also change without asking'),
+  hostHelp: tr('One per line, such as docs.rs. *.docs.rs means every host below docs.rs.'),
   searchLegend: tr('Where the AI searches'),
   duckLabel: tr("DuckDuckGo's results page"),
-  duckHelp:
-    tr('No key and no account. The search words go to DuckDuckGo. Galamay reads its public page, which can change or refuse; the AI is then told that the search was not done.'),
+  duckHelp: tr('No key and no account. If DuckDuckGo refuses, the AI is told that the search was not done.'),
   searxLabel: tr('Your own SearXNG instance'),
-  searxHelp:
-    tr('The search words go to the instance you name, which passes them on to the search services it uses. It has to allow the JSON format. For one on this computer or network, allow local addresses above; each search then asks.'),
+  searxHelp: tr('It must allow the JSON format. For one on your network, allow this computer and your network first.'),
   searxUrlLabel: tr('Address of the instance'),
   searxUnsaved: tr('Not saved yet. Searches still go to DuckDuckGo until you save an address.'),
   searxSave: tr('Save address'),
@@ -1165,27 +1155,27 @@ export const WEB_WORDS = {
 /** What Settings says about the optional tool groups. */
 export const EXTRA_TOOL_WORDS = {
   legend: tr('Extra tools'),
-  intro: tr('Optional tools for the AI. Each is off until you turn it on, and the AI is told about a tool only while it is on.'),
+  intro: tr('The AI is told about one only while it is on.'),
   groups: [
     {
       key: 'sys_info',
       label: tr('System information'),
-      help: tr('Lets the AI read the operating system, processor, memory, disks and the versions of a few developer tools. It never sees your user name, computer name, folders, network addresses or running programs. No question is asked.'),
+      help: tr('The system, processor, memory, disks and versions of developer tools. No names, folders or addresses.'),
     },
     {
       key: 'sqlite',
       label: tr('Read SQLite databases'),
-      help: tr('Lets the AI run read-only queries on SQLite files inside a folder you gave it. It cannot change a database or open one outside your folders. No question is asked.'),
+      help: tr('Read-only queries on SQLite files in your folders.'),
     },
     {
       key: 'clipboard',
       label: tr('Clipboard'),
-      help: tr('Lets the AI ask to read or replace the text on your clipboard. You are asked every time, in every mode, and shown the text first. Nothing is sent until you allow it.'),
+      help: tr('Read or replace the text on your clipboard. You are asked every time, in every mode, and see the text first.'),
     },
     {
       key: 'screen',
       label: tr('Screenshots'),
-      help: tr("Lets the AI ask for a picture of a screen or of a window you choose. You are asked every time, in every mode, and shown the picture first. Nothing is sent until you allow it. On Windows you can pick a window. On macOS and Linux only the whole screen is captured, by the system's own screenshot program. macOS needs Galamay allowed in System Settings, under Privacy and Security, Screen Recording; without that the picture can show the desktop without your windows. Linux needs one of grim, gnome-screenshot, spectacle, scrot, maim or ImageMagick."),
+      help: tr('A picture of a screen or window. You are asked every time, in every mode, and see it first. On macOS and Linux only the whole screen; macOS needs Galamay allowed in System Settings, under Privacy and Security, Screen Recording. Linux needs grim, gnome-screenshot, spectacle, scrot, maim or ImageMagick.'),
     },
   ],
 } as const;
@@ -1210,16 +1200,15 @@ export const EXTRA_CALL_WORDS = {
 export const CONTROL_WORDS = {
   legend: tr('For developers'),
   label: tr('Control server'),
-  help: tr("Lets a program on this computer, such as a coding agent, see Galamay's chats, tasks and events, to find faults or to pass work to a chat. It cannot approve a request, grant a folder, change the mode or change any setting."),
+  help: tr("A program on this computer, such as a coding agent, can see Galamay's chats, tasks and events. It cannot approve a request, grant a folder or change a setting."),
   onQuestion: tr('Turn the control server on?'),
-  onDetail: tr("Any program running under your user account can then read what Galamay sees: chat titles, task summaries, results and events."),
+  onDetail: tr('Any program running under your user account can then read chat titles, task summaries, results and events.'),
   onConfirm: tr('Turn on the control server'),
   address: tr('Address'),
   token: tr('Token'),
   tokenChanges: tr('The token changes every time the control server starts.'),
   sendLabel: tr('Allow sending messages into chats'),
-  sendHelp:
-    tr('A program can then type a message into a chat as if you had typed it, at most one every 10 seconds per chat, and 30 an hour in all chats together. Use it only with a program you trust, on chats you do not mind it writing in.'),
+  sendHelp: tr('It can then write in a chat as you: once every 10 seconds per chat, 30 an hour in all. Only for a program you trust.'),
   sendQuestion: tr('Allow sending?'),
   sendDetail: tr('A program on this computer can then write messages in your signed-in chats. It still cannot approve anything.'),
   sendConfirm: tr('Allow sending'),
@@ -1230,21 +1219,21 @@ export const CONTROL_WORDS = {
 /** What Settings says about letting an agent switch a site's two modes. */
 export const CONTROL_MODE_WORDS = {
   label: tr('Let agents switch Gemini between Chat and Task'),
-  help: tr("A program using the control server can then ask a Gemini chat to switch, also when the chat already has messages. Galamay presses Gemini's own mode switch only when it is asked, and never Gemini's Allow button. With this off, only an empty new chat is switched. It changes the site's page, not anything in Galamay."),
+  help: tr("A program on the control server can then switch a Gemini chat that has messages. Off, only an empty new chat is switched. Galamay never presses Gemini's Allow button."),
 } as const;
 
 /** What Settings says about the tool server for other programs. */
 export const TOOL_SERVER_WORDS = {
   legend: tr('Tool server'),
   label: tr("Let other programs use Galamay's tools"),
-  help: tr('Another program on this computer that speaks MCP, such as an editor, a desktop chat app or an agent in a terminal, can then read and change files and run commands with Galamay, in your folders and with your approvals, History and Undo. It is not the control server below, which lets a program look at Galamay itself.'),
+  help: tr('A program that speaks MCP, such as an editor or a coding agent, can use your folders and commands, under your approval mode, with History and Undo.'),
   onQuestion: tr('Turn the tool server on?'),
   onDetail:
-    tr('A program that has the address and the token can then use these tools. Each one starts read only and can read the files in your folders. You raise it under Chat access, and it asks for approval as a chat does; in Bypass it is treated as Auto. Give the token only to programs you trust.'),
+    tr('A program with the address and the token can then use these tools. It starts read only; raise it on Home, under Chats. Bypass counts as Auto for it. Give the token only to programs you trust.'),
   onConfirm: tr('Turn on the tool server'),
   address: tr('Address'),
   token: tr('Token'),
-  add: tr('To add it to a program, choose an HTTP tool server (also called Streamable HTTP), give it this address, and add a header named Authorization whose value is the word Bearer, a space, and the token.'),
+  add: tr('In the program, add an HTTP (Streamable HTTP) tool server with this address and a header named Authorization: Bearer, a space and the token.'),
   kept: tr('The address and the token stay the same when Galamay starts again.'),
   newToken: tr('New token'),
   newTokenQuestion: tr('Make a new token?'),
@@ -1295,15 +1284,12 @@ export const CHAT_STATE_WORDS: Record<PageState, { word: string; needs: string |
 
 /** What the Sites screen says. */
 export const SITES_WORDS = {
-  title: tr('Sites'),
-  lead: tr('The chat sites Galamay works on, and the chats open on them now. Galamay works in the browser where the extension is installed: open a site there, or press Open to start a new chat in your default browser.'),
-  noExtension: tr('No browser is connected.'),
-  noExtensionDetail:
-    tr('Galamay works in the browser where the extension is installed. Open that browser with the Galamay extension; the sites it supports are listed here once it connects.'),
-  noChat: tr('No chat is open on this site.'),
+  title: tr('Chat sites'),
+  lead: tr('Open starts a new chat in your default browser. You sign in on the site yourself.'),
+  noExtension: tr('The sites are listed here once the browser with the Galamay extension connects.'),
+  noChat: tr('No chat open.'),
   open: tr('Open'),
   openLabel: (name: string): string => tr('Open a new chat on {name}', { name }),
-  opens: tr('Opens a new chat in your default browser. You sign in on the site yourself.'),
   lastCheck: (fine: boolean, when: string): string =>
     fine ? tr('Last check {when}: the page looks as expected.', { when }) : tr('Last check {when}: the page does not look the way Galamay expects.', { when }),
   noCheck: tr('Not checked yet.'),
@@ -1335,9 +1321,9 @@ export const SELF_CHECK_WORDS = {
   names: { storage: tr('Saving'), extension: tr('Browser extension'), folders: tr('Your folders'), page: tr('Chat pages') },
   places: {
     storage: null,
-    extension: { screen: 'pairing', label: tr('Go to pairing') },
+    extension: { screen: 'pairing', label: tr('Go to Browser') },
     folders: { screen: 'folders', label: tr('Go to folders') },
-    page: { screen: 'sites', label: tr('See the sites') },
+    page: { screen: 'pairing', label: tr('See the sites') },
   },
 } as const;
 
@@ -1346,15 +1332,14 @@ export const UPDATE_EXTENSION = tr('Update the Galamay extension: this version c
 
 export const SCHEDULE_WORDS = {
   title: tr('Scheduled messages'),
-  explain:
-    tr('Galamay types a message into a chat at a set time and sends it as yours, with a first line that says Galamay sent it and you may be away. It does this only while it runs, and only into a chat that is open: it opens no tab and no new chat.'),
+  explain: tr('Galamay types a message into an open chat at a set time and sends it as yours, saying you may be away.'),
   limits:
-    tr('If the chat is busy or not open, Galamay waits up to 15 minutes, then the message counts as missed. Three misses or failures in a row pause it. Nothing is sent in Bypass. At most one a minute and 24 a day in one chat, and 60 a day in all. After such a message, until you write in that chat, Galamay is as careful there as after the AI has read a file: Auto then asks before a delete too.'),
-  sites: tr("The chat site counts these messages like your own. Some sites do not allow automatic use, so know their rules before you save one."),
+    tr('A busy or closed chat is waited for 15 minutes, then the message counts as missed; three in a row pause it. At most one a minute and 24 a day in one chat, 60 in all. Until you write in that chat again, Bypass counts as Auto there, and Auto asks before a delete.'),
+  sites: tr('The chat site counts these messages like your own. Some sites do not allow automatic use.'),
   none: tr('No scheduled messages yet.'),
-  noChat: tr('Open a chat on one of the sites first: a message goes into a chat that is already there.'),
+  noChat: tr('Open a chat on one of the sites first.'),
   add: tr('Add a message'),
-  name: 'Name',
+  name: tr('Name'),
   chat: tr('Chat'),
   source: tr('Message'),
   ownText: tr('Written here'),
@@ -1383,7 +1368,7 @@ export const SCHEDULE_WORDS = {
 
 export const AWAY_WORDS = {
   label: tr('Tell the AI when its processes end'),
-  on: tr('While you are away, Galamay writes one short message into this chat when a command it left running ends. After one, until you write there, Auto asks before a delete too. Nothing in Bypass, and at most 5 in a row without a word from you.'),
+  on: tr('Galamay writes one short message into this chat when a command it left running ends, at most 5 in a row. Until you write there, Bypass counts as Auto.'),
   resting: tr('It has had 5 in a row. Write in this chat or answer an approval there, and it goes on.'),
 } as const;
 
@@ -1393,7 +1378,7 @@ export const HELPER_WORDS = {
   takes: tr('Takes work from other chats'),
   last: tr('Last request:'),
   named: (name: string): string => tr('Other chats and the AI know this chat as {name}.', { name }),
-  told: tr('A question from another chat is typed into this one, so its text goes to another service, and the site counts the message like your own. The answer goes back to the asking chat\'s site, and may hold what this chat contains, including output of commands running in it.'),
+  told: tr('A question from another chat is typed into this one, so its text goes to another service and counts like your own message. The answer goes to the asking chat\'s site and may hold what this chat contains.'),
   asked: (level: string): string =>
     tr('Another chat asked this one for work. Until you write in it, its access is {level}, Bypass counts as Auto, and it cannot ask other chats.', { level }),
 } as const;

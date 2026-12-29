@@ -49,13 +49,12 @@ afterEach(() => {
 });
 
 describe('The Sites screen', () => {
-  it('says no browser is connected, and why that matters, when the extension has listed nothing', async () => {
+  it('says the sites come with the browser, when the extension has listed nothing', async () => {
     const { app } = await started(snapshot({ status: status({ connected: false }) }));
     const { target } = render(SitesScreen, { app });
     await settle();
     const none = byTestId(target, 'sites-none');
     expect(none.textContent).toContain(SITES_WORDS.noExtension);
-    expect(none.textContent).toContain('works in the browser where the extension is installed');
     expect(target.querySelector('[data-testid="site-row"]')).toBeNull();
   });
 
@@ -124,15 +123,15 @@ describe('The Sites screen', () => {
     expect(allByTestId(target, 'site-chat')).toHaveLength(1);
   });
 
-  it('is a section of the window, opened by its tab', async () => {
+  it('is part of the Browser page', async () => {
     const { app, backend } = await started();
     backend.sitesOverview.mockResolvedValue(view());
     const { target } = render(App, { app });
     await settle();
     click(byTestId(target, 'tab-settings'));
-    click(byTestId(target, 'tab-sites'));
+    click(byTestId(target, 'tab-pairing'));
     await settle();
-    expect(app.screen).toBe('sites');
+    expect(app.screen).toBe('pairing');
     expect(target.querySelector('[data-testid="site-list"]')).not.toBeNull();
   });
 });
@@ -190,7 +189,7 @@ describe('The site mode on Status', () => {
 describe('Settings: let agents switch Gemini between Chat and Task', () => {
   it('is a checkbox in the control server group, on by default, with its words', async () => {
     const { app } = await started(snapshot({ control: { enabled: true, allow_send: false, allow_mode_switch: true, endpoint: { url: 'http://127.0.0.1:50321/mcp', token: 'x' } } }));
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'developers' });
     const box = byTestId<HTMLInputElement>(target, 'control-mode-switch');
     expect(box.checked).toBe(true);
     expect(box.closest('fieldset')?.getAttribute('data-testid')).toBe('control-settings');
@@ -200,7 +199,7 @@ describe('Settings: let agents switch Gemini between Chat and Task', () => {
 
   it('turning it off sends the whole setting with the other choices kept, and it is only meaningful while the server runs', async () => {
     const { app, backend } = await started(snapshot({ control: { enabled: true, allow_send: true, allow_mode_switch: true, endpoint: { url: 'http://127.0.0.1:50321/mcp', token: 'x' } } }));
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'developers' });
     click(byTestId(target, 'control-mode-switch'));
     await settle();
     expect(backend.setControlSettings).toHaveBeenLastCalledWith({ enabled: true, allow_send: true, allow_mode_switch: false });
@@ -214,7 +213,7 @@ describe('Settings: let agents switch Gemini between Chat and Task', () => {
 
   it('is disabled while the control server is off', async () => {
     const { app } = await started();
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'developers' });
     expect(byTestId<HTMLInputElement>(target, 'control-mode-switch').disabled).toBe(true);
   });
 });

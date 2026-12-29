@@ -2,7 +2,7 @@
 import { flushSync } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ApprovalsScreen from '../../src/screens/ApprovalsScreen.svelte';
-import SettingsScreen from '../../src/screens/SettingsScreen.svelte';
+import ExtraToolsSettings from '../../src/screens/ExtraToolsSettings.svelte';
 import { ARM_DELAY_MS } from '../../src/lib/approval.ts';
 import type { CallPreview } from '../../src/lib/types.ts';
 import { showAll } from './setup.ts';
@@ -20,7 +20,7 @@ function readAndWait(): void {
 describe('Settings: Extra tools', () => {
   it('lists four groups, all off, and turns one on through the app', async () => {
     const { app, backend } = await started();
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(ExtraToolsSettings, { app });
     expect(byTestId(target, 'extra-tools-settings').querySelector('legend')?.textContent).toBe('Extra tools');
     for (const key of ['sys_info', 'sqlite', 'clipboard', 'screen']) {
       expect(byTestId<HTMLInputElement>(target, `extra-${key}`).checked).toBe(false);
@@ -34,10 +34,10 @@ describe('Settings: Extra tools', () => {
 
   it('says that the clipboard and the screen ask every time, and keeps the box as it was when saving fails', async () => {
     const { app, backend } = await started();
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(ExtraToolsSettings, { app });
     expect(byTestId(target, 'extra-clipboard-help').textContent).toContain('every time, in every mode');
     expect(byTestId(target, 'extra-screen-help').textContent).toContain('every time, in every mode');
-    expect(byTestId(target, 'extra-screen-help').textContent).toContain('only the whole screen is captured');
+    expect(byTestId(target, 'extra-screen-help').textContent).toContain('only the whole screen');
     backend.setExtraTools.mockRejectedValueOnce({ code: 'failed', message: 'The settings could not be saved.' });
     click(byTestId(target, 'extra-screen'));
     await settle();

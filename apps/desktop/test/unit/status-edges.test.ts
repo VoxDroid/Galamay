@@ -141,7 +141,7 @@ describe('The first run', () => {
     const { target, go } = await screen({ scopes: [scope()] });
     expect(allByTestId(target, 'try-it')).toHaveLength(1);
     await press(buttonByText(byTestId(target, 'try-it'), 'Open a chat'));
-    expect(go).toHaveBeenLastCalledWith('sites');
+    expect(go).toHaveBeenLastCalledWith('pairing');
     await press(byTestId(target, 'how-to'));
     expect(go).toHaveBeenLastCalledWith('help');
   });

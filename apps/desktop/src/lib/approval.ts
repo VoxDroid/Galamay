@@ -63,8 +63,28 @@ export function listableHost(host: string): boolean {
   return /^[a-z0-9-]+(\.[a-z0-9-]+)+$/u.test(host) && !/^[0-9.]+$/u.test(host) && !/\.(local|localhost|internal|lan|home|corp)$/u.test(host);
 }
 
-export const REMEMBER_TEXT =
-  tr("Also allow for this task: later calls of the same tool that create a new file or folder, or copy or move a single file without replacing one, run without asking until the AI reads a file's content. Deleting, replacing a file and moving a folder still ask.");
+export const REMEMBER_TEXT = tr("Don't ask again for this kind of change in this task, until the AI reads a file");
+
+/** The tools that can ask and change nothing: denying one skips nothing, and none of them is skipped (protocol section 9, "Batch order"). */
+const READS_THAT_ASK: ReadonlySet<string> = new Set(['web.fetch', 'web.search', 'clipboard.read', 'screen.capture']);
+
+/** How many of the listed calls after `calls[at]` do not run when it is denied. */
+export function skippedByDenying(calls: readonly CallPreview[], at: number): number {
+  const denied = calls[at];
+  if (!denied || READS_THAT_ASK.has(denied.tool)) return 0;
+  return calls.slice(at + 1).filter((c) => !READS_THAT_ASK.has(c.tool)).length;
+}
+
+/**
+ * Whether a call's effects, with the lines it writes where there are any, say
+ * all its summary says: then the summary is not shown a second time. A commit,
+ * a tool of a server or a question to a chat is named by its summary alone.
+ */
+export function effectsSayAll(c: CallPreview): boolean {
+  if (c.effects.length === 0) return false;
+  if (c.tool === 'fs.write' || c.tool === 'fs.edit') return c.content !== undefined;
+  return c.tool === 'fs.mkdir' || c.tool === 'fs.copy' || c.tool === 'fs.move' || c.tool === 'fs.delete';
+}
 
 /**
  * "Allow for the rest of this task" is only for calls that create

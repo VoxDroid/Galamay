@@ -3,20 +3,20 @@
 import { flushSync } from 'svelte';
 import { describe, expect, it, vi, type Mock } from 'vitest';
 import SettingsScreen from '../../src/screens/SettingsScreen.svelte';
-import type { AppState } from '../../src/lib/state.svelte.ts';
+import type { AppState, Screen } from '../../src/lib/state.svelte.ts';
 import type { ControlStatus, Snapshot, WebSettings } from '../../src/lib/types.ts';
-import { ENDPOINT, buttonByText, byTestId, click, proc, processSettings, render, settle, snapshot, started, type FakeBackend } from './helpers.ts';
+import { ENDPOINT, buttonByText, byTestId, click, approval, preview, processSettings, render, settle, snapshot, started, type FakeBackend } from './helpers.ts';
 
 const WORDS = 'The setting could not be saved.';
 const refused = { code: 'failed', message: WORDS };
 const web: WebSettings = { enabled: true, allow_local: false, read_hosts: ['docs.rs'], write_hosts: ['api.example.com'], search_source: 'duckduckgo', searxng_url: '' };
 const on: ControlStatus = { enabled: true, allow_send: false, allow_mode_switch: true, endpoint: ENDPOINT };
 
-async function screen(over: Partial<Snapshot> = {}, w: WebSettings = web) {
+async function screen(over: Partial<Snapshot> = {}, w: WebSettings = web, part: Screen = 'privacy') {
   const s = await started(snapshot(over));
   s.backend.webSettings.mockResolvedValue(w);
   await s.app.loadWebSettings();
-  const shown = render(SettingsScreen, { app: s.app, go: vi.fn() });
+  const shown = render(SettingsScreen, { app: s.app, go: vi.fn(), part });
   await settle();
   return { ...s, ...shown };
 }
@@ -44,19 +44,19 @@ function closeFailure(t: ParentNode, id: string): void {
 }
 
 describe('A save the engine refuses', () => {
-  const cases: [string, (b: FakeBackend) => void, string, string, boolean][] = [
-    ['closing the window', (b) => b.setCloseWindow.mockRejectedValueOnce(refused), 'close-window-tray', 'settings-error', false],
-    ['starting at sign-in', (b) => b.setStartAtLogin.mockRejectedValueOnce(refused), 'start-at-login', 'start-error', false],
-    ['the notification', (b) => b.setNotifyWhenHidden.mockRejectedValueOnce(refused), 'notify-when-hidden', 'notify-error', true],
-    ['long results as files', (b) => b.setAttachmentSettings.mockRejectedValueOnce(refused), 'long-results-as-file', 'attach-error', false],
-    ['files the AI attaches', (b) => b.setAttachmentSettings.mockRejectedValueOnce(refused), 'ai-attachments', 'attach-error', true],
-    ['pausing on a model change', (b) => b.setSafetySettings.mockRejectedValueOnce(refused), 'pause-on-model-change', 'safety-error', false],
-    ['the web tools', (b) => b.setWebSettings.mockRejectedValueOnce(refused), 'web-enabled', 'web-error', true],
-    ['the process settings', (b) => b.setProcessSettings.mockRejectedValueOnce(refused), 'on-quit-leave', 'commands-settings-error', false],
+  const cases: [string, (b: FakeBackend) => void, string, string, boolean, Screen][] = [
+    ['closing the window', (b) => b.setCloseWindow.mockRejectedValueOnce(refused), 'close-window-tray', 'settings-error', false, 'general'],
+    ['starting at sign-in', (b) => b.setStartAtLogin.mockRejectedValueOnce(refused), 'start-at-login', 'start-error', false, 'general'],
+    ['the notification', (b) => b.setNotifyWhenHidden.mockRejectedValueOnce(refused), 'notify-when-hidden', 'notify-error', true, 'general'],
+    ['long results as files', (b) => b.setAttachmentSettings.mockRejectedValueOnce(refused), 'long-results-as-file', 'attach-error', false, 'developers'],
+    ['files the AI attaches', (b) => b.setAttachmentSettings.mockRejectedValueOnce(refused), 'ai-attachments', 'attach-error', true, 'developers'],
+    ['pausing on a model change', (b) => b.setSafetySettings.mockRejectedValueOnce(refused), 'pause-on-model-change', 'safety-error', false, 'privacy'],
+    ['the web tools', (b) => b.setWebSettings.mockRejectedValueOnce(refused), 'web-enabled', 'web-error', true, 'privacy'],
+    ['the process settings', (b) => b.setProcessSettings.mockRejectedValueOnce(refused), 'on-quit-leave', 'commands-settings-error', false, 'developers'],
   ];
 
-  it.each(cases)('is said, and the choice goes back: %s', async (_name, fail, control, error, was) => {
-    const { backend, target } = await screen();
+  it.each(cases)('is said, and the choice goes back: %s', async (_name, fail, control, error, was, part) => {
+    const { backend, target } = await screen({}, web, part);
     fail(backend);
     await press(target, control);
     // A radio of the process settings is redrawn from what the engine holds.
@@ -103,24 +103,34 @@ describe('A save the engine refuses', () => {
 });
 
 describe('With the engine not running', () => {
-  it('offers no change of the mode or of commands, and shows the safe defaults', async () => {
+  async function off(part: Screen) {
     const { app } = await started(snapshot({ safety_settings: null, attachment_settings: null, process_settings: null, control: null }));
     app.status = null;
     app.webSettings = null;
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part });
     await settle();
+    return target;
+  }
+
+  it('offers no change of the mode or of the web, and shows the safe defaults', async () => {
+    const target = await off('privacy');
     expect(byTestId<HTMLFieldSetElement>(target, 'mode-choices').disabled).toBe(true);
     expect(byTestId(target, 'mode-choices').textContent).toContain("can be changed while Galamay's engine runs");
+    expect([box(target, 'mask-secrets').checked, box(target, 'pause-on-model-change').checked]).toEqual([true, false]);
+    expect(byTestId<HTMLFieldSetElement>(target, 'web-settings').disabled).toBe(true);
+    expect([box(target, 'web-enabled').checked, box(target, 'web-allow-local').checked, box(target, 'web-search-duckduckgo').checked]).toEqual([true, false, true]);
+    expect([byTestId<HTMLTextAreaElement>(target, 'web-read-hosts').value, byTestId<HTMLTextAreaElement>(target, 'web-write-hosts').value]).toEqual(['', '']);
+  });
+
+  it('offers no change of programs, attachments or the control server', async () => {
+    const target = await off('developers');
     const commands = byTestId<HTMLFieldSetElement>(target, 'commands-settings');
     expect(commands.disabled).toBe(true);
     expect(commands.textContent).toContain("can be changed while Galamay's engine runs");
     expect([box(target, 'on-quit-stop').checked, box(target, 'local-time-on').checked, box(target, 'logs-seven-days').checked]).toEqual([true, true, true]);
     expect(absent(target, 'clear-logs')).toBe(true);
     expect([box(target, 'long-results-as-file').checked, box(target, 'ai-attachments').checked]).toEqual([false, true]);
-    expect([box(target, 'mask-secrets').checked, box(target, 'pause-on-model-change').checked, box(target, 'notes-in-new-chats').checked]).toEqual([true, false, true]);
-    expect(byTestId<HTMLFieldSetElement>(target, 'web-settings').disabled).toBe(true);
-    expect([box(target, 'web-enabled').checked, box(target, 'web-allow-local').checked, box(target, 'web-search-duckduckgo').checked]).toEqual([true, false, true]);
-    expect([byTestId<HTMLTextAreaElement>(target, 'web-read-hosts').value, byTestId<HTMLTextAreaElement>(target, 'web-write-hosts').value]).toEqual(['', '']);
+    expect(box(target, 'notes-in-new-chats').checked).toBe(true);
     expect(box(target, 'control-server').disabled).toBe(true);
     expect([box(target, 'control-server').checked, box(target, 'control-send').checked, box(target, 'control-mode-switch').checked]).toEqual([false, false, true]);
   });
@@ -136,7 +146,7 @@ describe('With the engine not running', () => {
   });
 
   it('raises nothing when the engine stopped while the question was open and it is cancelled', async () => {
-    const { app, backend, target } = await screen();
+    const { app, backend, target } = await screen({ approvals: [approval('t1', [preview()])] });
     await press(target, 'mode-auto');
     app.status = null;
     await press(target, 'mode-confirm-cancel');
@@ -168,8 +178,9 @@ describe('With the engine not running', () => {
     ['changing the mode from a program', 'setControlSettings', (a) => (a.control = null), 'control-mode-switch', true, { control: on }],
   ];
 
-  it.each(gone)('shows the safe default and why, not the press, for %s', async (_name, method, drop, id, shown, over) => {
-    const { app, backend, target } = await screen(over);
+  it.each(gone)('shows the safe default and why, not the press, for %s', async (name, method, drop, id, shown, over) => {
+    const onPermissions = ['masking', 'pausing', 'web tools'].includes(name);
+    const { app, backend, target } = await screen(over, web, onPermissions ? 'privacy' : 'developers');
     let fail: (e: unknown) => void = () => {};
     (backend[method] as ReturnType<typeof vi.fn>).mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
     await press(target, id);
@@ -193,15 +204,8 @@ describe('With the engine not running', () => {
 });
 
 describe('Command processes', () => {
-  it('shows how many run beside the row that leads to them', async () => {
-    const { target } = await screen({ processes: [proc(), proc({ id: 'p2' })] });
-    const count = byTestId(target, 'processes-count');
-    expect(count.textContent).toBe('2');
-    expect(count.getAttribute('aria-label')).toBe('2 running');
-  });
-
   it('sends each choice back to the first one', async () => {
-    const { backend, target } = await screen({ process_settings: processSettings({ on_quit: 'leave_running', local_time: 'off', log_retention: 'forever' }) });
+    const { backend, target } = await screen({ process_settings: processSettings({ on_quit: 'leave_running', local_time: 'off', log_retention: 'forever' }) }, web, 'developers');
     await press(target, 'on-quit-stop');
     expect(backend.setProcessSettings).toHaveBeenLastCalledWith(processSettings({ local_time: 'off', log_retention: 'forever' }));
     await press(target, 'local-time-on');
@@ -211,7 +215,7 @@ describe('Command processes', () => {
   });
 
   it('keeps the logs when the question is cancelled, and says when they could not be deleted', async () => {
-    const { backend, target } = await screen();
+    const { backend, target } = await screen({}, web, 'developers');
     await press(target, 'clear-logs');
     click(buttonByText(byTestId(target, 'clear-logs-confirm'), 'Cancel'));
     await settle();
@@ -225,7 +229,7 @@ describe('Command processes', () => {
   });
 
   it('claims no new wait when it was not saved, and closes the note of one that was', async () => {
-    const { backend, target } = await screen();
+    const { backend, target } = await screen({}, web, 'developers');
     const wait = byTestId<HTMLInputElement>(target, 'max-wait');
     type(wait, '900');
     backend.setProcessSettings.mockRejectedValueOnce(refused);

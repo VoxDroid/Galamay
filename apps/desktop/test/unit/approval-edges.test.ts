@@ -559,7 +559,7 @@ describe('What heads a request', () => {
     const del = preview({ call_id: 'd', tool: 'fs.delete', risk: 'delete', reason: 'Deleting loses files.', effects: [{ op: 'delete', path: 'C:/Users/me/a' }] });
     const { target } = await setup([approval(T, [...made, del])]);
     const note = byTestId(target, 'rows-note');
-    expect(note.textContent).toContain('Each change shown in one row');
+    expect(note.textContent).toContain('The changes shown in one row');
     // No shared reason was given, so no empty line is drawn for one.
     expect(note.querySelectorAll('p')).toHaveLength(1);
   });

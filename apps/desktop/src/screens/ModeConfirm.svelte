@@ -1,12 +1,12 @@
 <script lang="ts">
-  // Asked before the approval mode is raised to Auto or Bypass, or to Accept
-  // edits while changes wait for an answer, in the house
+  // Asked before the approval mode is raised while changes wait for an
+  // answer, since some of them may then run at once, in the house
   // style of the close question: a raised panel over a scrim, Cancel and
   // Escape change nothing, and the focus starts on Cancel, so nothing that
   // raises the mode is the default.
   import type { AppState } from '../lib/state.svelte.ts';
   import type { ApprovalMode } from '../lib/types.ts';
-  import { EVERY_MODE, modeInfo } from '../lib/modes.ts';
+  import { modeInfo } from '../lib/modes.ts';
   import Alert from '../lib/components/Alert.svelte';
   import { say, tr, trn } from '../generated/i18n/tr.ts';
 
@@ -68,27 +68,22 @@
 >
   <h2 id="mode-title" class="display d1">{tr('Switch to {label}?', { label: info.label })}</h2>
   <div id="mode-text" class="text">
-    <p>{info.does}</p>
-    <p class="muted">{EVERY_MODE}</p>
-    {#if to === 'bypass'}
-      <p class="strong">
-        {tr('Galamay will no longer ask about anything, commands included, even after the AI has read file contents that could carry instructions meant for it. What a command does cannot be undone. Bypass lasts until Galamay quits; it then starts in Manual.')}
-      </p>
-    {/if}
+    <p>{info.short}</p>
     {#if waiting > 0}
       <p class="strong" data-testid="mode-confirm-waiting">
         {trn(waiting, '{n} change waits for your answer now.', '{n} changes wait for your answer now.')}
         {#if willRun === null}
-          {tr('Those {label} lets go ahead will run at once, without asking.', { label: info.label })}
+          {tr('Those {label} lets go ahead run at once.', { label: info.label })}
         {:else if willRun === 0}
-          {tr('None of them will run without asking; they still wait for you.')}
+          {tr('None of them runs without your answer.')}
         {:else if willRun === waiting}
-          {waiting === 1 ? tr('It will run at once, without asking.') : tr('All of them will run at once, without asking.')}
+          {waiting === 1 ? tr('It runs at once.') : tr('All of them run at once.')}
         {:else}
-          {trn(willRun, '{n} of them will run at once, without asking.', '{n} of them will run at once, without asking.')}
+          {trn(willRun, '{n} of them runs at once.', '{n} of them run at once.')}
         {/if}
       </p>
     {/if}
+    {#if to === 'bypass'}<p class="muted">{tr('What a command does cannot be undone.')}</p>{/if}
   </div>
   {#if error}<Alert kind="failed" text={say(error)} testid="mode-confirm-error" />{/if}
   <div class="actions">

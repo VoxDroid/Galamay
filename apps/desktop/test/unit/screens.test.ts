@@ -170,7 +170,7 @@ describe('Approvals', () => {
     const file = preview({ risk: 'write' });
     const { target } = await setup([approval(T1, [file])]);
     expect(byTestId(target, 'remember-task').parentElement?.textContent).toContain(
-      "Also allow for this task: later calls of the same tool that create a new file or folder, or copy or move a single file without replacing one, run without asking until the AI reads a file's content. Deleting, replacing a file and moving a folder still ask.",
+      "Don't ask again for this kind of change in this task, until the AI reads a file",
     );
     const folder = preview({
       call_id: 'c9',
@@ -397,26 +397,28 @@ describe('Approvals', () => {
       if (!card) throw new Error(`no card ${id}`);
       return byTestId<HTMLInputElement>(card, 'remember-task');
     };
+    // One box for the request while it has several calls.
+    const all = (): HTMLInputElement => byTestId<HTMLInputElement>(target, 'remember-all');
+    expect(target.querySelector('[data-testid="remember-task"]')).toBeNull();
     expect(byTestId(target, 'allow-all').textContent.trim()).toBe('Allow all 3 changes');
-    click(box('c3'));
-    expect(box('c3').checked).toBe(true);
+    click(all());
+    expect(all().checked).toBe(true);
 
     // c1 is decided in the side panel: the engine now lists c2 and c3 only.
     await newApprovals(app, backend, [approval(T1, [b, c])]);
     expect(ids()).toEqual(['c2', 'c3']);
-    expect(target.textContent).toContain('2 changes ask for your answer.');
     expect(byTestId(target, 'allow-all').textContent.trim()).toBe('Allow all 2 changes');
     expect(byTestId(target, 'withdrawn').textContent).toContain('answered in the browser');
     // The cards left keep their state, the ticked box too, and unlock again once the list has held still.
     expect(isDisabled(byTestId(target.querySelector('[data-call="c3"]') as HTMLElement, 'allow'))).toBe(true);
     readAndWait();
-    expect(box('c3').checked).toBe(true);
+    expect(all().checked).toBe(true);
     expect(isDisabled(byTestId(target.querySelector('[data-call="c3"]') as HTMLElement, 'allow'))).toBe(false);
 
     // c2 too: one call is left, with no batch buttons.
     await newApprovals(app, backend, [approval(T1, [c])]);
     expect(ids()).toEqual(['c3']);
-    expect(target.textContent).toContain('1 change asks for your answer.');
+    expect(box('c3').checked).toBe(true);
     expect(target.querySelector('[data-testid="allow-all"]')).toBeNull();
     expect(box('c3').checked).toBe(true);
     readAndWait();
@@ -744,7 +746,7 @@ describe('Pairing', () => {
     ] as const) {
       const { app } = await started(snapshot({ status: status({ paired_origin: origin }) }));
       const pairing = render(PairingScreen, { app });
-      expect(byTestId(pairing.target, 'paired').textContent).toContain(words);
+      expect(byTestId(pairing.target, 'pairing-facts').textContent).toContain(words);
       expect(pairing.target.textContent).not.toContain('extension://');
       const home = render(StatusScreen, { app, go: vi.fn() });
       expect(home.target.textContent).toContain(words);
@@ -757,7 +759,7 @@ describe('Pairing', () => {
     app.pairingClosed = { cause: 'unfinished', reason: 'The pairing did not finish.' };
     const { target } = render(PairingScreen, { app });
     expect(byTestId(target, 'pairing-closed').textContent).toContain('Any earlier pairing still works.');
-    expect(byTestId(target, 'paired').textContent).toContain('This app is paired with the Galamay extension');
+    expect(byTestId(target, 'browser-line').textContent).toContain('Connected');
   });
 
   it('shows why a pairing ended, as text', async () => {
@@ -1090,7 +1092,7 @@ describe('Status, start failure and the window', () => {
 
   it('shows and changes what closing the window does in Settings', async () => {
     const { app, backend } = await started(snapshot({ close_window: 'tray' }));
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'general' });
     const radio = (v: string): HTMLInputElement => byTestId<HTMLInputElement>(target, `close-window-${v}`);
     expect(radio('tray').checked).toBe(true);
     expect(radio('ask').checked).toBe(false);
@@ -1111,7 +1113,7 @@ describe('Status, start failure and the window', () => {
       code: 'failed',
       message: 'Galamay could not save this setting in its data folder. It holds until Galamay quits.',
     });
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'general' });
     click(byTestId(target, 'close-window-tray'));
     await settle();
     expect(byTestId<HTMLInputElement>(target, 'close-window-ask').checked).toBe(true);
@@ -1119,20 +1121,9 @@ describe('Status, start failure and the window', () => {
     expect(byTestId(target, 'settings-error').textContent).toContain('could not save this setting');
   });
 
-  it('shows the version and the data folder in Settings, a long folder shortened', async () => {
-    const long = `C:/${'d'.repeat(PATH_SHOWN_WHOLE)}/engine`;
-    const { app } = await started(snapshot({ data_dir: long }));
-    const { target } = render(SettingsScreen, { app });
-    expect(byTestId(target, 'settings-version').textContent).toBe('Galamay 0.1.0');
-    const path = byTestId(byTestId(target, 'settings-data-dir'), 'path');
-    expect(path.dataset['cut']).toBe('true');
-    expect(Array.from(path.textContent)).toHaveLength(PATH_SHOWN_WHOLE);
-    expect(path.textContent).toContain('engine');
-  });
-
   it('turns starting with Windows and starting in the tray on and off', async () => {
     const { app, backend } = await started();
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'general' });
     const login = byTestId<HTMLInputElement>(target, 'start-at-login');
     const tray = byTestId<HTMLInputElement>(target, 'start-in-tray');
     expect([login.checked, tray.checked]).toEqual([false, false]);
@@ -1155,7 +1146,7 @@ describe('Status, start failure and the window', () => {
 
   it('turns the notification while the window is closed off and on', async () => {
     const { app, backend } = await started();
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'general' });
     const box = byTestId<HTMLInputElement>(target, 'notify-when-hidden');
     expect(box.checked).toBe(true);
     click(box);
@@ -1168,23 +1159,6 @@ describe('Status, start failure and the window', () => {
     expect(box.checked).toBe(false);
     expect(byTestId(target, 'notify-error').textContent).toContain('could not save');
     expect(target.querySelector('[data-testid="start-error"]')).toBeNull();
-  });
-
-  it('lists the keys in Settings', async () => {
-    const { app } = await started();
-    const { target } = render(SettingsScreen, { app });
-    const keys = byTestId(target, 'settings-keys').textContent;
-    expect(keys).toContain('Ctrl+1 to Ctrl+6');
-    expect(keys).toContain('Escape');
-  });
-
-  it('copies the data folder path in Settings', async () => {
-    const written = fakeClipboard();
-    const { app } = await started();
-    const { target } = render(SettingsScreen, { app });
-    click(byTestId(target, 'data-dir-copy'));
-    await settle();
-    expect(written).toEqual(['C:/Users/me/AppData/Local/com.galamay.desktop/engine']);
   });
 
   it('opens a section with Ctrl and its number, with the focus on its heading', async () => {
@@ -1274,7 +1248,8 @@ describe('Paths on Windows', () => {
     );
     app.screen = 'approvals';
     const { target } = render(ApprovalsScreen, { app });
-    const summary = byTestId(target, 'approval-summary').textContent;
+    // The effects say all of a move, so the summary is only the card's name.
+    const summary = byTestId(target, 'approval-call').getAttribute('aria-label') ?? '';
     expect(summary).toContain(win('C:/Users/me/Documents/report.pdf'));
     expect(summary).not.toContain('C:/');
     const effects = byTestId(target, 'effects').textContent;
@@ -1404,13 +1379,12 @@ describe('The approval mode', () => {
 
   it('lowers or goes to Accept edits at once, and shows what each mode lets run', async () => {
     const { app, backend } = await started();
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'privacy' });
     const choices = byTestId(target, 'mode-choices').textContent;
     expect(choices).toContain('Asks before every change and every command.');
     expect(choices).toContain('Deleting and moving a folder always ask.');
     expect(choices).toContain('changes in places where programs run files by themselves');
-    expect(choices).toContain('Galamay goes back to Manual when it restarts.');
-    expect(choices).toContain('can still be undone');
+    expect(choices).toContain('a program that connects to Galamay, count as Auto.');
     click(byTestId(target, 'mode-accept_edits'));
     await settle();
     expect(backend.setMode).toHaveBeenLastCalledWith('accept_edits');
@@ -1421,9 +1395,9 @@ describe('The approval mode', () => {
     expect(backend.setMode).toHaveBeenLastCalledWith('manual');
   });
 
-  it('asks before Auto, with the focus on Cancel; Escape and Cancel change nothing', async () => {
-    const { app, backend } = await started();
-    const { target } = render(SettingsScreen, { app });
+  it('asks before Auto while a change waits, with the focus on Cancel; Escape and Cancel change nothing', async () => {
+    const { app, backend } = await started(snapshot({ approvals: [approval(T1, [preview()])] }));
+    const { target } = render(SettingsScreen, { app, part: 'privacy' });
     click(byTestId(target, 'mode-auto'));
     await settle();
     expect(byTestId(target, 'mode-confirm')).toBeTruthy();
@@ -1452,13 +1426,13 @@ describe('The approval mode', () => {
   it('asks before Accept edits too while a change waits, and says how many would run', async () => {
     const { app, backend } = await started(snapshot({ approvals: [approval(T1, [preview()])] }));
     backend.modeWouldRun.mockResolvedValueOnce(1);
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'privacy' });
     click(byTestId(target, 'mode-accept_edits'));
     await settle();
     expect(byTestId(target, 'mode-confirm')).toBeTruthy();
     expect(document.activeElement).toBe(byTestId(target, 'mode-confirm-cancel'));
     expect(backend.modeWouldRun).toHaveBeenLastCalledWith('accept_edits');
-    expect(byTestId(target, 'mode-confirm-waiting').textContent).toContain('It will run at once, without asking.');
+    expect(byTestId(target, 'mode-confirm-waiting').textContent).toContain('It runs at once.');
     expect(byTestId<HTMLInputElement>(target, 'mode-accept_edits').checked).toBe(false);
     key('Escape');
     await settle();
@@ -1469,35 +1443,23 @@ describe('The approval mode', () => {
   it('says how many waiting changes a raise lets run, and keeps the mode when the engine refuses', async () => {
     const { app, backend } = await started(snapshot({ approvals: [approval(T1, [preview(), preview({ call_id: 'c2' })])] }));
     backend.modeWouldRun.mockResolvedValueOnce(1).mockResolvedValueOnce(2);
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'privacy' });
     click(byTestId(target, 'mode-auto'));
     await settle();
     expect(backend.modeWouldRun).toHaveBeenLastCalledWith('auto');
-    expect(byTestId(target, 'mode-confirm-waiting').textContent).toContain('1 of them will run at once, without asking.');
+    expect(byTestId(target, 'mode-confirm-waiting').textContent).toContain('1 of them runs at once.');
     click(byTestId(target, 'mode-confirm-cancel'));
     await settle();
     click(byTestId(target, 'mode-bypass'));
     await settle();
     expect(byTestId(target, 'mode-confirm-waiting').textContent).toContain('2 changes wait for your answer now.');
-    expect(byTestId(target, 'mode-confirm-waiting').textContent).toContain('All of them will run at once, without asking.');
-    expect(byTestId(target, 'mode-confirm').textContent).toContain('Bypass lasts until Galamay quits');
+    expect(byTestId(target, 'mode-confirm-waiting').textContent).toContain('All of them run at once.');
+    expect(byTestId(target, 'mode-confirm').textContent).toContain('What a command does cannot be undone.');
     backend.setMode.mockRejectedValueOnce({ code: 'refused', message: 'The approval mode could not be saved, so it stays Manual.' });
     click(byTestId(target, 'mode-confirm-yes'));
     await settle();
     expect(byTestId(target, 'mode-confirm-error').textContent).toContain('could not be saved');
     expect(app.mode).toBe('manual');
-  });
-
-  it('shows the mode on the Approvals screen, and a change from the browser live', async () => {
-    const { app, backend } = await started(snapshot({ status: status({ mode: 'auto' }) }));
-    const { target } = render(ApprovalsScreen, { app });
-    expect(byTestId(target, 'mode-line').textContent).toContain('Approval mode: Auto.');
-    backend.emit({ kind: 'engine', event: { event: 'mode_changed', mode: 'manual', previous: 'auto', by: 'extension' } });
-    flushSync();
-    expect(byTestId(target, 'mode-line').textContent).toContain('Approval mode: Manual.');
-    expect(byTestId(target, 'mode-note').textContent).toBe('The browser extension changed the approval mode to Manual.');
-    click(byTestId(target, 'mode-change'));
-    expect(app.screen).toBe('settings');
   });
 });
 
@@ -1536,7 +1498,7 @@ describe('Home while the paired browser is away', () => {
     const { app } = await started(snapshot({ status: away({ other_browser: 'firefox' }) }));
     const { target } = render(StatusScreen, { app, go: vi.fn() });
     expect(target.textContent).toContain('Firefox tried to connect, but Galamay works with one browser at a time and is paired with Brave.');
-    expect(target.textContent).toContain('unpair under Settings, Pairing');
+    expect(target.textContent).toContain('unpair under Settings, Browser');
   });
 });
 
@@ -1601,7 +1563,6 @@ describe('Commands', () => {
   it('asks for a command with the sentence, the program, every argument, the exact line, folder and how it runs; no remember box', async () => {
     const { app } = await started(snapshot({ approvals: [approval('t1', [run])] }));
     const { target } = render(ApprovalsScreen, { app });
-    expect(byTestId(target, 'command-call').textContent).toContain('Run a command.');
     expect(byTestId(target, 'command-warning').textContent).toBe(
       'Commands are not limited to your granted folders, can use the network, and cannot be undone by Galamay.',
     );
@@ -1654,7 +1615,7 @@ describe('Commands', () => {
     expect(byTestId(two.target, 'command-line').textContent).toContain('second');
     expect(byTestId(two.target, 'command-preview').textContent).toContain('Text, 2 lines');
     expect(two.target.querySelector('[data-testid="command-args"]')).toBeNull();
-    expect(byTestId(two.target, 'command-how').textContent).toContain('already runs');
+    expect(byTestId(two.target, 'command-preview').textContent).toContain('which already runs');
   });
 
   it('shows no risk row for a command the engine did not class', async () => {
@@ -1788,7 +1749,7 @@ describe('The Auto allow-list', () => {
     const { target } = render(ApprovalsScreen, { app });
     expect(byTestId(target, 'always-exact').textContent).toContain('Always allow this program with these arguments');
     expect(byTestId(target, 'always-any').textContent).toContain('Always allow this program with any arguments');
-    expect(byTestId(target, 'always-note').textContent).toContain('the rest still asks');
+    expect(byTestId(target, 'always-note').textContent).toContain('only the commands that read');
 
     const none = { ...approval('t1', [command]), offers: [{ exact: false, any: false }] };
     const second = await started(snapshot({ approvals: [none] }));
@@ -1799,7 +1760,7 @@ describe('The Auto allow-list', () => {
     const danger = { ...command, command: { ...(command.command as CommandPreview), class: 'dangerous' as const } };
     const third = await started(snapshot({ approvals: [{ ...approval('t1', [danger]), offers: [{ exact: false, any: false }] }] }));
     const last = render(ApprovalsScreen, { app: third.app });
-    expect(byTestId(last.target, 'always-none').textContent).toContain('always asks');
+    expect(byTestId(last.target, 'always-none').textContent).toContain('No rule can allow a dangerous command.');
   });
 
   it('makes the rule first, with the preview token on screen, then allows the call', async () => {
@@ -1829,16 +1790,16 @@ describe('The Auto allow-list', () => {
   it('lists the rules in Safety settings, adds one from what is typed, and removes one', async () => {
     const rule = { id: 'r0', program: 'git', scope: 'prefix' as const, args: ['status'], added_at: 1 };
     const { app, backend } = await started(snapshot({ command_rules: [rule] }));
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'privacy' });
     expect(byTestId(target, 'rule-text').textContent).toBe('git status and anything after');
-    expect(byTestId(target, 'rules-intro').textContent).toContain('A dangerous command always asks');
+    expect(byTestId(target, 'rules-intro').textContent).toContain('unless it is dangerous');
 
     const program = byTestId<HTMLInputElement>(target, 'rule-program');
     program.value = 'Hostname';
     program.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
     click(byTestId(target, 'rule-scope-any'));
-    expect(byTestId(target, 'rule-any-warning').textContent).toContain('the rest still asks');
+    expect(byTestId(target, 'rule-any-warning').textContent).toContain('only the commands that read');
     click(byTestId(target, 'rule-add'));
     await settle();
     expect(backend.addCommandRule).toHaveBeenCalledWith({ program: 'Hostname', scope: 'any', args: [] });
@@ -1849,13 +1810,13 @@ describe('The Auto allow-list', () => {
     await settle();
     expect(backend.removeCommandRule).toHaveBeenCalledWith('r0');
     expect(app.commandRules).toEqual([]);
-    expect(byTestId(target, 'rules-empty').textContent).toContain('Every command asks');
+    expect(byTestId(target, 'rules-empty').textContent).toContain('No rules yet.');
   });
 
   it('shows the refusal of a rule and keeps what was typed', async () => {
     const { app, backend } = await started();
     backend.addCommandRule.mockRejectedValue(new AppFailure('refused', 'A shell can only have a rule with exact arguments.'));
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'privacy' });
     const program = byTestId<HTMLInputElement>(target, 'rule-program');
     program.value = 'powershell';
     program.dispatchEvent(new Event('input', { bubbles: true }));
@@ -2090,7 +2051,7 @@ describe('Quitting while processes run', () => {
 describe('Settings for commands', () => {
   it('changes when to stop, local time and log keeping, clears logs after asking, and checks the longest wait', async () => {
     const { app, backend } = await started();
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'developers' });
     click(byTestId(target, 'on-quit-leave'));
     await settle();
     expect(backend.setProcessSettings).toHaveBeenLastCalledWith(processSettings({ on_quit: 'leave_running' }));
@@ -2734,7 +2695,7 @@ describe('Tool servers', () => {
 describe('Attachment settings', () => {
   it('are off and on by default, change, and both say uploads may count against limits', async () => {
     const { app, backend } = await started();
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'developers' });
     const long = byTestId<HTMLInputElement>(target, 'long-results-as-file');
     const attach = byTestId<HTMLInputElement>(target, 'ai-attachments');
     expect(long.checked).toBe(false);

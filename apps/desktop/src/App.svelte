@@ -15,12 +15,10 @@
   import ApprovalsScreen from './screens/ApprovalsScreen.svelte';
   import HistoryScreen from './screens/HistoryScreen.svelte';
   import SettingsScreen from './screens/SettingsScreen.svelte';
-  import LookScreen from './screens/LookScreen.svelte';
   import ProcessesScreen from './screens/ProcessesScreen.svelte';
   import ServersScreen from './screens/ServersScreen.svelte';
   import SkillsScreen from './screens/SkillsScreen.svelte';
   import SchedulesScreen from './screens/SchedulesScreen.svelte';
-  import SitesScreen from './screens/SitesScreen.svelte';
   import AboutScreen from './screens/AboutScreen.svelte';
   import HelpScreen from './screens/HelpScreen.svelte';
   import QuitNotice from './screens/QuitNotice.svelte';
@@ -197,14 +195,10 @@
           <SkillsScreen {app} />
         {:else if app.screen === 'schedules'}
           <SchedulesScreen {app} />
-        {:else if app.screen === 'sites'}
-          <SitesScreen {app} />
         {:else if app.screen === 'help'}
           <HelpScreen {app} {go} />
         {:else if app.screen === 'about'}
           <AboutScreen {app} />
-        {:else if app.screen === 'look'}
-          <LookScreen {app} />
         {:else}
           <SettingsScreen {app} {go} part={app.screen} />
         {/if}

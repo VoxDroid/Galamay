@@ -1,11 +1,10 @@
 <script lang="ts">
-  // Sites: the chat sites the extension supports, which of them have a chat
-  // open and connected now, how each chat is doing in the words the page's
-  // chip uses, the newest site check, and "Open", which starts a new chat in
-  // the user's default browser. The list comes from the extension; this app
-  // keeps no copy. Open sends only the site's id: the address is looked up
-  // and checked on the other side, and only an https address of that site
-  // is ever opened. Nothing here signs in or picks a model.
+  // The chat sites, on Settings, Browser: each site the extension supports,
+  // the chats open on it now, how each is doing in the words the page's chip
+  // uses, its site check, and "Open", which starts a new chat in the user's
+  // default browser. The list comes from the extension; this app keeps no
+  // copy. Open sends only the site's id: the address is looked up and checked
+  // on the other side, and only an https address of that site is ever opened.
   //
   // A chat's title comes from a web page and is shown as text only.
   import type { AppState } from '../lib/state.svelte.ts';
@@ -39,27 +38,24 @@
   }
 </script>
 
-<section aria-labelledby="sites-title" class="screen">
-  <h1 id="sites-title" class="display d2">{SITES_WORDS.title}</h1>
-  <p class="lg explain">{SITES_WORDS.lead}</p>
+<section aria-labelledby="sites-title" class="sites">
+  <h2 id="sites-title" class="display d1">{SITES_WORDS.title}</h2>
 
   {#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} testid="sites-error" />{/if}
 
   {#if !connected || view === null || view.sites.length === 0}
-    <div class="none" data-testid="sites-none">
-      <p class="strong">{SITES_WORDS.noExtension}</p>
-      <p class="muted">{SITES_WORDS.noExtensionDetail}</p>
-    </div>
+    <p class="muted" data-testid="sites-none">{SITES_WORDS.noExtension}</p>
   {:else}
+    <p class="muted sm">{SITES_WORDS.lead}</p>
     <ul class="list" data-testid="site-list">
       {#each view.sites as site (site.id)}
         {@const chats = chatsOf(view, site.id)}
-        <li class="card site" data-testid="site-row" data-site={site.id} data-open={chats.length > 0}>
+        <li class="site" data-testid="site-row" data-site={site.id} data-open={chats.length > 0}>
           <div class="head">
             <span class="strong" data-testid="site-name"><SafeText value={site.name} max={64} oneLine /></span>
             <button
               type="button"
-              class="btn btn-outline"
+              class="text-btn"
               data-testid="site-open"
               aria-label={SITES_WORDS.openLabel(site.name)}
               disabled={app.busy.has(`open-site:${site.id}`)}
@@ -67,7 +63,7 @@
             >
           </div>
           {#if chats.length === 0}
-            <p class="sm muted" data-testid="site-no-chat">{SITES_WORDS.noChat}</p>
+            <p class="visually-hidden" data-testid="site-no-chat">{SITES_WORDS.noChat}</p>
           {:else}
             <ul class="chats">
               {#each chats as c (c.tab)}
@@ -93,27 +89,29 @@
         </li>
       {/each}
     </ul>
-    <p class="xs muted">{SITES_WORDS.opens}</p>
   {/if}
 </section>
 
 <style>
-  .screen {
+  .sites {
     display: grid;
-    gap: var(--gm-space-5);
-  }
-
-  .explain {
+    gap: var(--gm-space-3);
     max-width: 760px;
   }
 
-  .none {
-    display: grid;
-    gap: var(--gm-space-2);
-    max-width: 760px;
+  h2 {
+    margin: 0;
   }
 
-  .list,
+  .list {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+    gap: 0 var(--gm-space-5);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
   .chats {
     display: grid;
     gap: var(--gm-space-3);
@@ -124,13 +122,22 @@
 
   .site {
     display: grid;
-    gap: var(--gm-space-3);
+    align-content: start;
+    gap: var(--gm-space-2);
+    min-width: 0;
+    padding: var(--gm-space-2) 0;
+    border-bottom: var(--gm-border-hair) solid var(--gm-line);
+  }
+
+  /* A site with a chat open has the whole row. */
+  .site[data-open='true'] {
+    grid-column: 1 / -1;
   }
 
   .head {
     display: flex;
     flex-wrap: wrap;
-    align-items: baseline;
+    align-items: center;
     justify-content: space-between;
     gap: var(--gm-space-4);
   }
@@ -138,7 +145,7 @@
   .chat {
     display: grid;
     gap: var(--gm-space-1);
-    padding-top: var(--gm-space-3);
+    padding-top: var(--gm-space-2);
     border-top: var(--gm-border-hair) solid var(--gm-line);
     min-width: 0;
   }

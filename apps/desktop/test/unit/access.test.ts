@@ -54,7 +54,7 @@ describe('the levels', () => {
 describe('the default level, in Settings', () => {
   it('shows the level of new chats and sends the user choice to the app', async () => {
     const { app, backend } = await started(snapshot({ status: status({ default_access: 'full' }), site_sizes: [site()] }));
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'privacy' });
     const select = byTestId<HTMLSelectElement>(target, 'default-access');
     expect(select.value).toBe('full');
     change(select, 'read_only');
@@ -65,7 +65,7 @@ describe('the default level, in Settings', () => {
   it('shows the app failure and keeps the old level when saving fails', async () => {
     const { app, backend } = await started(snapshot({ status: status({ default_access: 'full' }) }));
     backend.setDefaultAccess.mockRejectedValueOnce({ code: 'failed', message: 'The level could not be saved.' });
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'privacy' });
     const select = byTestId<HTMLSelectElement>(target, 'default-access');
     change(select, 'read_only');
     await settle();
@@ -84,7 +84,7 @@ describe('the default level, in Settings', () => {
 describe('result size per site, in Settings', () => {
   it('sends a size inside the range and refuses one outside it before asking the app', async () => {
     const { app, backend } = await started(snapshot({ site_sizes: [site()] }));
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'developers' });
     const input = byTestId<HTMLInputElement>(target, 'site-size-input');
     change(input, '5000');
     await settle();
@@ -101,7 +101,7 @@ describe('result size per site, in Settings', () => {
 
   it('offers to put a changed size back to the default', async () => {
     const { app, backend } = await started(snapshot({ site_sizes: [site({ result_chars: 5000, changed: true })] }));
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'developers' });
     click(byTestId(target, 'site-size-reset'));
     await settle();
     expect(backend.setSiteResultChars).toHaveBeenCalledWith('chatgpt', null);
@@ -109,7 +109,7 @@ describe('result size per site, in Settings', () => {
 
   it('offers no reset for a size that is the default', async () => {
     const { app } = await started(snapshot({ site_sizes: [site()] }));
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'developers' });
     expect(target.querySelector('[data-testid="site-size-reset"]')).toBeNull();
   });
 });

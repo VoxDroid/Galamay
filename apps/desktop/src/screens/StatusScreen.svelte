@@ -73,12 +73,12 @@
       return tr('Galamay turns web AI chats like ChatGPT and Gemini into agents on this computer. They can edit your files, run commands and use other programs, and Galamay asks you first. Start by connecting its browser extension to this app.');
     if (!connected && otherBrowser === 'firefox')
       return browserName
-        ? tr('Firefox tried to connect, but Galamay works with one browser at a time and is paired with {browser}. To use the other browser, unpair under Settings, Pairing, then pair it there.', { browser: browserName })
-        : tr('Firefox tried to connect, but Galamay works with one browser at a time and is paired with another one. To use the other browser, unpair under Settings, Pairing, then pair it there.');
+        ? tr('Firefox tried to connect, but Galamay works with one browser at a time and is paired with {browser}. To use the other browser, unpair under Settings, Browser, then pair it there.', { browser: browserName })
+        : tr('Firefox tried to connect, but Galamay works with one browser at a time and is paired with another one. To use the other browser, unpair under Settings, Browser, then pair it there.');
     if (!connected && otherBrowser)
       return browserName
-        ? tr('A Chrome, Edge or Brave browser tried to connect, but Galamay works with one browser at a time and is paired with {browser}. To use the other browser, unpair under Settings, Pairing, then pair it there.', { browser: browserName })
-        : tr('A Chrome, Edge or Brave browser tried to connect, but Galamay works with one browser at a time and is paired with another one. To use the other browser, unpair under Settings, Pairing, then pair it there.');
+        ? tr('A Chrome, Edge or Brave browser tried to connect, but Galamay works with one browser at a time and is paired with {browser}. To use the other browser, unpair under Settings, Browser, then pair it there.', { browser: browserName })
+        : tr('A Chrome, Edge or Brave browser tried to connect, but Galamay works with one browser at a time and is paired with another one. To use the other browser, unpair under Settings, Browser, then pair it there.');
     if (!connected)
       return browserName
         ? tr('Open {browser} with the Galamay extension. It connects on its own within a few seconds. If it does not, open the Galamay side panel in the browser.', { browser: browserName })
@@ -292,7 +292,7 @@
       <h2 class="display d1">{tr('Try it')}</h2>
       <p>{tr('Open a chat on one of the sites and ask, for example:')} <q>{FIRST_ASK}</q></p>
       <div class="try-actions">
-        <button type="button" class="btn btn-ink" onclick={() => go('sites')}>{tr('Open a chat')}</button>
+        <button type="button" class="btn btn-ink" onclick={() => go('pairing')}>{tr('Open a chat')}</button>
         <CopyButton text={FIRST_ASK} what={tr('Copy the example')} />
       </div>
     </div>
