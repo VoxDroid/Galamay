@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use galamay_node::NodeOptions;
+use galamay_protocol::wire::ApprovalMode;
 
 use crate::clock::{Clock, SystemClock};
 use crate::extras::ExtraBackends;
@@ -119,6 +120,12 @@ pub struct EngineConfig {
     /// machine. Starts as backends that reach nothing; the desktop app sets
     /// [`ExtraBackends::system`], and tests set fakes.
     pub extras: ExtraBackends,
+    /// The approval mode of a data folder used for the first time (section
+    /// 7, "Approval modes"): one with no journal yet. It is written to the
+    /// mode record at once. A data folder that was used before starts in the
+    /// mode its record holds, and in `manual` without one. `Manual` here;
+    /// the desktop app sets `Bypass`.
+    pub first_mode: ApprovalMode,
 }
 
 impl EngineConfig {
@@ -136,6 +143,7 @@ impl EngineConfig {
             home_as_tilde: true,
             elevated: None,
             extras: ExtraBackends::unavailable(),
+            first_mode: ApprovalMode::Manual,
         }
     }
 }

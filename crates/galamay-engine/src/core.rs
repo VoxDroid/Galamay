@@ -955,6 +955,7 @@ impl Core {
     }
 
     pub(crate) async fn run(mut self) {
+        self.resume_missed_in_bypass();
         let mut interval = tokio::time::interval(self.tick.max(Duration::from_millis(1)));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let done = loop {
@@ -2174,6 +2175,12 @@ impl Core {
             .tasks
             .get(task_id)
             .map_or(self.mode, |t| self.mode_for(t.tab));
+        // A call that asks here says why although the mode is Bypass.
+        let capped = self.mode == ApprovalMode::Bypass
+            && self
+                .tasks
+                .get(task_id)
+                .is_some_and(|t| self.alone(t.tab).is_some());
         let ceiling = self
             .tasks
             .get(task_id)
@@ -2285,7 +2292,7 @@ impl Core {
         let extras = self.extras.clone();
         let mut allowed_by_mode = 0usize;
         let rules = self.rules.clone();
-        for (c, p) in batch.calls.iter_mut().zip(plans) {
+        for (c, mut p) in batch.calls.iter_mut().zip(plans) {
             let mut card_update: Option<(CardStatus, Option<String>)> = None;
             let mut by_mode = false;
             let change = !reads_only(&c.call.tool);
@@ -2328,7 +2335,7 @@ impl Core {
                                 let held = change.then_some(c.call.id.as_str().to_owned());
                                 blocked_before = blocked_before.take().or(held);
                             }
-                            Ok(Some(pv)) => {
+                            Ok(Some(mut pv)) => {
                                 // Section 7, "Approval modes": a call the mode
                                 // allows is decided as allowed, once, as if the
                                 // user had allowed it; it runs with every check
@@ -2340,6 +2347,9 @@ impl Core {
                                     auto_rule(mode, &p, &rules)
                                 };
                                 by_mode = by_mode || rule.is_some();
+                                if capped && !by_mode {
+                                    mapping::say_why_capped(&c.card_id, &mut p, &mut pv);
+                                }
                                 c.preview = Some(pv);
                                 c.offered = true;
                                 if by_mode {
@@ -2794,6 +2804,9 @@ impl Core {
             mode,
         });
         if mode > previous {
+            if mode == ApprovalMode::Bypass {
+                self.explain_capped();
+            }
             self.allow_waiting_by_mode();
         } else {
             self.take_back_by_mode();
@@ -2821,6 +2834,27 @@ impl Core {
             }
             self.send_cards(&task_id, &ids);
             if again {
+                self.send_approval(&task_id);
+            }
+        }
+    }
+
+    /// After the mode was raised to Bypass: a call that waits in a chat
+    /// where it does not count, and still has to wait, now says why.
+    fn explain_capped(&mut self) {
+        let rules = self.rules.clone();
+        for (task_id, tab) in self.approving_tasks() {
+            if self.alone(tab).is_none() {
+                continue;
+            }
+            let mode = self.mode_for(tab);
+            let ids = self
+                .tasks
+                .get_mut(&task_id)
+                .map(|task| explain_waiting(task, mode, &rules))
+                .unwrap_or_default();
+            if !ids.is_empty() {
+                self.send_cards(&task_id, &ids);
                 self.send_approval(&task_id);
             }
         }
@@ -4674,8 +4708,11 @@ impl Core {
             )));
             return None;
         }
-        if who == BY_CONTROL {
-            self.auto.sent_for_another(&text);
+        if who == BY_CONTROL && !self.typed_for_another(tab, &text) {
+            let _ = reply.send(Err(EngineError::Refused(
+                "Galamay could not save its record of the message, so nothing was sent.".into(),
+            )));
+            return None;
         }
         let chars = text.chars().count();
         let sent = self.now();
@@ -5510,6 +5547,30 @@ fn allow_waiting(
     ids
 }
 
+/// Adds to each call of `task` that `mode` leaves waiting why it waits
+/// although the mode is Bypass, and returns the ids of the cards that changed.
+fn explain_waiting(
+    task: &mut Task,
+    mode: ApprovalMode,
+    rules: &crate::rules::CommandRules,
+) -> Vec<String> {
+    let mut changed = Vec::new();
+    for c in task.batch.iter_mut().flat_map(|b| &mut b.calls) {
+        let waits = c.offered && c.decision.is_none() && mode_decides(mode, c, rules).is_none();
+        if let (true, Some(pv), Some(p)) = (waits, &mut c.preview, &mut c.plan)
+            && mapping::say_why_capped(&c.card_id, p, pv)
+        {
+            changed.push((c.card_id.clone(), p.clone()));
+        }
+    }
+    for (id, plan) in &changed {
+        if let Some(card) = task.card_mut(id) {
+            mapping::apply_plan(card, plan);
+        }
+    }
+    changed.into_iter().map(|(id, _)| id).collect()
+}
+
 /// Whether raising the mode to `mode` decides `c` as allowed: a call offered
 /// for approval, not decided and not refused, whose preview's risk and
 /// plan's taint the mode allows. The raise and [`Core::would_run`] both use
@@ -5562,8 +5623,10 @@ fn auto_rule(
 /// tainted task, only Bypass lets a change into an auto-run place go ahead.
 fn mode_allows(mode: ApprovalMode, preview: &CallPreview, plan: &Planned) -> bool {
     // The clipboard and screen tools ask in every mode, Bypass included
-    // (section 6, "Extra tools").
-    if galamay_protocol::extras::asks_always(&plan.tool) {
+    // (section 6, "Extra tools"), and so does a command that erases a disk,
+    // destroys restore points or boot data, or deletes a drive, the home
+    // folder or a system folder (section 6, "Commands").
+    if galamay_protocol::extras::asks_always(&plan.tool) || plan.critical {
         return false;
     }
     if (plan.always_asks || plan.tainted && plan.auto_run.is_some()) && mode != ApprovalMode::Bypass
@@ -7210,6 +7273,7 @@ mod tests {
             tainted: false,
             moves_folder: false,
             always_asks: false,
+            critical: false,
             auto_allow: false,
             auto_run: None,
             content: None,

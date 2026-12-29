@@ -239,7 +239,7 @@ fn risk_on(windows: bool, program: &Path, args: &[String]) -> crate::risk::Risk 
             continue;
         }
         let other = crate::risk::classify(&step.to_string_lossy(), args);
-        if other.class > risk.class {
+        if other.class > risk.class || other.critical && !risk.critical {
             risk = other;
         }
     }
@@ -385,6 +385,7 @@ impl Inner {
             return crate::risk::Risk {
                 class: galamay_protocol::wire::CommandClass::Caution,
                 why: "the program is in a folder you gave the AI to change",
+                critical: false,
             };
         }
         risk
@@ -406,9 +407,20 @@ impl Inner {
             return crate::risk::Risk {
                 class: galamay_protocol::wire::CommandClass::Caution,
                 why: "earlier lines of this terminal changed its environment",
+                critical: false,
             };
         }
         risk
+    }
+
+    /// Whether `rm -rf *` run in `cwd` would delete the home folder.
+    fn is_critical_folder(&self, cwd: &Path) -> bool {
+        crate::critical::place(&cwd.to_string_lossy()) == crate::critical::Place::Critical
+            || self
+                .opts
+                .home
+                .as_deref()
+                .is_some_and(|home| paths::same_entry(home, cwd))
     }
 
     /// Plans `proc.write`: the text goes to a process that runs already, so
@@ -423,7 +435,7 @@ impl Inner {
         cwd: &Path,
         pending: &str,
         text: &str,
-    ) -> Result<CommandPreview, String> {
+    ) -> Result<(CommandPreview, bool), String> {
         let on = matches!(self.scope_of(cwd), Ok(Some((i, _))) if self.scopes[i].commands);
         if !on {
             return Err(format!(
@@ -455,8 +467,10 @@ impl Inner {
         } else {
             line
         };
-        let risk = crate::risk::classify_input(file_name(program), &whole);
-        Ok(CommandPreview {
+        let risk = crate::risk::from_place(self.is_critical_folder(cwd), || {
+            crate::risk::classify_input(file_name(program), &whole)
+        });
+        let preview = CommandPreview {
             program: program_shown,
             args: Vec::new(),
             line,
@@ -468,7 +482,8 @@ impl Inner {
             class_why: Some(risk.why.to_string()),
             input: Some(id.to_string()),
             terminal: None,
-        })
+        };
+        Ok((preview, risk.critical))
     }
 
     /// Whether the program, or a step of where it leads, lies where the AI
@@ -505,15 +520,15 @@ impl Inner {
     }
 
     /// Plans `proc.run`: the working folder, the program and the command
-    /// line. Returns the real working folder and program, the line and the
-    /// preview of the command.
+    /// line. Returns the real working folder and program, the line, the
+    /// preview of the command and whether it is one that asks in every mode.
     pub(crate) fn plan_run(
         &self,
         a: &RunArgs,
         cwd: PathBuf,
         scope_index: usize,
         context: Option<&CallContext>,
-    ) -> Result<(PathBuf, String, CommandPreview), String> {
+    ) -> Result<(PathBuf, String, CommandPreview, bool), String> {
         let scope = &self.scopes[scope_index];
         if !scope.commands {
             return Err(format!(
@@ -613,7 +628,9 @@ impl Inner {
         }
         // The class is read from the program that will run (its resolved
         // file name) and the arguments exactly as given.
-        let risk = self.class_in(&program, &a.args, context);
+        let risk = crate::risk::from_place(self.is_critical_folder(&cwd), || {
+            self.class_in(&program, &a.args, context)
+        });
         let preview = CommandPreview {
             program: program_shown,
             args: args_shown,
@@ -638,7 +655,7 @@ impl Inner {
                 _ => None,
             },
         };
-        Ok((program, line, preview))
+        Ok((program, line, preview, risk.critical))
     }
 }
 

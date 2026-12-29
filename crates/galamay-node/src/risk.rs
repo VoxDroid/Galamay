@@ -9,8 +9,13 @@
 //! safe. A shell wrapper (`cmd /c`, `powershell -Command`, `sh -c`) is
 //! judged by what it runs, a line that chains commands by its worst
 //! command, and a download piped into a shell is dangerous.
+//!
+//! A very few dangerous commands are also marked critical
+//! ([`crate::critical`]): those ask in every approval mode, Bypass included.
 
 use std::cell::Cell;
+
+use crate::critical::{self, Place};
 
 use galamay_protocol::wire::CommandClass;
 use galamay_protocol::wire::CommandClass::{Caution, Dangerous, Safe};
@@ -22,6 +27,10 @@ pub struct Risk {
     pub class: CommandClass,
     /// What made it that class.
     pub why: &'static str,
+    /// It erases a disk, destroys restore points or boot data, or deletes a
+    /// drive, the home folder or a system folder. Such a command is
+    /// dangerous, and it asks in every approval mode.
+    pub critical: bool,
 }
 
 /// Why deleting a few named files asks.
@@ -40,6 +49,21 @@ const MAX_WORK: u32 = 4000;
 thread_local! {
     /// What is left of [`MAX_WORK`] for the line being read on this thread.
     static WORK: Cell<u32> = const { Cell::new(0) };
+    /// Whether the folder the line being read starts in is a critical place,
+    /// as [`from_place`] says.
+    static START: Cell<bool> = const { Cell::new(false) };
+    /// The same for the folder the command being read runs in, which a `cd`
+    /// earlier in its line may have changed.
+    static HERE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `read`, which classifies commands that run in a folder that is, or
+/// is not, a critical place: there `rm -rf *` and `rm -rf .` delete it.
+pub(crate) fn from_place<T>(critical: bool, read: impl FnOnce() -> T) -> T {
+    let before = START.replace(critical);
+    let out = read();
+    START.set(before);
+    out
 }
 
 /// Counts one command. False when the line holds more than is read.
@@ -55,6 +79,7 @@ fn may_go_on() -> bool {
 /// or a path, with or without `.exe`, in any letter case.
 pub fn classify(program: &str, args: &[String]) -> Risk {
     WORK.with(|w| w.set(MAX_WORK));
+    HERE.set(START.get());
     let mut words = Vec::with_capacity(args.len() + 1);
     words.push(program.to_string());
     words.extend(args.iter().cloned());
@@ -62,6 +87,7 @@ pub fn classify(program: &str, args: &[String]) -> Risk {
     Risk {
         class: acc.class,
         why: acc.why,
+        critical: acc.critical,
     }
 }
 
@@ -88,6 +114,7 @@ pub fn classify_input(program: &str, text: &str) -> Risk {
     Risk {
         class: Caution,
         why: "the program that runs decides what the text does",
+        critical: false,
     }
 }
 
@@ -98,6 +125,7 @@ pub fn classify_input(program: &str, text: &str) -> Risk {
 struct Acc {
     class: CommandClass,
     why: &'static str,
+    critical: bool,
 }
 
 impl Acc {
@@ -105,22 +133,42 @@ impl Acc {
         Acc {
             class: Safe,
             why: "it only reads or prints",
+            critical: false,
         }
     }
 
     fn of(class: CommandClass, why: &'static str) -> Acc {
-        Acc { class, why }
+        Acc {
+            class,
+            why,
+            critical: false,
+        }
+    }
+
+    /// Dangerous, and on the list that asks in every mode.
+    fn critical(why: &'static str) -> Acc {
+        Acc {
+            class: Dangerous,
+            why,
+            critical: true,
+        }
     }
 
     /// Raises the class when `class` is higher.
     fn raise(&mut self, class: CommandClass, why: &'static str) {
         if class > self.class {
-            *self = Acc { class, why };
+            self.class = class;
+            self.why = why;
         }
     }
 
+    /// The worse of the two. What makes a command critical stays said.
     fn merge(&mut self, other: Acc) {
-        self.raise(other.class, other.why);
+        if other.critical && !self.critical {
+            *self = other;
+        } else {
+            self.raise(other.class, other.why);
+        }
     }
 }
 
@@ -1194,6 +1242,9 @@ fn script(text: &str, d: Dialect, depth: u8) -> Acc {
     };
     let sc = scan(text, d);
     let mut acc = Acc::safe();
+    let here = HERE.get();
+    // What this pipeline lists is a critical place.
+    let mut listed = false;
     if sc.unsure {
         acc.raise(Caution, UNREAD);
         acc.merge(match d {
@@ -1227,6 +1278,14 @@ fn script(text: &str, d: Dialect, depth: u8) -> Acc {
         .position(|c| any_program(&c.words, downloads))
         .unwrap_or(usize::MAX);
     for (i, cmd) in sc.cmds.iter().enumerate() {
+        // `Get-ChildItem C:\ | Remove-Item -Recurse`, `find ~ | xargs rm`
+        if !cmd.pipe_in {
+            listed = false;
+        }
+        if listed && any_program(&cmd.words, deletes_input) {
+            acc.merge(Acc::critical(critical::PLACE));
+        }
+        listed |= any_program(&cmd.words, lists_critical);
         if cmd.words.is_empty() {
             // Only a redirection: `>x`.
             acc.raise(Caution, "it writes to a file");
@@ -1311,6 +1370,7 @@ fn script(text: &str, d: Dialect, depth: u8) -> Acc {
             "cd" | "chdir" | "pushd" | "sl" | "set-location"
         ) {
             in_secret_place = sensitive(&Args::new(&cmd.words[1..]));
+            HERE.set(goes_to_critical(&cmd.words[1..], d));
         }
         // `curl ... | while read l; do eval "$l"; done`
         if downloaded && any_program(&cmd.words, evaluates) {
@@ -1326,7 +1386,122 @@ fn script(text: &str, d: Dialect, depth: u8) -> Acc {
             }
         }
     }
+    HERE.set(here);
     acc
+}
+
+/// Whether the folder `cd` with these words goes to is a critical place.
+fn goes_to_critical(args: &[String], d: Dialect) -> bool {
+    let target = args
+        .iter()
+        .find(|a| !a.starts_with('-') && !(d == Dialect::Cmd && a.eq_ignore_ascii_case("/d")));
+    match target.map(|t| critical::place(t)) {
+        // Alone it goes home, but not in cmd or PowerShell.
+        None => d == Dialect::Posix,
+        Some(Place::Critical) => true,
+        Some(Place::Here) => HERE.get(),
+        Some(Place::Other) => false,
+    }
+}
+
+/// Whether a command deletes every file it is given, and these words give it
+/// none: they come from the pipe.
+fn deletes_input(words: &[String]) -> bool {
+    let name = words.first().map(|w| base_name(w)).unwrap_or_default();
+    removes(&name)
+        && critical::targets(&words[1..], false, false)
+            .iter()
+            .all(|w| *w == "{}")
+}
+
+/// Whether a command puts a critical place into its pipe.
+fn lists_critical(words: &[String]) -> bool {
+    let name = words.first().map(|w| base_name(w)).unwrap_or_default();
+    match name.as_str() {
+        "find" => critical::find_starts(&words[1..], HERE.get()),
+        "get-childitem" | "gci" | "ls" | "dir" | "get-item" | "gi" => {
+            critical::targets(&words[1..], name == "dir", false)
+                .iter()
+                .any(|w| is_critical_target(w))
+        }
+        _ => false,
+    }
+}
+
+/// Whether deleting `word` deletes a critical place.
+fn is_critical_target(word: &str) -> bool {
+    match critical::place(word) {
+        Place::Critical => true,
+        Place::Here => HERE.get(),
+        Place::Other => false,
+    }
+}
+
+/// The programs that delete what they are given.
+fn removes(name: &str) -> bool {
+    matches!(
+        name,
+        "rm" | "del"
+            | "erase"
+            | "rd"
+            | "rmdir"
+            | "remove-item"
+            | "ri"
+            | "rimraf"
+            | "unlink"
+            | "trash"
+            | "srm"
+    )
+}
+
+/// Whether such a program is told to delete folders with all they hold.
+fn recursively(name: &str, a: &Args) -> bool {
+    a.short('r')
+        || a.cut("recursive")
+        || a.has("/s")
+        || name == "rimraf"
+        || a.cut("no-preserve-root")
+}
+
+/// Why the command is one of those that ask in every mode, if it is.
+fn critical_why(name: &str, args: &[String], a: &Args, d: Dialect, depth: u8) -> Option<Acc> {
+    if let Some(why) = critical::disk(name, args, &a.lc) {
+        return Some(Acc::critical(why));
+    }
+    let place = if removes(name) {
+        recursively(name, a)
+            && critical::targets(
+                args,
+                matches!(name, "del" | "erase" | "rd" | "rmdir"),
+                d == Dialect::Ps,
+            )
+            .iter()
+            .any(|w| is_critical_target(w))
+    } else if name == "find" {
+        critical::find_deletes(args, HERE.get())
+    } else {
+        critical::mirrors_onto(name, args, &a.lc)
+    };
+    if place {
+        return Some(Acc::critical(critical::PLACE));
+    }
+    // What runs as someone else is dangerous by that alone; what it runs is
+    // still looked at for this list.
+    matches!(
+        name,
+        "sudo"
+            | "doas"
+            | "su"
+            | "pkexec"
+            | "runas"
+            | "gsudo"
+            | "psexec"
+            | "psexec64"
+            | "runuser"
+            | "run0"
+    )
+    .then(|| started_anywhere(args, depth))
+    .filter(|inner| inner.critical)
 }
 
 /// Whether a substitution's text is a download.
@@ -2406,6 +2581,14 @@ fn ps_markers(lower: &str) -> Acc {
             acc.raise(Dangerous, why);
         }
     }
+    // Restore points, through the object that stands for each.
+    if t.contains("shadowcopy")
+        && ["delete", "remove-wmiobject", "remove-ciminstance"]
+            .iter()
+            .any(|w| t.contains(w))
+    {
+        acc.merge(Acc::critical(critical::BOOT));
+    }
     // The registry, written to through the provider.
     let reg = [
         "hklm:",
@@ -2748,6 +2931,9 @@ fn by_name(name: &str, args: &[String], d: Dialect, depth: u8) -> Acc {
         acc.raise(Caution, "it reaches another computer");
     }
     acc.merge(program(name, &a, args, d, depth));
+    if let Some(one) = critical_why(name, args, &a, d, depth) {
+        acc.merge(one);
+    }
     if d == Dialect::Ps
         && a.lc
             .iter()
@@ -3518,12 +3704,7 @@ fn program(name: &str, a: &Args, raw: &[String], d: Dialect, depth: u8) -> Acc {
         // ---- deleting
         "rm" | "del" | "erase" | "rd" | "rmdir" | "remove-item" | "ri" | "rimraf" | "unlink"
         | "trash" | "srm" => {
-            let recursive = a.short('r')
-                || a.cut("recursive")
-                || a.has("/s")
-                || name == "rimraf"
-                || a.cut("no-preserve-root");
-            if recursive {
+            if recursively(name, a) {
                 Acc::of(Dangerous, "it deletes files and folders recursively")
             } else if wildcard_all(a) {
                 Acc::of(Dangerous, "it deletes everything a wildcard matches")

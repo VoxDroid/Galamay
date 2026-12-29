@@ -462,12 +462,12 @@ async fn what_is_on_its_way_follows_a_renamed_chat() {
 #[tokio::test]
 async fn many_ends_that_cannot_be_told_are_counted() {
     let mut r = away();
-    r.core
-        .set_mode(ApprovalMode::Bypass, ModeSource::App, None)
-        .unwrap();
     for n in 1..=12 {
         ended(&mut r, n, "gone");
     }
+    // No tab shows the chat, and they waited too long.
+    r.clock
+        .advance(Duration::from_millis(u64::try_from(WAIT_MS).unwrap()));
     r.emitted();
     assert_eq!(tell(&mut r, "gone"), None);
     let told = notices(&mut r);

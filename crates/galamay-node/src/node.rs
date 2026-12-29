@@ -39,6 +39,12 @@ pub struct NodeOptions {
     /// Runs git for the git tools (section 6, "Git"); the node never starts
     /// a program itself. `None`: the git tools are blocked with a reason.
     pub git: Option<crate::git::GitRunner>,
+    /// A new read and write grant, and a raise from read only to read and
+    /// write, has commands on (section 6, "Commands"). A folder granted
+    /// again with the access it has keeps what the user chose, and no grant
+    /// changes until it is granted again. Off in the library; the desktop
+    /// app sets it.
+    pub commands_with_write: bool,
 }
 
 impl Default for NodeOptions {
@@ -48,6 +54,7 @@ impl Default for NodeOptions {
             force_copy_moves: false,
             checkpoint: None,
             git: None,
+            commands_with_write: false,
         }
     }
 }
@@ -59,6 +66,7 @@ impl fmt::Debug for NodeOptions {
             .field("force_copy_moves", &self.force_copy_moves)
             .field("checkpoint", &self.checkpoint.as_ref().map(|_| "set"))
             .field("git", &self.git.as_ref().map(|_| "set"))
+            .field("commands_with_write", &self.commands_with_write)
             .finish()
     }
 }
@@ -436,7 +444,8 @@ impl Node {
         {
             return Err(NodeError::Scope(inner.older_grant_refusal(&old, &shown)));
         }
-        let added_at = inner.db.grant_scope(&ident, &key, access)?;
+        let commands = inner.opts.commands_with_write;
+        let added_at = inner.db.grant_scope(&ident, &key, access, commands)?;
         inner.load_scopes()?;
         let commands = inner
             .scopes
@@ -1305,6 +1314,7 @@ fn blocked_plan(r: &Request, reason: String) -> Planned {
         tainted: false,
         moves_folder: false,
         always_asks: false,
+        critical: false,
         auto_allow: false,
         auto_run: None,
         content: None,

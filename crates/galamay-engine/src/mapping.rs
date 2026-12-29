@@ -159,6 +159,38 @@ pub(crate) fn preview_with(
     preview_token(card_id, &pv).map(|preview| CallPreview { preview, ..pv })
 }
 
+/// Why a call asks although the mode reads Bypass.
+pub(crate) const CAPPED_WHY: &str =
+    "Bypass does not count here: you did not type the message this answers.";
+
+/// Adds [`CAPPED_WHY`] to the reason of a call offered for approval, in its
+/// plan and in its preview, which is signed again. False, with both left as
+/// they were, when it says so already or the longer preview would not fit.
+pub(crate) fn say_why_capped(card_id: &str, plan: &mut Planned, preview: &mut CallPreview) -> bool {
+    if plan.reason.ends_with(CAPPED_WHY) {
+        return false;
+    }
+    let room = MAX_SUMMARY_CHARS - CAPPED_WHY.len() - 1;
+    let reason = format!(
+        "{} {CAPPED_WHY}",
+        crate::frames::clip_middle(&plan.reason, room)
+    );
+    let mut longer = CallPreview {
+        reason: reason.clone(),
+        ..preview.clone()
+    };
+    let token = crate::frames::preview_fits(&longer)
+        .then(|| preview_token(card_id, &longer))
+        .flatten();
+    let Some(token) = token else {
+        return false;
+    };
+    longer.preview = token;
+    *preview = longer;
+    plan.reason = reason;
+    true
+}
+
 /// The card status for a plan verdict.
 pub(crate) fn plan_status(v: Verdict) -> CardStatus {
     match v {
@@ -385,6 +417,7 @@ mod tests {
             tainted: false,
             moves_folder: false,
             always_asks: false,
+            critical: false,
             auto_allow: false,
             auto_run: None,
             content: None,
@@ -688,3 +721,6 @@ mod tests {
 
 #[cfg(test)]
 mod rest_tests;
+
+#[cfg(test)]
+mod capped_tests;

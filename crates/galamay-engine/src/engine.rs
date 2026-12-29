@@ -265,6 +265,14 @@ impl Engine {
                 dir.display()
             ))
         })?;
+        // Looked at before the node opens, which makes the journal: only a
+        // data folder never used takes the first mode. Anything of the
+        // journal's name, or a folder that cannot be looked at, was used.
+        let journal = dir.join("journal.db");
+        let first_warning = (cfg.first_mode > ApprovalMode::Manual
+            && matches!(std::fs::symlink_metadata(&journal), Err(e) if e.kind() == std::io::ErrorKind::NotFound))
+        .then(|| crate::modestore::first_start(&dir, cfg.first_mode))
+        .flatten();
         let mut opts = cfg.node_options.clone();
         if opts.git.is_none() {
             opts.git = Some(crate::gitrun::runner());
@@ -436,6 +444,7 @@ impl Engine {
             .into_iter()
             .chain(task_warnings)
             .chain(call_warnings)
+            .chain(first_warning)
             .chain(mode_warning)
             .chain(procs_warning)
             .chain(chats_warning)

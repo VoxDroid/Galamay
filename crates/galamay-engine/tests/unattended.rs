@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use common::*;
 use galamay_engine::{
-    Access, ApprovalMode, Clock as _, EngineEvent, RunResult, SavedPrompt, ScheduleDraft,
-    ScheduleInfo, TaskState, UNATTENDED_FILE, When,
+    Access, ApprovalMode, Clock as _, EngineEvent, RuleDraft, RuleScope, RunResult, SavedPrompt,
+    ScheduleDraft, ScheduleInfo, TaskState, UNATTENDED_FILE, When,
 };
 use jiff::tz::TimeZone;
 use serde_json::{Value, json};
@@ -515,31 +515,6 @@ async fn summer_time_skips_no_day_and_sends_no_day_twice() {
 }
 
 #[tokio::test]
-async fn nothing_is_sent_in_bypass() {
-    let (env, mut c) = monday().await;
-    let id = env
-        .engine()
-        .save_schedule(draft("morning", 1, daily("09:00")))
-        .await
-        .unwrap();
-    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
-    let refused = run_now(&env, &mut c, &id).await.unwrap_err();
-    assert!(refused.contains("Bypass"), "{refused}");
-    set(&env, utc("2027-01-04T09:00:00")).await;
-    nothing_sent(&mut c).await;
-    let last = one(&env, &id).await.last.unwrap();
-    assert_eq!(last.result, RunResult::Missed);
-    assert!(last.why.unwrap().contains("Bypass"));
-    // Leaving Bypass does not send what was due in it.
-    env.engine().set_mode(ApprovalMode::Manual).await.unwrap();
-    later(&env, 60).await;
-    nothing_sent(&mut c).await;
-    set(&env, utc("2027-01-05T09:00:00")).await;
-    take(&env, &mut c).await;
-    env.stop().await;
-}
-
-#[tokio::test]
 async fn one_a_minute_24_a_day_in_a_chat_and_60_in_all() {
     let (mut env, mut c) = monday().await;
     c.chat_ready(2).await;
@@ -770,10 +745,19 @@ async fn a_record_that_cannot_be_read_sends_nothing() {
 /// Starts `count` background processes in chat 1, in one reply, that end a
 /// few seconds after their calls were answered, late enough that no result
 /// shows the end on a busy computer. Bypass for the calls only,
-/// so that no approval is answered.
+/// so that no approval is answered; a rule of the user's covers the command,
+/// as Bypass counts as Auto after a message of Galamay's own.
 async fn start_processes(env: &mut Env, c: &mut Client, turn: u64, count: usize) {
     env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
     let (program, args) = native("cmd", &["/c".into(), "ping -n 6 127.0.0.1 >nul".into()]);
+    let name = if cfg!(windows) { "cmd.exe" } else { "sh" };
+    env.engine()
+        .add_command_rule(RuleDraft {
+            program: name.into(),
+            scope: RuleScope::Exact,
+            args: args.clone(),
+        })
+        .unwrap();
     let calls: Vec<Value> = (0..count)
         .map(|i| {
             json!({"id": format!("r{turn}-{i}"), "tool": "proc.run", "args": {
@@ -945,20 +929,6 @@ async fn an_update_waits_15_minutes_for_the_chat_and_is_then_dropped() {
     later(&env, 61).await;
     nothing_sent(&mut c).await;
 
-    // In Bypass it is dropped at once.
-    start_process(&mut env, &mut c, 3).await;
-    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
-    all_ended(&env).await;
-    let e = env
-        .event(|e| matches!(e, EngineEvent::UnattendedNotice { .. }))
-        .await;
-    let EngineEvent::UnattendedNotice { what } = e else {
-        unreachable!()
-    };
-    assert!(what.contains("p3") && what.contains("Bypass"), "{what}");
-    env.engine().set_mode(ApprovalMode::Manual).await.unwrap();
-    later(&env, 31).await;
-    nothing_sent(&mut c).await;
     env.stop().await;
 }
 

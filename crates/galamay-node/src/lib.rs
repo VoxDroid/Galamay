@@ -32,6 +32,7 @@ mod chat;
 pub mod childenv;
 mod command;
 mod content;
+mod critical;
 mod db;
 mod durable;
 mod error;

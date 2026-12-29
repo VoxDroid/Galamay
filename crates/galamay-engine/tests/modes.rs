@@ -292,11 +292,13 @@ async fn the_mode_comes_first_after_welcome_and_on_every_change() {
 }
 
 #[tokio::test]
-async fn manual_accept_edits_and_auto_survive_a_restart_and_bypass_never_does() {
+async fn every_mode_survives_a_restart() {
     let mut env = Env::new().await;
     for mode in [
         ApprovalMode::AcceptEdits,
+        ApprovalMode::Bypass,
         ApprovalMode::Auto,
+        ApprovalMode::Bypass,
         ApprovalMode::Manual,
     ] {
         env.engine().set_mode(mode).await.unwrap();
@@ -304,14 +306,6 @@ async fn manual_accept_edits_and_auto_survive_a_restart_and_bypass_never_does() 
         assert_eq!(env.engine().mode().await.unwrap(), mode);
         assert!(env.engine().start_warnings().is_empty());
     }
-    env.engine().set_mode(ApprovalMode::Auto).await.unwrap();
-    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
-    env.restart().await;
-    assert_eq!(env.engine().mode().await.unwrap(), ApprovalMode::Manual);
-    // Straight from manual too.
-    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
-    env.restart().await;
-    assert_eq!(env.engine().mode().await.unwrap(), ApprovalMode::Manual);
     env.stop().await;
 }
 
@@ -319,11 +313,7 @@ async fn manual_accept_edits_and_auto_survive_a_restart_and_bypass_never_does() 
 async fn an_unusable_mode_record_starts_the_engine_in_manual_with_a_warning() {
     let mut env = Env::new().await;
     env.engine().set_mode(ApprovalMode::Auto).await.unwrap();
-    for body in [
-        "{not json",
-        r#"{"version":1,"mode":"bypass"}"#,
-        r#"{"version":1,"mode":"all"}"#,
-    ] {
+    for body in ["{not json", "", r#"{"version":1,"mode":"all"}"#] {
         if let Some(e) = env.engine.take() {
             e.stop().await;
         }
@@ -863,6 +853,7 @@ fn pin(record: &std::path::Path) -> Pinned {
     {
         use std::os::unix::fs::PermissionsExt;
         let dir = record.parent().unwrap().to_path_buf();
+        std::fs::set_permissions(record, std::fs::Permissions::from_mode(0o444)).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
         Pinned { dir }
     }
@@ -889,7 +880,7 @@ async fn a_mode_that_cannot_be_saved() {
     std::fs::create_dir(&record).unwrap();
     std::fs::write(record.join("x"), "x").unwrap();
     let r = env.engine().set_mode(ApprovalMode::Bypass).await;
-    // Bypass keeps `manual` on disk, which cannot be written: refused.
+    // A higher mode that cannot be written is refused.
     assert!(matches!(r, Err(EngineError::Refused(_))), "{r:?}");
     assert_eq!(env.engine().mode().await.unwrap(), ApprovalMode::Auto);
 
@@ -941,8 +932,8 @@ async fn a_mode_that_cannot_be_saved() {
 async fn a_lowering_by_the_extension_never_raises_the_mode_a_restart_starts_in() {
     use ApprovalMode::*;
     for (app, ext, after) in [
-        (Bypass, Auto, Manual),
-        (Bypass, AcceptEdits, Manual),
+        (Bypass, Auto, Auto),
+        (Bypass, AcceptEdits, AcceptEdits),
         (Bypass, Manual, Manual),
         (Auto, AcceptEdits, AcceptEdits),
     ] {
