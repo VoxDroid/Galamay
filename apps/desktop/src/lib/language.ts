@@ -40,6 +40,9 @@ export function nativeWords(): NativeWords {
     stop_all: tr('Stop everything'),
     still_here: tr('Galamay is still running here. Quit it from this icon.'),
     working: tr('The AI is working'),
+    finished: tr('The AI finished a task.'),
+    stopped_early: tr('A task of the AI stopped early.'),
+    paused: tr('A task of the AI is paused. Open Galamay to see why.'),
   };
 }
 

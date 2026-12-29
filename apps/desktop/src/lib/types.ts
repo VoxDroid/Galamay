@@ -920,6 +920,12 @@ export interface NativeWords {
   still_here: string;
   /** The tray's line while the AI works. */
   working: string;
+  /** The notification that a long task ended. */
+  finished: string;
+  /** The notification that a long task failed. */
+  stopped_early: string;
+  /** The notification that a task paused. */
+  paused: string;
 }
 
 export interface Look {
@@ -943,6 +949,14 @@ export type UpdateView =
   | { state: 'installing'; version: string }
   | { state: 'failed'; message: string };
 
+/** What a new copy set up by itself when its first browser paired. */
+export interface FirstSetup {
+  /** The folder it made and granted. */
+  folder: string | null;
+  /** Whether it starts with the computer now, hidden in the tray. */
+  starts_with_computer: boolean;
+}
+
 export interface Snapshot {
   engine: EngineView;
   data_dir: string;
@@ -961,6 +975,8 @@ export interface Snapshot {
   look_for_updates: boolean;
   /** A copy set up before 0.5 still asks: offer once to let it work without asking. */
   open_offer: boolean;
+  /** Null on a copy used before, and once seen. */
+  first_setup: FirstSetup | null;
   path_style: PathStyle;
   processes: ProcessInfo[];
   process_settings: ProcessSettings | null;
@@ -1138,6 +1154,8 @@ export type UiEvent =
   | { kind: 'show_approvals' }
   | { kind: 'show_processes' }
   | { kind: 'show_schedules' }
+  /** A notification that a task ended or paused was clicked. */
+  | { kind: 'show_home' }
   /** The user dropped something on the window: its full path, not yet checked. */
   | { kind: 'dropped'; path: string }
   | { kind: 'quit_requested' }
