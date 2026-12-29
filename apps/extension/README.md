@@ -7,9 +7,28 @@ user's messages and the AI's replies to the app, types the app's results
 into the chat, and shows the app's steps and approval requests in the side
 panel, where the user allows, denies, stops or undoes them. The pairing
 page (the extension's options page) pairs it with the app using the
-six-digit code the app shows; the side panel's header has a Pairing link
-to it, except while the status line offers "Pair with the app" instead, so
-one Pairing control shows at a time.
+six-digit code the app shows. It opens by itself after a new install, has
+the code box focused and sends the code at its sixth digit; once paired it
+says where Galamay works, with a way to change it, and opens a new chat on
+up to six sites.
+
+The side panel, from the top: a header with one button that opens the
+settings view (where Galamay works, the site, the pace, collapsing, the
+saved prompts, Pairing, Help and About); a connection line only while the
+app is not connected ("Open the Galamay app.", with "Try now", and "Still
+not connecting?" for the other-browser case); the work; and one footer line
+with where Galamay works, the approval mode and "Attach a page". While the
+browser is not paired there is only the header, that line and "Pair with
+the app". The work is the task of the tab: a head that stays in view (state,
+time, Stop, what Galamay is doing, "Send now" and "Continue" when they
+apply), the request if one waits, the AI's to-do list, the programs running
+in the chat, and the steps. A finished step is one line that opens;
+running, failed, blocked, denied and asking ones start open. An ended task
+shows first what it did (files changed, the folder they share named once,
+commands run, time, "Undo this task"), then "All steps". With no chat page in
+the tab it offers a new chat on up to four sites, the rest under "All
+sites"; a chat tab that was opened before Galamay was installed says
+"Reload this page to use Galamay here", with a Reload button.
 
 Supported chat sites: **Google AI Studio** (`aistudio.google.com`),
 **Gemini** (`gemini.google.com`), **ChatGPT** (`chatgpt.com`), **Grok**
@@ -96,7 +115,8 @@ What differs, and where it is kept: the manifest is made from the Chrome one by 
 | --- | --- |
 | `background.service_worker` | `background.scripts` (an event page, a module), with the same listeners registered at the start |
 | `side_panel`, `sidePanel` permission, one panel per tab opened by the toolbar button | `sidebar_action`: one sidebar per window that follows the active tab (the side panel page without `?tab=`, which it already supports); the toolbar button toggles it |
-| content script patterns are enough, no `host_permissions` | the same sites in `host_permissions`, which Firefox treats as optional and user-granted; the sidebar shows a note and one button, "Allow the chat sites", that asks for them from the click, and says to reload the chat page afterwards |
+| `host_permissions`: the same sites as the content script, granted at install (no extra warning), so the panel can read the address of a tab on them | the same `host_permissions`, which Firefox treats as optional and user-granted; the sidebar shows a note and one button, "Allow the chat sites", that asks for them from the click, and says to reload the chat page afterwards |
+| a click on the in-page chip opens the side panel (`sidePanel.open`) | no page can open the sidebar: the chip says "Click the Galamay icon" |
 | `externally_connectable: { ids: [] }` | no such key in Firefox. No web page can message a Firefox extension, and the background has no listener for messages or connections from other extensions (`onMessageExternal`, `onConnectExternal`); a test checks the source and the build for both |
 | `minimum_chrome_version` 116, `use_dynamic_url` | `browser_specific_settings.gecko`: the add-on id, `strict_min_version` 128.0 and `data_collection_permissions: none`; no `use_dynamic_url` (Firefox's `moz-extension://` address holds an id made for each install that a page cannot learn) |
 | origin `chrome-extension://<id>` | origin `moz-extension://<uuid>`, read from the extension's own address, not from `runtime.id` (that is the add-on id) |
@@ -194,17 +214,18 @@ file is taken only where the site's recorded or usual ways take one.
 
 ## Where Galamay works: every chat, only when asked, or off
 
-At the top of the side panel, under the site and the state of the tab
-shown, "Galamay works in" has three positions:
+In the side panel's settings view, "Galamay works in" has three positions:
 
-- **Every chat**: Galamay works in every chat of every supported site.
-- **Only when I ask** (the default for a new install): Galamay does nothing
-  in a chat until the user chooses "Use Galamay in this chat" in the side
-  panel for the tab shown. From then on the chat behaves as in "Every chat":
+- **Every chat** (the default for a new install): Galamay works in every chat
+  of every supported site.
+- **Only when I ask**: Galamay does nothing in a chat until the user chooses
+  "Use Galamay in this chat", which the side panel shows for such a tab.
+  From then on the chat behaves as in "Every chat":
   the instruction block goes in front of the next message there, once.
-  "Stop using Galamay in this chat" lets the chat go again, with the same
-  rules as switching off (below). The button is a real button, reached with
-  Tab, and is shown only when the tab is a chat page Galamay can work in.
+  "Stop using Galamay in this chat", in the settings view, lets the chat go
+  again, with the same rules as switching off (below). Both are real buttons,
+  reached with Tab, and shown only when the tab is a chat page Galamay can
+  work in.
 - **Off**: Galamay works in no chat.
 
 "On <site>" switches Galamay off on the site of the tab shown while the
@@ -229,7 +250,7 @@ In a chat Galamay does not work in, the content script leaves the page
 alone: it puts no instruction block in front of the user's messages, does
 not touch Enter, Ctrl+Enter or the send button (they do what the site
 does), types nothing, and reads and reports no message or reply. The chip
-says "off", or "not in use" in a chat not chosen. While a chat is not in
+is hidden while Galamay is off, and says "not in use" in a chat not chosen. While a chat is not in
 use, the page's address is looked at once a second (and on history
 changes) to see a chosen chat being opened; nothing else is read.
 
@@ -257,8 +278,8 @@ changes) to see a chosen chat being opened; nothing else is read.
   was off; a chat that got it does not get it again. On a site without chat
   ids in the address, the block goes in again when the message that carried
   it is gone from the page (another conversation).
-- **Instructions again.** Where Galamay works in the chat shown, the side
-  panel offers "Send Galamay's instructions again": the block goes in front
+- **Instructions again.** Where Galamay works in the chat shown, the
+  settings view offers "Send Galamay's instructions again": the block goes in front
   of the user's next message in that chat once more, for when the AI seems
   to have lost it. It is not offered in a chat Galamay is not used in.
 - **Page loads.** A page reports nothing until the background has said
@@ -270,13 +291,15 @@ changes) to see a chosen chat being opened; nothing else is read.
 The instruction block and the results Galamay types are long, and they stay
 in the chat as the user's messages; the AI's requests can be long too. On
 the page each is shown as one line, with the Galamay mark first and a Show
-button last: "Galamay instructions"; for results the count and the tool and
-status of each ("Galamay: 1 result, Read a file: done"; past 60 characters, a
-count by status); for a request in a reply the tool, or the count and the
-tools ("Galamay request: List a folder", "Galamay request: 2 calls (Read a
-file, Write a file)"; past 60 characters, the count only). Show reveals it
+button last: "Galamay instructions"; for results the tool and status of each
+("Read a file: done"; past 60 characters, a count by status, "6 done, 1
+failed"); for a request in a reply the tool, or the count and the tools
+("Galamay request: List a folder", "Galamay request: 2 calls (Read a file,
+Write a file)"; past 60 characters, the count only). A request that only
+writes the to-do list reads "To-do list: 3 of 7" with the item being done, in
+the AI's own words, which are on the page already. Show reveals it
 exactly as the site drew it; Hide collapses it again. "Collapse Galamay's
-text in the chat" in the side panel turns this off (on by default, kept in
+text in the chat" in the settings view turns this off (on by default, kept in
 `chrome.storage.local`, applied at once to every open chat page). Where
 Galamay does not work, nothing is collapsed.
 
@@ -360,14 +383,25 @@ the development build, the two mock chat origins):
   - On Qwen only, a second small script (`page-code.js`) runs in the page's own
     world and hands over the exact text of a code box when the content script
     asks for one. It is told nothing else.
-  - A status chip in a closed shadow root, showing the Galamay mark and one
-    of ten words (idle, working, needs approval, paused, not sent, off, not
-    in use, not connected, needs you, file waiting) with its glyph, never a
-    file name or content. "Needs
-    you" takes the place of idle, working and paused while the site waits for
-    the user, with the reason after the word, from one table of fixed words
-    (`NEEDS_YOU_WORDS`): a bot check, a question or dialog, a message limit,
-    signed out.
+  - A status chip in a closed shadow root. At rest it shows the Galamay mark
+    alone; else a glyph and one of its words (working, needs approval,
+    paused, done, failed, not sent, not in use, not connected, needs you,
+    file waiting), the counts of the task's to-do list ("3 of 7", never an
+    item's words) and a line with a tool's words, counts and seconds, never a
+    file name or content. It is hidden while Galamay is off. "Needs you"
+    takes the place of idle, working, paused, done and failed while the site
+    waits for the user, with the reason after the word, from one table of
+    fixed words (`NEEDS_YOU_WORDS`): a bot check, a question or dialog, a
+    message limit, signed out. "Done" and "failed" stand until the user
+    writes again.
+  - The chip is the only thing of Galamay's the page lets the pointer reach.
+    A click on it opens the side panel for the tab (in Firefox it says to
+    click the toolbar button), and while a task goes on a Stop button stops
+    this tab's task. Only the user's own clicks count (`isTrusted`, the
+    primary button); a page script cannot reach into the closed shadow root.
+    The click goes to the background as the string `galamay-open-panel` over
+    `runtime.sendMessage`, the one message the extension takes that way, and
+    only from its own content script on a supported site.
   - Before each collapsed message of Galamay's, and each collapsed request
     block in a reply, a chip in a closed shadow root with the mark, its
     words and a Show button (see above).
@@ -381,18 +415,15 @@ the development build, the two mock chat origins):
 The desktop app and the side panel show the same approval request, and a
 call can be decided in either (`docs/protocol.md` section 9, "Approval").
 
-- **The approval mode.** Under the switches, the side panel shows the
-  Galamay app's approval mode (Manual, Accept edits, Auto or Bypass) with one
-  line saying what it lets through without asking, in the desktop app's
-  words (`docs/protocol.md` section 7, "Approval modes"), and under it what
-  holds in every mode: file changes only inside granted folders, which can
-  be undone, and commands, which cannot. It says "not known
-  yet" until the app names its mode in the session. The panel can only step
-  the mode down, toward Manual, and only once the app's word is trusted
-  (after `synced`); a mode that asks less is turned on in the Galamay app,
-  and the panel says so. While the mode is Bypass a standing warning shows;
-  Auto has a quieter one. The mode is the app's and is not stored by the
-  extension. A card whose call the mode let through says "Allowed without
+- **The approval mode.** The footer shows the Galamay app's approval mode as
+  one word (Manual, Accept edits, Auto or Bypass; `docs/protocol.md` section
+  7, "Approval modes"), once the app names it in the session. While the mode
+  is not Manual there is one button, "Ask me first", which sets Manual, and
+  only once the app's word is trusted (after `synced`); after it the panel
+  says "Turn it back on in the Galamay app." The extension never raises the
+  mode. What each mode lets through, and what holds in every mode, is in
+  Help. The mode is the app's and is not stored by the extension. A card
+  whose call the mode let through says "Allowed without
   asking: the approval mode is ..." (once, also when the app's own detail
   says it). When a raised mode decides calls that were waiting, they leave
   the request as soon as their cards say so, with no buttons and no label of
@@ -415,6 +446,10 @@ call can be decided in either (`docs/protocol.md` section 9, "Approval").
   and removed lines marked with `+` and `-` (and a word for screen readers),
   and a plain "Not all of it is shown" when the app left lines out. That
   text is part of what must be on screen before the buttons unlock.
+- **Each fact once.** A summary that only repeats what the request shows
+  (a folder made, a file copied, moved or deleted, a command's line) is left
+  out; every other summary stays, such as a commit's or a tool server's.
+  "Undo" is named only where a change cannot be undone.
 - **"Also allow for this task"** is offered only when every call shown
   creates something and none moves a whole folder (a move whose request
   lists the folder's contents); moving a folder needs a press and hold, as
@@ -453,6 +488,14 @@ call can be decided in either (`docs/protocol.md` section 9, "Approval").
   asking. A skipped card names the call it was skipped after, with that
   call's summary and how it ended, when the app says which one it was
   (`skipped_after`).
+- **Programs.** A running program has its own Stop, which sends
+  `stop_process` for a program of the chat the tab shows; an app that does
+  not know it is said to need an update. Ended programs are folded away, red
+  only for one that failed.
+- **To-do list.** The list of the task, from `task_state.todo`: how many are
+  done, a sucker for each item (filled when done, ringed where the AI is),
+  and the items; long lists fold. The steps that only write or read the list
+  are left out while there is one.
 - **Undo.** "Undo this task" asks first, in the panel, as the desktop app
   does: an undo cannot itself be undone. Cancel comes first and takes the
   focus; Escape cancels. The tab's last five earlier tasks are listed,
@@ -742,8 +785,8 @@ sinks.
     asked, or off), the providers (by id) it is off on, and whether
     Galamay's text is collapsed in the chat, and whether Galamay presses Skip
     on a site's "which reply is better" question (on by default), and the
-    shortest time between Galamay's messages on a site. Absent in what older versions
-    stored, which means "Only when I ask"; an older on/off switch is read as
+    shortest time between Galamay's messages on a site. What was stored before is
+    kept; nothing stored means "Every chat"; an older on/off switch is read as
     "Every chat" or "Off".
 - **`chrome.storage.local`, key `language`**: the language the app last named.
 - **`chrome.storage.local`, key `galamay.pairing`**: the pairing key

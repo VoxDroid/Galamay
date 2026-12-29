@@ -1042,9 +1042,8 @@ Galamay to type is never sent in part or as a file either; the app is told
 
 Do this with the development build or a production build, a paired Galamay
 app, and a chat on the site you are allowed to use. Use a folder with
-nothing in it you care about. At the top of the side panel choose "Every chat":
-a new install starts with "Only when I ask", which puts no instruction block
-into a chat by itself.
+nothing in it you care about. In the side panel's settings (the button at the
+top right) keep "Every chat", where a new install starts.
 
 1. Open a new chat. The side panel names the site and says Ready.
 2. Open a page of the site that is not a chat (for example its library). The
@@ -1069,8 +1068,8 @@ into a chat by itself.
     block goes in again with the first message.
 11. Reload the page while a reply is being written. Check that the reply is
     reported once, when it finishes.
-12. Choose "Off" under "Galamay works in" at the top of the side panel. The
-    chip says off. Open a new chat and send a message with Enter (Ctrl+Enter
+12. Choose "Off" under "Galamay works in" in the side panel's settings. The
+    chip goes away. Open a new chat and send a message with Enter (Ctrl+Enter
     on AI Studio), then one with the send button: both go out exactly as
     typed, with no instruction block, and the app's task view shows nothing
     new. Choose "Every chat" and send a message in the same chat: the block
