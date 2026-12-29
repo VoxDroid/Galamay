@@ -796,7 +796,7 @@ async fn a_server_that_does_not_list_its_tools_or_answer_in_time_has_failed() {
         connect: Duration::from_millis(100),
         ..Limits::default()
     };
-    let (mcp, _) = Mcp::open_with(dir.path(), "1", tx, limits);
+    let (mcp, _) = Mcp::open_with(dir.path(), "1", tx, limits, Arc::new(|| None));
     let rig = Rig { mcp, _dir: dir };
     rig.set(vec![at(&slow)]);
     let s = rig.until("failed", |s| s.state == "failed").await;
