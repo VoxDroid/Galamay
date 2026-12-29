@@ -174,7 +174,7 @@ pub fn shown_text(text: &str, max: usize) -> (String, bool) {
 
 fn off_message(tool: &str) -> String {
     format!(
-        "{tool} is switched off. Only the user can switch it on, in the Galamay app, under Settings, Extra tools."
+        "{tool} is switched off. Only the user can switch it on, in the Galamay app, on the Tools page, under Extra tools."
     )
 }
 
