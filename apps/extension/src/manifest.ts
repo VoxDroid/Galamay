@@ -1,10 +1,12 @@
 /**
- * Builds manifest.json. Content scripts (the only host access the extension
- * has) come only from the providers of the build, so the build asks for
- * access to those chat sites and no other; a build without providers asks
- * for no host access at all. No host_permissions: content script match
- * patterns are enough to inject, and nothing else needs access to a site
- * (in Chrome; the Firefox manifest, further down, lists them, as Firefox needs).
+ * Builds manifest.json. Host access comes only from the providers of the
+ * build, so the build asks for access to those chat sites and no other; a
+ * build without providers asks for none. The content scripts run on their
+ * match patterns, and `host_permissions` names the same patterns: the side
+ * panel needs the address of a tab on one of those sites to say that a page
+ * opened before Galamay was installed must be reloaded. It adds no warning at
+ * install, and the CSP below still lets the extension's own pages and worker
+ * reach nothing but the local link.
  * Web accessible resources likewise exist only when there are providers:
  * PAGE_RESOURCES (the chip's font file and the two sizes of the Galamay
  * mark), for the provider origins only.
@@ -82,6 +84,7 @@ export function buildManifest(providers: readonly ProviderSpec[], version: strin
     externally_connectable: { ids: [] },
   };
   if (matches.length > 0) {
+    manifest['host_permissions'] = matches;
     manifest['content_scripts'] = [
       { matches, js: [PATHS.content], run_at: 'document_start', all_frames: false },
     ];
@@ -137,8 +140,8 @@ export const FIREFOX_MIN_VERSION = '128.0';
  * - `background.scripts` (an event page) in place of `service_worker`.
  * - `sidebar_action` (the side panel page, once per window) in place of
  *   `side_panel`, and no `sidePanel` permission.
- * - `host_permissions`: the same sites as the content script. Firefox treats
- *   them as optional and user-granted; the side panel asks for them.
+ * - `host_permissions` are optional and user-granted in Firefox, and the side
+ *   panel asks for them.
  * - No `externally_connectable` (Firefox has no such key): no web page can
  *   message a Firefox extension, and the background has no listener for
  *   messages or connections from other extensions (a test checks both the
@@ -174,7 +177,6 @@ export function buildFirefoxManifest(
   };
   m['permissions'] = ['storage', 'alarms'];
   if (matches.length > 0) {
-    m['host_permissions'] = matches;
     m['web_accessible_resources'] = [{ resources: [...PAGE_RESOURCES], matches: warMatches(matches) }];
   }
   return m;

@@ -57,6 +57,31 @@ function blank(url: string, hosts: string[]): Mocks {
   return m;
 }
 
+describe('opening the panel from a click on the page', () => {
+  it('is Chrome\'s side panel for that tab; nothing without a tab, without the call, or in Firefox', () => {
+    const open = vi.fn(() => Promise.reject(new Error('no gesture')));
+    const chrome = chromeShape();
+    chrome.api.sidePanel = { ...chrome.api.sidePanel!, open: open as never };
+    const api = createBrowserApi({ chrome: chrome.api });
+    api.openPanel(4);
+    api.openPanel(undefined);
+    expect(open.mock.calls).toEqual([[{ tabId: 4 }]]);
+    expect(() => createBrowserApi({ chrome: chromeShape().api }).openPanel(4)).not.toThrow();
+    const firefox = firefoxShape();
+    createBrowserApi({ browser: firefox.api }).openPanel(4);
+    expect(firefox.toggle).not.toHaveBeenCalled();
+    expect(firefox.open).not.toHaveBeenCalled();
+  });
+
+  it('Chrome grants the chat sites at install, so none is ever asked for, though the manifest names them', async () => {
+    const chrome = chromeShape();
+    chrome.api.runtime!.getManifest = () => ({ host_permissions: SITES, side_panel: { default_path: 'x' } });
+    const api = createBrowserApi({ chrome: chrome.api });
+    expect(api.hostOrigins()).toEqual([]);
+    await expect(api.missingHostOrigins()).resolves.toEqual([]);
+  });
+});
+
 describe('which browser', () => {
   it('Chrome has a side panel and no sidebar; Firefox has a sidebar', () => {
     expect(createBrowserApi({ chrome: chromeShape().api }).kind()).toBe('chrome');
