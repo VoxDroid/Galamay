@@ -50,8 +50,8 @@ test.describe('Google AI Studio', () => {
     await pair(context, extensionId, engine);
     const { page, tab } = await open(context, engine, `${ORIGIN}/u/5/prompts/new_chat`);
     const panel = await openPanel(context, extensionId, tab);
-    await expect(panel.getByTestId('chat-state')).toHaveAttribute('data-state', 'ready');
-    await expect(panel.getByTestId('chat-state')).toContainText('Google AI Studio');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-chat', 'ready');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-site', 'aistudio');
     await page.goto(`${ORIGIN}/u/5/library`);
     await expect(panel.getByTestId('page-problem')).toHaveText('Not a chat page of this site. Open a chat to use Galamay here.');
   });
@@ -95,7 +95,7 @@ test.describe('Google AI Studio', () => {
       run.addEventListener('click', send);
     });
     const panel = await openPanel(context, extensionId, tab);
-    await expect(panel.getByTestId('chat-state')).toHaveAttribute('data-state', 'ready');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-chat', 'ready');
 
     await page.locator('ms-prompt-box textarea').click();
     await page.keyboard.insertText('List my downloads');
@@ -232,7 +232,7 @@ test.describe('Google AI Studio', () => {
       run.addEventListener('click', send);
     });
     const panel = await openPanel(context, extensionId, tab);
-    await expect(panel.getByTestId('chat-state')).toHaveAttribute('data-state', 'ready');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-chat', 'ready');
 
     await page.locator('ms-prompt-box textarea').click();
     await page.keyboard.insertText('List my downloads');
@@ -289,8 +289,8 @@ test.describe('Gemini', () => {
     await pair(context, extensionId, engine);
     const { page, tab } = await open(context, engine, `${ORIGIN}/u/5/app`);
     const panel = await openPanel(context, extensionId, tab);
-    await expect(panel.getByTestId('chat-state')).toHaveAttribute('data-state', 'ready');
-    await expect(panel.getByTestId('chat-state')).toContainText('Gemini');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-chat', 'ready');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-site', 'gemini');
     await page.evaluate(() => document.querySelector('rich-textarea')?.remove());
     await expect(panel.getByTestId('page-problem')).toContainText('cannot find the message box');
     await page.goto(`${ORIGIN}/u/5/mystuff`);
@@ -336,7 +336,7 @@ test.describe('Gemini', () => {
       });
     }, ID);
     const panel = await openPanel(context, extensionId, tab);
-    await expect(panel.getByTestId('chat-state')).toHaveAttribute('data-state', 'ready');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-chat', 'ready');
 
     await page.locator('rich-textarea .ql-editor').click();
     await page.keyboard.insertText('List my downloads');
@@ -386,8 +386,8 @@ test.describe('ChatGPT', () => {
     await pair(context, extensionId, engine);
     const { page, tab } = await open(context, engine, `${ORIGIN}/`);
     const panel = await openPanel(context, extensionId, tab);
-    await expect(panel.getByTestId('chat-state')).toHaveAttribute('data-state', 'ready');
-    await expect(panel.getByTestId('chat-state')).toContainText('ChatGPT');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-chat', 'ready');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-site', 'chatgpt');
     await expect(panel.getByTestId('page-problem')).toHaveCount(0);
     await page.goto(`${ORIGIN}/library`);
     await expect(panel.getByTestId('page-problem')).toHaveText('Not a chat page of this site. Open a chat to use Galamay here.');
@@ -423,7 +423,7 @@ test.describe('ChatGPT', () => {
       });
     }, UUID);
     const panel = await openPanel(context, extensionId, tab);
-    await expect(panel.getByTestId('chat-state')).toHaveAttribute('data-state', 'ready');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-chat', 'ready');
 
     await page.locator('form[data-chatgpt-composer] .ProseMirror').click();
     await page.keyboard.insertText('List my downloads');
@@ -476,8 +476,8 @@ test.describe('Grok', () => {
     await pair(context, extensionId, engine);
     const { page, tab } = await open(context, engine, `${ORIGIN}/`);
     const panel = await openPanel(context, extensionId, tab);
-    await expect(panel.getByTestId('chat-state')).toHaveAttribute('data-state', 'ready');
-    await expect(panel.getByTestId('chat-state')).toContainText('Grok');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-chat', 'ready');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-site', 'grok');
     await page.goto(`${ORIGIN}/c/${UUID}`);
     await expect(panel.getByTestId('chat-state')).toHaveAttribute('data-state', 'message_cap');
     await page.goto(`${ORIGIN}/imagine`);
@@ -516,7 +516,7 @@ test.describe('Grok', () => {
       });
     }, UUID);
     const panel = await openPanel(context, extensionId, tab);
-    await expect(panel.getByTestId('chat-state')).toHaveAttribute('data-state', 'ready');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-chat', 'ready');
 
     await page.locator('form[data-composer] [data-query-bar-editor]').click();
     await page.keyboard.insertText('List my downloads');
@@ -570,8 +570,8 @@ test.describe('claude.ai', () => {
     await pair(context, extensionId, engine);
     const { page, tab } = await open(context, engine, `${ORIGIN}/new`);
     const panel = await openPanel(context, extensionId, tab);
-    await expect(panel.getByTestId('chat-state')).toHaveAttribute('data-state', 'ready');
-    await expect(panel.getByTestId('chat-state')).toContainText('claude.ai');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-chat', 'ready');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-site', 'claudeai');
     await page.goto(`${ORIGIN}/recents`);
     await expect(panel.getByTestId('page-problem')).toHaveText('Not a chat page of this site. Open a chat to use Galamay here.');
   });
@@ -613,7 +613,7 @@ test.describe('claude.ai', () => {
       });
     }, UUID);
     const panel = await openPanel(context, extensionId, tab);
-    await expect(panel.getByTestId('chat-state')).toHaveAttribute('data-state', 'ready');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-chat', 'ready');
 
     await page.locator('[data-testid="chat-input"]').click();
     await page.keyboard.insertText('List my downloads');

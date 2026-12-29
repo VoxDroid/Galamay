@@ -57,7 +57,7 @@ test.describe('break it', () => {
     let before = engine.mark();
     await engine.start();
     await engine.waitSession(before);
-    await expect(panel.getByTestId('link-status')).toHaveAttribute('data-kind', 'connected');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-link', 'connected');
     await expect(panel.getByTestId('allow-call')).toBeEnabled();
     await panel.getByTestId('allow-call').click();
     await engine.waitFor('decision', () => true, 10_000, before);
@@ -87,7 +87,7 @@ test.describe('break it', () => {
     expect(um.text).toBe('while the app was down');
     // The reply finished while the app was away; it is delivered after the reconnect.
     await engine.waitFor('assistant_done', (m) => m.turn === 1, 10_000, before);
-    await expect(panel.getByTestId('link-status')).toHaveAttribute('data-kind', 'connected');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-link', 'connected');
 
     // Nothing was sent twice.
     await page.waitForTimeout(500);
@@ -112,7 +112,7 @@ test.describe('break it', () => {
     engine.sendRaw(JSON.stringify([1, 2, 3]));
     engine.sendRaw(JSON.stringify({ v: 3, id: 'w6', type: 'send_text', tab, task: 'g', seq: 1, text: 42 }));
     await expect(panel.getByTestId('dropped')).toHaveText('Ignored 11 invalid messages from the app.');
-    await expect(panel.getByTestId('link-status')).toHaveAttribute('data-kind', 'connected');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-link', 'connected');
     expect(engine.all('delivery')).toHaveLength(0);
     // A valid message right after still works.
     engine.send({ type: 'task_state', tab, task: 'g', state: 'running' });
@@ -222,9 +222,9 @@ test.describe('break it', () => {
     // State survived: the approval is still there and works. The app sent the same request again (same
     // previews), so what the user read stays read: no second reading is asked for.
     await expect(panel.getByTestId('approval')).toBeVisible();
-    await expect(panel.getByTestId('link-status')).toHaveAttribute('data-kind', 'connected');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-link', 'connected');
     // The chat page is back with the new worker (for a moment the panel says "Page closed or reloading").
-    await expect(panel.getByTestId('chat-state')).toContainText('Ready');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-chat', 'ready');
     await expect(panel.getByTestId('approval')).toHaveAttribute('data-checking', 'false');
     await expect(panel.getByTestId('locked-hint')).toHaveCount(0);
     const allow = panel.getByTestId('allow-call');
@@ -457,6 +457,6 @@ test.describe('break it', () => {
   test('the side panel without a chat tab says what to do', async ({ context, extensionId }) => {
     const page = await context.newPage();
     await page.goto(pageUrl(extensionId, 'sidepanel', 424242));
-    await expect(page.getByTestId('not-a-chat')).toContainText('Open a supported chat page');
+    await expect(page.getByTestId('not-a-chat')).toContainText('Open a chat page to use Galamay here.');
   });
 });

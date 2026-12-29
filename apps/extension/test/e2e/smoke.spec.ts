@@ -7,6 +7,6 @@ test('extension loads, pairs and reports the mock chat', async ({ context, exten
   await pair(context, extensionId, engine);
   const { tab } = await openChat(context, engine);
   const panel = await openPanel(context, extensionId, tab);
-  await expect(panel.getByTestId('link-status')).toHaveAttribute('data-kind', 'connected');
-  await expect(panel.getByTestId('chat-state')).toHaveAttribute('data-state', 'ready');
+  await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-link', 'connected');
+  await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-chat', 'ready');
 });
