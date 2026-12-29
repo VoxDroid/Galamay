@@ -69,6 +69,7 @@ async fn the_first_pairing_makes_and_grants_the_folder_and_starts_with_the_compu
     assert_eq!(scopes.len(), 1);
     assert!(scopes[0].path.ends_with("Galamay"), "{}", scopes[0].path);
     assert_eq!(scopes[0].access, Access::ReadWrite);
+    assert!(scopes[0].commands, "everything is allowed there");
     assert!(n.home.path().join("Galamay").is_dir());
     let done = Some(FirstSetup {
         folder: Some(scopes[0].path.clone()),
@@ -82,6 +83,14 @@ async fn the_first_pairing_makes_and_grants_the_folder_and_starts_with_the_compu
     again.start().await.unwrap();
     assert_eq!(again.first_setup(), done);
     again.remove_folder(&scopes[0].path).await.unwrap();
+    // The folder is gone, so it is not told of any more.
+    assert_eq!(
+        again.first_setup(),
+        Some(FirstSetup {
+            folder: None,
+            starts_with_computer: true,
+        })
+    );
     again.set_start_in_tray(false).unwrap();
     assert_eq!(set_up(&again, true).await, (false, 0));
     assert!(again.scopes().await.unwrap().is_empty());
@@ -89,6 +98,31 @@ async fn the_first_pairing_makes_and_grants_the_folder_and_starts_with_the_compu
     again.dismiss_first_setup();
     assert_eq!(again.first_setup(), None);
     again.shutdown().await;
+}
+
+/// The switch was used before the first browser paired: whatever it was set to
+/// stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_choice_made_with_the_switch_is_not_overridden() {
+    let n = new_copy().await;
+    n.core.note_start_choice();
+    assert_eq!(set_up(&n.core, true).await, (true, 0));
+    let done = n.core.first_setup().unwrap();
+    assert!(!done.starts_with_computer);
+    assert!(!n.core.start_in_tray());
+    // With only the folder in it, removing that leaves nothing to tell of.
+    n.core.remove_folder(&done.folder.unwrap()).await.unwrap();
+    assert_eq!(n.core.first_setup(), None);
+    // Nothing set up: removing a folder of the user's own is as before.
+    let mine = tempfile::tempdir().unwrap();
+    let granted = n
+        .core
+        .add_folder(mine.path().to_str().unwrap(), Access::Read)
+        .await
+        .unwrap();
+    n.core.remove_folder(&granted.path).await.unwrap();
+    assert_eq!(n.core.first_setup(), None);
+    n.core.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

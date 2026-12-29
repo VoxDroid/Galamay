@@ -509,7 +509,12 @@ mod tests {
             command: None,
             place: scratch.place(),
         });
-        let e = crate::commands::set_start_at_login(app.state(), true).unwrap_err();
+        let data = tempfile::tempdir().unwrap();
+        app.manage(crate::core::AppCore::new(
+            data.path(),
+            crate::core::CoreOptions::default(),
+        ));
+        let e = crate::commands::set_start_at_login(app.state(), app.state(), true).unwrap_err();
         assert!(
             e.to_string()
                 .starts_with("The system did not let Galamay add itself"),
@@ -594,6 +599,43 @@ mod tests {
         assert!(turn_on(app.handle()));
         assert!(app.state::<Autostart>().is_on());
         assert!(!turn_on(app.handle()), "it was on already");
+    }
+
+    /// The window's own switch is the user's word, and the window is told that
+    /// Galamay turned it on only while it is on.
+    #[test]
+    fn the_switch_counts_as_the_users_choice_and_a_setup_no_longer_so_is_not_told() {
+        use crate::store::{FirstSetup, PREFS_FILE};
+        let app = tauri::test::mock_app();
+        let scratch = Scratch::new();
+        app.manage(scratched(&scratch));
+        let data = tempfile::tempdir().unwrap();
+        let done = r#"{"first_setup":{"folder":null,"starts_with_computer":true}}"#;
+        std::fs::write(data.path().join(PREFS_FILE), done).unwrap();
+        app.manage(crate::core::AppCore::new(
+            data.path(),
+            crate::core::CoreOptions::default(),
+        ));
+        let told = || {
+            tauri::async_runtime::block_on(crate::commands::snapshot(app.state(), app.state()))
+                .unwrap()
+                .first_setup
+        };
+        // It is off: there is nothing left to tell of.
+        assert_eq!(told(), None);
+        crate::commands::set_start_at_login(app.state(), app.state(), true).unwrap();
+        assert_eq!(
+            told(),
+            Some(FirstSetup {
+                folder: None,
+                starts_with_computer: true,
+            })
+        );
+        let kept = std::fs::read_to_string(data.path().join(PREFS_FILE)).unwrap();
+        assert!(kept.contains(r#""start_chosen":true"#), "{kept}");
+        // Turned off again, it is no longer told of.
+        crate::commands::set_start_at_login(app.state(), app.state(), false).unwrap();
+        assert_eq!(told(), None);
     }
 
     #[test]

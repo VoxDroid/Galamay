@@ -131,7 +131,7 @@ fn a_setting_that_cannot_be_saved_says_so_and_holds_until_galamay_quits() {
     assert!(core.start_in_tray());
     // Nothing was kept for the next run.
     let again = core_at(data.path());
-    assert_eq!(again.close_window(), CloseWindow::Tray);
+    assert_eq!(again.close_window(), CloseWindow::Ask);
     assert!(again.notify_when_hidden());
     // A mode change does not fail on it either.
     core.note_mode(ApprovalMode::Bypass);

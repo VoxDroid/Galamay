@@ -395,11 +395,11 @@ fn tray_menu<R: Runtime>(
 pub async fn tray_words<R: Runtime>(app: &AppHandle<R>) {
     let core = app.state::<Arc<AppCore>>().inner().clone();
     let tray = app.state::<System<R>>().tray;
-    let (stop, working) = core.at_work().await;
-    core.tray_offers_stop(stop);
+    // At once, with what it offers now: the engine may be busy starting.
     let words = core.native_words().map(Box::new);
+    let stop = core.tray_stop();
     tray(app, TrayAsk::Menu { words, stop });
-    tray(app, TrayAsk::Tooltip(tip_text(&core, working).await));
+    tray_state(app, &core).await;
 }
 
 /// Brings the tray up to what is open and running now.

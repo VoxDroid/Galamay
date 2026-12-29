@@ -89,6 +89,11 @@ pub async fn snapshot(
 ) -> Result<Snapshot, AppError> {
     let mut s = core.snapshot().await;
     s.start_at_login = autostart.is_on();
+    // Told as set up only while it is still so.
+    s.first_setup = s.first_setup.and_then(|mut done| {
+        done.starts_with_computer &= s.start_at_login;
+        done.still()
+    });
     Ok(s)
 }
 
@@ -324,7 +329,13 @@ pub fn set_close_window(core: Core<'_>, value: CloseWindow) -> Result<(), AppErr
 
 /// Turns starting at sign-in on or off. Returns whether it is on now.
 #[tauri::command(rename_all = "snake_case")]
-pub fn set_start_at_login(autostart: State<'_, Autostart>, on: bool) -> Result<bool, AppError> {
+pub fn set_start_at_login(
+    core: Core<'_>,
+    autostart: State<'_, Autostart>,
+    on: bool,
+) -> Result<bool, AppError> {
+    // A new copy does not turn it on after the user has said.
+    core.note_start_choice();
     autostart.set(on)
 }
 

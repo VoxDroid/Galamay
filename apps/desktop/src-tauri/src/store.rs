@@ -1,8 +1,9 @@
 //! The app's own small file in the data folder: `desktop-prefs.json`, which
 //! records what closing the window does (`close_window`: ask every time,
 //! keep running in the tray, or quit), what a new copy still has to set up
-//! or has set up (`setup_due`, `folder_granted`, `first_setup`), whether it
-//! was said once that Galamay goes on in the tray (`tray_notice_seen`), and whether Galamay starts in the tray
+//! or has set up (`setup_due`, `folder_granted`, `start_chosen`,
+//! `first_setup`), whether it was said once that Galamay goes on in the tray
+//! (`tray_notice_seen`), and whether Galamay starts in the tray
 //! when Windows starts it (`start_in_tray`) and whether it shows a Windows
 //! notification when changes wait for an answer while the window is hidden
 //! (`notify_when_hidden`, on unless turned off), and whether the approval
@@ -124,6 +125,13 @@ pub struct FirstSetup {
     pub starts_with_computer: bool,
 }
 
+impl FirstSetup {
+    /// This, unless nothing is left in it to say.
+    pub fn still(self) -> Option<Self> {
+        (self.folder.is_some() || self.starts_with_computer).then_some(self)
+    }
+}
+
 /// User preferences. Fields this version does not know, such as the
 /// `close_notice_seen` that earlier versions wrote, are ignored and dropped
 /// at the next save.
@@ -164,6 +172,10 @@ pub struct Prefs {
     /// The user granted a folder before that.
     #[serde(default)]
     pub folder_granted: bool,
+    /// The user used the switch for starting at sign-in: a new copy leaves it
+    /// as it is.
+    #[serde(default)]
+    pub start_chosen: bool,
     /// It was said once that Galamay goes on in the tray.
     #[serde(default)]
     pub tray_notice_seen: bool,
@@ -198,26 +210,27 @@ impl Default for Prefs {
             look_for_updates: true,
             setup_due: false,
             folder_granted: false,
+            start_chosen: false,
             tray_notice_seen: false,
             first_setup: None,
         }
     }
 }
 
-/// Reads a JSON file. A missing file gives the default; a damaged one is
-/// renamed to `<name>.damaged` and also gives the default.
-fn load<T: DeserializeOwned + Default>(path: &Path) -> T {
+/// Reads a JSON file. `None` when there is none or it cannot be read; a
+/// damaged one is renamed to `<name>.damaged`.
+fn load<T: DeserializeOwned>(path: &Path) -> Option<T> {
     match fs::read(path) {
         Ok(bytes) => match serde_json::from_slice(&bytes) {
-            Ok(v) => v,
+            Ok(v) => Some(v),
             Err(_) => {
                 let mut aside = path.as_os_str().to_owned();
                 aside.push(".damaged");
                 let _ = fs::rename(path, PathBuf::from(aside));
-                T::default()
+                None
             }
         },
-        Err(_) => T::default(),
+        Err(_) => None,
     }
 }
 
@@ -274,7 +287,13 @@ impl PrefsFile {
     pub fn open(dir: &Path) -> Self {
         let path = dir.join(PREFS_FILE);
         let first = !path.exists();
-        let prefs: Prefs = load(&path);
+        let read: Option<Prefs> = load(&path);
+        // A file that is there and cannot be read may have said to ask.
+        let lost = !first && read.is_none();
+        let mut prefs = read.unwrap_or_default();
+        if lost {
+            prefs.close_window = CloseWindow::Ask;
+        }
         let mut p = Self {
             kept: prefs.clone(),
             prefs,
@@ -418,7 +437,12 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         fs::write(d.path().join(PREFS_FILE), b"{not json").unwrap();
         let p = PrefsFile::open(d.path());
-        assert_eq!(p.prefs, Prefs::default());
+        // What it had chosen for closing is not known, so it asks.
+        let want = Prefs {
+            close_window: CloseWindow::Ask,
+            ..Prefs::default()
+        };
+        assert_eq!(p.prefs, want);
         assert!(d.path().join(format!("{PREFS_FILE}.damaged")).exists());
     }
 
@@ -462,7 +486,7 @@ mod tests {
         assert!(p.save());
         assert_eq!(
             fs::read_to_string(d.path().join(PREFS_FILE)).unwrap(),
-            r#"{"close_window":"tray","start_in_tray":false,"notify_when_hidden":true,"bypass_on":false,"look":{"style":"lively","text":"medium","theme":"system","spacing":"roomy"},"language":null,"look_for_updates":true,"setup_due":true,"folder_granted":false,"tray_notice_seen":false,"first_setup":null}"#
+            r#"{"close_window":"tray","start_in_tray":false,"notify_when_hidden":true,"bypass_on":false,"look":{"style":"lively","text":"medium","theme":"system","spacing":"roomy"},"language":null,"look_for_updates":true,"setup_due":true,"folder_granted":false,"start_chosen":false,"tray_notice_seen":false,"first_setup":null}"#
         );
         p.prefs.start_in_tray = true;
         assert!(p.save());

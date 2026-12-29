@@ -93,6 +93,23 @@ fn stop_everything_with_nothing_to_stop_it_with_shows_the_window() {
     assert_eq!(menus(&m.fakes.asked()), [false]);
 }
 
+#[test]
+fn the_menu_is_in_the_windows_language_while_the_engine_is_still_busy() {
+    let m = Mock::new();
+    let words = crate::notify::tests::words();
+    tauri::async_runtime::block_on(m.core.use_language("de".into(), Some(words.clone())));
+    let held = tauri::async_runtime::block_on(m.core.hold_engine());
+    let app = m.app.handle().clone();
+    let done = tauri::async_runtime::spawn(async move { tray_words(&app).await });
+    let menu = TrayAsk::Menu {
+        words: Some(Box::new(words)),
+        stop: false,
+    };
+    assert!(until(|| m.fakes.asked() == [Asked::Tray(menu.clone())]));
+    drop(held);
+    tauri::async_runtime::block_on(done).unwrap();
+}
+
 /// The menu is a list in memory until a tray icon holds it; elsewhere than on
 /// Windows it needs the desktop's own library on the main thread.
 #[cfg(windows)]
@@ -127,6 +144,8 @@ fn the_first_time_in_the_tray_it_is_said_once_that_galamay_goes_on() {
     to_tray(app);
     assert_eq!(m.fakes.take(), []);
     let _view = m.window();
+    // It is about where the window went, not news: said with the switch off.
+    m.core.set_notify_when_hidden(false).unwrap();
     to_tray(app);
     let said = "Galamay is still running here. Quit it from this icon.";
     assert_eq!(m.fakes.take(), [hide(), Asked::Notify(said.into())]);

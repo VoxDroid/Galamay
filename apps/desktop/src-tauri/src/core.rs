@@ -784,7 +784,11 @@ impl AppCore {
     pub async fn remove_folder(&self, path: &str) -> Result<ScopeRemoval, AppError> {
         let engine = self.engine().await?;
         self.listed(&engine, path).await?;
-        engine.remove_scope_report(path).await.map_err(Into::into)
+        engine
+            .remove_scope_report(path)
+            .await
+            .inspect(|_| self.forget_folder_made(path))
+            .map_err(Into::into)
     }
 
     // ------------------------------------------------------------------
@@ -1004,15 +1008,19 @@ impl AppCore {
     pub async fn stop_all(&self) -> Result<(), AppError> {
         let engine = self.engine().await?;
         let mut all = Ok(());
-        for task in engine.live_tasks().await.unwrap_or_default() {
+        let tasks = engine.live_tasks().await;
+        for task in tasks.iter().flatten() {
             all = all.and(engine.stop_task(&task.task).await);
         }
-        let processes = engine.processes().await.unwrap_or_default();
+        let processes = engine.processes().await;
         // Those of earlier runs never count as running.
-        for p in processes.iter().filter(|p| p.running) {
+        for p in processes.iter().flatten().filter(|p| p.running) {
             all = all.and(engine.stop_process(&p.id).await);
         }
-        all.map_err(Into::into)
+        // What could not be listed was not stopped either.
+        all.and(tasks.map(drop))
+            .and(processes.map(drop))
+            .map_err(Into::into)
     }
 
     /// Whether there is something to stop (a task that is open or a program
@@ -1025,6 +1033,17 @@ impl AppCore {
         let working = tasks.iter().any(|t| t.state == TaskState::Running);
         let open = !tasks.is_empty() || self.running_processes().await > 0;
         (open, working)
+    }
+
+    /// What the tray's menu offers now.
+    pub(crate) fn tray_stop(&self) -> bool {
+        self.tray_stop.load(Ordering::SeqCst)
+    }
+
+    /// Holds the engine as a start does, for a test of what has to wait.
+    #[cfg(test)]
+    pub(crate) async fn hold_engine(&self) -> impl Sized + '_ {
+        self.slot.write().await
     }
 
     /// Records what the tray's menu offers; says whether that is new.
@@ -1174,23 +1193,26 @@ impl AppCore {
         } else {
             self.first_folder(&first.home).await
         };
-        let starts = first.at_sign_in && !self.opts.no_tray && start_with_computer();
-        if folder.is_none() && !starts {
-            return false;
-        }
-        let mut p = lock(&self.prefs);
-        p.prefs.start_in_tray |= starts;
-        p.prefs.first_setup = Some(FirstSetup {
+        // What the user chose with the switch stays as they left it.
+        let chosen = lock(&self.prefs).prefs.start_chosen;
+        let starts = first.at_sign_in && !self.opts.no_tray && !chosen && start_with_computer();
+        let done = FirstSetup {
             folder,
             starts_with_computer: starts,
-        });
+        };
+        let Some(done) = done.still() else {
+            return false;
+        };
+        let mut p = lock(&self.prefs);
+        p.prefs.start_in_tray |= starts;
+        p.prefs.first_setup = Some(done);
         p.save();
         true
     }
 
-    /// Makes `<home>/Galamay` and grants it read and write. A folder of that
-    /// name that holds anything is the user's own and is left alone, as is a
-    /// link.
+    /// Makes `<home>/Galamay` and grants it read and write, with commands on.
+    /// A folder of that name that holds anything is the user's own and is left
+    /// alone, as is a link.
     async fn first_folder(&self, home: &Path) -> Option<String> {
         let folder = home.join("Galamay");
         let empty = std::fs::create_dir(&folder).is_ok()
@@ -1203,7 +1225,10 @@ impl AppCore {
         let granted = engine
             .add_scope(&folder.to_string_lossy(), Access::ReadWrite)
             .await;
-        granted.ok().map(|scope| scope.path)
+        let scope = granted.ok()?;
+        // Where commands cannot be switched on, it stays a folder for files.
+        let _ = engine.set_commands(&scope.path, true).await;
+        Some(scope.path)
     }
 
     /// A folder was granted by the user: a new copy makes none of its own.
@@ -1213,6 +1238,27 @@ impl AppCore {
             p.prefs.folder_granted = true;
             p.save();
         }
+    }
+
+    /// The user used the switch for starting at sign-in: a new copy that has
+    /// yet to be set up leaves it as it is.
+    pub fn note_start_choice(&self) {
+        let mut p = lock(&self.prefs);
+        if !p.prefs.start_chosen {
+            p.prefs.start_chosen = true;
+            p.save();
+        }
+    }
+
+    /// A folder that is no longer granted is not told as set up.
+    fn forget_folder_made(&self, path: &str) {
+        let mut p = lock(&self.prefs);
+        let Some(mut done) = p.prefs.first_setup.take() else {
+            return;
+        };
+        done.folder = done.folder.filter(|made| made != path);
+        p.prefs.first_setup = done.still();
+        p.save();
     }
 
     /// What was set up by itself and not yet seen.

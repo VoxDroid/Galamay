@@ -26,6 +26,29 @@ fn a_new_copy_goes_to_the_tray_and_one_used_before_goes_on_asking() {
 }
 
 #[test]
+fn a_file_that_cannot_be_read_asks_before_the_window_goes_anywhere() {
+    // Damaged, on a copy that was used.
+    let d = tempfile::tempdir().unwrap();
+    fs::write(d.path().join("journal.db"), b"").unwrap();
+    fs::write(d.path().join(PREFS_FILE), br#"{"close_window":"qu"#).unwrap();
+    assert_eq!(
+        PrefsFile::open(d.path()).prefs.close_window,
+        CloseWindow::Ask
+    );
+    // And at the next start, the damaged file now set aside.
+    assert_eq!(
+        PrefsFile::open(d.path()).prefs.close_window,
+        CloseWindow::Ask
+    );
+    // There and not readable at all.
+    let d = tempfile::tempdir().unwrap();
+    fs::create_dir(d.path().join(PREFS_FILE)).unwrap();
+    let p = PrefsFile::open(d.path());
+    assert_eq!(p.prefs.close_window, CloseWindow::Ask);
+    assert!(!p.prefs.setup_due);
+}
+
+#[test]
 fn a_new_copy_without_a_tray_asks_and_an_older_one_keeps_its_choice() {
     let new = tempfile::tempdir().unwrap();
     let mut p = PrefsFile::open(new.path());
