@@ -211,6 +211,12 @@ async fn a_copy_used_before_and_one_that_may_set_up_nothing_do_nothing() {
     core.start().await.unwrap();
     assert_eq!(set_up(&core, true).await, (false, 0));
     assert!(!home.path().join("Galamay").exists());
+    // Nor is anything noted of a folder it is given.
+    let mine = tempfile::tempdir().unwrap();
+    let path = mine.path().to_str().unwrap();
+    core.add_folder(path, Access::Read).await.unwrap();
+    let kept = std::fs::read_to_string(data.path().join(PREFS_FILE)).unwrap();
+    assert!(!kept.contains(r#""folder_granted":true"#), "{kept}");
     core.shutdown().await;
     // Tests and builds of a developer: the first pairing passes unused.
     let data = tempfile::tempdir().unwrap();

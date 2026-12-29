@@ -206,6 +206,10 @@ fn a_task_that_paused_is_told_while_the_window_is_hidden_and_a_click_opens_home(
     };
     assert!(task_notice(&other, &mut TaskTimes::default(), None).is_none());
     assert!(task_notice(&UiEvent::Resync, &mut TaskTimes::default(), None).is_none());
+    // What quitting ends is not told.
+    tauri::async_runtime::block_on(m.core.shutdown());
+    pumped(&m, vec![state_of("d", TaskState::Paused)]);
+    assert_eq!(notified(&m), []);
 }
 
 fn drop_of(paths: &[&str]) -> WindowEvent {
@@ -327,4 +331,7 @@ fn the_first_pairing_of_a_new_copy_is_set_up_once_and_the_window_reads_it() {
     told.lock().unwrap().clear();
     pumped(&m, paired());
     assert_eq!(*told.lock().unwrap(), ["engine"], "once ever");
+    // The window says it was seen.
+    commands::dismiss_first_setup(m.app.state());
+    assert_eq!(m.core.first_setup(), None);
 }

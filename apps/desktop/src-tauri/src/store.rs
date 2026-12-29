@@ -367,17 +367,17 @@ mod tests {
         fs::create_dir(&file).unwrap();
         let mut p = PrefsFile::open(d.path());
         assert!(!p.prefs.start_in_tray);
-        p.prefs.close_window = CloseWindow::Tray;
+        p.prefs.close_window = CloseWindow::Quit;
         assert!(!p.save());
         // Still not: the change holds.
         p.look_again(d.path());
-        assert_eq!(p.prefs.close_window, CloseWindow::Tray);
+        assert_eq!(p.prefs.close_window, CloseWindow::Quit);
         // The user repaired it.
         fs::remove_dir(&file).unwrap();
         fs::rename(&away, &file).unwrap();
         p.look_again(d.path());
         for p in [p, PrefsFile::open(d.path())] {
-            assert_eq!(p.prefs.close_window, CloseWindow::Tray);
+            assert_eq!(p.prefs.close_window, CloseWindow::Quit);
             assert!(p.prefs.start_in_tray);
             assert_eq!(p.prefs.language.as_deref(), Some("de"));
         }

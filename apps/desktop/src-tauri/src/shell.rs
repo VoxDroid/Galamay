@@ -737,8 +737,10 @@ pub(crate) async fn pump<R: Runtime>(
             tray_state(&app, &core).await;
         }
         let system = app.state::<System<R>>();
+        // Quitting ends what is open, which is no news.
         if let Some((text, open)) = notice
             && hidden(&app)
+            && !core.is_quitting()
             && core.notify_when_hidden()
         {
             let shown = app.clone();

@@ -1008,7 +1008,8 @@ impl AppCore {
             all = all.and(engine.stop_task(&task.task).await);
         }
         let processes = engine.processes().await.unwrap_or_default();
-        for p in processes.iter().filter(|p| p.running && !p.earlier) {
+        // Those of earlier runs never count as running.
+        for p in processes.iter().filter(|p| p.running) {
             all = all.and(engine.stop_process(&p.id).await);
         }
         all.map_err(Into::into)
