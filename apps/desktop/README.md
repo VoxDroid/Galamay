@@ -32,16 +32,18 @@ unpacked inside a repository is not committed with it.
   starts unpaired and says on Home that the extension has to
   pair again.
 - `desktop-prefs.json`: what closing the window does, whether Galamay
-  starts in the tray when it starts at sign-in, and whether it notifies while
-  the window is closed, as
-  `{"close_window":"ask","start_in_tray":false,"notify_when_hidden":true,"bypass_on":false,"look":{"style":"lively","text":"medium","theme":"system","spacing":"roomy"},"language":"en","look_for_updates":true}`
+  starts in the tray when it starts at sign-in, whether it notifies while
+  the window is closed, and what a new copy still has to set up or has set up
+  (see A new copy), as
+  `{"close_window":"tray","start_in_tray":false,"notify_when_hidden":true,"bypass_on":false,"look":{"style":"lively","text":"medium","theme":"system","spacing":"roomy"},"language":"en","look_for_updates":true,"setup_due":false,"folder_granted":false,"tray_notice_seen":false,"first_setup":null}`
   (`language` is `null` when it follows the system; `close_window` is `"ask"`, `"tray"` or `"quit"`; see Closing the window,
-  Starting at sign-in, Notification and Approval mode below). A missing
-  field reads as `"ask"`, `false`, `true` and `false`. A file that cannot be
-  read is renamed to `desktop-prefs.json.damaged` and the app starts from
-  those. The `close_notice_seen` that earlier versions wrote is ignored, so
-  the app asks again until a choice is remembered or set, and it is dropped
-  the next time the file is saved.
+  Starting at sign-in, Notification and Approval mode below). A new copy
+  writes `"tray"`; a file without the field is from an earlier version and
+  reads as `"ask"`. A file that cannot be read is renamed to
+  `desktop-prefs.json.damaged` and the app starts from the values of a new
+  file, with nothing left to set up. The `close_notice_seen` that earlier
+  versions wrote is ignored, so such a copy asks again until a choice is
+  remembered or set, and it is dropped the next time the file is saved.
 - `desktop-tasks.json`: written by earlier versions of this app, which kept
   their own copy of task goals and states. This version neither reads,
   writes nor deletes it; the history comes from the engine alone. Tasks that
@@ -80,19 +82,30 @@ unless that is turned off under Settings, About. It installs only when the
 user says so, and only an installer signed with the project's key. Every
 other build has no updater and says so. See `docs/releasing.md`.
 
+## The window's size, zoom and drop
+
+The window opens at 1120 by 820, never larger than what the screen leaves
+free, and can be made as small as 720 by 480. The browser engine's zoom keys
+are on (Ctrl with plus, minus or 0, and the wheel); on Linux and macOS they
+are Tauri's and need the one permission the window has besides Galamay's own
+commands, to set its zoom. A folder or file dropped on the window is told to
+the page by its path, the first item only; nothing is read or granted by that.
+
 ## Closing the window
 
 While the engine runs, closing the window does what Settings says under
 "When you close the window":
 
-- **Ask every time** (the default): the window asks whether to keep
+- **Ask every time**: the window asks whether to keep
   running in the tray or quit. A "Remember my choice and stop asking" box,
   never ticked beforehand, makes the answer the setting. **Cancel**, or
   Escape, closes the question, leaves the window open and keeps nothing. If
   the window's page has not loaded, there is no question and the window
   hides.
-- **Keep running in the tray**: the window hides; the engine keeps running
-  and the tray icon opens the window again.
+- **Keep running in the tray** (what a new copy does): the window hides; the
+  engine keeps running and the tray icon opens the window again. The first
+  time ever, a notification says "Galamay is still running here. Quit it from
+  this icon."
 - **Quit Galamay**: Galamay quits.
 
 While the engine is not running (it failed to start, or has stopped),
@@ -100,6 +113,37 @@ closing the window always quits. **Quit Galamay** in the tray menu always
 quits. A change in Settings is saved at once; if the file cannot be
 written, the change holds until Galamay quits and the screen says so.
 Settings also shows the keys, the app's version and the data folder.
+
+A copy used before 0.5 keeps what it had. On a Linux desktop that shows no
+tray icon (nothing on the session bus hosts status notifier items, or that
+cannot be asked with `dbus-send`), a new copy asks every time instead, and
+nothing is said of a tray.
+
+## The tray
+
+The tray menu has **Open Galamay** and **Quit Galamay**, and while a task is
+open or a program of the AI runs, **Stop everything**: every open task is
+stopped and then every running program, one that cannot be stopped does not
+keep the others going, and the window opens if anything failed. The tooltip
+says how many requests wait, the approval mode, how many programs run and,
+while a task is running, that the AI is working.
+
+## A new copy
+
+A copy is new when its data folder has neither `desktop-prefs.json` nor
+`journal.db` at the first start. When its first browser has paired, once
+ever:
+
+- if no folder was ever granted, Galamay makes `Galamay` in your home folder
+  and grants it read and write. A `Galamay` there that holds anything, or
+  is a link, is left alone;
+- it turns on starting with the computer, hidden in the tray (see Starting at
+  sign-in), unless the copy is portable or the desktop shows no tray.
+
+Neither is done by a debug build, or a copy that is not portable and was given
+its data folder with `--data-dir=` or `GALAMAY_DATA_DIR`. What cannot be done
+is left out without a word. The window is told what was done until you dismiss
+it, and removing the folder or turning the setting off is final.
 
 ## Starting at sign-in
 
@@ -145,6 +189,12 @@ so "Copied" says the write was accepted, not read back. Galamay never clears the
 never logs what it copied, a pairing code included.
 
 ## Notification
+
+While the window is hidden, a task that ended after more than 30 seconds, or
+failed after that long, and a task that paused are each said once: "The AI
+finished a task.", "A task of the AI stopped early.", "A task of the AI is
+paused. Open Galamay to see why." No request and no path is named, and a click
+opens Home. A task you stopped is not said.
 
 While the window is hidden and more changes wait for an answer than
 before, the system shows a notification from Galamay: "2 changes wait for your
