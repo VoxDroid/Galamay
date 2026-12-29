@@ -51,23 +51,25 @@ unpacked inside a repository is not committed with it.
 
 ## The window
 
-The window draws its own title bar and has five places: Home, Approvals,
-History, Folders and Settings. Everything else is a page behind Settings.
+The window draws its own title bar. Settings has six rows: General, Browser
+(pairing and the chat sites), Permissions, Advanced, Help and About.
 The arm on Home and the tag it holds are `src/lib/components/Stage.svelte`
-(when it moves: `src/lib/stage.ts`; its shape: `design/arm`). Settings, Look
-sets the movement (lively, still, or simple without the arm), the text size,
-the colours, the spacing and the language; see the Look section of
+(when it moves: `src/lib/stage.ts`; its shape: `design/arm`). Settings,
+General sets the movement (lively, still, or simple without the arm), the text
+size, the colours, the spacing and the language; see the Look section of
 `docs/design.md` and `docs/translating.md`.
 
-Pages behind Settings that the sections below do not describe:
+Pages that the sections below do not describe:
 
 - **Scheduled messages**: messages sent into an open chat at a set time
   (protocol section 12).
 - **Skills**: the skills, saved prompts, your own commands, roles and hooks.
-- **Privacy and web**: masking, the access of new chats, folder notes,
-  instruction files and the web tools.
-- **For developers**: the extra tools, the tool server for other programs and
-  the control server (protocol sections 10 and 11).
+- **Settings, Permissions**: the approval mode, what always asks, the access of
+  new chats, masking, the web tools and the command rules.
+- **Settings, Advanced**, in closed groups: the AI's programs, results and
+  attachments, instruction files and folder notes, the tool server for other
+  programs and the control server (protocol sections 10 and 11). A group's
+  closed line says what in it is not as shipped.
 
 On Home, each chat has switches for asking other chats and for taking work from
 them (protocol section 13).
@@ -99,11 +101,11 @@ While the engine is not running (it failed to start, or has stopped),
 closing the window always quits. **Quit Galamay** in the tray menu always
 quits. A change in Settings is saved at once; if the file cannot be
 written, the change holds until Galamay quits and the screen says so.
-Settings also shows the keys, the app's version and the data folder.
+The choices are under Settings, General.
 
 ## Starting at sign-in
 
-Settings, under "When you sign in":
+Settings, General, under "Startup":
 
 - **Start Galamay when you sign in to your computer** adds, on Windows, a
   value to
@@ -149,8 +151,8 @@ never logs what it copied, a pairing code included.
 While the window is hidden and more changes wait for an answer than
 before, the system shows a notification from Galamay: "2 changes wait for your
 answer." It says how many and nothing else, no file or folder name. A click
-on it while it is on screen opens the window at Approvals (not on macOS). Settings, under
-"While the window is closed", turns it off (`notify_when_hidden`). It is
+on it while it is on screen opens the window at Approvals (not on macOS). Settings,
+General, under "Notifications", turns it off (`notify_when_hidden`). It is
 shown from the app's Rust side with `tauri-winrt-notification`, and with
 `notify-rust` on Linux and macOS; the
 window's page has no permission to show notifications. Windows shows it
@@ -171,7 +173,7 @@ the folder is deleted. Afterwards the screen shows what is true now, from
 
 ## Approval mode
 
-Settings, under "Approval mode", sets the engine's mode (protocol section 7,
+Settings, Permissions, under "Approval mode", sets the engine's mode (protocol section 7,
 "Approval modes"), each with one line saying what it lets go ahead without
 asking:
 
@@ -189,33 +191,34 @@ asking:
   After the AI has read a file's content, changes in places where programs
   run files by themselves (such as .git, .vscode, build and test
   configuration, scripts) ask too. Commands ask, unless one of your rules allows them.
-- **Bypass**: nothing asks, commands included, except the clipboard and
-  screenshots. Blocked folders stay blocked,
-  file changes can be undone, commands cannot. Galamay goes back to Manual
-  when it restarts.
+- **Bypass**: nothing asks, commands included, except the clipboard,
+  screenshots and commands that would wipe a disk or your home folder.
+  Blocked folders stay blocked, file changes can be undone, commands cannot.
 
-Under the modes: "In every mode, file changes happen only inside folders you
-granted and can still be undone. Commands run only in folders where you
-turned them on, are not limited to your granted folders, and cannot be
-undone." (The engine's earlier sentence, "everything can still be undone",
-stopped being true with commands.)
+Under the modes the page lists what always asks and, folded, the exact rules.
 
 Lowering the mode takes effect at once; the engine then offers again any
-waiting calls the higher mode would have let run. Going up to Accept edits
-takes effect at once when nothing waits for an answer. Raising it to Auto or
-Bypass, or to Accept edits while changes wait, asks first, like the close question: the focus starts
-on **Cancel**, and Cancel or Escape change nothing. If changes wait for an
-answer, the question says how many of them will then run at once, as the
-engine counts them (`Engine::would_run_without_asking`). If the engine
-cannot save a raise, the mode stays as it was and the question says so.
+waiting calls the higher mode would have let run. Raising it takes effect at
+once when nothing waits for an answer. While changes wait, a raise asks
+first: the focus starts on **Cancel**, Cancel or Escape change nothing, and
+the question says how many of them will then run at once, as the engine
+counts them (`Engine::would_run_without_asking`). If the engine cannot save a
+raise, the mode stays as it was and the question says so.
 
-The Approvals screen always shows the mode in force with its line, and the
-tray icon's tooltip names it. While Bypass is on, a band on every screen
-says so, with **Back to Manual**. The app keeps `bypass_on` in
-`desktop-prefs.json` while Bypass is on; when Galamay next starts, the
-engine is in Manual and the window says once that the mode is back to
-Manual. The browser extension can only lower the mode; when it does, the
-window shows the new mode at once and says that the extension changed it.
+The tray icon's tooltip names the mode in force. The browser extension can
+only lower the mode; when it does, the window shows the new mode at once and
+says that the extension changed it.
+
+## Approvals
+
+A request shows what happens and where, then the lines that change, then the
+buttons; why it asks, the kind of change and whether it can be undone are
+behind **Why**, which starts open while the mode is Bypass. A command shows
+its exact line once, its folder and its risk, with the program, arguments and
+times folded. **Deny** says how many listed changes after it are skipped with
+it. One box per request stops it asking again for changes that only create,
+copy or move. After an answer the focus goes to the next card or the heading,
+without scrolling.
 
 ## Keyboard
 
@@ -345,7 +348,7 @@ question before anything starts.
 
 ## Attachments
 
-Settings, under "Attachments", kept by the engine in
+Settings, Advanced, under "Results and attachments", kept by the engine in
 `attachment-settings.json`: **Send long results as an attached text file**
 (off by default) and **Let the AI attach files to the chat** (on by
 default), each noting that attachments may count against the chat site's
@@ -357,11 +360,9 @@ About shows the version, "Developed by VoxDroid", the project's address
 (opened in the default browser only when clicked, through a fixed address
 in the app), the licence (MIT or Apache 2.0), the data folder with Copy, and
 the updates: the only request the app makes by itself is its look for a newer
-version on GitHub, and it can be turned off there. Help, named "How to use
-Galamay", has the first steps with what is done already, requests to copy and
-try, and short answers on pairing, folders, approvals and modes, commands and
-processes, tool servers, History and Undo, and what to do when a chat site
-changed.
+version on GitHub, and it can be turned off there. Help has the first steps
+with what is done already, requests to copy and try, the keys, and short
+answers folded by their titles.
 
 ## History filter
 

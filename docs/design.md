@@ -241,7 +241,7 @@ The tag on the arm has room for a few words, so it names files without their fol
 
 ## Look
 
-The desktop app's Look page (Settings, Look) sets how the window looks. Each choice is applied at once and kept in the app's settings file.
+In the desktop app, Settings, General sets how the window looks. Each choice is applied at once and kept in the app's settings file.
 
 | Setting | Choices | What it does |
 | --- | --- | --- |
