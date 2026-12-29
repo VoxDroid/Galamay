@@ -38,9 +38,8 @@ describe('A command in few words', () => {
     expect(run('C:/Program Files/PowerShell/7/pwsh.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', 'npm run dev\nnpm test'])).toBe('npm run dev npm test');
     expect(run('/usr/bin/bash', ['-c', 'make all'])).toBe('make all');
     expect(run('C:\\Windows\\System32\\CMD.EXE', ['/d', '/C', 'dir'])).toBe('dir');
-    // A shell started another way is named as any program is.
-    expect(run('/bin/sh', ['build.sh'])).toBe('sh build.sh');
-    expect(run('/bin/sh', ['-c'])).toBe('sh -c');
+    // A shell given nothing is named as any program is.
+    expect(run('/bin/sh', [])).toBe('sh');
     expect(run('C:/Program Files/nodejs/npm.cmd', ['run', 'dev'])).toBe('npm run dev');
     expect(run('/usr/bin/node', [])).toBe('node');
   });

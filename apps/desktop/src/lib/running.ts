@@ -1,12 +1,8 @@
 // What the Running page says of a program in one line: the command in few
 // words, the folder's name, how it ended and where it can be opened.
+import { programWords } from './programs.ts';
 import { oneLine } from './text.ts';
 import type { ProcessInfo } from './types.ts';
-
-/** Programs whose line is what was typed, not the program and its switches. */
-const SHELLS: ReadonlySet<string> = new Set(['bash', 'cmd', 'dash', 'fish', 'ksh', 'powershell', 'pwsh', 'sh', 'zsh']);
-/** The switch after which a shell takes the line. */
-const LINE_SWITCHES: ReadonlySet<string> = new Set(['-c', '-command', '/c']);
 
 /** The last name of a path, with either separator; the whole of it when there is none. */
 export function folderName(path: string): string {
@@ -14,17 +10,10 @@ export function folderName(path: string): string {
   return names[names.length - 1] ?? path;
 }
 
-/** The command in few words. */
+/** The command in few words, as every page names a program. */
 export function shortCommand(p: ProcessInfo): string {
   // A program of an earlier run is known by its line only.
-  if (p.program === '') return oneLine(p.line);
-  const name = folderName(p.program).replace(/\.(?:bat|cmd|com|exe)$/iu, '');
-  if (SHELLS.has(name.toLowerCase())) {
-    const at = p.args.findIndex((a) => LINE_SWITCHES.has(a.toLowerCase()));
-    const typed = at < 0 ? undefined : p.args[at + 1];
-    if (typed !== undefined) return oneLine(typed);
-  }
-  return oneLine([name, ...p.args].join(' '));
+  return oneLine(p.program === '' ? p.line : programWords(p));
 }
 
 /**
