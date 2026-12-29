@@ -685,6 +685,9 @@ pub struct TaskInfo {
     pub done: u32,
     /// Rows that were undone.
     pub undone: u32,
+    /// Rows that are done and that undo can reverse: not a command, a call
+    /// to a connected server, a note, a commit or a worktree.
+    pub undoable: u32,
 }
 
 /// What recovery found for one interrupted step.

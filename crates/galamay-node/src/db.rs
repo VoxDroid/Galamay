@@ -811,15 +811,18 @@ impl Db {
             "SELECT t.id, t.created_at, t.tainted,
                     (SELECT COUNT(*) FROM journal j WHERE j.task = t.id),
                     (SELECT COUNT(*) FROM journal j WHERE j.task = t.id AND j.status = 'done'),
-                    (SELECT COUNT(*) FROM journal j WHERE j.task = t.id AND j.status = 'undone')
+                    (SELECT COUNT(*) FROM journal j WHERE j.task = t.id AND j.status = 'undone'),
+                    (SELECT COUNT(*) FROM journal j WHERE j.task = t.id AND j.status = 'done'
+                        AND CASE WHEN json_valid(j.data) THEN json_extract(j.data, '$.op') END
+                            NOT IN ('run', 'external', 'note', 'git_commit', 'git_worktree'))
              FROM tasks t ORDER BY t.created_at DESC, t.id",
         )?;
-        type Raw = (String, i64, i64, i64, i64, i64);
+        type Raw = (String, i64, i64, i64, i64, i64, i64);
         let raw: Vec<Raw> = st
             .query_map([], |r| Raw::try_from(r))
             .and_then(Iterator::collect)?;
         let mut out = Vec::new();
-        for (id, created_at, tainted, steps, done, undone) in raw {
+        for (id, created_at, tainted, steps, done, undone, undoable) in raw {
             let remembered = self.task_state(&id)?.remembered;
             let n = |v: i64| u32::try_from(v).unwrap_or(u32::MAX);
             out.push(TaskInfo {
@@ -830,6 +833,7 @@ impl Db {
                 steps: n(steps),
                 done: n(done),
                 undone: n(undone),
+                undoable: n(undoable),
             });
         }
         Ok(out)
