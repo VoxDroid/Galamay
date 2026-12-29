@@ -550,6 +550,8 @@ export interface ProcessInfo {
   running: boolean;
   /** Its state in plain words. */
   state: string;
+  /** How it ended; absent while it runs, and for an earlier run's that was left running. */
+  ended?: 'ok' | 'failed' | 'stopped' | null;
   exit_code: number | null;
   /** Milliseconds since 1970. */
   started_at: number;
@@ -573,10 +575,6 @@ export interface ProcessInfo {
   takes_input?: boolean;
   detached: boolean;
   earlier: boolean;
-  /** The command in few words, when the engine says it: for a line of a shell, the line. */
-  short?: string | null;
-  /** How it ended, when the engine says it; null while it runs. */
-  ended?: 'ok' | 'failed' | 'stopped' | null;
 }
 
 /** Lines of a process's output; each `<n> <o|e> <seconds>| <text>`. */

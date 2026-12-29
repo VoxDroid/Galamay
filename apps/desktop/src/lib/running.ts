@@ -16,7 +16,6 @@ export function folderName(path: string): string {
 
 /** The command in few words. */
 export function shortCommand(p: ProcessInfo): string {
-  if (p.short) return oneLine(p.short);
   // A program of an earlier run is known by its line only.
   if (p.program === '') return oneLine(p.line);
   const name = folderName(p.program).replace(/\.(?:bat|cmd|com|exe)$/iu, '');

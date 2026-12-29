@@ -45,8 +45,7 @@ describe('A command in few words', () => {
     expect(run('/usr/bin/node', [])).toBe('node');
   });
 
-  it('is what the engine says, or the line of a program from an earlier run', () => {
-    expect(shortCommand(proc({ short: 'npm   run dev' }))).toBe('npm run dev');
+  it('is the line of a program from an earlier run', () => {
     expect(shortCommand(proc({ program: '', args: [], line: 'python  serve.py' }))).toBe('python serve.py');
   });
 
@@ -159,7 +158,7 @@ describe('A row at rest', () => {
   });
 
   it('shows a command and a folder of an AI as text', async () => {
-    const { target } = await screen([proc({ short: HOSTILE.html, cwd: HOSTILE.rtl })]);
+    const { target } = await screen([proc({ program: '', line: HOSTILE.html, cwd: HOSTILE.rtl })]);
     expect(injected(target)).toEqual([]);
     expect(text(byTestId(target, 'process-folder'))).toContain('\\u{202E}');
   });
@@ -255,7 +254,6 @@ describe('Scheduled messages under Running', () => {
     const { target } = await screen([], unattended());
     const section = byTestId(target, 'schedules');
     expect(text(section.querySelector('h2'))).toBe('Scheduled');
-    expect(absent(section, 'schedules-back')).toBe(true);
     expect(absent(section, 'schedules-empty')).toBe(true);
     expect(section.querySelector('.explain')).toBeNull();
     expect(section.querySelector('ul')).toBeNull();
@@ -271,15 +269,12 @@ describe('Scheduled messages under Running', () => {
     expect(text(byTestId(target, 'schedule-row'))).toContain('Morning check');
   });
 
-  it('is also a page of its own, with a way back to Running', async () => {
+  it('is also a page of its own', async () => {
     const { app, backend } = await started();
     backend.unattended.mockResolvedValue(unattended());
-    app.screen = 'schedules';
     const { target } = render(SchedulesScreen, { app });
     await settle();
     expect(text(target.querySelector('h1'))).toBe('Scheduled messages');
     expect(text(byTestId(target, 'schedules-empty'))).toBe('No scheduled messages yet.');
-    await press(byTestId(target, 'schedules-back'));
-    expect(app.screen).toBe('processes');
   });
 });

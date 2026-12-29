@@ -2,12 +2,11 @@
   // Messages Galamay sends into a chat at a set time (protocol section 12).
   // Only this window makes or changes them. They stand under Running as one
   // section (`inline`), and as a page of their own, which a notification
-  // opens.
+  // opens; the window's frame leads back from it.
   import type { AppState } from '../lib/state.svelte.ts';
   import type { ChatAccess, ScheduleInfo, When } from '../lib/types.ts';
   import ChatName from '../lib/components/ChatName.svelte';
   import SafeText from '../lib/components/SafeText.svelte';
-  import Glyph from '../lib/components/Glyph.svelte';
   import Alert from '../lib/components/Alert.svelte';
   import { chatWords } from '../lib/chat.ts';
   import { SCHEDULE_WORDS as WORDS, UPDATE_EXTENSION, WEEKDAYS, lastRunWords, scheduleWords, whenMs } from '../lib/text.ts';
@@ -126,9 +125,6 @@
   {#if inline}
     <h2 id="schedules-title" class="display d1">{WORDS.section}</h2>
   {:else}
-    <div>
-      <button type="button" class="text-btn" data-testid="schedules-back" onclick={() => (app.screen = 'processes')}><span class="left"><Glyph name="expand" size={16} /></span>{` ${tr('Running')}`}</button>
-    </div>
     <h1 id="schedules-title" class="display d2">{WORDS.title}</h1>
   {/if}
   <!-- Under Running the rules are said where they matter: beside the form. -->
@@ -261,11 +257,6 @@
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: var(--gm-space-4);
-  }
-
-  .left {
-    display: inline-grid;
-    transform: rotate(90deg);
   }
 
   .explain {
