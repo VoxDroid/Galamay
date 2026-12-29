@@ -9,6 +9,7 @@
  */
 import type { AdapterState, Card, EngineActivityKind, TaskActivity, TaskState } from './protocol.ts';
 import { say, tr, trMark, type Key } from '../generated/i18n/tr.ts';
+import { toolWords } from './tool-words.ts';
 
 export const ACTIVITY_KINDS = ['approval', 'running', 'typing', 'ai', 'held', 'paused'] as const;
 export type ActivityKind = (typeof ACTIVITY_KINDS)[number];
@@ -96,8 +97,8 @@ export const FILE_WAITING_WORDS = trMark('Galamay types nothing until you send t
 /** The line with the chip's `not connected` once the extension was reloaded, updated or removed under the open page. */
 export const RELOAD_WORDS = trMark('Reload this page to use Galamay here');
 
-/** The slim line shown with the chip while a call runs. */
-export const STILL_WORKING = trMark('Galamay is still working on this. You can wait, or send a message: the results will follow it.');
+/** What a click on the chip says where the browser lets no page open the side panel (Firefox). */
+export const CLICK_ICON_WORDS = trMark('Click the Galamay icon');
 
 /** The pause the extension can help with: its text was typed but never went out. */
 const NOT_SENT = /\(not_sent\)/;
@@ -192,13 +193,18 @@ export function elapsedText(ms: number): string {
   return tr('{m} min {s} s', { m: String(m), s: String(s % 60) });
 }
 
-/** The line of a running call: the app's words, else the call, else the word alone. */
-function runningWords(a: Activity): string {
+/**
+ * The line of a running call: the app's words, else the call, else the word
+ * alone. `bare`: the state is already said beside it, so the call stands alone.
+ */
+function runningWords(a: Activity, bare: boolean): string {
   if (a.text !== undefined) return say(a.text).replace(/\.$/, '');
   if (a.call === undefined || a.call === '') return tr('Running');
-  // With `tool` set, `call` is the app's summary; without it (the page's form) it is a tool's name, which stays.
-  const call = a.tool !== undefined ? say(a.call) : a.call;
-  return tr('Running: {call}', { call: call.replace(/\.$/, '') });
+  // With `tool` set, `call` is the app's summary; without it (the page's form) it is a tool's name, said in words.
+  const words = a.tool === undefined ? toolWords(a.call) : null;
+  if (words !== null) return words;
+  const call = (a.tool !== undefined ? say(a.call) : a.call).replace(/\.$/, '');
+  return bare ? call : tr('Running: {call}', { call });
 }
 
 /** How far a running call is: the extension's counts, or a server's own message, which stays as it is. */
@@ -207,8 +213,12 @@ function progressWords(a: Activity, progress: string): string {
   return progress.replace(/^(\d+) of (\d+)$/, (_, done: string, total: string) => tr('{done} of {total}', { done, total }));
 }
 
-/** The activity in words, in the user's language (drawn only, never sent); `now` for the running call's seconds. */
-export function activityText(a: Activity, now: number): string {
+/**
+ * The activity in words, in the user's language (drawn only, never sent);
+ * `now` for the running call's seconds. `bare`: for the panel's task head,
+ * where the state is said already ("Running", "Paused").
+ */
+export function activityText(a: Activity, now: number, bare = false): string {
   if (a.resend !== undefined && a.kind === 'held') return resendText(a.resend, now);
   if (a.text !== undefined && a.kind !== 'running' && a.kind !== 'paused') return say(a.text);
   switch (a.kind) {
@@ -216,7 +226,7 @@ export function activityText(a: Activity, now: number): string {
       return tr('Waiting for your answer');
     case 'running': {
       const parts = [
-        runningWords(a),
+        runningWords(a, bare),
         ...(a.progress !== undefined ? [progressWords(a, a.progress)] : []),
         ...(a.since !== undefined ? [elapsedText(now - a.since)] : []),
         ...(a.endsAt !== undefined && a.endsAt > now ? [tr('{time} left', { time: elapsedText(a.endsAt - now) })] : []),
@@ -231,7 +241,8 @@ export function activityText(a: Activity, now: number): string {
       return tr('Waiting for the chat to be free');
     case 'paused': {
       const why = say(a.text ?? a.reason ?? '');
-      return why !== '' ? tr('Paused: {why}', { why }) : tr('Paused');
+      if (why === '') return tr('Paused');
+      return bare ? why : tr('Paused: {why}', { why });
     }
   }
 }

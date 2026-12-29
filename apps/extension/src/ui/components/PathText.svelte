@@ -9,7 +9,7 @@
   // for screen readers), a Copy button copies the whole path as shown whole.
   import CopyButton from './CopyButton.svelte';
   import Pieces from './Pieces.svelte';
-  import { PATH_SHOWN_WHOLE, charCount, displayPath, displayPathText } from '../lib/visible.ts';
+  import { PATH_SHOWN_WHOLE, charCount, displayPath, displayPathText, segments, type Piece } from '../lib/visible.ts';
   import { tr, trn } from '../../generated/i18n/tr.ts';
 
   let { value, testid, copy }: { value: string; testid?: string | undefined; copy?: string | undefined } = $props();
@@ -19,12 +19,14 @@
   const folded = $derived(shown.cut && !whole);
 </script>
 
+{#snippet parts(pieces: Piece[])}{#each segments(pieces) as group, i (i)}<span class="seg"><Pieces pieces={group} /></span>{/each}{/snippet}
+
 <span class="path">
   <span class="mono untrusted-path" class:whole={whole && shown.cut} data-testid={testid} data-cut={folded ? 'true' : undefined}
-    ><Pieces pieces={shown.head} />{#if shown.cut}<span class="gap" class:folded aria-hidden="true"></span><span
+    >{@render parts(shown.head)}{#if shown.cut}<span class="gap" class:folded aria-hidden="true"></span><span
         class="middle"
-        class:folded><Pieces pieces={shown.middle} /></span
-      ><Pieces pieces={shown.tail} />{/if}</span
+        class:folded>{@render parts(shown.middle)}</span
+      >{@render parts(shown.tail)}{/if}</span
   >
   {#if shown.cut}
     <button type="button" class="text-btn sm toggle" onclick={() => (whole = !whole)}>
@@ -42,6 +44,13 @@
     column-gap: var(--gm-space-3);
     min-width: 0;
     max-width: 100%;
+  }
+
+  /* One box per folder name: a line breaks after a separator, not at a hyphen in a name. */
+  .seg {
+    display: inline-block;
+    max-width: 100%;
+    vertical-align: top;
   }
 
   .whole {

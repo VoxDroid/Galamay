@@ -1,14 +1,21 @@
 <script lang="ts">
-  import type { CallPreview, Remember } from '../../shared/protocol.ts';
-  import { canUndo, taskActive, unconfirmed, type TaskView } from '../../shared/internal.ts';
-  import { GONE_LOOK, GONE_TEXT, taskErrorAlertKind, taskLook, taskStateText, withdrawnText } from '../lib/text.ts';
+  // The task of the tab shown, from the top: a head that stays in view with
+  // its state, time, Stop and what Galamay is doing; the question if one
+  // waits; the AI's to-do list; the programs running in the chat; and the
+  // steps, or, once it has ended, what it did first.
+  import type { CallPreview, ProcessEntry, Remember } from '../../shared/protocol.ts';
+  import { taskActive, unconfirmed, type TaskView } from '../../shared/internal.ts';
+  import { activityText, ticks, type Activity } from '../../shared/activity.ts';
+  import { GONE_LOOK, GONE_TEXT, durationText, taskErrorAlertKind, taskLook, taskStateText, withdrawnText } from '../lib/text.ts';
   import Alert from './Alert.svelte';
   import ApprovalView from './ApprovalView.svelte';
   import CardItem from './CardItem.svelte';
   import Glyph from './Glyph.svelte';
   import PathText from './PathText.svelte';
+  import ProcessesStrip from './ProcessesStrip.svelte';
+  import Receipt from './Receipt.svelte';
   import SafeText from './SafeText.svelte';
-  import UndoTask from './UndoTask.svelte';
+  import TodoList from './TodoList.svelte';
   import { effectPaths, nativePathsIn } from '../lib/visible.ts';
   import { say, tr, trn } from '../../generated/i18n/tr.ts';
 
@@ -20,6 +27,12 @@
     stop,
     undo,
     stopCall,
+    activity = null,
+    sendNow,
+    resume,
+    processes = null,
+    processNote,
+    stopProcess,
   }: {
     task: TaskView;
     connected: boolean;
@@ -30,6 +43,16 @@
     undo: () => void;
     /** Stops one running call of a server the user connected. */
     stopCall?: ((callId: string) => void) | undefined;
+    /** What Galamay is doing for the chat now. */
+    activity?: Activity | null;
+    /** Sends the results Galamay typed but could not send (a paused task that says so). */
+    sendNow?: (() => void) | undefined;
+    /** Lets a paused task go on, where the app allows it. */
+    resume?: (() => void) | undefined;
+    /** The programs of the chat shown. */
+    processes?: { list: ProcessEntry[]; at: number } | null;
+    processNote?: { process: string; text: string } | undefined;
+    stopProcess?: ((id: string) => void) | undefined;
   } = $props();
 
   const gone = $derived(task.gone === true);
@@ -37,8 +60,6 @@
   const earlier = $derived(task.earlier ?? 0);
   const checking = $derived(unconfirmed(task, session));
   const active = $derived(taskActive(task));
-  // Nothing more goes to the app for a task it no longer has: its History in the app can undo it.
-  const undoable = $derived(canUndo(task));
   const look = $derived(gone ? GONE_LOOK : taskLook(task.state));
   // The paths this task's requests named, the open one included: text from the app names them.
   // The same list keeps the same array, so steps that name none of their own are not drawn again.
@@ -49,20 +70,70 @@
     lastPaths = next;
     return next;
   });
+
+  const ended = $derived(!active && !gone);
+  /** What an ended task did is shown first, with its time. */
+  const receipt = $derived(ended && task.cards.length > 0);
+  // The task's time and a running call's seconds tick while it goes on.
+  let now = $state(Date.now());
+  const ticking = $derived((active && task.startedAt !== undefined) || ticks(activity));
+  $effect(() => {
+    if (!ticking) return;
+    now = Date.now();
+    const timer = setInterval(() => (now = Date.now()), 1000);
+    return () => clearInterval(timer);
+  });
+  const elapsed = $derived(task.startedAt === undefined || gone ? null : Math.max(0, (active ? now : (task.endedAt ?? task.updatedAt)) - task.startedAt));
+
+  /** What Galamay is doing, when that says more than the state beside it. */
+  const doing = $derived.by(() => {
+    if (activity === null) return '';
+    if (activity.kind === 'approval' && activity.text === undefined) return '';
+    const words = activityText(activity, now, true);
+    return words === taskStateText(task.state) ? '' : nativePathsIn(words, paths);
+  });
+  // A pause says why in the head: the same sentence is not said twice.
+  const reason = $derived(task.reason === null ? '' : nativePathsIn(say(task.reason), paths));
+  const reasonShown = $derived(reason !== '' && reason !== doing);
+
+  const PROBLEMS = ['needs_approval', 'failed', 'blocked', 'denied', 'skipped'];
+  // With a to-do list to show, the steps that only write or read it add nothing.
+  const steps = $derived(task.todo === undefined ? task.cards : task.cards.filter((c) => !/^todo\.(write|read)$/.test(c.tool) || PROBLEMS.includes(c.status)));
+  const trouble = $derived(task.cards.some((c) => c.status === 'failed' || c.status === 'blocked' || c.status === 'denied'));
 </script>
 
 <section class="task" class:checking data-testid="task" data-task-id={task.task} data-state={gone ? 'gone' : (task.state ?? '')} data-checking={checking}>
-  <header class="head">
-    <h2 class="state" data-palette={look.palette} data-testid="task-state"><Glyph name={look.glyph} size={16} />{gone ? GONE_TEXT : taskStateText(task.state)}</h2>
-    <span class="spacer"></span>
-    {#if active}
-      <button type="button" class="btn btn-outline" data-testid="stop" onclick={stop}><Glyph name="stop" size={16} />{` ${tr('Stop')}`}</button>
+  <div class="top" data-testid="task-head">
+    <header class="head">
+      <div class="headline">
+        <h2 class="state" data-palette={look.palette} data-testid="task-state"><Glyph name={look.glyph} size={16} />{gone ? GONE_TEXT : taskStateText(task.state)}</h2>
+        {#if elapsed !== null && !receipt}<span class="sm muted elapsed" data-testid="task-elapsed">{durationText(elapsed)}</span>{/if}
+      </div>
+      {#if active}
+        <button type="button" class="btn btn-outline" data-testid="stop" onclick={stop}><Glyph name="stop" size={16} />{` ${tr('Stop')}`}</button>
+      {/if}
+    </header>
+    {#if activity && (doing !== '' || (activity.kind === 'paused' && (activity.sendNow === true || activity.canContinue === true)))}
+      <div class="activity" data-testid="activity" data-kind={activity.kind}>
+        {#if doing !== ''}
+          <p class="sm line">
+            {#if activity.kind !== 'paused'}<span class="spinner" aria-hidden="true"></span>{/if}
+            <SafeText value={doing} max={400} testid="activity-text" />
+          </p>
+        {/if}
+        {#if activity.kind === 'paused' && (activity.sendNow === true || activity.canContinue === true)}
+          <div class="actions">
+            {#if activity.sendNow === true}
+              <button type="button" class="btn btn-outline" data-testid="send-now" onclick={sendNow}>{tr('Send now')}</button>
+            {/if}
+            {#if activity.canContinue === true}
+              <button type="button" class="btn btn-outline" data-testid="continue" onclick={resume}>{tr('Continue')}</button>
+            {/if}
+          </div>
+        {/if}
+      </div>
     {/if}
-    {#if undoable}
-      <!-- An open question belongs to the task it was asked about: another task starts without one. -->
-      {#key task.task}<UndoTask {task} {connected} {undo} />{/key}
-    {/if}
-  </header>
+  </div>
   {#if checking && !task.approval}
     <p class="sm muted status-line" data-testid="task-checking" role="status">
       <Glyph name="waiting" size={16} />{connected
@@ -79,7 +150,7 @@
       <p class="sm">{withdrawnText(task.withdrawn)}</p>
     </div>
   {/if}
-  {#if task.reason}<p class="sm muted"><SafeText value={nativePathsIn(say(task.reason), paths)} max={400} testid="task-reason" /></p>{/if}
+  {#if reasonShown}<p class="sm muted"><SafeText value={reason} max={400} testid="task-reason" /></p>{/if}
   {#if task.error}<Alert kind={taskErrorAlertKind(task.errorCode)} text={nativePathsIn(say(task.error), paths)} testid="task-error" code={task.errorCode ?? undefined} />{/if}
 
   {#if task.undo}
@@ -116,23 +187,42 @@
     {/key}
   {/if}
 
-  <div class="steps">
-    <h3 class="sm">{tr('Steps')}</h3>
+  {#if receipt}<Receipt {task} {connected} {undo} {elapsed} />{/if}
+
+  {#if task.todo !== undefined}<TodoList items={task.todo} ended={!active} />{/if}
+
+  {#if processes !== null && stopProcess}<ProcessesStrip {processes} note={processNote} {connected} stop={stopProcess} />{/if}
+
+  {#snippet list()}
     {#if earlier > 0}
       <p class="sm muted" data-testid="earlier-steps">
         {trn(earlier, "{n} earlier step is in the app's History, not here.", "{n} earlier steps are in the app's History, not here.")}
       </p>
     {/if}
-    {#if task.cards.length > 0}
-      <ul class="plain cards" data-testid="cards">
-        {#each task.cards as card (card.id)}
-          <CardItem {card} {paths} cards={task.cards} stopCall={stopCall && active ? () => stopCall(card.call_id) : undefined} />
-        {/each}
-      </ul>
-    {:else}
-      <p class="sm muted">{tr('No steps yet.')}</p>
+    <ul class="plain cards" data-testid="cards">
+      {#each steps as card (card.id)}
+        <CardItem {card} {paths} cards={task.cards} stopCall={stopCall && active ? () => stopCall(card.call_id) : undefined} />
+      {/each}
+    </ul>
+  {/snippet}
+
+  {#if receipt}
+    {#if steps.length > 0}
+      <details class="all" data-testid="all-steps" open={trouble}>
+        <summary class="sm strong">{tr('All steps')}</summary>
+        <div class="steps">{@render list()}</div>
+      </details>
     {/if}
-  </div>
+  {:else}
+    <div class="steps">
+      <h3 class="sm">{tr('Steps')}</h3>
+      {#if steps.length > 0 || earlier > 0}
+        {@render list()}
+      {:else}
+        <p class="sm muted">{tr('No steps yet.')}</p>
+      {/if}
+    </div>
+  {/if}
 </section>
 
 <style>
@@ -142,11 +232,98 @@
     min-width: 0;
   }
 
-  .head {
+  /* The head stays in view: Stop is one press away however far the steps go. */
+  .top {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    display: grid;
+    gap: var(--gm-space-2);
+    padding: var(--gm-space-2) 0;
+    margin: calc(-1 * var(--gm-space-2)) 0;
+    background: var(--gm-bg);
+    border-bottom: var(--gm-border-hair) solid var(--gm-line);
+  }
+
+  .elapsed {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .activity {
+    display: grid;
+    gap: var(--gm-space-2);
+    min-width: 0;
+  }
+
+  .line {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--gm-space-2);
+    min-width: 0;
+  }
+
+  .actions {
     display: flex;
     flex-wrap: wrap;
+    gap: var(--gm-space-2);
+  }
+
+  .spinner {
+    flex: none;
+    width: 12px;
+    height: 12px;
+    margin-top: 3px;
+    border: 2px solid var(--gm-line-strong);
+    border-top-color: var(--gm-text);
+    border-radius: 50%;
+    animation: gm-spin 0.9s linear infinite;
+  }
+
+  @keyframes gm-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  /* Reduced motion: a still ring, the words say the rest. */
+  @media (prefers-reduced-motion: reduce) {
+    .spinner {
+      animation: none;
+      border-top-color: var(--gm-line-strong);
+    }
+  }
+
+  .all > summary {
+    display: flex;
+    align-items: center;
+    min-height: var(--gm-hit-min);
+    width: fit-content;
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    text-decoration-thickness: 1px;
+  }
+
+  /* One line: a long state wraps inside its place, and Stop stays at the end. */
+  .head {
+    display: flex;
     align-items: center;
     gap: var(--gm-space-3);
+    min-width: 0;
+  }
+
+  /* The time goes under the state where there is no room beside it. */
+  .headline {
+    display: flex;
+    flex: 1;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 var(--gm-space-3);
+    min-width: 0;
+  }
+
+  .elapsed {
+    white-space: nowrap;
   }
 
   .state {
@@ -163,10 +340,6 @@
 
   .state[data-palette='failed'] > :global(svg) {
     color: var(--gm-text);
-  }
-
-  .spacer {
-    flex: 1;
   }
 
   .status-line {
@@ -209,6 +382,6 @@
 
   .cards {
     display: grid;
-    gap: var(--gm-space-3);
+    gap: var(--gm-space-2);
   }
 </style>

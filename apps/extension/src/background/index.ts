@@ -18,8 +18,11 @@ import {
   GONE_WORDS,
   PANEL_PORT,
   NOT_IN_USE,
+  OPEN_PANEL,
   SWITCHED_OFF,
   activeOn,
+  newerFirst,
+  taskActive,
   chatKey,
   mayLowerMode,
   modeOn,
@@ -73,6 +76,7 @@ import {
   applyUndoReport,
   canDecide,
   chipWord,
+  chipCount,
   tabActivity,
   clearTaskError,
   decisionParts,
@@ -149,6 +153,8 @@ if (trace) (globalThis as unknown as { galamayTrace: Trace }).galamayTrace = tra
 
 let state: PersistedState = emptyState();
 let linkStatus: LinkStatus = { kind: 'connecting' };
+/** The last try that did not reach the app, shown while it is looked for again, so the line does not blink between tries. */
+let lastFailure: LinkStatus | null = null;
 /** Since when there is no session with the app; null while there is one. */
 let awaySince: number | null = Date.now();
 let lastError: string | null = null;
@@ -233,8 +239,10 @@ const announcer = new Announcer({
 });
 /** Send key -> engine requests waiting for its `delivery` (with the link session they came on). */
 const waiting = new Map<string, Array<{ engineId: string; gen: number }>>();
-/** tab -> chip word last sent to it. */
-const chips = new Map<number, ChipWord>();
+/** tab -> the chip message last sent to it, as JSON. */
+const chips = new Map<number, string>();
+/** `stop_process` sent and not refused yet, by its id: which tab asked and for which program. */
+const processStops = new Map<string, { tab: number; process: string }>();
 /** tab -> the activity last sent to it, as JSON. */
 const activities = new Map<number, string>();
 /** tab -> send keys being typed there now. */
@@ -523,7 +531,9 @@ function activeIn(tab: number): boolean {
 function chipWordOf(tab: number, now: number): ChipWord {
   if (activeIn(tab) && (notSentUntil.get(tab) ?? 0) > now) return 'not sent';
   const word = chipWord(state, tab, confirmed());
-  return word === 'idle' && awaySince !== null && now - awaySince >= AWAY_CHIP_MS ? 'not connected' : word;
+  // A message sent now goes without Galamay: that comes before how the last task ended.
+  const rest = word === 'idle' || word === 'done' || word === 'failed';
+  return rest && awaySince !== null && now - awaySince >= AWAY_CHIP_MS ? 'not connected' : word;
 }
 
 /** Tells each chat tab the one word its status chip shows, when it changes. */
@@ -531,7 +541,10 @@ function updateChips(): void {
   const now = Date.now();
   for (const tab of contentPorts.keys()) {
     const word = chipWordOf(tab, now);
-    if (chips.get(tab) !== word && toTab(tab, { k: 'chip', word })) chips.set(tab, word);
+    const count = word === 'not connected' || word === 'not sent' ? null : chipCount(state, tab, confirmed());
+    const chip: BgToContent = count === null ? { k: 'chip', word } : { k: 'chip', word, count };
+    const said = JSON.stringify(chip);
+    if (chips.get(tab) !== said && toTab(tab, chip)) chips.set(tab, said);
     // Only what the page may show: nothing from the user's computer (see pageActivity).
     const a = pageActivity(activityOf(tab));
     const json = JSON.stringify(a);
@@ -539,13 +552,19 @@ function updateChips(): void {
   }
 }
 
+/** Where a new chat of each site is opened, for the buttons of the panel and the pairing page. */
+const newChatUrls = new Map(siteList(PROVIDERS).map((s) => [s.id, s.new_chat_url]));
+
 function snapshot(): Snapshot {
   const providerName = (id: string): string => PROVIDERS.find((p) => p.id === id)?.name ?? id;
   return {
-    link: linkStatus,
+    link: linkStatus.kind === 'connecting' && lastFailure !== null ? lastFailure : linkStatus,
     settings: state.settings,
     build: BUILD_KIND,
-    providers: PROVIDERS.map((p) => ({ id: p.id, name: p.name, attach: p.attach === 'none' ? 'none' : typeof p.attach !== 'string' && p.attach.verified ? 'verified' : 'unconfirmed' })),
+    providers: PROVIDERS.map((p) => {
+      const url = newChatUrls.get(p.id);
+      return { id: p.id, name: p.name, attach: p.attach === 'none' ? 'none' : typeof p.attach !== 'string' && p.attach.verified ? 'verified' : 'unconfirmed', ...(url === undefined ? {} : { url }) };
+    }),
     tabs: Object.values(state.tabs).map((t) => ({
       tab: t.tab,
       activity: t.live ? activityOf(t.tab) : null,
@@ -561,6 +580,7 @@ function snapshot(): Snapshot {
       inUse: t.live && t.inUse === true,
       // Only the processes of the chat the tab shows now.
       processes: t.live && t.processes !== undefined && t.processes.chat === t.chat ? { list: t.processes.list, at: t.processes.at } : null,
+      ...(t.live && t.processNote !== undefined ? { processNote: t.processNote } : {}),
       limits: t.live && confirmed() !== null && t.limits !== undefined && t.limits.chat === t.chat ? { access: t.limits.access, plan: t.limits.plan, off: t.limits.off } : null,
     })),
     tasks: panelTasks(state.tasks),
@@ -630,6 +650,8 @@ const link = new LinkClient(
   {
     status: (s) => {
       linkStatus = s;
+      if (s.kind === 'app_not_found' || s.kind === 'disconnected') lastFailure = s;
+      else if (s.kind !== 'connecting') lastFailure = null;
       if (s.kind === 'connected') awaySince = null;
       else if (awaySince === null) {
         awaySince = Date.now();
@@ -695,6 +717,9 @@ function startSession(): void {
   // The app's answers belong to the session they came in; the app restates what is still so.
   lastError = null;
   for (const t of Object.values(state.tasks)) clearTaskError(t);
+  // Another app may be newer: what an old one could not do is asked again.
+  processStops.clear();
+  for (const t of Object.values(state.tabs)) delete t.processNote;
 }
 
 function endSession(): void {
@@ -857,6 +882,10 @@ function stopPage(task: string, tab: number): boolean {
   return toTab(t.tab, { k: 'stop_reply' });
 }
 
+/** Said under a program the app did not stop: an older app has no way to from here. */
+const PROCESS_STOP_OLD = trMark('Update the Galamay app to stop it from here.');
+const PROCESS_STOP_FAILED = trMark('It was not stopped. Stop it in the Galamay app.');
+
 /** Tasks stopped in the side panel whose page was told already: the app's word on them stops nothing a second time. */
 const stoppedHere = new Set<string>();
 
@@ -945,7 +974,11 @@ function onEngine(m: SessionMessage): void {
     case 'processes': {
       // Display only: the newest list for a chat replaces what the tab showed for it.
       const t = state.tabs[String(m.tab)];
-      if (t) t.processes = { chat: m.chat, list: m.list, at: Date.now() };
+      if (t) {
+        t.processes = { chat: m.chat, list: m.list, at: Date.now() };
+        // What was not stopped has ended since: nothing is left to say about it.
+        if (t.processNote !== undefined && !m.list.some((p) => p.id === t.processNote?.process && p.running)) delete t.processNote;
+      }
       break;
     }
     case 'undo_report':
@@ -966,6 +999,14 @@ function onEngine(m: SessionMessage): void {
         log(`app error ${m.code}: ${m.message}`);
         modeAsked = null;
         modeNote = modeErrorWords(m.code, approvalMode);
+        break;
+      }
+      const stop = m.re !== undefined ? processStops.get(m.re) : undefined;
+      if (stop !== undefined && m.re !== undefined) {
+        processStops.delete(m.re);
+        log(`app error ${m.code}: ${m.message}`);
+        const t = state.tabs[String(stop.tab)];
+        if (t) t.processNote = { process: stop.process, text: m.code === 'unknown_type' ? PROCESS_STOP_OLD : PROCESS_STOP_FAILED };
         break;
       }
       const req = m.re !== undefined ? requests.get(m.re) : undefined;
@@ -1180,8 +1221,7 @@ function pageLeft(tab: number, except: ReadonlySet<string> = new Set()): void {
 
 // ---- content scripts ---------------------------------------------------------
 
-function senderProvider(port: chrome.runtime.Port): ProviderSpec | null {
-  const s = port.sender;
+function senderProvider(s: chrome.runtime.MessageSender | undefined): ProviderSpec | null {
   if (!s || s.id !== chrome.runtime.id || s.frameId !== 0 || typeof s.tab?.id !== 'number') return null;
   let origin = s.origin;
   if (!origin && s.url) {
@@ -1382,6 +1422,9 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       const own = m.own === true;
       if (!own) notSentUntil.delete(tab);
       const userChat = follow(t, m);
+      // A new message: how the last task ended is no news on the page any more.
+      const ended = Object.values(state.tasks).filter((x) => x.tab === tab).sort(newerFirst)[0];
+      if (ended !== undefined && !taskActive(ended)) t.endSeen = ended.task;
       delete t.stopped;
       bgTrace.add(tab, `bg user_message turn=${m.turn} chat=${shortId(userChat)}`);
       useTurn(userChat, m.turn);
@@ -1533,6 +1576,12 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
       else replyMode(w.engineId, false, m.mode, PAGE_MODE_WORDS[m.result]);
       break;
     }
+    case 'stop': {
+      // The chip's Stop: the task of this tab that is going on, and nothing else.
+      const latest = Object.values(state.tasks).filter((x) => x.tab === tab).sort(newerFirst)[0];
+      if (latest !== undefined && taskActive(latest)) stopTask(latest.task);
+      break;
+    }
     case 'instructions_again':
       // Kept with the tab so a reload before the next message does not bring the old record back.
       delete t.delivered[m.chatId];
@@ -1567,6 +1616,21 @@ function onContent(tab: number, provider: ProviderSpec, port: chrome.runtime.Por
 }
 
 // ---- panels ------------------------------------------------------------------
+
+/** Stop, from the side panel or the chip: kept until the app has named its tasks, then sent. */
+function stopTask(task: string): void {
+  const t = state.tasks[task];
+  const id = link.send({ type: 'stop', task }, true);
+  if (id !== null) track(id, { task, what: 'stop' });
+  if (t) {
+    clearTaskError(t);
+    // Stop closes the waiting request, all its parts: nothing of it can be answered any more.
+    t.approval = null;
+    if (stopPage(task, t.tab)) stoppedHere.add(task);
+    t.reason = link.isSynced ? t.reason : en(trMark('Stop will be sent when the app is back.'));
+    changed();
+  }
+}
 
 function isOwnPage(port: chrome.runtime.Port): boolean {
   const s = port.sender;
@@ -1620,21 +1684,22 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
       changed();
       return;
     }
-    case 'stop': {
-      const t = state.tasks[m.task];
+    case 'stop':
       // Nothing more goes out for a task the app no longer has.
-      if (t?.gone === true) return refuse('stop', GONE_WORDS);
-      // Kept until the app has named its tasks (section 3, "After welcome"), then sent.
-      const id = link.send({ type: 'stop', task: m.task }, true);
-      if (id !== null) track(id, { task: m.task, what: 'stop' });
-      if (t) {
-        clearTaskError(t);
-        // Stop closes the waiting request, all its parts: nothing of it can be answered any more.
-        t.approval = null;
-        if (stopPage(m.task, t.tab)) stoppedHere.add(m.task);
-        t.reason = link.isSynced ? t.reason : en(trMark('Stop will be sent when the app is back.'));
-        changed();
-      }
+      if (state.tasks[m.task]?.gone === true) return refuse('stop', GONE_WORDS);
+      stopTask(m.task);
+      return;
+    case 'stop_process': {
+      const t = state.tabs[String(m.tab)];
+      // Only a running program of the chat the tab shows, as the app last named them.
+      const listed = t?.processes !== undefined && t.processes.chat === t.chat ? t.processes.list : [];
+      if (t === undefined || !listed.some((p) => p.id === m.process && p.running)) return;
+      delete t.processNote;
+      const id = link.send({ type: 'stop_process', tab: m.tab, process: m.process });
+      if (id === null) return refuse('stop_process', en(trMark('The Galamay app is not connected. The program was not stopped.')));
+      processStops.set(id, { tab: m.tab, process: m.process });
+      keepNewest(processStops, 100);
+      changed();
       return;
     }
     case 'undo': {
@@ -1765,7 +1830,7 @@ function applySettings(): void {
 
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name === CONTENT_PORT) {
-    const provider = senderProvider(port);
+    const provider = senderProvider(port.sender);
     const tab = port.sender?.tab?.id;
     if (!provider || typeof tab !== 'number') {
       port.disconnect();
@@ -1803,6 +1868,18 @@ chrome.runtime.onConnect.addListener((port) => {
     return;
   }
   port.disconnect();
+});
+
+// The chip on a chat page was clicked: the side panel of that tab opens. The message carries the click,
+// which the browser asks for, so nothing is awaited before the panel is asked for.
+chrome.runtime.onMessage.addListener((raw: unknown, sender) => {
+  if (raw !== OPEN_PANEL || !senderProvider(sender)) return;
+  browserApi.openPanel(sender.tab?.id);
+});
+
+// A new install opens the pairing page by itself: pairing is the one thing left to do.
+chrome.runtime.onInstalled.addListener((details) => {
+  if (details.reason === 'install') void chrome.runtime.openOptionsPage();
 });
 
 // "Attach a page": nothing it asked for stays behind (src/background/access-keeper.ts).

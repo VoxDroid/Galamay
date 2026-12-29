@@ -418,3 +418,47 @@ export function cutEnd(pieces: readonly Piece[], max: number): { shown: Piece[];
   }
   return rest.length === 0 ? { shown, rest, cut: false } : { shown, rest, cut: true };
 }
+
+/**
+ * Pieces of a path in groups that end after a separator: each group is drawn
+ * as one box, so a line breaks only after a separator, and inside a name only
+ * when the name alone is wider than the line.
+ */
+export function segments(pieces: readonly Piece[]): Piece[][] {
+  const out: Piece[][] = [[]];
+  for (const p of pieces) {
+    if (p.escape) {
+      out.at(-1)?.push(p);
+      continue;
+    }
+    p.text.split(/(?<=[\\/])/).forEach((text, i) => {
+      if (i > 0) out.push([]);
+      out.at(-1)?.push({ text, escape: false });
+    });
+  }
+  // A path that ends in a separator, and no pieces at all, leave an empty group.
+  return out.filter((g) => g.some((p) => p.text !== ''));
+}
+
+/** The last name of a path: of a folder too, whose path ends in a separator. */
+export function baseName(path: string): string {
+  return path.split(/[\\/]/).filter((s) => s !== '').at(-1) ?? path;
+}
+
+/**
+ * The folder a list of paths has in common, with the rest of each path, so a
+ * list names the folder once. Null when they share no folder below the root
+ * or there is only one.
+ */
+export function commonFolder(paths: readonly string[]): { folder: string; names: string[] } | null {
+  if (paths.length < 2) return null;
+  const parts = paths.map((p) => p.split(/(?<=[\\/])/));
+  const [first = []] = parts;
+  let n = 0;
+  // The last part of each path is its own name, never part of the common folder.
+  while (parts.every((p) => n < p.length - 1 && p[n] === first[n])) n++;
+  const folder = first.slice(0, n).join('').replace(/(?<=.)[\\/]$/, '');
+  // Nothing, "/" or "C:" says nothing: then each path is shown whole.
+  if (/^([A-Za-z]:|[\\/])?$/.test(folder)) return null;
+  return { folder, names: parts.map((p) => p.slice(n).join('')) };
+}

@@ -6,9 +6,8 @@
  */
 import { flushSync } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import ActivityLine from '../../src/ui/components/ActivityLine.svelte';
 import Alert from '../../src/ui/components/Alert.svelte';
-import ApprovalModeRow from '../../src/ui/components/ApprovalModeRow.svelte';
+import ModeLine from '../../src/ui/components/ModeLine.svelte';
 import ApprovalView from '../../src/ui/components/ApprovalView.svelte';
 import AttachPage from '../../src/ui/components/AttachPage.svelte';
 import CardItem from '../../src/ui/components/CardItem.svelte';
@@ -28,8 +27,10 @@ import ProcessesStrip from '../../src/ui/components/ProcessesStrip.svelte';
 import PromptList from '../../src/ui/components/PromptList.svelte';
 import SafeText from '../../src/ui/components/SafeText.svelte';
 import Switches from '../../src/ui/components/Switches.svelte';
+import UseHere from '../../src/ui/components/UseHere.svelte';
 import TaskPanel from '../../src/ui/components/TaskPanel.svelte';
 import UndoTask from '../../src/ui/components/UndoTask.svelte';
+import type { Activity } from '../../src/shared/activity.ts';
 import { connectBackground } from '../../src/ui/lib/background.ts';
 import { setLanguage } from '../../src/generated/i18n/tr.ts';
 import { setPathStyle, proseParts, piecesText } from '../../src/ui/lib/visible.ts';
@@ -70,31 +71,33 @@ const tick = (i: number): void => {
 };
 
 describe('what Galamay is doing', () => {
+  const head = (activity: Activity, more: Record<string, unknown> = {}) =>
+    show(TaskPanel, { task: task({ state: activity.kind === 'paused' ? 'paused' : 'running' }), connected: true, session: 'S', decide: noop, stop: noop, undo: noop, activity, ...more });
+
   it('counts the seconds of a running call while it runs, and stops counting with it', async () => {
     vi.setSystemTime(100_000);
-    const live = show(ActivityLine, { activity: { kind: 'running', call: 'npm test', since: 100_000 }, sendNow: noop, resume: noop });
+    const live = head({ kind: 'running', call: 'npm test', since: 100_000 });
     const before = words('activity-text');
     await vi.advanceTimersByTimeAsync(3000);
     flushSync();
     expect(words('activity-text')).not.toBe(before);
     expect(words('activity-text')).toContain('3 s');
-    expect(one('activity-note')).not.toBeNull();
     live['activity'] = { kind: 'typing' };
     flushSync();
     expect(vi.getTimerCount()).toBe(0);
-    expect(one('activity-note')).toBeNull();
+    expect(words('activity-text')).toBe('Typing the results');
     expect(document.querySelector('.spinner')).not.toBeNull();
   });
 
-  it.each([
-    [{ kind: 'paused' as const }, []],
-    [{ kind: 'paused' as const, sendNow: true }, ['send-now']],
-    [{ kind: 'paused' as const, canContinue: true }, ['continue']],
-    [{ kind: 'held' as const, sendNow: true, canContinue: true }, []],
+  it.each<[Activity, string[]]>([
+    [{ kind: 'paused' }, []],
+    [{ kind: 'paused', sendNow: true }, ['send-now']],
+    [{ kind: 'paused', canContinue: true }, ['continue']],
+    [{ kind: 'held', sendNow: true, canContinue: true }, []],
   ])('offers only what a paused task allows (%o)', (activity, offered) => {
     const sendNow = vi.fn();
     const resume = vi.fn();
-    show(ActivityLine, { activity, sendNow, resume });
+    head(activity, { sendNow, resume });
     for (const id of ['send-now', 'continue']) if (one(id)) click(id);
     expect([...(sendNow.mock.calls.length ? ['send-now'] : []), ...(resume.mock.calls.length ? ['continue'] : [])]).toEqual(offered);
     expect(document.querySelector('.spinner') === null).toBe(activity.kind === 'paused');
@@ -160,28 +163,35 @@ describe('copying', () => {
 });
 
 describe('the approval mode', () => {
-  it('is not known until the app named it: nothing to step down to', () => {
-    show(ApprovalModeRow, { mode: null, pending: false, note: null, canChange: true, onlower: noop });
-    expect(words('approval-mode-name')).toBe('not known yet');
-    expect(one('approval-mode-every')).toBeNull();
+  it('is not shown until the app named it', () => {
+    show(ModeLine, { mode: null, pending: false, note: null, canChange: true, onlower: noop });
+    expect(one('approval-mode')).toBeNull();
     expect(document.querySelector('button')).toBeNull();
   });
 
-  it('warns for the modes that ask less, and offers no way up', () => {
+  it('has one button down to Manual and none up; after it says where to turn it back on', () => {
     const onlower = vi.fn();
-    const live = show(ApprovalModeRow, { mode: 'bypass', pending: false, note: null, canChange: true, onlower });
-    expect(one('mode-warning')?.dataset['level']).toBe('bypass');
+    const live = show(ModeLine, { mode: 'bypass', pending: false, note: null, canChange: true, onlower });
     expect(one('mode-raise-note')).toBeNull();
-    click('mode-lower-auto');
-    expect(onlower).toHaveBeenCalledExactlyOnceWith('auto');
+    click('mode-lower-manual');
+    expect(onlower).toHaveBeenCalledExactlyOnceWith('manual');
     live['mode'] = 'manual';
     live['pending'] = true;
     live['note'] = 'The app did not take it.';
     flushSync();
-    expect(document.querySelector('[data-testid^="mode-lower-"]')).toBeNull();
-    expect(one('mode-warning')).toBeNull();
+    expect(document.querySelector('button')).toBeNull();
+    expect(words('mode-raise-note')).toBe('Turn it back on in the Galamay app.');
     expect(words('mode-pending')).toBe('Asking the Galamay app to change the mode.');
     expect(words('mode-note')).toBe('The app did not take it.');
+    // Turned back on in the app: nothing to say about it.
+    live['mode'] = 'auto';
+    flushSync();
+    expect(one('mode-raise-note')).toBeNull();
+  });
+
+  it('says nothing of turning back on where Manual was not chosen here', () => {
+    show(ModeLine, { mode: 'manual', pending: false, note: null, canChange: true, onlower: noop });
+    expect(one('mode-raise-note')).toBeNull();
   });
 });
 
@@ -663,7 +673,7 @@ describe('the lists of the panel', () => {
       { id: 'p1', command: 'sleep', running: true, state: 'running', started_at: 0, running_ms: 1000 },
       { id: 'p2', command: 'true', running: false, state: 'ended', started_at: 0, running_ms: 2000 },
     ];
-    const live = show(ProcessesStrip, { processes: { at: 50_000, list } });
+    const live = show(ProcessesStrip, { processes: { at: 50_000, list }, stop: noop });
     await vi.advanceTimersByTimeAsync(4000);
     flushSync();
     expect(all('process-time').map((t) => t.textContent)).toEqual(['5 s', '2 s']);
@@ -691,7 +701,7 @@ describe('the switches', () => {
   const settings = (more: Partial<Settings> = {}): Settings => ({ ...defaultSettings(), ...more });
   const view = (more: Record<string, unknown> = {}) => {
     const on = spies();
-    const live = show(Switches, { settings: settings(), site, chat: { inUse: true }, task: null, ...on, ...more });
+    const live = show(Switches, { settings: settings(), site, chat: { inUse: true }, ...on, ...more });
     return { on, live };
   };
   const pace = (value: string): void => {
@@ -721,17 +731,19 @@ describe('the switches', () => {
     expect(one('instructions-again')).toBeNull();
   });
 
+  const waits = (more: Partial<Settings>, t: TaskView) => show(UseHere, { settings: settings(more), site, chat: { inUse: false }, task: t, onuse: noop });
+
   it.each([
     [{ mode: 'off' as const }, 'switched off in the browser'],
     [{ mode: 'ask' as const }, 'Choose Use Galamay in this chat'],
     [{ mode: 'every' as const, offSites: ['mock'] }, 'switched off in the browser'],
   ])('says why a task waits for this chat (%o)', (more, said) => {
-    view({ settings: settings(more), chat: { inUse: false }, task: task({ state: 'paused' }) });
+    waits(more, task({ state: 'paused' }));
     expect(words('switched-off-task')).toContain(said);
   });
 
   it.each([task({ state: 'done' }), task({ gone: true }), task({ state: 'failed' })])('says nothing for a task that waits for nothing (%o)', (t) => {
-    view({ settings: settings({ mode: 'off' }), task: t });
+    waits({ mode: 'off' }, t);
     expect(one('switched-off-task')).toBeNull();
   });
 

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CHIP_LOOK, CHIP_TOP_MAX, StatusChip, chipStyles, chipWordFor } from '../../src/content/chip.ts';
+import { CHIP_LOOK, StatusChip, chipStyles, chipWordFor } from '../../src/content/chip.ts';
 import { NEEDS_YOU_WORDS, needsYouWords, RELOAD_WORDS } from '../../src/shared/activity.ts';
 import { ADAPTER_STATES, type AdapterState } from '../../src/shared/protocol.ts';
 import { CHIP_WORDS, parseBgToContent, type ChipWord } from '../../src/shared/internal.ts';
@@ -32,7 +32,7 @@ const WORDS = {
 const NEEDING = Object.keys(WORDS) as Array<keyof typeof WORDS>;
 
 /** The chip's pieces as the page shows them. */
-function parts(root: ShadowRoot | undefined): { word: string; palette: string | null; live: string; liveHidden: boolean; noteHidden: boolean } {
+function parts(root: ShadowRoot | undefined): { word: string; palette: string | null; live: string; liveHidden: boolean } {
   const chip = root?.querySelector('.chip');
   const live = chip?.querySelector<HTMLElement>('.live');
   return {
@@ -40,7 +40,6 @@ function parts(root: ShadowRoot | undefined): { word: string; palette: string | 
     palette: chip?.getAttribute('data-palette') ?? null,
     live: live?.textContent ?? '',
     liveHidden: live?.hidden !== false,
-    noteHidden: chip?.querySelector<HTMLElement>('.note')?.hidden !== false,
   };
 }
 
@@ -53,7 +52,9 @@ describe('the chip when the extension is gone from an open page', () => {
     chip.fileWaiting(true);
     chip.activity({ kind: 'running', call: 'fs.list' });
     chip.extensionGone();
-    expect(parts(roots[0])).toEqual({ word: 'not connected', palette: 'paused', live: RELOAD_WORDS, liveHidden: false, noteHidden: true });
+    expect(parts(roots[0])).toEqual({ word: 'not connected', palette: 'paused', live: RELOAD_WORDS, liveHidden: false });
+    // Nothing of a task can be stopped from a page the extension left.
+    expect(roots[0]?.querySelector<HTMLButtonElement>('.stop')?.hidden).toBe(true);
     chip.dispose();
   });
 
@@ -97,15 +98,14 @@ describe('the chip says when the site needs the user', () => {
     chip.dispose();
   });
 
-  it('puts its reason in place of the background\'s line, and the slim line goes while it shows', () => {
+  it('puts its reason in place of the background\'s line', () => {
     const roots = captureRoots();
     const chip = new StatusChip(window);
     chip.show('working');
     chip.activity({ kind: 'running', call: 'fs.list' });
-    expect(parts(roots[0]).live).toBe('Running: fs.list');
-    expect(parts(roots[0]).noteHidden).toBe(false);
+    expect(parts(roots[0]).live).toBe('List a folder');
     chip.siteState('captcha');
-    expect(parts(roots[0])).toMatchObject({ word: 'needs you', live: WORDS.captcha, liveHidden: false, noteHidden: true });
+    expect(parts(roots[0])).toMatchObject({ word: 'needs you', live: WORDS.captcha, liveHidden: false });
     // The background's line goes on changing underneath: not shown while the site needs the user.
     chip.activity({ kind: 'running', call: 'fs.read' });
     expect(parts(roots[0]).live).toBe(WORDS.captcha);
@@ -174,7 +174,7 @@ describe('the chip says when the site needs the user', () => {
   });
 
   it('chooses the word the same way for every pair', () => {
-    const yields: ChipWord[] = ['idle', 'working', 'paused'];
+    const yields: ChipWord[] = ['idle', 'working', 'paused', 'done', 'failed'];
     for (const bg of CHIP_WORDS) {
       for (const state of [null, ...ADAPTER_STATES]) {
         const expected = yields.includes(bg) && state !== null && NEEDING.includes(state as keyof typeof WORDS) ? 'needs you' : bg;
@@ -211,19 +211,6 @@ describe('the chip says when the site needs the user', () => {
 
 describe('the chip fades and returns', () => {
   const fade = (root: ShadowRoot | undefined): string | null => root?.querySelector('.chip')?.getAttribute('data-fade') ?? null;
-  const hover = (root: ShadowRoot | undefined): boolean => root?.querySelector('.chip')?.hasAttribute('data-hover') ?? false;
-  /** What the browser fires when the chip's own animation is done. */
-  const faded = (root: ShadowRoot | undefined): void => {
-    root?.querySelector('.chip')?.dispatchEvent(new Event('animationend'));
-  };
-  const rect = (root: ShadowRoot | undefined): void => {
-    const el = root?.querySelector<HTMLElement>('.chip');
-    if (el) el.getBoundingClientRect = () => ({ left: 100, right: 200, top: 16, bottom: 36, width: 100, height: 20, x: 100, y: 16, toJSON: () => ({}) });
-  };
-  const move = (x: number, y: number): void => {
-    window.dispatchEvent(new MouseEvent('pointermove', { clientX: x, clientY: y }));
-  };
-
   it('starts the fade with its first word, restarts it (the twin animation) on each change of word, and not on the same word again', () => {
     const roots = captureRoots();
     const chip = new StatusChip(window);
@@ -257,67 +244,6 @@ describe('the chip fades and returns', () => {
     chip.dispose();
   });
 
-  it('is full while the pointer is over the faded chip, and fades again once it leaves', () => {
-    const roots = captureRoots();
-    const chip = new StatusChip(window);
-    chip.show('idle');
-    rect(roots[0]);
-    // Before the fade is over nothing watches the pointer.
-    move(150, 20);
-    expect(hover(roots[0])).toBe(false);
-    faded(roots[0]);
-    move(500, 20);
-    expect(hover(roots[0])).toBe(false);
-    move(150, 20);
-    expect(hover(roots[0])).toBe(true);
-    const during = fade(roots[0]);
-    move(160, 25);
-    expect(hover(roots[0])).toBe(true);
-    move(500, 500);
-    expect(hover(roots[0])).toBe(true);
-    move(500, 20);
-    expect(hover(roots[0])).toBe(false);
-    expect(fade(roots[0])).not.toBe(during);
-    // After the new fade is over the pointer is watched again.
-    faded(roots[0]);
-    move(150, 20);
-    expect(hover(roots[0])).toBe(true);
-    chip.dispose();
-  });
-
-  it('goes back to full on a change of word, also while the pointer is over it', () => {
-    const roots = captureRoots();
-    const chip = new StatusChip(window);
-    chip.show('idle');
-    rect(roots[0]);
-    faded(roots[0]);
-    move(150, 20);
-    expect(hover(roots[0])).toBe(true);
-    chip.show('working');
-    expect(hover(roots[0])).toBe(false);
-    // And the pointer is not watched until the next fade is over.
-    move(150, 20);
-    expect(hover(roots[0])).toBe(false);
-    chip.dispose();
-  });
-
-  it('reads the chip\'s box only when the pointer is near the top, and stops watching when the chip goes', () => {
-    const roots = captureRoots();
-    const chip = new StatusChip(window);
-    chip.show('idle');
-    const el = roots[0]?.querySelector<HTMLElement>('.chip');
-    const read = vi.fn(() => ({ left: 0, right: 10, top: 0, bottom: 10 }) as DOMRect);
-    if (el) el.getBoundingClientRect = read;
-    faded(roots[0]);
-    move(5, CHIP_TOP_MAX + 200);
-    expect(read).not.toHaveBeenCalled();
-    move(5, 5);
-    expect(read).toHaveBeenCalledTimes(1);
-    chip.dispose();
-    move(5, 5);
-    expect(read).toHaveBeenCalledTimes(1);
-  });
-
   it('has the rules in the stylesheet: solid look, shadow from the tokens, 55 percent after 4 s, the twin animations, hover, reduced motion', () => {
     const css = chipStyles().replace(/\/\*[\s\S]*?\*\//g, '');
     const chipRule = /\n\.chip \{[^}]*all: initial[^}]*\}/.exec(css)?.[0] ?? '';
@@ -332,11 +258,11 @@ describe('the chip fades and returns', () => {
     }
     // 4 s of 4.2 s is 95.2 percent: the fade down takes the last 200 ms.
     expect(4000 / 4200).toBeCloseTo(0.952, 3);
-    expect(css).toMatch(/\.chip\[data-fade\]\[data-hover\]\s*\{\s*animation: none;\s*opacity: 1;/);
+    // The pointer or the keyboard on it brings it back to full.
+    expect(css).toMatch(/\.chip\[data-fade\]:hover,\s*\.chip\[data-fade\]:focus-within\s*\{\s*animation: none;\s*opacity: 1;/);
     const reduced = /@media \(prefers-reduced-motion: reduce\) \{\s*\.chip\[data-fade='a'\][\s\S]*$/.exec(css)?.[0] ?? '';
     expect(reduced).toMatch(/gm-chip-fade-a 4000ms step-end forwards/);
     expect(reduced).toMatch(/gm-chip-fade-b 4000ms step-end forwards/);
-    expect(reduced).toMatch(/\.chip\[data-fade\]\[data-hover\]\s*\{\s*animation: none;/);
     // Nothing in the chip's sheet moves it or times it by script.
     expect(css).not.toMatch(/transition:[^;]*opacity/);
   });

@@ -51,7 +51,8 @@ describe('the words of a running call', () => {
   it.each<[string, Activity, string]>([
     ['nothing is known of it', { kind: 'running' }, 'Running'],
     ['its summary is empty', { kind: 'running', call: '' }, 'Running'],
-    ["the page's short form names the tool, which stays as it is", { kind: 'running', call: 'fs.list' }, 'Running: fs.list'],
+    ["the page's short form names the tool, said in words", { kind: 'running', call: 'fs.list' }, 'List a folder'],
+    ["the page's short form names a tool nobody knows, which stays as it is", { kind: 'running', call: 'x.y' }, 'Running: x.y'],
     ["the app's own words come first, without their full stop", { kind: 'running', text: 'Listing the folder.', call: 'x' }, 'Listing the folder'],
     ["a server's own message is not read as a count", { kind: 'running', tool: 'render', count: '3 of 10', progress: 'Frame 3 of 10' }, 'Running, Frame 3 of 10'],
   ])('when %s', (_when, a, words) => {

@@ -29,7 +29,7 @@ export const MODE_WORDS: Readonly<Record<ApprovalMode, ModeWords>> = {
   },
   bypass: {
     name: trMark("Bypass"),
-    line: trMark("Nothing asks, commands included, except the clipboard and screenshots. Blocked folders stay blocked, file changes can be undone, commands cannot. Galamay goes back to Manual when it restarts."),
+    line: trMark("Changes and commands run without asking. The clipboard, screenshots and commands that wipe a disk or delete a drive, your home folder or a system folder still ask. Blocked folders stay blocked, file changes can be undone, commands cannot."),
   },
 };
 
@@ -40,30 +40,10 @@ export const TASK_REMEMBER_WORDS = trMark(
 
 /** What holds whatever the mode, the same in the desktop app. */
 export const EVERY_MODE_WORDS = trMark(
-  "In every mode, file changes happen only inside folders you granted and can still be undone. Commands run only in folders where you turned them on, are not limited to your granted folders, and cannot be undone.",
+  "In every mode, file changes happen only inside folders you granted and can still be undone. Commands run only in folders that allow them, are not limited to your granted folders, and cannot be undone.",
 );
 
 /** A card whose call the approval mode let go ahead without asking. In the user's language: drawn only. */
 export function allowedByModeText(mode: AllowingMode): string {
   return tr("Allowed without asking: the approval mode is {mode}.", { mode: trKey(MODE_WORDS[mode].name) });
-}
-
-/** The warning that stands while a mode lets much through, or null. */
-export function modeWarning(
-  mode: ApprovalMode,
-): { level: "bypass" | "auto"; lead: Key; text: Key } | null {
-  if (mode === "bypass") {
-    return {
-      level: "bypass",
-      lead: trMark("Bypass is on."),
-      text: trMark("Every change to your files, deleting included, goes ahead without asking you. Choose Manual below to be asked again."),
-    };
-  }
-  if (mode === "auto")
-    return {
-      level: "auto",
-      lead: trMark("Auto is on:"),
-      text: trMark("most changes go ahead without asking you."),
-    };
-  return null;
 }

@@ -16,6 +16,7 @@
     send,
     claim,
     api = browserPages,
+    quiet = false,
   }: {
     site: string;
     /** The site takes no files. */
@@ -25,6 +26,8 @@
     /** Tells the background what this panel has open, so it gives it back if the panel closes. */
     claim: Claim;
     api?: PageApi;
+    /** Drawn as a link, in a line of links. */
+    quiet?: boolean;
   } = $props();
 
   // Raw: these go to the browser's storage as they are, which takes no wrapped objects.
@@ -117,7 +120,7 @@
 
 <div class="attach">
   {#if list === null}
-    <button type="button" class="btn btn-outline" data-testid="attach-page" disabled={busy || held === null} onclick={start}>{tr('Attach a page')}</button>
+    <button type="button" class={quiet ? 'text-btn sm' : 'btn btn-outline'} data-testid="attach-page" disabled={busy || held === null} onclick={start}>{tr('Attach a page')}</button>
     {#if busy}<p class="sm muted" role="status">{tr('Working.')}</p>{/if}
   {:else}
     <fieldset disabled={busy}>

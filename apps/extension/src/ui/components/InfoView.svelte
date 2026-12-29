@@ -5,11 +5,16 @@
   // text is. Help says in short plain sections how Galamay is used. Nothing
   // here makes a network request; links open only when the user follows one.
   import { APPROVAL_MODES } from '../../shared/protocol.ts';
-  import { MODE_WORDS } from '../../shared/approval-modes.ts';
+  import { EVERY_MODE_WORDS, MODE_WORDS } from '../../shared/approval-modes.ts';
   import { tr, trKey } from '../../generated/i18n/tr.ts';
   import Tr from '../../generated/i18n/Tr.svelte';
 
   let { view, onback }: { view: 'about' | 'help'; onback: () => void } = $props();
+
+  /** The view replaced what had the focus: it goes to the way back. */
+  function focus(el: HTMLButtonElement): void {
+    el.focus();
+  }
 
   const REPO = 'https://github.com/VoxDroid/Galamay';
   const version = ((): string => {
@@ -21,7 +26,9 @@
   })();
 
   const CHIPS: ReadonlyArray<[string, string]> = [
-    [tr('idle'), tr('Galamay is on in this chat and nothing is going on.')],
+    [tr('idle'), tr('Only the Galamay mark: Galamay is on in this chat and nothing is going on.')],
+    [tr('done'), tr('The last task ended. It says so until you write again.')],
+    [tr('failed'), tr('The last task failed; the side panel says why.')],
     [tr('working'), tr('The AI is answering, or Galamay is typing results.')],
     [tr('needs approval'), tr('A change waits for your answer in the side panel or the Galamay app.')],
     [tr('needs you'), tr('The chat site waits for you: a bot check, a question, a message limit or a sign-in. The chip says which.')],
@@ -35,7 +42,7 @@
 </script>
 
 <section class="info" data-testid={`info-${view}`} aria-labelledby="info-title">
-  <p><button type="button" class="text-btn sm" data-testid="info-back" onclick={onback}>{tr('Back')}</button></p>
+  <p><button type="button" class="text-btn sm" data-testid="info-back" use:focus onclick={onback}>{tr('Back')}</button></p>
 
   {#if view === 'about'}
     <h2 id="info-title" class="display d3">{tr('About Galamay')}</h2>
@@ -85,13 +92,13 @@
     <h3 class="strong">{tr('Where Galamay works')}</h3>
     <ul class="sm">
       <li>
-        <Tr text="<b>Every chat:</b> Galamay works in every chat of the supported sites.">
+        <Tr text="<b>Every chat:</b> Galamay works in every chat of the supported sites. This is how it starts.">
           {#snippet b(words)}<span class="strong">{words}</span>{/snippet}
         </Tr>
       </li>
       <li>
         <!-- eslint-disable-next-line svelte/no-useless-mustaches -- the sentence has quotes in it -->
-        <Tr text={'<b>Only when I ask:</b> Galamay works only in a chat you choose with "Use Galamay in this chat". This is how it starts.'}>
+        <Tr text={'<b>Only when I ask:</b> Galamay works only in a chat you choose with "Use Galamay in this chat".'}>
           {#snippet b(words)}<span class="strong">{words}</span>{/snippet}
         </Tr>
       </li>
@@ -109,6 +116,7 @@
     </p>
 
     <h3 class="strong">{tr('The chip on the chat page')}</h3>
+    <p class="sm">{tr("Click it to open the side panel (in Firefox, click the Galamay icon). While a task goes on, its Stop button stops it. With a to-do list it shows how far the AI is.")}</p>
     <ul class="sm">
       {#each CHIPS as [word, means], i (i)}
         <li><span class="strong">{`${word}:`}</span>{` ${means}`}</li>
@@ -121,6 +129,7 @@
         <li><span class="strong">{`${trKey(MODE_WORDS[mode].name)}:`}</span>{` ${trKey(MODE_WORDS[mode].line)}`}</li>
       {/each}
     </ul>
+    <p class="sm">{trKey(EVERY_MODE_WORDS)}</p>
     <p class="sm">{tr('The mode is chosen in the Galamay app. The side panel can only lower it.')}</p>
 
     <h3 class="strong">{tr('When a chat site changed')}</h3>

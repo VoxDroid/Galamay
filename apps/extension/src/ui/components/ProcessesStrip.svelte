@@ -1,42 +1,83 @@
 <script lang="ts">
-  // The commands the AI started in this chat, as the app last named them:
-  // each one's id, its command (shortened by the app), its state in the
-  // app's words, and how long it has run. A running one's time goes on
-  // locally between the app's updates. Display only: a process is stopped in
-  // the Galamay app.
+  // The programs the AI started in this chat, as the app last named them: a
+  // running one with its time, which goes on locally between the app's
+  // updates, and Stop; ended ones folded away. The app stops a program only
+  // for the tab of its chat.
   import type { ProcessEntry } from '../../shared/protocol.ts';
-  import { durationText } from '../lib/text.ts';
+  import { durationText, processEnd } from '../lib/text.ts';
+  import type { GlyphName } from '../../generated/glyphs.ts';
   import Glyph from './Glyph.svelte';
   import SafeText from './SafeText.svelte';
-  import { say, tr } from '../../generated/i18n/tr.ts';
+  import { say, tr, trn } from '../../generated/i18n/tr.ts';
 
-  let { processes }: { processes: { list: ProcessEntry[]; at: number } } = $props();
+  let {
+    processes,
+    note,
+    connected = true,
+    stop,
+  }: {
+    processes: { list: ProcessEntry[]; at: number };
+    /** Why a program was not stopped. */
+    note?: { process: string; text: string } | undefined;
+    connected?: boolean;
+    stop: (id: string) => void;
+  } = $props();
 
   let now = $state(Date.now());
-  const anyRunning = $derived(processes.list.some((p) => p.running));
+  const running = $derived(processes.list.filter((p) => p.running));
+  const ended = $derived(processes.list.filter((p) => !p.running));
   $effect(() => {
-    if (!anyRunning) return;
+    if (running.length === 0) return;
+    now = Date.now();
     const timer = setInterval(() => (now = Date.now()), 1000);
     return () => clearInterval(timer);
   });
   const elapsed = (p: ProcessEntry): number => p.running_ms + (p.running ? Math.max(0, now - processes.at) : 0);
+
+  /** Red only for a real failure; a program stopped on purpose is quiet. */
+  const LOOK: Record<'running' | 'ok' | 'failed' | 'stopped', { palette: string; glyph: GlyphName }> = {
+    running: { palette: 'running', glyph: 'running' },
+    ok: { palette: 'done', glyph: 'done' },
+    failed: { palette: 'failed', glyph: 'failed' },
+    stopped: { palette: 'waiting', glyph: 'stop' },
+  };
+  const look = (p: ProcessEntry): { palette: string; glyph: GlyphName } => LOOK[p.running ? 'running' : processEnd(p)];
 </script>
 
+{#snippet row(p: ProcessEntry)}
+  <li class="item sm" data-testid="process" data-id={p.id} data-running={p.running ? 'true' : 'false'}>
+    <span class="mark" data-palette={look(p).palette}><Glyph name={look(p).glyph} size={16} /></span>
+    <span class="what">
+      <span class="cmd mono"><SafeText value={p.command} max={256} /></span>
+      <span class="muted about"
+        ><span data-testid="process-state"><SafeText value={say(p.state)} max={200} /></span>
+        <span class="time" data-testid="process-time">{durationText(elapsed(p))}</span></span
+      >
+    </span>
+    {#if p.running}
+      <button type="button" class="btn btn-outline" data-testid="process-stop" aria-label={tr('Stop {command}', { command: p.command.slice(0, 80) })} disabled={!connected} onclick={() => stop(p.id)}
+        >{tr('Stop')}</button
+      >
+    {/if}
+    {#if note?.process === p.id}<p class="note" role="status" data-testid="process-note">{say(note.text)}</p>{/if}
+  </li>
+{/snippet}
+
 {#if processes.list.length > 0}
-  <section class="procs" data-testid="processes" aria-label={tr('Commands in this chat')}>
-    <p class="sm strong">{tr('Commands in this chat')}</p>
-    <ul class="plain list">
-      {#each processes.list as p (p.id)}
-        <li class="item sm" data-testid="process" data-id={p.id} data-running={p.running ? 'true' : 'false'}>
-          <span class="state" data-palette={p.running ? 'running' : 'waiting'}><Glyph name={p.running ? 'running' : 'done'} size={16} /></span>
-          <span class="id strong mono">{p.id}</span>
-          <span class="cmd mono"><SafeText value={p.command} max={256} /></span>
-          <span class="muted" data-testid="process-state"><SafeText value={say(p.state)} max={200} /></span>
-          <span class="muted time" data-testid="process-time">{durationText(elapsed(p))}</span>
-        </li>
-      {/each}
-    </ul>
-    <p class="sm muted">{tr('Stop a command in the Galamay app.')}</p>
+  <section class="procs" data-testid="processes" aria-label={tr('Programs running in this chat')}>
+    {#if running.length > 0}
+      <ul class="plain list">
+        {#each running as p (p.id)}{@render row(p)}{/each}
+      </ul>
+    {/if}
+    {#if ended.length > 0}
+      <details data-testid="processes-ended">
+        <summary class="sm muted">{trn(ended.length, '{n} program ended', '{n} programs ended')}</summary>
+        <ul class="plain list">
+          {#each ended as p (p.id)}{@render row(p)}{/each}
+        </ul>
+      </details>
+    {/if}
   </section>
 {/if}
 
@@ -44,24 +85,30 @@
   .procs {
     display: grid;
     gap: var(--gm-space-2);
+    min-width: 0;
   }
 
   .list {
     display: grid;
-    gap: var(--gm-space-1);
+    gap: var(--gm-space-2);
   }
 
   .item {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: var(--gm-space-1) var(--gm-space-2);
-    min-width: 0;
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr) auto;
+    align-items: start;
+    gap: var(--gm-space-1) var(--gm-space-3);
   }
 
-  .state {
-    align-self: center;
+  .mark {
     display: inline-flex;
+    margin-top: 2px;
+    color: var(--st-mark);
+  }
+
+  .what {
+    display: grid;
+    min-width: 0;
   }
 
   .cmd {
@@ -69,7 +116,27 @@
     overflow-wrap: anywhere;
   }
 
+  .about {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--gm-space-3);
+  }
+
   .time {
     font-variant-numeric: tabular-nums;
+  }
+
+  .note {
+    grid-column: 2 / -1;
+  }
+
+  summary {
+    cursor: pointer;
+    width: fit-content;
+    min-height: var(--gm-hit-min);
+    display: flex;
+    align-items: center;
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
 </style>

@@ -570,6 +570,7 @@ describe('what the side panel and the page are given', () => {
     expect(p.of('skip_card')).toEqual([{ k: 'skip_card', on: false }]);
     expect(snapshot(side)['settings']).toMatchObject({ collapse: false, skipCard: false });
     // Not in use here: Galamay's text is not sent.
+    side.say({ k: 'mode', mode: 'ask' });
     p.say({ k: 'in_use', on: false, chatId: null, remember: false });
     await pass();
     side.say({ k: 'send_now', tab: 1 });

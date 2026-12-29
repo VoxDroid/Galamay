@@ -99,7 +99,7 @@ export function resetWorld(): void {
 
 let ids = 0;
 let socket: FakeApp | null = null;
-let events = { connect: event(), startup: event(), added: event(), removed: event(), alarm: event() };
+let events = { connect: event(), startup: event(), added: event(), removed: event(), alarm: event(), installed: event(), message: event() };
 
 const opened = (s: FakeApp): void => void (socket = s);
 
@@ -174,6 +174,12 @@ class FakeApp {
   }
 }
 
+/** What the worker asks the browser to open. */
+export const extension = {
+  openOptionsPage: vi.fn(() => Promise.resolve()),
+  openPanel: vi.fn(() => Promise.resolve()),
+};
+
 function browser(): unknown {
   const store = (map: () => Map<string, unknown>, writeFails: () => boolean, readFails: () => boolean) => ({
     get: (keys: string | string[] | null) =>
@@ -203,6 +209,9 @@ function browser(): unknown {
       getManifest: () => ({ version: '0.0.0', permissions: ['storage'], content_scripts: [{ matches: ['https://claude.ai/*'] }] }),
       onConnect: events.connect,
       onStartup: events.startup,
+      onInstalled: events.installed,
+      onMessage: events.message,
+      openOptionsPage: extension.openOptionsPage,
     }),
     storage: quiet({
       local: store(() => world.local, () => world.localWriteFails, () => world.localReadFails),
@@ -210,11 +219,14 @@ function browser(): unknown {
     }),
     permissions: quiet({ onAdded: events.added, getAll: () => Promise.resolve({ permissions: [], origins: [] }) }),
     alarms: quiet({ onAlarm: events.alarm }),
+    // Chrome, not Firefox: it has a side panel and no sidebar.
+    sidebarAction: undefined,
     sidePanel: quiet({
       setOptions: (o: { tabId: number; path: string }) => {
         world.panels.push({ tab: o.tabId, path: o.path });
         return Promise.resolve();
       },
+      open: extension.openPanel,
     }),
     tabs: quiet({
       onRemoved: events.removed,
@@ -252,7 +264,9 @@ export async function until(ok: () => boolean, what = 'the condition'): Promise<
 
 /** Loads the worker and waits until it is connected (when the app runs). Fake timers must be on. */
 export async function startWorker(opts: { connected?: boolean } = {}): Promise<void> {
-  events = { connect: event(), startup: event(), added: event(), removed: event(), alarm: event() };
+  events = { connect: event(), startup: event(), added: event(), removed: event(), alarm: event(), installed: event(), message: event() };
+  extension.openOptionsPage.mockClear();
+  extension.openPanel.mockClear();
   socket = null;
   vi.clearAllTimers();
   vi.resetModules();
@@ -357,6 +371,9 @@ export const notices = (p: Port): Array<{ kind: string; text: string; tab: numbe
 export const removed = (tab: number): void => events.removed.fire(tab);
 export const alarm = (name: string): void => events.alarm.fire({ name });
 export const startup = (): void => events.startup.fire();
+export const installed = (reason: string): void => events.installed.fire({ reason });
+/** A `runtime.sendMessage` from a page. */
+export const message = (m: unknown, sender: Msg): void => events.message.fire(m, sender);
 export const permissionAdded = (): void => events.added.fire();
 
 /** A request for one call; `preview` names what the user sees, 32 bytes as the app sends them. */

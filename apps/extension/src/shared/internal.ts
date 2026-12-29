@@ -29,6 +29,8 @@ import {
   type ProbeCheck,
   type ProbeTraceEntry,
   type ChatLimits,
+  type TodoItem,
+  PROCESS_ID_CHARS,
   type ProcessEntry,
   type Remember,
   type TaskState,
@@ -60,7 +62,8 @@ export const RESULTS_END = '[/galamay results]';
 
 /**
  * The only words the in-page status chip can show. Nothing else ever reaches
- * the page. `not sent`: a message the user sent was held back because
+ * the page. `done` and `failed`: how the tab's last task ended, until the
+ * next message. `not sent`: a message the user sent was held back because
  * Galamay's instructions could not be added to it (shown for a short while).
  * `off`: Galamay is switched off in the browser (or on this site) and leaves
  * the page alone. `not in use`: Galamay works only in the chats the user
@@ -73,8 +76,22 @@ export const RESULTS_END = '[/galamay results]';
  * file the user attached may be in the message box, so Galamay types nothing;
  * the page puts it up by itself too.
  */
-export const CHIP_WORDS = ['idle', 'working', 'needs approval', 'paused', 'not sent', 'off', 'not in use', 'not connected', 'needs you', 'file waiting'] as const;
+export const CHIP_WORDS = ['idle', 'working', 'needs approval', 'paused', 'not sent', 'off', 'not in use', 'not connected', 'needs you', 'file waiting', 'done', 'failed'] as const;
 export type ChipWord = (typeof CHIP_WORDS)[number];
+
+/** How far the AI's to-do list is, as the chip may show it: counts only, never the items' words. */
+export interface TodoCount {
+  done: number;
+  total: number;
+}
+
+export function todoCount(items: readonly TodoItem[] | undefined): TodoCount | null {
+  if (items === undefined || items.length === 0) return null;
+  return { done: items.filter((i) => i.status === 'done').length, total: items.length };
+}
+
+/** What the page sends by `runtime.sendMessage` (it must carry the user's click) to open the side panel for its tab. */
+export const OPEN_PANEL = 'galamay-open-panel';
 
 /**
  * Send failures where the text was certainly not sent. `not_recorded`: the
@@ -224,6 +241,8 @@ export type ContentToBg =
   | { k: 'instructions_delivered'; chatId: string; hash: string }
   /** The block will go in front of the next message in this chat again (the user asked in the side panel): forget that it went there. */
   | { k: 'instructions_again'; chatId: string }
+  /** The user pressed Stop on the chip: stops the live task of this tab, and nothing else. */
+  | { k: 'stop' }
   /** A saved prompt asked for in the side panel could not be put into the message box. */
   | { k: 'insert_failed' }
   /** The conversation's title as the page shows it now (debounced); empty means none. */
@@ -312,7 +331,8 @@ export type BgToContent =
   /** The user says the attached page file is no longer in the message box. */
   | { k: 'file_gone' }
   | { k: 'stop_reply' }
-  | { k: 'chip'; word: ChipWord }
+  /** `count`: how far the task's to-do list is, when there is one. */
+  | { k: 'chip'; word: ChipWord; count?: TodoCount }
   /** The mode changed for this page (see `ContentInit.mode`). */
   | { k: 'mode'; mode: Mode }
   /** The user pressed "Use Galamay in this chat" (`on`) or "Stop using Galamay in this chat" in the side panel. */
@@ -349,6 +369,8 @@ export type PanelToBg =
   /** `calls` carry the `preview` of each call preview the panel showed. */
   | { k: 'decision'; task: string; calls: DecidedCall[]; allow: boolean; remember: Remember }
   | { k: 'stop'; task: string }
+  /** Stops one program the AI started in the chat of `tab`. */
+  | { k: 'stop_process'; tab: number; process: string }
   | { k: 'undo'; task: string }
   | { k: 'pair'; code: string; req: number }
   | { k: 'unpair' }
@@ -437,6 +459,10 @@ export interface TaskView {
   activity?: TaskActivity;
   cards: Card[];
   approval: ApprovalView | null;
+  /** The AI's to-do list for this task, as the app last sent it. */
+  todo?: TodoItem[];
+  /** When the app said the task ended. */
+  endedAt?: number;
   undo: { pending: boolean; restored?: number; failed?: UndoFailure[]; moreFailed?: number } | null;
   /**
    * The app's answer to something the user asked of this task (a decision,
@@ -575,14 +601,16 @@ export interface TabView {
    * one's time goes on locally. Display only.
    */
   processes: { list: ProcessEntry[]; at: number } | null;
+  /** Why a program of this tab was not stopped from here. */
+  processNote?: { process: string; text: string };
   /** What the user lets the chat the tab shows do, as the app last said; null while it has not. Display only. */
   limits: ChatLimits | null;
 }
 
 /**
- * How Galamay works in this browser. `every`: in every chat of the supported
- * sites. `ask` (the default): only in a chat the user chooses in the side
- * panel ("Use Galamay in this chat"); in any other chat it leaves the page
+ * How Galamay works in this browser. `every` (the default on a new install):
+ * in every chat of the supported sites. `ask`: only in a chat the user
+ * chooses in the side panel ("Use Galamay in this chat"); in any other chat it leaves the page
  * alone, as when off. `off`: it leaves every chat page alone.
  */
 export const MODES = ['every', 'ask', 'off'] as const;
@@ -617,7 +645,7 @@ export interface Settings {
 }
 
 export function defaultSettings(): Settings {
-  return { mode: 'ask', offSites: [], collapse: true, skipCard: true, pacing: {} };
+  return { mode: 'every', offSites: [], collapse: true, skipCard: true, pacing: {} };
 }
 
 /** How Galamay works on pages of `provider` with these settings: off on a site switched off, whatever the mode. */
@@ -635,8 +663,8 @@ export interface Snapshot {
   link: LinkStatus;
   settings: Settings;
   build: 'production' | 'development';
-  /** `attach`: whether attaching files on the site was confirmed on the live site, or only tried by a recorded or generic way. */
-  providers: Array<{ id: string; name: string; attach?: 'unconfirmed' | 'verified' | 'none' }>;
+  /** `attach`: whether attaching files on the site was confirmed on the live site, or only tried by a recorded or generic way. `url`: where a new chat is opened. */
+  providers: Array<{ id: string; name: string; attach?: 'unconfirmed' | 'verified' | 'none'; url?: string }>;
   tabs: TabView[];
   tasks: TaskView[];
   /** The last error the app reported that was not tied to a task. */
@@ -812,6 +840,8 @@ export function parseContentMessage(x: unknown): ContentToBg | null {
         : null;
     case 'instructions_again':
       return isChatId(x['chatId']) && x['chatId'] !== null ? { k: 'instructions_again', chatId: x['chatId'] } : null;
+    case 'stop':
+      return { k: 'stop' };
     case 'insert_failed':
       return { k: 'insert_failed' };
     case 'send_blocked': {
@@ -936,6 +966,10 @@ export function parsePanelMessage(x: unknown): PanelToBg | null {
     }
     case 'file_gone':
       return typeof x['tab'] === 'number' && Number.isSafeInteger(x['tab']) && x['tab'] >= 0 ? { k: 'file_gone', tab: x['tab'] } : null;
+    case 'stop_process':
+      return typeof x['tab'] === 'number' && Number.isSafeInteger(x['tab']) && x['tab'] >= 0 && isStr(x['process'], PROCESS_ID_CHARS) && x['process'] !== ''
+        ? { k: 'stop_process', tab: x['tab'], process: x['process'] }
+        : null;
     case 'attach_page': {
       const { req, tab, name, text } = x;
       return Number.isSafeInteger(req) && typeof tab === 'number' && Number.isSafeInteger(tab) && tab >= 0 && isAttachName(name) && isStr(text, PAGES_FILE_CHARS_MAX)
@@ -996,7 +1030,7 @@ export function parseBgToContent(x: unknown): BgToContent | null {
       for (const [key, v] of Object.entries(reported)) if (isTurn(v)) r[key] = v;
       const e = x['expect'];
       const expect = isObj(e) && isStr(e['key'], 300) && isTurn(e['turn']) ? { key: e['key'], turn: e['turn'] } : null;
-      // A mode that is not said is the default, which does nothing until the user chooses a chat.
+      // A mode that is not said does nothing until the user chooses a chat.
       const mode = isMode(x['mode']) ? x['mode'] : 'ask';
       const chosen = Array.isArray(x['chosen']) ? chosenIds(x['chosen']) : [];
       return { k: 'init', instructions, delivered: d, expect, reported: r, turns: turnMap(x['turns']), mode, chosen, collapse: x['collapse'] !== false, skipCard: x['skipCard'] !== false };
@@ -1043,8 +1077,12 @@ export function parseBgToContent(x: unknown): BgToContent | null {
     case 'stop_reply':
       return { k: 'stop_reply' };
     case 'chip': {
-      const word = x['word'];
-      return typeof word === 'string' && (CHIP_WORDS as readonly string[]).includes(word) ? { k: 'chip', word: word as ChipWord } : null;
+      const { word, count } = x;
+      if (typeof word !== 'string' || !(CHIP_WORDS as readonly string[]).includes(word)) return null;
+      if (count === undefined) return { k: 'chip', word: word as ChipWord };
+      return isObj(count) && isCount(count['done']) && isCount(count['total']) && count['done'] <= count['total']
+        ? { k: 'chip', word: word as ChipWord, count: { done: count['done'], total: count['total'] } }
+        : null;
     }
     case 'mode':
       return isMode(x['mode']) ? { k: 'mode', mode: x['mode'] } : null;

@@ -37,6 +37,7 @@ import {
 } from '../../src/shared/internal.ts';
 import { CHIP_LOOK } from '../../src/content/chip.ts';
 import Switches from '../../src/ui/components/Switches.svelte';
+import UseHere from '../../src/ui/components/UseHere.svelte';
 
 const tab = (n: number, provider: string, inUse = false): TabRecord => ({
   tab: n,
@@ -56,11 +57,10 @@ const tab = (n: number, provider: string, inUse = false): TabRecord => ({
 const settings = (mode: Mode, offSites: string[] = [], collapse = true): Settings => ({ mode, offSites, collapse, skipCard: true, pacing: {} });
 
 describe('the setting', () => {
-  it('is "Only when I ask" by default, for a new install', () => {
-    expect(defaultSettings()).toEqual({ mode: 'ask', offSites: [], collapse: true, skipCard: true, pacing: {} });
+  it('is "Every chat" by default, for a new install', () => {
+    expect(defaultSettings()).toEqual({ mode: 'every', offSites: [], collapse: true, skipCard: true, pacing: {} });
     expect(emptyState().settings).toEqual(defaultSettings());
-    expect(activeOn(defaultSettings(), 'mock', false)).toBe(false);
-    expect(activeOn(defaultSettings(), 'mock', true)).toBe(true);
+    expect(activeOn(defaultSettings(), 'mock', false)).toBe(true);
   });
 
   it('every chat, only chosen chats, or none; a site switched off wins over everything', () => {
@@ -238,10 +238,13 @@ describe('the top of the side panel', () => {
     ...(gone ? { gone: true } : {}),
   });
   const GROK = { id: 'grok', name: 'Grok' };
-  const show = (s: Settings, site: { id: string; name: string } | null, chat: { inUse: boolean } | null = null, t: TaskView | null = null): string =>
+  const show = (s: Settings, site: { id: string; name: string } | null, chat: { inUse: boolean } | null = null): string =>
     render(Switches, {
-      props: { settings: s, site, chat, task: t, onmode: () => undefined, onswitch: () => undefined, onuse: () => undefined, oncollapse: () => undefined, onagain: () => undefined },
+      props: { settings: s, site, chat, onmode: () => undefined, onswitch: () => undefined, onuse: () => undefined, oncollapse: () => undefined, onagain: () => undefined },
     }).body;
+  /** What stays in view in the panel itself. */
+  const here = (s: Settings, site: { id: string; name: string } | null, chat: { inUse: boolean } | null = null, t: TaskView | null = null): string =>
+    render(UseHere, { props: { settings: s, site, chat, task: t, onuse: () => undefined } }).body;
 
   it('three positions, the one in force checked and marked', () => {
     for (const mode of ['every', 'ask', 'off'] as const) {
@@ -265,9 +268,10 @@ describe('the top of the side panel', () => {
   });
 
   it('only when I ask: "Use Galamay in this chat" on a chat page, and "Stop using" once it is used', () => {
-    const html = show(settings('ask'), GROK, { inUse: false });
-    expect(html).toMatch(/<button[^>]*class="btn btn-accent"[^>]*data-testid="use-chat"[^>]*>Use Galamay in this chat<\/button>/);
-    expect(html).toContain('data-testid="ask-note"');
+    const offered = here(settings('ask'), GROK, { inUse: false });
+    expect(offered).toMatch(/<button[^>]*class="btn btn-ink"[^>]*data-testid="use-chat"[^>]*>Use Galamay in this chat<\/button>/);
+    expect(show(settings('ask'), GROK, { inUse: false })).toContain('data-testid="ask-note"');
+    expect(here(settings('ask'), GROK, { inUse: true })).not.toContain('data-testid="use-chat"');
     const used = show(settings('ask'), GROK, { inUse: true });
     expect(used).toContain('Galamay is used in this chat.');
     expect(used).toMatch(/<button[^>]*data-testid="stop-chat"[^>]*>Stop using Galamay in this chat<\/button>/);
@@ -275,10 +279,10 @@ describe('the top of the side panel', () => {
   });
 
   it('no chat button where the tab is not a chat page Galamay can work in, or the site is off', () => {
-    expect(show(settings('ask'), GROK, null)).not.toContain('data-testid="use-chat"');
-    expect(show(settings('ask'), null, null)).not.toContain('data-testid="use-chat"');
-    expect(show(settings('ask', ['grok']), GROK, { inUse: false })).not.toContain('data-testid="use-chat"');
-    expect(show(settings('off'), GROK, { inUse: false })).not.toContain('data-testid="use-chat"');
+    expect(here(settings('ask'), GROK, null)).not.toContain('data-testid="use-chat"');
+    expect(here(settings('ask'), null, null)).not.toContain('data-testid="use-chat"');
+    expect(here(settings('ask', ['grok']), GROK, { inUse: false })).not.toContain('data-testid="use-chat"');
+    expect(here(settings('off'), GROK, { inUse: false })).not.toContain('data-testid="use-chat"');
   });
 
   it('off: says what off means, and offers no site switch and no collapsing', () => {
@@ -302,7 +306,7 @@ describe('the top of the side panel', () => {
   it("the switch for a site's 'which reply is better' question is checked by default, says what it does, and is unchecked when set off", () => {
     const shown = (s: Settings): string =>
       render(Switches, {
-        props: { settings: s, site: GROK, chat: null, task: null, onmode: () => undefined, onswitch: () => undefined, onuse: () => undefined, oncollapse: () => undefined, onskipcard: () => undefined, onagain: () => undefined },
+        props: { settings: s, site: GROK, chat: null, onmode: () => undefined, onswitch: () => undefined, onuse: () => undefined, oncollapse: () => undefined, onskipcard: () => undefined, onagain: () => undefined },
       }).body;
     const on = shown(settings('every'));
     expect(on).toMatch(/<input[^>]*checked[^>]*data-testid="switch-skip-card"/);
@@ -314,16 +318,16 @@ describe('the top of the side panel', () => {
 
   it('a task of the tab shown that still goes on is told plainly how to let it go on', () => {
     for (const state of ['running', 'waiting_approval', 'paused'] as const) {
-      expect(show(settings('off'), GROK, { inUse: false }, task(state))).toContain('Galamay is switched off in the browser. Switch it on to let the task go on.');
-      expect(show(settings('every', ['grok']), GROK, { inUse: false }, task(state))).toContain('data-testid="switched-off-task"');
-      expect(show(settings('ask'), GROK, { inUse: false }, task(state))).toContain(
+      expect(here(settings('off'), GROK, { inUse: false }, task(state))).toContain('Galamay is switched off in the browser. Switch it on to let the task go on.');
+      expect(here(settings('every', ['grok']), GROK, { inUse: false }, task(state))).toContain('data-testid="switched-off-task"');
+      expect(here(settings('ask'), GROK, { inUse: false }, task(state))).toContain(
         'Galamay is not in use in this chat. Choose Use Galamay in this chat to let the task go on.',
       );
-      expect(show(settings('ask'), GROK, { inUse: true }, task(state))).not.toContain('data-testid="switched-off-task"');
-      expect(show(settings('every'), GROK, { inUse: false }, task(state))).not.toContain('data-testid="switched-off-task"');
+      expect(here(settings('ask'), GROK, { inUse: true }, task(state))).not.toContain('data-testid="switched-off-task"');
+      expect(here(settings('every'), GROK, { inUse: false }, task(state))).not.toContain('data-testid="switched-off-task"');
     }
     for (const t of [task('done'), task('stopped'), task('running', true)]) {
-      expect(show(settings('off'), GROK, null, t)).not.toContain('data-testid="switched-off-task"');
+      expect(here(settings('off'), GROK, null, t)).not.toContain('data-testid="switched-off-task"');
     }
   });
 });

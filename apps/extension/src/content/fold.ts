@@ -201,10 +201,10 @@ const named = (tool: string): string => toolWords(tool) ?? tool;
 
 /**
  * The chip's words for a results message, from its text with its line
- * breaks: "Galamay: 1 result, Read a file: done", or counted by status when the
- * list is long. Without line breaks (a site that draws lines its own way and
- * nothing better known) the results cannot be told apart safely, and the
- * words are only "Galamay results".
+ * breaks: one line per step, "Read a file: done", or counted by status when
+ * the list is long ("6 done, 1 failed"). Without line breaks (a site that
+ * draws lines its own way and nothing better known) the results cannot be told
+ * apart safely, and the words are only "Galamay results".
  */
 export function resultsLabel(text: string | null): string {
   if (text === null) return trKey(RESULTS_LABEL);
@@ -214,11 +214,10 @@ export function resultsLabel(text: string | null): string {
     if (tool !== undefined && status !== undefined) found.push({ tool, status: status as (typeof STATUSES)[number] });
   }
   if (found.length === 0) return trKey(RESULTS_LABEL);
-  const head = trn(found.length, 'Galamay: {n} result', 'Galamay: {n} results');
-  const each = `${head}, ${found.map((r) => (r.tool === '-' ? STATUS_WORDS[r.status]() : `${named(r.tool)}: ${STATUS_WORDS[r.status]()}`)).join(', ')}`;
+  const each = found.map((r) => (r.tool === '-' ? STATUS_WORDS[r.status]() : `${named(r.tool)}: ${STATUS_WORDS[r.status]()}`)).join(', ');
   if (each.length <= LABEL_MAX) return each;
   const counts = STATUSES.map((s) => [s, found.filter((r) => r.status === s).length] as const).filter(([, n]) => n > 0);
-  return `${head}, ${counts.map(([s, n]) => STATUS_COUNTS[s](n)).join(', ')}`;
+  return counts.map(([s, n]) => STATUS_COUNTS[s](n)).join(', ');
 }
 
 export const INSTRUCTIONS_LABEL = trMark('Galamay instructions');
@@ -270,6 +269,57 @@ export function parseRequest(code: string, language: string): string[] | null {
     tools.push(tool);
   }
   return tools;
+}
+
+/** Most characters of the current item a to-do request's chip shows. */
+const ITEM_CHARS = 80;
+
+/** A to-do list the AI is writing, as its request chip says it. */
+export interface TodoRequest {
+  done: number;
+  total: number;
+  /** The item being done, in the AI's words, on one line; empty when none is. */
+  current: string;
+}
+
+/**
+ * The to-do list of a request that holds nothing but `todo.write` (the last
+ * call's list), or null. The words are the AI's own, already on this page;
+ * the shapes of other tools (`content`, `in_progress`, `completed`) are read
+ * as the app reads them.
+ */
+export function todoRequest(code: string): TodoRequest | null {
+  let v: unknown;
+  try {
+    v = JSON.parse(code);
+  } catch {
+    return null;
+  }
+  const obj = (x: unknown): Record<string, unknown> => (typeof x === 'object' && x !== null && !Array.isArray(x) ? (x as Record<string, unknown>) : {});
+  const o = obj(v);
+  const calls = Array.isArray(o['calls']) ? (o['calls'] as unknown[]).map(obj) : [o];
+  if (calls.some((c) => c['tool'] !== 'todo.write')) return null;
+  const items = obj(calls.at(-1)?.['args'])['items'];
+  if (!Array.isArray(items) || items.length === 0) return null;
+  let done = 0;
+  let current = '';
+  for (const raw of items as unknown[]) {
+    const item = obj(raw);
+    const status = item['status'];
+    if (status === 'done' || status === 'completed') done++;
+    else if (current === '' && (status === 'doing' || status === 'in_progress')) {
+      const words = [item['text'], item['content'], item['title']].find((w) => typeof w === 'string') ?? '';
+      // Shown on one line: what draws nothing or turns text around is left out.
+      current = words.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]+/gu, ' ').replace(/\s+/g, ' ').trim();
+      if (current.length > ITEM_CHARS) current = `${Array.from(current).slice(0, ITEM_CHARS).join('')}\u2026`;
+    }
+  }
+  return { done, total: items.length, current };
+}
+
+export function todoLabel(t: TodoRequest): string {
+  const counts = tr('To-do list: {done} of {total}', { done: t.done, total: t.total });
+  return t.current === '' ? counts : `${counts}, ${t.current}`;
 }
 
 /** The chip's words for a request: "Galamay request: List a folder", "Galamay request: 2 calls (Read a file, Write a file)", or only the count when that is long. */
@@ -542,7 +592,8 @@ export class Fold {
       return;
     }
     this.traceNote?.(`fold request n=${tools.length}`);
-    const f = this.make(el, box, 'request', null, () => requestLabel(tools));
+    const todo = todoRequest(read.code);
+    const f = this.make(el, box, 'request', null, () => (todo === null ? requestLabel(tools) : todoLabel(todo)));
     f.code = read.code;
     this.boxes.set(box, f);
     this.live.add(f);
