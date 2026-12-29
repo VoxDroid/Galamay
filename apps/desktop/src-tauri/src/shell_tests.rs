@@ -16,6 +16,9 @@ use crate::common::{self, Env};
 use crate::fakes::{self, Asked, Fakes, Mock, options, until};
 use crate::model::{DecideInput, ShownCall};
 
+#[path = "shell_next_tests.rs"]
+mod next;
+
 fn show() -> Vec<Asked> {
     [WindowAsk::Show, WindowAsk::Unminimize, WindowAsk::Focus]
         .map(Asked::Window)
@@ -232,7 +235,7 @@ fn the_tray_menu_is_in_the_windows_language() {
     use tauri::menu::MenuItemKind;
     let m = Mock::new();
     let entries = |words: Option<&NativeWords>| {
-        tray_menu(m.app.handle(), words)
+        tray_menu(m.app.handle(), words, false)
             .unwrap()
             .items()
             .unwrap()
@@ -267,7 +270,10 @@ fn the_tray_menu_is_in_the_windows_language() {
 fn without_a_tray_icon_nothing_is_made_of_what_is_asked_of_it() {
     let m = Mock::new();
     for ask in [
-        TrayAsk::Menu(None),
+        TrayAsk::Menu {
+            words: None,
+            stop: false,
+        },
         TrayAsk::Tooltip("Galamay".into()),
         TrayAsk::Hide,
     ] {
@@ -286,7 +292,8 @@ fn the_tray_icon_is_made_on_a_real_desktop_and_takes_words_and_a_tooltip() -> Re
     let m = Mock::new();
     let app = m.app.handle();
     build_tray(app).map_err(|e| e.to_string())?;
-    ask_tray(app, TrayAsk::Menu(Some(crate::notify::tests::words())));
+    let words = Some(Box::new(crate::notify::tests::words()));
+    ask_tray(app, TrayAsk::Menu { words, stop: true });
     ask_tray(app, TrayAsk::Tooltip("Galamay".into()));
     ask_tray(app, TrayAsk::Hide);
     assert!(app.tray_by_id(TRAY).is_some());
@@ -303,7 +310,11 @@ fn the_tray_follows_the_language_of_the_window() {
         tray_words(m.app.handle()).await;
     });
     let asked = m.fakes.take();
-    assert_eq!(asked[0], Asked::Tray(TrayAsk::Menu(Some(words.clone()))));
+    let menu = TrayAsk::Menu {
+        words: Some(Box::new(words.clone())),
+        stop: false,
+    };
+    assert_eq!(asked[0], Asked::Tray(menu));
     let tip = notify::tray_tip(
         0,
         Some(galamay_engine::ApprovalMode::Manual),

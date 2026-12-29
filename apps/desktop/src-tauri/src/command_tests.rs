@@ -873,6 +873,7 @@ fn has(told: &Told, what: &str) -> bool {
 #[test]
 fn closing_the_window_asks_and_the_answer_is_kept_when_the_user_says_so() {
     let w = Window::open();
+    w.core.set_close_window(CloseWindow::Ask).unwrap();
     w.pump();
     let told = w.listen();
     shell::close_main(w.view.app_handle(), &w.core);
@@ -1324,5 +1325,13 @@ fn closing_from_the_window_is_carried_out_on_the_window() {
     let w = Window::open();
     let app = w.view.app_handle();
     commands::answer_close(app.clone(), app.state(), commands::CloseChoice::Hide, false);
-    assert_eq!(w.fakes.take(), [Asked::Window(WindowAsk::Hide)]);
+    // The first time ever, it is said that Galamay goes on in the tray.
+    let said = "Galamay is still running here. Quit it from this icon.";
+    assert_eq!(
+        w.fakes.take(),
+        [
+            Asked::Window(WindowAsk::Hide),
+            Asked::Notify(said.to_owned())
+        ]
+    );
 }

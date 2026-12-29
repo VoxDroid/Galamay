@@ -98,7 +98,7 @@ async fn first_start_shows_an_empty_unpaired_app() {
     assert!(s.approvals.is_empty());
     assert!(s.history.is_empty());
     assert!(s.recovery.steps.is_empty());
-    assert_eq!(s.close_window, CloseWindow::Ask);
+    assert_eq!(s.close_window, CloseWindow::Tray);
     env.stop().await;
 }
 
@@ -1226,7 +1226,7 @@ async fn five_hundred_history_entries_come_newest_first() {
 #[tokio::test(flavor = "multi_thread")]
 async fn what_closing_the_window_does_is_kept_across_a_restart() {
     let env = Env::new().await;
-    assert_eq!(env.core.close_window(), CloseWindow::Ask);
+    assert_eq!(env.core.close_window(), CloseWindow::Tray);
     env.core.set_close_window(CloseWindow::Quit).unwrap();
     assert_eq!(env.core.snapshot().await.close_window, CloseWindow::Quit);
     let dir = env.data.path().to_owned();

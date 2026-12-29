@@ -311,7 +311,7 @@ pub fn answer_close<R: Runtime>(
         });
     }
     match choice {
-        CloseChoice::Hide => shell::hide_main(&app),
+        CloseChoice::Hide => shell::to_tray(&app),
         CloseChoice::Quit => shell::request_quit(&app),
     }
 }
@@ -485,6 +485,12 @@ pub async fn mode_would_run(core: Core<'_>, mode: ApprovalMode) -> Result<usize,
 #[tauri::command(rename_all = "snake_case")]
 pub fn dismiss_bypass_ended(core: Core<'_>) {
     core.dismiss_bypass_ended();
+}
+
+/// The window has shown what a new copy set up by itself.
+#[tauri::command(rename_all = "snake_case")]
+pub fn dismiss_first_setup(core: Core<'_>) {
+    core.dismiss_first_setup();
 }
 
 /// Sets whether a Windows notification says, while the window is hidden,

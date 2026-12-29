@@ -11,6 +11,8 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use tauri::{AppHandle, Manager as _, Runtime};
+
 use crate::error::AppError;
 
 /// The flag the `Run` value starts Galamay with.
@@ -132,6 +134,13 @@ impl Autostart {
             ))
         }
     }
+}
+
+/// Turns starting at sign-in on for a new copy, when the app has its entry and
+/// it is off. Says whether it did.
+pub fn turn_on<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.try_state::<Autostart>()
+        .is_some_and(|a| !a.is_on() && a.set(true) == Ok(true))
 }
 
 #[cfg(windows)]
@@ -574,6 +583,17 @@ mod tests {
 
     fn scratched(scratch: &Scratch) -> Autostart {
         Autostart::at(scratch.place(), NAME, &["--autostart".to_owned()])
+    }
+
+    #[test]
+    fn a_new_copy_turns_it_on_only_when_it_is_off() {
+        let app = tauri::test::mock_app();
+        assert!(!turn_on(app.handle()), "an app with no entry of its own");
+        let scratch = Scratch::new();
+        app.manage(scratched(&scratch));
+        assert!(turn_on(app.handle()));
+        assert!(app.state::<Autostart>().is_on());
+        assert!(!turn_on(app.handle()), "it was on already");
     }
 
     #[test]
