@@ -695,7 +695,12 @@ impl AppCore {
     pub async fn add_folder(&self, path: &str, access: Access) -> Result<ScopeView, AppError> {
         let path = validate::folder_path(path)?;
         let engine = self.engine().await?;
-        let s = engine.add_scope(&path, access).await?;
+        // A folder that is listed already is answered as it is: picking or
+        // dropping it again changes nothing.
+        let s = match engine.listed_scope(&path).await? {
+            Some(listed) => listed,
+            None => engine.add_scope(&path, access).await?,
+        };
         Ok(ScopeView {
             exists: true,
             path: s.path,

@@ -768,6 +768,14 @@ impl Engine {
         self.scopes_changed().await.map(|()| scope)
     }
 
+    /// The grant the folder at `path` has of its own, however the path is
+    /// spelled; changes nothing.
+    pub async fn listed_scope(&self, path: &str) -> Result<Option<Scope>, EngineError> {
+        let n = self.node.clone();
+        let p = path.to_owned();
+        blocking(&self.dir, move || n.listed_scope(&p)).await
+    }
+
     /// Switches commands on or off for a granted read and write folder
     /// (section 6, "Commands"). The instruction block is sent again, since
     /// it lists the command tools only while commands are on somewhere.

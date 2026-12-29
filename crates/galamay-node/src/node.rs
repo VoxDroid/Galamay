@@ -522,6 +522,26 @@ impl Node {
             Some(notes.join(" "))
         })
     }
+    /// The grant of the very folder `path` names, however it is spelled: the
+    /// folder's identity decides, as for every grant (section 7 item 2).
+    /// `None` when that folder has no grant of its own, or cannot be read.
+    pub fn listed_scope(&self, path: &str) -> Option<Scope> {
+        let inner = self.lock().ok()?;
+        let parsed = paths::parse(path, inner.opts.home.as_deref()).ok()?;
+        let res = paths::resolve(&parsed).ok()?;
+        let ident = paths::stable_identity(&res.path).ok()?;
+        inner
+            .scopes
+            .iter()
+            .find(|s| s.id.as_deref() == Some(ident.as_str()))
+            .map(|s| Scope {
+                path: display_full(&s.root),
+                access: s.access,
+                added_at: s.added_at,
+                commands: s.commands,
+            })
+    }
+
     /// The granted folders, each shown where it was last seen.
     pub fn scopes(&self) -> Result<Vec<Scope>, NodeError> {
         let mut inner = self.lock()?;
