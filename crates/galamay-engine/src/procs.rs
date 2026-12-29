@@ -11,7 +11,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use galamay_node::{Node, OpenRun, ReadForm, RunEnd, RunStart};
-use galamay_protocol::wire::{MAX_PROCESS_ENTRIES, ProcessEntry, TabId};
+use galamay_protocol::wire::{MAX_PROCESS_ENTRIES, ProcessEnd, ProcessEntry, TabId};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
@@ -177,7 +177,8 @@ pub struct ProcessInfo {
     pub program: String,
     /// The arguments.
     pub args: Vec<String>,
-    /// The command line.
+    /// The command line; for a line of a terminal, the line as typed,
+    /// without the shell's own arguments.
     pub line: String,
     /// The working folder.
     pub cwd: String,
@@ -187,6 +188,10 @@ pub struct ProcessInfo {
     pub running: bool,
     /// Its state in plain words.
     pub state: String,
+    /// How it ended; `None` while it runs, and for one of an earlier run
+    /// that was left running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<ProcessEnd>,
     /// Its exit code, once it exited by itself.
     pub exit_code: Option<i64>,
     /// When it started, in milliseconds since 1970.
@@ -835,6 +840,9 @@ struct Proc {
     unended: String,
     /// The line of a terminal it runs, with the environment it got.
     shell: Option<(ShellStart, Vars)>,
+    /// That line as typed, from before the shell starts: what the process
+    /// is called, in place of the shell and its arguments.
+    typed: Option<String>,
 }
 
 impl Proc {
@@ -854,16 +862,21 @@ impl Proc {
     }
 
     fn short_command(&self, max: usize) -> String {
-        let name = self
-            .program
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let mut s = name;
-        for a in &self.args {
-            s.push(' ');
-            s.push_str(a);
-        }
+        let s = match &self.typed {
+            Some(line) => line.trim().to_owned(),
+            None => {
+                let mut s = self
+                    .program
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                for a in &self.args {
+                    s.push(' ');
+                    s.push_str(a);
+                }
+                s
+            }
+        };
         let s = clean(&s.replace(['\n', '\r'], " "));
         if s.chars().count() > max {
             let mut cut: String = s.chars().take(max.saturating_sub(1)).collect();
@@ -872,6 +885,54 @@ impl Proc {
         } else {
             s
         }
+    }
+
+    /// What a notification calls it: the first plain words of its line,
+    /// then its id. A notification shows on a locked screen too, so it
+    /// takes no word that could be a path, an option, a value or a secret;
+    /// with none left, the id alone.
+    fn news_name(&self) -> String {
+        let line = match &self.typed {
+            Some(line) => line.clone(),
+            None => {
+                let program = self
+                    .program
+                    .file_stem()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                std::iter::once(program)
+                    .chain(self.args.iter().cloned())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            }
+        };
+        let words: Vec<&str> = line
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .split_whitespace()
+            .take_while(|w| plain_word(w))
+            .take(NAME_WORDS)
+            .collect();
+        if words.is_empty() {
+            self.id.clone()
+        } else {
+            format!("{} ({})", words.join(" "), self.id)
+        }
+    }
+
+    /// How it ended; `None` while it runs.
+    fn how_ended(&self) -> Option<ProcessEnd> {
+        if self.could_not_start.is_some() {
+            return Some(ProcessEnd::Failed);
+        }
+        self.ended?;
+        Some(match (self.stop_by, self.exit_code) {
+            (Some(StopBy::TooMuch), _) => ProcessEnd::Failed,
+            (Some(_), _) => ProcessEnd::Stopped,
+            (None, Some(0)) => ProcessEnd::Ok,
+            (None, _) => ProcessEnd::Failed,
+        })
     }
 
     fn state(&self) -> String {
@@ -914,6 +975,22 @@ impl Proc {
     fn succeeded(&self) -> bool {
         self.ended.is_some() && self.stop_by.is_none() && self.exit_code == Some(0)
     }
+}
+
+/// Most words of a line that name a process in a notification.
+const NAME_WORDS: usize = 3;
+/// Longest of those words, in characters.
+const NAME_WORD_CHARS: usize = 24;
+
+/// Whether `word` of a command line may be said in a notification: a short
+/// name such as `npm`, `dev` or `server.js`.
+fn plain_word(word: &str) -> bool {
+    !word.starts_with('-')
+        && word.chars().count() <= NAME_WORD_CHARS
+        && word
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '+'))
+        && crate::mask::mask(word).1 == 0
 }
 
 /// A background process that ended by itself and whose end the AI has not
@@ -1667,6 +1744,7 @@ impl Procs {
                 stdin: None,
                 unended: String::new(),
                 shell: None,
+                typed: ctx.shell.as_ref().map(|s| s.line.clone()),
             };
             if again.is_some() {
                 let at = local_of(SystemTime::now());
@@ -2122,17 +2200,21 @@ impl Procs {
             if p.stop_by.is_none() {
                 p.exit_code = code;
             }
-            let state = p.state();
+            // The log, the journal and a notification are read by people.
+            let state = state_for_user(&p.state());
             let ran = p.ran(now);
             if let Some(l) = p.log.as_mut() {
                 l.footer(&format!("{state} after {:.1} s", ran.as_secs_f64()));
             }
-            let notice = match p.stop_by {
-                Some(StopBy::Limit) => Some(format!("{} was stopped at its time limit.", p.id)),
-                Some(StopBy::TooMuch) => Some(format!("{} was stopped: too much output.", p.id)),
-                None if p.exit_code != Some(0) => Some(format!("{} {}.", p.id, state)),
-                _ => None,
-            };
+            // News only of a background program that failed: the AI has the
+            // result of one it waited for, and a stop is no failure.
+            let failed = p.background && p.how_ended() == Some(ProcessEnd::Failed);
+            let notice = failed.then(|| match p.stop_by {
+                Some(StopBy::TooMuch) => {
+                    format!("{} was stopped: too much output.", p.news_name())
+                }
+                _ => format!("{} {state}.", p.news_name()),
+            });
             (
                 p.task.clone(),
                 p.step,
@@ -3301,6 +3383,21 @@ impl Procs {
         }
     }
 
+    /// The side panel's Stop for one process: only a running process of
+    /// `chat`, the chat its tab shows. Ids start again with each run of
+    /// Galamay, so an id alone could name another process.
+    pub(crate) fn stop_in_chat(&self, id: &str, chat: &str) -> Result<(), String> {
+        let mine = self
+            .lock()
+            .procs
+            .values()
+            .any(|p| p.id == id && p.chat == chat && p.running());
+        if !mine {
+            return Err(format!("No running process {id} in this chat."));
+        }
+        self.stop(id)
+    }
+
     /// The desktop app's Stop for one process.
     pub(crate) fn stop(&self, id: &str) -> Result<(), String> {
         let mut st = self.lock();
@@ -3424,11 +3521,12 @@ impl Procs {
             card_id: p.card_id.clone(),
             program: galamay_node::shown_path(&p.program),
             args: p.args.clone(),
-            line: p.line.clone(),
+            line: p.typed.clone().unwrap_or_else(|| p.line.clone()),
             cwd: galamay_node::shown_path(&p.cwd),
             background: p.background,
             running: p.running(),
             state: state_for_user(&p.state()),
+            ended: p.how_ended(),
             exit_code: p.exit_code,
             started_at: wall_ms(p.started_wall),
             running_ms: ms(p.ran(now)),
@@ -3495,6 +3593,8 @@ impl Procs {
                 background: true,
                 running: false,
                 state: state_for_user(&o.state),
+                // One left running has not ended as far as Galamay knows.
+                ended: (!o.state.starts_with("left running")).then_some(ProcessEnd::Stopped),
                 exit_code: None,
                 started_at: o.started_at.saturating_mul(1000),
                 running_ms: 0,
@@ -3530,7 +3630,7 @@ impl Procs {
                 command: p.short_command(galamay_protocol::wire::MAX_PROCESS_COMMAND_CHARS),
                 running: p.running(),
                 state: {
-                    let s = p.state();
+                    let s = state_for_user(&p.state());
                     if s.chars().count() > galamay_protocol::wire::MAX_PROCESS_STATE_CHARS {
                         s.chars()
                             .take(galamay_protocol::wire::MAX_PROCESS_STATE_CHARS - 1)
@@ -3542,6 +3642,7 @@ impl Procs {
                 },
                 started_at: wall_ms(p.started_wall),
                 running_ms: ms(p.ran(now)),
+                ended: p.how_ended(),
             })
             .collect()
     }
@@ -4056,3 +4157,5 @@ mod tests {
 
 #[cfg(test)]
 mod rest_tests;
+#[cfg(test)]
+mod shown_tests;

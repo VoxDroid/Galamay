@@ -995,9 +995,10 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
         },
         "proc.read" | "proc.stop" | "proc.list" | "proc.restart" | "proc.ports" | "proc.shell"
         | "proc.write" => ToolCall::Proc(proc_args(tool, &a)?),
-        "todo.write" => ToolCall::Proc(ProcCall::TodoWrite {
-            items: parse_todos(a.get("items"))?,
-        }),
+        "todo.write" => {
+            let (items, note) = parse_todos(a.get("items"))?;
+            ToolCall::Proc(ProcCall::TodoWrite { items, note })
+        }
         "todo.read" => ToolCall::Proc(ProcCall::TodoRead),
         "project.instructions" => ToolCall::Proc(ProcCall::ProjectInstructions {
             path: a.opt_text("path", 32_768)?,
@@ -1281,6 +1282,8 @@ pub enum ProcCall {
     TodoWrite {
         /// The items, in order.
         items: Vec<(String, String)>,
+        /// What had to be cut or left out, for the AI.
+        note: Option<String>,
     },
     /// `todo.read`.
     TodoRead,
@@ -1340,6 +1343,8 @@ pub const COMMIT_PATHS_MAX: usize = 100;
 pub const TODO_ITEMS_MAX: usize = 50;
 /// Longest text of one `todo.write` item, in characters.
 pub const TODO_TEXT_MAX: usize = 300;
+/// The items `todo.write` keeps, and what had to be changed to keep them.
+type TodoWritten = (Vec<(String, String)>, Option<String>);
 /// Longest skill name `skills.read` accepts, in characters (a longer one
 /// names no skill).
 pub const SKILL_NAME_MAX: usize = 64;
@@ -1396,42 +1401,110 @@ fn plan_text(a: &Args<'_>) -> Result<String, String> {
     Ok(s.to_owned())
 }
 
-/// The `items` of `todo.write`.
-fn parse_todos(v: Option<&Value>) -> Result<Vec<(String, String)>, String> {
+/// The `items` of `todo.write`: each item's text and status, and what had to
+/// be changed to keep them.
+///
+/// The shapes other tools use are taken too (`content` or `title` for the
+/// text, `pending`, `in_progress` and `completed` for the status, more keys
+/// than these, an item that is only its text), and what does not fit is cut
+/// and said, not refused. Only a list with nothing to show is refused.
+fn parse_todos(v: Option<&Value>) -> Result<TodoWritten, String> {
     let shape = format!(
         "Argument `items` of todo.write must be a list of 1 to {TODO_ITEMS_MAX} objects, each {{\"text\": text, \"status\": \"todo\", \"doing\" or \"done\"}}."
     );
     let Some(Value::Array(items)) = v else {
         return Err(shape);
     };
-    if items.is_empty() || items.len() > TODO_ITEMS_MAX {
+    let mut out = Vec::with_capacity(items.len().min(TODO_ITEMS_MAX));
+    let (mut cut, mut unknown, mut empty, mut more) = (0usize, 0usize, 0usize, 0usize);
+    for item in items {
+        let (text, status) = match item {
+            Value::String(s) => (s.as_str(), None),
+            Value::Object(m) => (
+                ["text", "content", "title"]
+                    .iter()
+                    .filter_map(|k| m.get(*k).and_then(Value::as_str))
+                    .find(|s| !s.trim().is_empty())
+                    .unwrap_or_default(),
+                m.get("status"),
+            ),
+            _ => ("", None),
+        };
+        let line = todo_line(text);
+        if line.is_empty() {
+            empty += 1;
+            continue;
+        }
+        if out.len() == TODO_ITEMS_MAX {
+            more += 1;
+            continue;
+        }
+        let status = todo_status(status).unwrap_or_else(|| {
+            unknown += 1;
+            "todo"
+        });
+        let line = if line.chars().count() > TODO_TEXT_MAX {
+            cut += 1;
+            line.chars()
+                .take(TODO_TEXT_MAX - 1)
+                .chain(['\u{2026}'])
+                .collect()
+        } else {
+            line
+        };
+        out.push((line, status.to_string()));
+    }
+    if out.is_empty() {
         return Err(shape);
     }
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        let Value::Object(m) = item else {
-            return Err(shape);
-        };
-        let (Some(Value::String(text)), Some(Value::String(status)), 2) =
-            (m.get("text"), m.get("status"), m.len())
-        else {
-            return Err(shape);
-        };
-        if !["todo", "doing", "done"].contains(&status.as_str()) {
-            return Err(shape);
-        }
-        let text = text.trim();
-        if text.is_empty()
-            || text.chars().count() > TODO_TEXT_MAX
-            || text.chars().any(char::is_control)
-        {
-            return Err(format!(
-                "Each item of todo.write needs a text of 1 to {TODO_TEXT_MAX} characters on one line."
-            ));
-        }
-        out.push((text.to_string(), status.clone()));
+    let note: Vec<String> = [
+        (
+            more,
+            format!("Only the first {TODO_ITEMS_MAX} items are kept; left out: {more}."),
+        ),
+        (
+            cut,
+            format!("Items cut to {TODO_TEXT_MAX} characters: {cut}."),
+        ),
+        (empty, format!("Items with no text, left out: {empty}.")),
+        (
+            unknown,
+            format!("Items whose status is not todo, doing or done, listed as todo: {unknown}."),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(n, said)| (n > 0).then_some(said))
+    .collect();
+    Ok((out, (!note.is_empty()).then(|| note.join(" "))))
+}
+
+/// An item's text on one line: line ends and other control characters become
+/// one space, so no text can add a row of its own to the list.
+fn todo_line(text: &str) -> String {
+    text.split(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The status of an item in Galamay's three words; `todo` when none is
+/// given, and `None` for a word that means none of them.
+fn todo_status(v: Option<&Value>) -> Option<&'static str> {
+    let Some(v) = v.filter(|v| !v.is_null()) else {
+        return Some("todo");
+    };
+    let word = v
+        .as_str()?
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', ' '], "_");
+    match word.as_str() {
+        "todo" | "to_do" | "pending" => Some("todo"),
+        "doing" | "in_progress" => Some("doing"),
+        "done" | "completed" => Some("done"),
+        _ => None,
     }
-    Ok(out)
 }
 
 /// Checks the arguments of `proc.read`, `proc.stop` or `proc.list`, as the

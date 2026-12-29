@@ -87,6 +87,10 @@
     {"name": "chat_page with a chat of 65 characters", "base": "chat_page", "edits": [{"at": ["chat"], "fill": "x", "chars": 65}], "valid": false},
     {"name": "page_mode_result error at 200 characters", "base": "page_mode_result.failed", "edits": [{"at": ["error"], "fill": "x", "chars": 200}], "valid": true},
     {"name": "page_mode_result error over 200 characters", "base": "page_mode_result.failed", "edits": [{"at": ["error"], "fill": "x", "chars": 201}], "valid": false},
-    {"name": "page_mode_result with an unknown mode", "base": "page_mode_result", "edits": [{"at": ["mode"], "value": "agent"}], "valid": false}
+    {"name": "page_mode_result with an unknown mode", "base": "page_mode_result", "edits": [{"at": ["mode"], "value": "agent"}], "valid": false},
+    {"name": "stop_process id at 16 characters", "base": "stop_process", "edits": [{"at": ["process"], "fill": "9", "chars": 16}], "valid": true},
+    {"name": "stop_process id at 17 characters", "base": "stop_process", "edits": [{"at": ["process"], "fill": "9", "chars": 17}], "valid": false},
+    {"name": "stop_process with no id", "base": "stop_process", "edits": [{"at": ["process"], "value": ""}], "valid": false},
+    {"name": "stop_process without an id", "base": "stop_process", "edits": [{"at": ["process"], "remove": true}], "valid": false}
   ]
 }

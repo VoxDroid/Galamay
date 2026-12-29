@@ -1,0 +1,15 @@
+{
+  "v": 3,
+  "type": "task_state",
+  "id": "e12",
+  "tab": 1742,
+  "task": "t1",
+  "state": "running",
+  "todo": {
+    "items": [
+      { "text": "Read the code", "status": "done" },
+      { "text": "Fix the date column", "status": "doing" },
+      { "text": "Run the tests", "status": "todo" }
+    ]
+  }
+}

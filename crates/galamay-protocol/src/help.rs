@@ -134,7 +134,7 @@ pub const TOOL_HELP: &[(&str, &str)] = &[
     ),
     (
         "todo.write",
-        "Replaces your task list for this chat: 1 to 50 items of at most 300 characters, each with status todo, doing or done. Keep it current as you work; the user sees it.",
+        "Replaces your task list for this chat: 1 to 50 items of at most 300 characters, each with status todo, doing or done. The user watches it. Keep one for work of 3 steps or more: send it along with your other calls, and mark an item done only after its result says ok.",
     ),
     (
         "fs.zip",

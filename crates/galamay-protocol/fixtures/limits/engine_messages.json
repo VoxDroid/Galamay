@@ -138,6 +138,13 @@
     { "name": "process command at 256 characters", "base": "processes", "edits": [{ "at": ["list", 0, "command"], "fill": "x", "chars": 256 }], "valid": true },
     { "name": "process command at 257 characters", "base": "processes", "edits": [{ "at": ["list", 0, "command"], "fill": "x", "chars": 257 }], "valid": false },
     { "name": "process state at 200 characters", "base": "processes", "edits": [{ "at": ["list", 0, "state"], "fill": "x", "chars": 200 }], "valid": true },
-    { "name": "process state at 201 characters", "base": "processes", "edits": [{ "at": ["list", 0, "state"], "fill": "x", "chars": 201 }], "valid": false }
+    { "name": "process state at 201 characters", "base": "processes", "edits": [{ "at": ["list", 0, "state"], "fill": "x", "chars": 201 }], "valid": false },
+    { "name": "task_state list of 50 items", "base": "task_state.todo", "edits": [{ "at": ["todo", "items"], "copies": 50 }], "valid": true },
+    { "name": "task_state list of 51 items", "base": "task_state.todo", "edits": [{ "at": ["todo", "items"], "copies": 51 }], "valid": false },
+    { "name": "task_state list item at 300 characters", "base": "task_state.todo", "edits": [{ "at": ["todo", "items", 0, "text"], "fill": "x", "chars": 300 }], "valid": true },
+    { "name": "task_state list item over 300 characters", "base": "task_state.todo", "edits": [{ "at": ["todo", "items", 0, "text"], "fill": "x", "chars": 301 }], "valid": false },
+    { "name": "task_state list item with no text", "base": "task_state.todo", "edits": [{ "at": ["todo", "items", 0, "text"], "value": "" }], "valid": false },
+    { "name": "task_state list item of an unknown status", "base": "task_state.todo", "edits": [{ "at": ["todo", "items", 0, "status"], "value": "later" }], "valid": false },
+    { "name": "processes with an unknown ending", "base": "processes.ended", "edits": [{ "at": ["list", 1, "ended"], "value": "crashed" }], "valid": false }
   ]
 }
