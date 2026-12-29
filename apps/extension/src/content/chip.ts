@@ -36,7 +36,7 @@ import { CHIP_GLYPHS } from '../generated/chip-glyphs.ts';
 import { CHIP_FONT_FAMILY } from '../shared/assets.ts';
 import { CHIP_WORDS, type ChipWord, type TodoCount } from '../shared/internal.ts';
 import { markImage, type MarkUrls } from './mark.ts';
-import { activityText, CLICK_ICON_WORDS, FILE_WAITING_WORDS, needsYouWords, RELOAD_WORDS, ticks, type Activity } from '../shared/activity.ts';
+import { activityText, CLICK_ICON_WORDS, FILE_WAITING_WORDS, needsYouWords, OPEN_APP_WORDS, RELOAD_WORDS, ticks, type Activity } from '../shared/activity.ts';
 import type { AdapterState } from '../shared/protocol.ts';
 import { language, tr, trKey, trMark, type Key } from '../generated/i18n/tr.ts';
 
@@ -374,9 +374,16 @@ export class StatusChip {
     }
   }
 
+  /** The reason the chip gives by itself, in place of the background's line: the user has something to do. */
+  private need(): Key | null {
+    if (this.left) return RELOAD_WORDS;
+    if (this.shown === 'needs you') return needsYouWords(this.site);
+    if (this.shown === 'file waiting' && this.fileHeld) return FILE_WAITING_WORDS;
+    return this.shown === 'not connected' ? OPEN_APP_WORDS : null;
+  }
+
   private renderActivity(): void {
-    // The site needs the user, or a page file waits: that reason, in place of what the background sent.
-    const need = this.background === null ? null : this.left ? RELOAD_WORDS : this.shown === 'needs you' ? needsYouWords(this.site) : this.shown === 'file waiting' && this.fileHeld ? FILE_WAITING_WORDS : null;
+    const need = this.need();
     const said = this.hint !== null ? CLICK_ICON_WORDS : need;
     const a = this.act;
     if (this.live) {

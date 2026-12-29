@@ -393,7 +393,7 @@ the development build, the two mock chat origins):
     waits for the user, with the reason after the word, from one table of
     fixed words (`NEEDS_YOU_WORDS`): a bot check, a question or dialog, a
     message limit, signed out. "Done" and "failed" stand until the user
-    writes again.
+    writes again. With "not connected" the line is "Open the Galamay app.".
   - The chip is the only thing of Galamay's the page lets the pointer reach.
     A click on it opens the side panel for the tab (in Firefox it says to
     click the toolbar button), and while a task goes on a Stop button stops

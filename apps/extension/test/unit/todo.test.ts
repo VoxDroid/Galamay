@@ -178,7 +178,7 @@ describe('the list in the panel', () => {
     expect(suckerSpots(['done'])).toEqual([{ status: 'done', x: 8, y: 12, r: 6.5 }]);
     expect(suckerSpots([])).toEqual([]);
     // Thinner toward the tip.
-    expect(spots[0]!.r).toBeGreaterThan(spots.at(-1)!.r);
+    expect(spots[0]?.r).toBeGreaterThan(spots.at(-1)?.r ?? Number.POSITIVE_INFINITY);
     show(TodoList, { items: [], ended: false });
     expect(one('suckers')).not.toBeNull();
   });
@@ -208,7 +208,7 @@ describe('a request that only writes the list, in the chat', () => {
   it('says how far it is and what is being done, in the AI\'s words', () => {
     const t = todoRequest(request([{ text: 'Read', status: 'done' }, { text: 'Fix the\n\u202Edate', status: 'doing' }, { text: 'Test', status: 'todo' }]));
     expect(t).toEqual({ done: 1, total: 3, current: 'Fix the date' });
-    expect(todoLabel(t!)).toBe('To-do list: 1 of 3, Fix the date');
+    expect(t === null ? '' : todoLabel(t)).toBe('To-do list: 1 of 3, Fix the date');
   });
 
   it('reads the shapes of other tools, and the one-call short form', () => {

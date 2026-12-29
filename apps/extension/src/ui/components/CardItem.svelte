@@ -107,7 +107,7 @@
 </span>{/each}</pre>
         {:else if detail.kind === 'list'}
           {#if detail.text}<p class="sm" data-testid="card-detail"><SafeText value={nativePathsIn(text, [...named, ...(detail.items ?? [])])} max={400} /></p>{/if}
-          {#if folder}<p class="sm muted" data-testid="card-folder">{tr('In')} <PathText value={folder.folder} /></p>{/if}
+          {#if folder}<p class="sm muted" data-testid="card-folder">{`${tr('In')} `}<PathText value={folder.folder} /></p>{/if}
           <ul class="plain well items" data-testid="card-items">
             {#each folder?.names ?? detail.items ?? [] as item, i (i)}
               <li><PathText value={folder ? nativePath(item) : item} /></li>

@@ -97,6 +97,9 @@ export const FILE_WAITING_WORDS = trMark('Galamay types nothing until you send t
 /** The line with the chip's `not connected` once the extension was reloaded, updated or removed under the open page. */
 export const RELOAD_WORDS = trMark('Reload this page to use Galamay here');
 
+/** The line with the chip's `not connected` while the app is away: the one thing to do. */
+export const OPEN_APP_WORDS = trMark('Open the Galamay app.');
+
 /** What a click on the chip says where the browser lets no page open the side panel (Firefox). */
 export const CLICK_ICON_WORDS = trMark('Click the Galamay icon');
 

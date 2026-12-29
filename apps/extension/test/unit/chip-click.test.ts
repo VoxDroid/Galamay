@@ -21,7 +21,7 @@ function captureRoots(): ShadowRoot[] {
   return roots;
 }
 
-const part = <E extends HTMLElement>(roots: ShadowRoot[], selector: string): E => roots[0]?.querySelector(selector) as E;
+const part = (roots: ShadowRoot[], selector: string): HTMLElement => roots[0]?.querySelector(selector) as HTMLElement;
 const press = (el: Element, button = 0): MouseEvent => {
   const e = new MouseEvent('click', { bubbles: true, cancelable: true, button });
   el.dispatchEvent(e);
@@ -134,6 +134,14 @@ describe('the chip as a button', () => {
     press(part(roots, '.open'));
     c.dispose();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('says to open the app while it is away', () => {
+    const { roots, c } = chip();
+    c.show('not connected');
+    expect(part(roots, '.live').textContent).toBe('Open the Galamay app.');
+    c.show('idle');
+    expect(part(roots, '.live').hidden).toBe(true);
   });
 
   it('shows the counts of the to-do list, never words of it', () => {

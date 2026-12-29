@@ -183,7 +183,7 @@ describe('the counts and the end on the chip', () => {
 describe('a click on the chip', () => {
   const sender = (more: Msg = {}): Msg => ({ id: 'ext', frameId: 0, tab: { id: 7 }, origin: 'https://claude.ai', ...more });
 
-  it('opens the side panel of that tab, from a chat page of this extension only', async () => {
+  it('opens the side panel of that tab, from a chat page of this extension only', () => {
     message(OPEN_PANEL, sender());
     expect(extension.openPanel).toHaveBeenCalledExactlyOnceWith({ tabId: 7 });
     for (const [m, from] of [

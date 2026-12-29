@@ -36,7 +36,7 @@ const providers: Snapshot['providers'] = [
   ...['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((id) => ({ id, name: `Site ${id}`, url: `https://${id}.example/new` })),
 ];
 
-async function open(app: typeof Pair | typeof Panel, opts: BrowserOptions = {}): Promise<PanelBrowser> {
+async function open(app: typeof Pair, opts: BrowserOptions = {}): Promise<PanelBrowser> {
   const b = panelBrowser(opts);
   shown = mount(app, { target: document.body });
   await settle();

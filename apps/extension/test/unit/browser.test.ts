@@ -61,7 +61,7 @@ describe('opening the panel from a click on the page', () => {
   it('is Chrome\'s side panel for that tab; nothing without a tab, without the call, or in Firefox', () => {
     const open = vi.fn(() => Promise.reject(new Error('no gesture')));
     const chrome = chromeShape();
-    chrome.api.sidePanel = { ...chrome.api.sidePanel!, open: open as never };
+    Object.assign(chrome.api.sidePanel as object, { open });
     const api = createBrowserApi({ chrome: chrome.api });
     api.openPanel(4);
     api.openPanel(undefined);
@@ -75,7 +75,7 @@ describe('opening the panel from a click on the page', () => {
 
   it('Chrome grants the chat sites at install, so none is ever asked for, though the manifest names them', async () => {
     const chrome = chromeShape();
-    chrome.api.runtime!.getManifest = () => ({ host_permissions: SITES, side_panel: { default_path: 'x' } });
+    Object.assign(chrome.api.runtime as object, { getManifest: () => ({ host_permissions: SITES, side_panel: { default_path: 'x' } }) });
     const api = createBrowserApi({ chrome: chrome.api });
     expect(api.hostOrigins()).toEqual([]);
     await expect(api.missingHostOrigins()).resolves.toEqual([]);
