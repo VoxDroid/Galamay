@@ -55,8 +55,9 @@ looks.
 
 **Web requests of the AI.** The AI can ask to read a web page or to send a
 web request. You see the whole address, and what is sent, before it goes out,
-and nothing goes out without your answer, except to hosts you put on the list
-in Settings (in Auto mode) and in Bypass mode. The site it reaches sees your
+and in Manual, Accept edits and Auto mode nothing goes out without your answer,
+except in Auto to hosts you put on the list in Settings. In Bypass mode, which
+a new installation starts in, it goes out without asking. The site it reaches sees your
 internet address and what the request holds; what it answers goes to the
 provider in the results. Turn it off under Settings, Privacy and web.
 
@@ -105,9 +106,10 @@ service to end them when it offers that.
 Commands are different: a command you approve runs with your rights and is
 not limited to the granted folders. It can read any file you can and send
 it over the network, and what it prints goes to the provider in the results.
-Commands are off until you turn them on for a folder, and each one asks for
-your approval (except in Bypass mode, and in Auto mode where a rule you made
-allows it).
+In a new installation a folder you grant for reading and changing has commands
+on, and the mode is Bypass, so a command runs without asking you. In the other
+modes each one asks for your approval (in Auto mode except where a rule you
+made allows it). You can switch commands off for each folder.
 
 **A second chat.** If you let one chat ask another, the question goes to the
 second chat's site, and the answer goes back to the first chat's site. This is
@@ -168,8 +170,8 @@ keep a portable copy where only you can open it.
 | A journal of every change: paths, file hashes, what was done, and who let it run (you, or the approval mode) | `journal.db` in the data folder | Undo, recovery after a crash, and History |
 | The old content of files that were overwritten | `blobs` in the data folder | Undo of an overwrite |
 | Files and folders that Galamay deleted | `trash` in the data folder | Undo of a delete |
-| What closing the desktop app's window does (ask, keep running in the tray, or quit), whether it starts in the tray when Windows starts it, whether it notifies while the window is closed, how the window looks, its language, whether it looks for updates, and whether the approval mode is Bypass | `desktop-prefs.json` in the data folder | The desktop app's own settings, changed in its Settings; the Bypass flag lets the next start say that the mode is back to Manual |
-| The approval mode (Manual, Accept edits or Auto; Bypass is never kept) | `engine-mode.json` in the data folder | So Galamay starts in the mode you chose, changed in the desktop app's Settings |
+| What closing the desktop app's window does (ask, keep running in the tray, or quit), whether it starts in the tray when Windows starts it, whether it notifies while the window is closed, how the window looks, its language, whether it looks for updates, and whether you answered the offer to stop asking | `desktop-prefs.json` in the data folder | The desktop app's own settings, changed in its Settings |
+| The approval mode (Manual, Accept edits, Auto or Bypass) | `engine-mode.json` in the data folder | So Galamay starts in the mode you chose, changed in the desktop app's Settings |
 | When you turn on "Start Galamay when you sign in to Windows": the program to start and, if one was given, its data folder | a value named `Galamay` in your Windows registry, under `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run` | So Windows starts Galamay; turning the setting off removes it |
 | For each command the AI ran: the program, its arguments, the folder, its process id, when it started and how it ended | `journal.db` in the data folder | History, and listing after a restart the commands left running |
 | Everything each command wrote (its output), with the command line and folder at the top | `processes` in the data folder, one log per process | So you and the AI can read the output; deleted 7 days after it was last written (or kept until you clear it, as you choose in the desktop app), at most 2 GiB and 500 files in all, and "Clear now" deletes the logs of every process not running |
