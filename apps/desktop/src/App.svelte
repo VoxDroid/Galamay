@@ -173,28 +173,6 @@
       </div>
     {/if}
 
-    {#if app.mode === 'bypass'}
-      <div class="band raised reach" role="status" data-palette="running" data-testid="bypass-band">
-        <Glyph name="running" size={20} />
-        <p>
-          <span class="strong">{tr('Bypass is on: every change runs without asking.')}</span>
-          <span class="muted">{tr('It lasts until Galamay quits. File changes can still be undone; commands cannot.')}</span>
-        </p>
-        <button type="button" class="btn btn-ink" data-testid="bypass-off" disabled={app.busy.has('mode')} onclick={() => void app.setMode('manual')}
-          >{tr('Back to Manual')}</button
-        >
-      </div>
-    {:else if app.bypassEnded}
-      <div class="band raised reach" role="status" data-palette="paused" data-testid="bypass-ended">
-        <Glyph name="paused" size={20} />
-        <p>
-          <span class="strong">{tr('The approval mode is back to Manual.')}</span>
-          <span class="muted">{tr('Bypass was on when Galamay last quit, and it lasts only until then.')}</span>
-        </p>
-        <button type="button" class="text-btn" data-testid="bypass-ended-dismiss" onclick={() => void app.dismissBypassEnded()}>{tr('Dismiss')}</button>
-      </div>
-    {/if}
-
     <main class="page" bind:this={page} onscroll={(e) => (scrolled = e.currentTarget.scrollTop)}>
       {#key app.screen}
       <div class="column" class:back>

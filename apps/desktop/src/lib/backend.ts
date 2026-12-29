@@ -118,8 +118,18 @@ export interface Backend {
   setLookForUpdates(value: boolean): Promise<void>;
   /** Sets the approval mode; returns the mode in force. */
   setMode(mode: ApprovalMode): Promise<ApprovalMode>;
-  /** The notice that Bypass ended with the last run was seen. */
-  dismissBypassEnded(): Promise<void>;
+  /** Yes to the offer: nothing asks from now on, and commands are on in every folder the AI may write in. Returns the mode in force. */
+  takeOpenDefaults(): Promise<ApprovalMode>;
+  /** No to the offer; it is not made again. */
+  dismissOpenOffer(): Promise<void>;
+  /** Stops every task that is open and every program the AI started. */
+  stopAll(): Promise<void>;
+  /** Opens http://localhost:<port> in the default browser, for a port one of the AI's programs listens on. */
+  openPort(port: number): Promise<void>;
+  /** The AI's task list as this task left it. */
+  taskTodo(task: string): Promise<TodoList | null>;
+  /** Which of the ready-made connections' programs are on this computer, by their id. */
+  detectPrograms(): Promise<Record<string, boolean>>;
   /** Quits; unless `confirmed`, the app first asks the window when the AI's processes run. */
   quitApp(confirmed?: boolean): Promise<void>;
   setCommands(path: string, on: boolean): Promise<ScopeView>;
@@ -339,7 +349,12 @@ export const tauriBackend: Backend = {
   setLookForUpdates: (value) => call('set_look_for_updates', { value }),
   setNotifyWhenHidden: (value) => call('set_notify_when_hidden', { value }),
   setMode: (mode) => call('set_mode', { mode }),
-  dismissBypassEnded: () => call('dismiss_bypass_ended'),
+  takeOpenDefaults: () => call('take_open_defaults'),
+  dismissOpenOffer: () => call('dismiss_open_offer'),
+  stopAll: () => call('stop_all'),
+  openPort: (port) => call('open_port', { port }),
+  taskTodo: (task) => call('task_todo', { task }),
+  detectPrograms: () => call('detect_programs'),
   quitApp: (confirmed) => call('quit_app', { confirmed: confirmed ?? false }),
   setCommands: (path, on) => call('set_commands', { path, on }),
   processes: () => call('processes'),

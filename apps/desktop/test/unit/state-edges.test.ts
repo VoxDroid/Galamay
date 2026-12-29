@@ -365,12 +365,12 @@ describe('actions', () => {
     expect(app.pairingClosed).toBeNull();
   });
 
-  it('leaves the notice about Bypass while Bypass is what is set', async () => {
-    const { app } = await started(snapshot({ bypass_ended: true }));
+  it('drops the offer to stop asking once Bypass is set by hand', async () => {
+    const { app } = await started(snapshot({ open_offer: true }));
+    await app.setMode('auto');
+    expect(app.openOffer).toBe(true);
     await app.setMode('bypass');
-    expect(app.bypassEnded).toBe(true);
-    await app.setMode('manual');
-    expect(app.bypassEnded).toBe(false);
+    expect(app.openOffer).toBe(false);
   });
 
   it('gives back the failure of an action that returns something', async () => {

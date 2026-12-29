@@ -1499,37 +1499,6 @@ describe('The approval mode', () => {
     click(byTestId(target, 'mode-change'));
     expect(app.screen).toBe('settings');
   });
-
-  it('warns on every screen while Bypass is on, and goes back to Manual from there', async () => {
-    const { app, backend } = await started(snapshot({ status: status({ mode: 'bypass' }) }));
-    const { target } = render(App, { app });
-    for (const tab of ['status', 'folders', 'history', 'settings'] as const) {
-      app.screen = tab;
-      flushSync();
-      expect(byTestId(target, 'bypass-band').textContent).toContain('It lasts until Galamay quits.');
-    }
-    click(byTestId(target, 'bypass-off'));
-    await settle();
-    expect(backend.setMode).toHaveBeenCalledWith('manual');
-    expect(target.querySelector('[data-testid="bypass-band"]')).toBeNull();
-    // A step down from the browser ends it too.
-    backend.emit({ kind: 'engine', event: { event: 'mode_changed', mode: 'bypass', previous: 'manual', by: 'app' } });
-    flushSync();
-    expect(byTestId(target, 'bypass-band')).toBeTruthy();
-    backend.emit({ kind: 'engine', event: { event: 'mode_changed', mode: 'auto', previous: 'bypass', by: 'extension' } });
-    flushSync();
-    expect(target.querySelector('[data-testid="bypass-band"]')).toBeNull();
-  });
-
-  it('says once after a restart that the mode is back to Manual', async () => {
-    const { app, backend } = await started(snapshot({ bypass_ended: true }));
-    const { target } = render(App, { app });
-    expect(byTestId(target, 'bypass-ended').textContent).toContain('The approval mode is back to Manual.');
-    click(byTestId(target, 'bypass-ended-dismiss'));
-    await settle();
-    expect(backend.dismissBypassEnded).toHaveBeenCalled();
-    expect(target.querySelector('[data-testid="bypass-ended"]')).toBeNull();
-  });
 });
 
 describe('Who allowed a step', () => {

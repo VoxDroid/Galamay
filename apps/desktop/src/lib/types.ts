@@ -69,6 +69,8 @@ export interface TodoItem {
 /** The AI's task list of one chat (galamay-engine TodoList). */
 export interface TodoList {
   chat: ChatLabel;
+  /** The task that wrote it last, when the engine knows. */
+  task?: string | null;
   items: TodoItem[];
 }
 
@@ -756,6 +758,15 @@ export interface HistoryRow {
   tab?: number | null;
   /** What Galamay is doing for it now, while it is open. */
   activity?: Activity | null;
+  /** How far the AI's own task list of this task is, when it wrote one. */
+  todo?: TodoCount | null;
+  /** How many of its steps can still be undone. */
+  undoable?: number;
+}
+
+export interface TodoCount {
+  done: number;
+  total: number;
 }
 
 /** What Galamay is doing for a task now (protocol section 3, `Activity`). */
@@ -903,6 +914,12 @@ export interface NativeWords {
   modes: Record<string, string>;
   process: string;
   schedule: string;
+  /** The tray's entry that stops every task and every program of the AI. */
+  stop_all: string;
+  /** Said once, the first time the window closes into the tray. */
+  still_here: string;
+  /** The tray's line while the AI works. */
+  working: string;
 }
 
 export interface Look {
@@ -942,8 +959,8 @@ export interface Snapshot {
   notify_when_hidden: boolean;
   look: Look;
   look_for_updates: boolean;
-  /** Bypass was on when Galamay last quit; the mode is back to Manual. */
-  bypass_ended: boolean;
+  /** A copy set up before 0.5 still asks: offer once to let it work without asking. */
+  open_offer: boolean;
   path_style: PathStyle;
   processes: ProcessInfo[];
   process_settings: ProcessSettings | null;
@@ -1121,6 +1138,8 @@ export type UiEvent =
   | { kind: 'show_approvals' }
   | { kind: 'show_processes' }
   | { kind: 'show_schedules' }
+  /** The user dropped something on the window: its full path, not yet checked. */
+  | { kind: 'dropped'; path: string }
   | { kind: 'quit_requested' }
   | { kind: 'update'; update: UpdateView };
 

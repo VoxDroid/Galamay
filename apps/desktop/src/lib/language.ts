@@ -37,6 +37,9 @@ export function nativeWords(): NativeWords {
     },
     process: tr('There is news about a process the AI started. Open Galamay to see it.'),
     schedule: tr('There is news about a message Galamay sends by itself. Open Galamay to see it.'),
+    stop_all: tr('Stop everything'),
+    still_here: tr('Galamay is still running here. Quit it from this icon.'),
+    working: tr('The AI is working'),
   };
 }
 
