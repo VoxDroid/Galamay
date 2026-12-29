@@ -21,7 +21,7 @@ import { AppFailure } from '../../src/lib/backend.ts';
 import type { CallPreview, ServerStatus, SignInPlan } from '../../src/lib/types.ts';
 import { PATH_SHOWN_WHOLE, portsText } from '../../src/lib/text.ts';
 import type { AppState } from '../../src/lib/state.svelte.ts';
-import type { AllowedBy, CommandPreview, PendingApproval, StatusView } from '../../src/lib/types.ts';
+import type { AllowedBy, CommandPreview, PendingApproval } from '../../src/lib/types.ts';
 import { observed, showAll } from './setup.ts';
 import {
   HOSTILE,
@@ -747,7 +747,6 @@ describe('Pairing', () => {
       expect(byTestId(pairing.target, 'paired').textContent).toContain(words);
       expect(pairing.target.textContent).not.toContain('extension://');
       const home = render(StatusScreen, { app, go: vi.fn() });
-      expect(home.target.textContent).toContain(words);
       expect(home.target.textContent).not.toContain('extension://');
     }
   });
@@ -967,16 +966,6 @@ describe('History', () => {
 });
 
 describe('Status, start failure and the window', () => {
-  it('tells a new user what to do first', async () => {
-    const { app } = await started(snapshot({ status: status({ paired_origin: null, connected: false }) }));
-    const go = vi.fn();
-    const { target } = render(StatusScreen, { app, go });
-    expect(byTestId(target, 'status-headline').textContent).toBe('Pair your browser to begin.');
-    click(buttonByText(target, 'Go to pairing'));
-    expect(go).toHaveBeenCalledWith('pairing');
-    expect(byTestId(target, 'port').textContent).toBe('47615');
-  });
-
   it('asks to pair again after a pairing from an earlier version, above the first steps', async () => {
     const warning =
       'The extension was paired with an earlier version of Galamay, whose pairing cannot be carried over. Pair the extension again: start pairing in the Galamay app and type the code into the extension.';
@@ -984,8 +973,8 @@ describe('Status, start failure and the window', () => {
     const { target } = render(StatusScreen, { app, go: vi.fn() });
     const notices = byTestId(target, 'notices');
     expect(notices.textContent).toContain('Pair the extension again');
-    expect(byTestId(target, 'status-headline').textContent).toBe('Pair your browser to begin.');
-    const steps = target.querySelector('.steps') as HTMLElement;
+    expect(byTestId(target, 'status-headline').textContent).toBe('Connect your browser');
+    const steps = byTestId(target, 'setup');
     expect(notices.compareDocumentPosition(steps) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
@@ -1000,7 +989,7 @@ describe('Status, start failure and the window', () => {
   });
 
   it('says when all is set up', async () => {
-    const { app } = await started(snapshot({ scopes: [scope()] }));
+    const { app } = await started(snapshot({ scopes: [scope()], history: [row()] }));
     const { target } = render(StatusScreen, { app, go: vi.fn() });
     expect(byTestId(target, 'status-headline').textContent).toBe('All clear');
     expect(target.querySelector('[data-testid="read-it"]')).toBeNull();
@@ -1193,14 +1182,14 @@ describe('Status, start failure and the window', () => {
     const key = (k: string, ctrl = true): void => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: k, ctrlKey: ctrl, bubbles: true }));
     };
-    key('3');
+    key('4');
     await settle();
     expect(app.screen).toBe('folders');
     expect(document.activeElement?.id).toBe('folders-title');
     key('6');
     await settle();
     expect(app.screen).toBe('settings');
-    key('7');
+    key('2');
     await settle();
     expect(app.screen).toBe('processes');
     expect(document.activeElement?.id).toBe('processes-title');
@@ -1211,7 +1200,7 @@ describe('Status, start failure and the window', () => {
     await settle();
     expect(app.screen).toBe('about');
     key('6');
-    key('2', false);
+    key('3', false);
     await settle();
     expect(app.screen).toBe('settings');
     // Not while the close question is open.
@@ -1233,7 +1222,9 @@ describe('Status, start failure and the window', () => {
   });
 
   it('shows a band when a request waits on another screen', async () => {
-    const { app } = await started(snapshot({ approvals: [approval(T1, [preview(), preview({ call_id: 'c2' })])] }));
+    const { app } = await started(
+      snapshot({ approvals: [approval(T1, [preview(), preview({ call_id: 'c2' })])], history: [row({ task: T1, live: true, state: 'waiting_approval' })] }),
+    );
     const { target } = render(App, { app });
     // Home itself says what waits; the band is for the other pages.
     expect(byTestId(target, 'status-headline').textContent).toBe('2 questions for you');
@@ -1384,7 +1375,7 @@ describe('Trying again after a failed start', () => {
     expect(app.engine.state).toBe('running');
     expect(app.status).not.toBeNull();
     const { target } = render(StatusScreen, { app, go: vi.fn() });
-    expect(byTestId(target, 'status-headline').textContent).toBe('Pair your browser to begin.');
+    expect(byTestId(target, 'status-headline').textContent).toBe('Connect your browser');
   });
 
   it('asks again for the status if a running engine came without one', async () => {
@@ -1402,7 +1393,7 @@ describe('The approval mode', () => {
     document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
   };
 
-  it('lowers or goes to Accept edits at once, and shows what each mode lets run', async () => {
+  it('changes at once while nothing waits, and shows what each mode lets run', async () => {
     const { app, backend } = await started();
     const { target } = render(SettingsScreen, { app });
     const choices = byTestId(target, 'mode-choices').textContent;
@@ -1419,10 +1410,14 @@ describe('The approval mode', () => {
     click(byTestId(target, 'mode-manual'));
     await settle();
     expect(backend.setMode).toHaveBeenLastCalledWith('manual');
+    click(byTestId(target, 'mode-bypass'));
+    await settle();
+    expect(backend.setMode).toHaveBeenLastCalledWith('bypass');
+    expect(target.querySelector('[data-testid="mode-confirm"]')).toBeNull();
   });
 
-  it('asks before Auto, with the focus on Cancel; Escape and Cancel change nothing', async () => {
-    const { app, backend } = await started();
+  it('asks before Auto while a change waits, with the focus on Cancel; Escape and Cancel change nothing', async () => {
+    const { app, backend } = await started(snapshot({ approvals: [approval(T1, [preview()])] }));
     const { target } = render(SettingsScreen, { app });
     click(byTestId(target, 'mode-auto'));
     await settle();
@@ -1517,26 +1512,6 @@ describe('Who allowed a step', () => {
     );
     expect(say(null)).toBeNull();
     expect(say(undefined)).toBeNull();
-  });
-});
-
-describe('Home while the paired browser is away', () => {
-  const client = { browser: 'Brave', browser_version: '147', platform: 'Windows' };
-  const away = (more: Partial<StatusView> = {}): StatusView =>
-    status({ connected: false, paired: { origin: 'chrome-extension://abcdefghijklmnopabcdefghijklmnop', paired_at: 0, client }, ...more });
-
-  it('names the browser it is paired with', async () => {
-    const { app } = await started(snapshot({ status: away() }));
-    const { target } = render(StatusScreen, { app, go: vi.fn() });
-    expect(byTestId(target, 'status-headline').textContent).toBe('Paired, but Brave is not connected.');
-    expect(target.textContent).toContain('Open Brave with the Galamay extension.');
-  });
-
-  it('says that another browser tried, and what to do', async () => {
-    const { app } = await started(snapshot({ status: away({ other_browser: 'firefox' }) }));
-    const { target } = render(StatusScreen, { app, go: vi.fn() });
-    expect(target.textContent).toContain('Firefox tried to connect, but Galamay works with one browser at a time and is paired with Brave.');
-    expect(target.textContent).toContain('unpair under Settings, Pairing');
   });
 });
 

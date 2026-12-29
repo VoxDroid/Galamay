@@ -6,7 +6,7 @@ import ApprovalsScreen from '../../src/screens/ApprovalsScreen.svelte';
 import StatusScreen from '../../src/screens/StatusScreen.svelte';
 import { ARM_DELAY_MS } from '../../src/lib/approval.ts';
 import type { ChatAccess, Unattended } from '../../src/lib/types.ts';
-import { HOSTILE, allByTestId, approval, byTestId, chatLabel, click, injected, preview, render, row, settle, snapshot, started } from './helpers.ts';
+import { HOSTILE, allByTestId, approval, byTestId, chatLabel, click, injected, preview, render, row, scope, settle, snapshot, started } from './helpers.ts';
 import { showAll } from './setup.ts';
 
 const chat = (over: Partial<ChatAccess> = {}): ChatAccess => ({
@@ -22,7 +22,7 @@ const state = (over: Partial<Unattended> = {}): Unattended => ({ schedules: [], 
 
 describe('Home: the switches for work between chats', () => {
   it('are off, send what the user chose, and say once where the text goes', async () => {
-    const { app, backend } = await started(snapshot({ chat_access: [chat()] }));
+    const { app, backend } = await started(snapshot({ scopes: [scope()], chat_access: [chat()] }));
     const id = chatLabel().chat;
     backend.unattended.mockResolvedValue(state());
     const { target } = render(StatusScreen, { app, go: () => undefined });
@@ -70,7 +70,7 @@ describe('Home: the switches for work between chats', () => {
   });
 
   it('stays off when the app refuses, and says the level of a chat that was asked', async () => {
-    const { app, backend } = await started(snapshot({ chat_access: [chat({ asked: 'read_only' })] }));
+    const { app, backend } = await started(snapshot({ scopes: [scope()], chat_access: [chat({ asked: 'read_only' })] }));
     backend.unattended.mockResolvedValue(state({ takes_told: true }));
     backend.setTakesWork.mockRejectedValueOnce({ code: 'refused', message: 'Not saved.' });
     const { target } = render(StatusScreen, { app, go: () => undefined });

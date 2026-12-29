@@ -74,11 +74,9 @@ function rank(mode: ApprovalMode): number {
 }
 
 /**
- * Whether going from one mode to another asks first: a raise to Auto or
- * Bypass always, and a raise to Accept edits while changes wait for an
- * answer, since some of them may then run at once.
+ * Whether going from one mode to another asks first: only a raise while
+ * changes wait for an answer, since some of them may then run at once.
  */
 export function asksFirst(from: ApprovalMode, to: ApprovalMode, waiting: number): boolean {
-  if (rank(to) <= rank(from)) return false;
-  return rank(to) >= rank('auto') || waiting > 0;
+  return rank(to) > rank(from) && waiting > 0;
 }

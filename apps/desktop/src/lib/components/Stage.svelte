@@ -88,7 +88,7 @@
       const top = rectOf(on, hero).y + (hero.closest('main')?.scrollTop ?? 0);
       const right = Math.max(...[...hero.querySelectorAll('[data-clear]')].map((el) => wordsRight(on, el)), 0);
       // No room beside the words: the arm stays out of the window.
-      if (right + (has ? TAG_WIDTH + 40 : 170) > width) return { kind: 'none' };
+      if (right + (has ? TAG_WIDTH + 40 : 240) > width) return { kind: 'none' };
       if (!has) return { kind: 'coil', y: top + 212 };
       return { kind: 'hold', x: Math.min(Math.max(width - 270, right + 26 + TAG_WIDTH / 2), width - TAG_WIDTH / 2 - 14), y: top + 40 };
     }
@@ -166,7 +166,7 @@
 
   // The page or what waits changed. The page's own content is drawn first, so its places can be measured.
   // Another look moves those places too.
-  const now = $derived({ screen: app.screen, key: waiting?.key ?? null, calm, text: app.look.text, spacing: app.look.spacing });
+  const now = $derived({ screen: app.screen, key: waiting?.key ?? null, working: app.history.some((h) => h.live), calm, text: app.look.text, spacing: app.look.spacing });
   $effect(() => {
     const { screen, key } = now;
     void tick().then(() => {

@@ -60,11 +60,11 @@ describe('The window', () => {
     };
     expect(key({ key: '0', ctrlKey: true })).toBe(false);
     expect(key({ key: 'a', ctrlKey: true })).toBe(false);
-    for (const init of [{ key: '3' }, { key: '3', ctrlKey: true, altKey: true }, { key: '3', ctrlKey: true, shiftKey: true }, { key: '3', ctrlKey: true, metaKey: true }]) {
+    for (const init of [{ key: '4' }, { key: '4', ctrlKey: true, altKey: true }, { key: '4', ctrlKey: true, shiftKey: true }, { key: '4', ctrlKey: true, metaKey: true }]) {
       expect(key(init)).toBe(false);
     }
     expect(app.screen).toBe('status');
-    expect(key({ key: '3', ctrlKey: true })).toBe(true);
+    expect(key({ key: '4', ctrlKey: true })).toBe(true);
     expect(app.screen).toBe('folders');
   });
 

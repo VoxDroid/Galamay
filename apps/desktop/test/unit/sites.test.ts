@@ -124,13 +124,14 @@ describe('The Sites screen', () => {
     expect(allByTestId(target, 'site-chat')).toHaveLength(1);
   });
 
-  it('is a section of the window, opened by its tab', async () => {
+  it('is a section of the window, opened from Help', async () => {
     const { app, backend } = await started();
     backend.sitesOverview.mockResolvedValue(view());
     const { target } = render(App, { app });
     await settle();
     click(byTestId(target, 'tab-settings'));
-    click(byTestId(target, 'tab-sites'));
+    click(byTestId(target, 'tab-help'));
+    click(byTestId(target, 'guide-sites'));
     await settle();
     expect(app.screen).toBe('sites');
     expect(target.querySelector('[data-testid="site-list"]')).not.toBeNull();
@@ -166,7 +167,7 @@ describe('A chat whose tab is in the background', () => {
     const b = render(TaskDetail, { app, row: app.history[0] as HistoryRow });
     expect(byTestId(b.target, 'live-tab-hidden').textContent).toBe(TAB_HIDDEN_WORDS);
     // One definition: no screen or component writes the sentence itself.
-    for (const f of ['lib/components/LiveLine.svelte', 'screens/StatusScreen.svelte', 'screens/TaskDetail.svelte', 'screens/SitesScreen.svelte']) {
+    for (const f of ['lib/components/LiveLine.svelte', 'screens/StatusScreen.svelte', 'screens/LiveChat.svelte', 'screens/TaskDetail.svelte', 'screens/SitesScreen.svelte']) {
       expect(readFileSync(path.join(SRC, f), 'utf8')).not.toContain('in the background');
     }
   });

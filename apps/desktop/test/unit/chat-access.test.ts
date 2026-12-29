@@ -257,7 +257,8 @@ describe('A chat on Home', () => {
     const program = (id: string, own: boolean): ChatAccess => chat({ chat: chatLabel({ chat: id, site: 'program', site_name: 'Editor' }), own });
     const { target } = await home([program('p1', true), program('p2', false), chat(), chat({ chat: chatLabel({ chat: 'c2' }), own: false })]);
     const notes = allByTestId(target, 'chat-access-note').map((n) => n.textContent.trim());
-    expect(notes).toEqual([PROGRAM_ACCESS_WORDS.own, PROGRAM_ACCESS_WORDS.starts, 'Set by you for this chat.', 'Follows the level of new chats.']);
+    // Only a program says whose level it has; a chat at the full level says nothing about it.
+    expect(notes).toEqual([PROGRAM_ACCESS_WORDS.own, PROGRAM_ACCESS_WORDS.starts]);
     // A program has no plan mode, no role and no switches between chats.
     const first = allByTestId(target, 'chat-access-row')[0] as HTMLElement;
     for (const id of ['chat-plan', 'chat-role', 'chat-away', 'chat-may-ask', 'chat-takes-work']) expect(absent(first, id)).toBe(true);

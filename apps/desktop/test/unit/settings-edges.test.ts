@@ -5,7 +5,7 @@ import { describe, expect, it, vi, type Mock } from 'vitest';
 import SettingsScreen from '../../src/screens/SettingsScreen.svelte';
 import type { AppState } from '../../src/lib/state.svelte.ts';
 import type { ControlStatus, Snapshot, WebSettings } from '../../src/lib/types.ts';
-import { ENDPOINT, buttonByText, byTestId, click, proc, processSettings, render, settle, snapshot, started, type FakeBackend } from './helpers.ts';
+import { ENDPOINT, approval, buttonByText, byTestId, click, preview, processSettings, render, settle, snapshot, started, type FakeBackend } from './helpers.ts';
 
 const WORDS = 'The setting could not be saved.';
 const refused = { code: 'failed', message: WORDS };
@@ -136,7 +136,7 @@ describe('With the engine not running', () => {
   });
 
   it('raises nothing when the engine stopped while the question was open and it is cancelled', async () => {
-    const { app, backend, target } = await screen();
+    const { app, backend, target } = await screen({ approvals: [approval('t1', [preview()])] });
     await press(target, 'mode-auto');
     app.status = null;
     await press(target, 'mode-confirm-cancel');
@@ -193,13 +193,6 @@ describe('With the engine not running', () => {
 });
 
 describe('Command processes', () => {
-  it('shows how many run beside the row that leads to them', async () => {
-    const { target } = await screen({ processes: [proc(), proc({ id: 'p2' })] });
-    const count = byTestId(target, 'processes-count');
-    expect(count.textContent).toBe('2');
-    expect(count.getAttribute('aria-label')).toBe('2 running');
-  });
-
   it('sends each choice back to the first one', async () => {
     const { backend, target } = await screen({ process_settings: processSettings({ on_quit: 'leave_running', local_time: 'off', log_retention: 'forever' }) });
     await press(target, 'on-quit-stop');

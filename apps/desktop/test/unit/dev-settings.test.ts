@@ -409,7 +409,8 @@ describe('The check of a chat site', () => {
     expect(text(byTestId(chat, 'site-check-warning'))).toBe(WARNING);
     expect(byTestId(chat, 'site-check-run').textContent).toBe('Check again');
     const order = [...chat.children].map((c) => c.tagName + (c.getAttribute('data-testid') ?? ''));
-    expect(order.slice(0, 2)).toEqual(['H3', 'DIVsite-check']);
+    expect(order.slice(0, 2)).toEqual(['P', 'DIVsite-check']);
+    expect(chat.children[0]?.querySelector('[data-testid="chat-name"]')).not.toBeNull();
   });
 
   it('asks again with the tab, and says when the page looks as expected now', async () => {
@@ -562,7 +563,7 @@ describe('The chosen model', () => {
     const task = row({ live: true, state: 'running', tab: 4, chat });
     const { app } = await started(snapshot({ history: [task] }));
     const status = render(StatusScreen, { app, go: () => undefined }).target;
-    expect(byTestId(status, 'chat-model').textContent).toBe('Model: Fast');
+    expect(byTestId(status, 'chat-model').textContent).toBe('Fast');
     const detail = render(TaskDetail, { app, row: task }).target;
     expect(text(byTestId(detail, 'task-model'))).toBe(', model Fast');
   });

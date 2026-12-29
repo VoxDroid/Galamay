@@ -22,7 +22,7 @@ import { Stage as Arm } from '../../src/lib/stage.ts';
 import type { Stillness } from '../../src/lib/still.svelte.ts';
 import { commandValues, splitShortened } from '../../src/lib/text.ts';
 import type { AccessLevel, AllowedBy, ApprovalMode, SavedHook, WebSettings } from '../../src/lib/types.ts';
-import { allByTestId, byTestId, chatLabel, click, preview, proc, render, settle, snapshot, started, status } from './helpers.ts';
+import { allByTestId, approval, byTestId, chatLabel, click, preview, proc, render, settle, snapshot, started, status } from './helpers.ts';
 import { showAll } from './setup.ts';
 import { stillness } from './still-harness.svelte.ts';
 
@@ -240,7 +240,7 @@ describe('A question opened while a drawing had the focus', () => {
 
 describe('The settings', () => {
   it('take an answer to a mode switch that comes after the page was left: it only must not throw', async () => {
-    const { app, backend } = await started(snapshot({ status: status({ mode: 'manual' }) }));
+    const { app, backend } = await started(snapshot({ status: status({ mode: 'manual' }), approvals: [approval('t1', [preview()])] }));
     const shown = render(SettingsScreen, { app });
     await settle();
     await press(byTestId(shown.target, 'mode-auto'));

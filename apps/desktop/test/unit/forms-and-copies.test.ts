@@ -11,7 +11,7 @@ import StartFailure from '../../src/screens/StartFailure.svelte';
 import StatusScreen from '../../src/screens/StatusScreen.svelte';
 import StepCard from '../../src/screens/StepCard.svelte';
 import type { ProcessInfo, ScheduleInfo, Snapshot, Unattended } from '../../src/lib/types.ts';
-import { allByTestId, buttonByText, byTestId, chatLabel, click, entry, fakeClipboard, proc, render, row, scope, settle, snapshot, started, status } from './helpers.ts';
+import { buttonByText, byTestId, chatLabel, click, entry, fakeClipboard, proc, render, scope, settle, snapshot, started, status } from './helpers.ts';
 
 const absent = (t: ParentNode, id: string): boolean => t.querySelector(`[data-testid="${id}"]`) === null;
 
@@ -42,7 +42,7 @@ describe('A copy button', () => {
     const s = await started(snapshot({ scopes: [scope()], status: status({ paired_origin: 'chrome-extension://abcdefghijklmnopabcdefghijklmnop', connected: true }) }));
     const { target } = render(StatusScreen, { app: s.app, go: vi.fn() });
     await settle();
-    await press([...byTestId(target, 'try-it').querySelectorAll('.try-actions button')][1] as Element);
+    await press(byTestId(target, 'try-it').querySelector('button') as Element);
     expect(copied).toEqual(['List what is in my folder and tell me what each file is.']);
   });
 
@@ -184,15 +184,3 @@ describe('Starting again after a failed start', () => {
   });
 });
 
-describe('Home with a named pairing', () => {
-  it('shows the name, the browser and the extension version', async () => {
-    const paired = { name: 'Work', paired_at: 0, client: { browser: 'Brave', browser_version: '147', platform: 'Windows' } };
-    const s = await started(snapshot({ history: [row()], scopes: [scope()], status: status({ paired_origin: 'chrome-extension://abcdefghijklmnopabcdefghijklmnop', connected: true, ext_version: '1.2.3', paired: paired as never }) }));
-    const { target } = render(StatusScreen, { app: s.app, go: vi.fn() });
-    await settle();
-    expect(byTestId(target, 'status-paired-with').textContent).toContain('Work');
-    expect(byTestId(target, 'connection-details').textContent).toContain('1.2.3');
-    expect(byTestId(target, 'connection-details').textContent).toContain('Brave');
-    expect(allByTestId(target, 'lately')).toHaveLength(1);
-  });
-});

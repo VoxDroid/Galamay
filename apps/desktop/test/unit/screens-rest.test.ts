@@ -109,38 +109,6 @@ describe('Home', () => {
     return { ...s, ...shown };
   }
 
-  it('says which browser cannot connect also when the paired one is not named', async () => {
-    for (const other of ['firefox', 'chromium'] as const) {
-      const { target } = await home({ paired_origin: origin, connected: false, other_browser: other });
-      expect(words(target)).toContain('is paired with another one');
-    }
-    const { target } = await home({ paired_origin: origin, connected: false });
-    expect(words(target)).toContain('Open the browser with the Galamay extension.');
-  });
-
-  it('names the paired browser when nothing else names the pairing', async () => {
-    const paired = { name: null, paired_at: 0, client: { browser: 'Brave', browser_version: '147', platform: 'Windows' } };
-    const { target } = await home({ paired_origin: origin, connected: false, paired: paired as never });
-    expect(words(byTestId(target, 'status-paired-with'))).toContain('Paired with the extension in');
-    const plain = await home({ paired_origin: origin, connected: true, ext_version: null });
-    expect(words(byTestId(plain.target, 'status-paired-with'))).toBe('Paired with the extension');
-  });
-
-  it('keeps a chat that works apart with its model, and says when stopping a task did not work', async () => {
-    const chat = chatLabel({ model: 'Fast' });
-    const { target, backend } = await home(
-      { paired_origin: origin, connected: true },
-      { history: [row({ state: 'running', live: true, goal: null, chat })], scopes: [scope()] },
-    );
-    expect(byTestId(target, 'chat-model').textContent).toBe('Model: Fast');
-    expect(words(byTestId(target, 'live-task'))).toContain('No request was recorded');
-    backend.stopTask.mockRejectedValueOnce(refused);
-    await press(buttonByText(byTestId(target, 'live-task'), 'Stop this task'));
-    expect(words(target)).toContain(refused.message);
-    await press(buttonByText(target.querySelector('[role="alert"]') as Element, 'Dismiss'));
-    expect(target.querySelector('[role="alert"]')).toBeNull();
-  });
-
   it('lists finished tasks, also one without a request', async () => {
     const { target } = await home({ paired_origin: origin, connected: true }, { history: [row({ goal: null })], scopes: [scope()] });
     expect(words(byTestId(target, 'lately'))).toContain('No request was recorded');
@@ -292,7 +260,7 @@ describe('The title bar', () => {
   ])('says how things stand while the engine is %s', async (state, said) => {
     const { app } = await ready({ status: status({ connected: false }) });
     app.engine = { state } as never;
-    const { target } = render(TitleBar, { app });
+    const { target } = render(TitleBar, { app, go: vi.fn() });
     expect(words(byTestId(target, 'connection'))).toBe(said);
   });
 });

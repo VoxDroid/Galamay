@@ -1,9 +1,10 @@
 <script lang="ts">
-  // Each chat and what the AI may do in it: its access level and its plan
+  // Each chat in one line, with what the user set for it in words; everything that
+  // can be set is behind Options. That is its access level and its plan
   // switch, and the groups of tools that are off. Only the user sets these, here; the AI can ask to enter plan
   // mode but never leave it, and nothing it sends can change a level.
   import type { AppState } from '../lib/state.svelte.ts';
-  import type { AccessLevel, ToolGroup } from '../lib/types.ts';
+  import type { AccessLevel, ChatAccess, ToolGroup } from '../lib/types.ts';
   import { ACCESS_LEVELS, ACCESS_WORDS, TOOL_GROUPS, accessLabel, toolsLine } from '../lib/access.ts';
   import { lastRequest } from '../lib/chat.ts';
   import ChatName from '../lib/components/ChatName.svelte';
@@ -78,6 +79,20 @@
     box.checked = !(app.chatAccess.find((c) => c.chat.chat === chat)?.off ?? []).includes(group);
   }
 
+  /** What differs from a chat nobody touched, in words, so nothing that is set hides behind Options. */
+  function setFor(c: ChatAccess): string[] {
+    const h = helpOf(c.chat.chat);
+    return [
+      c.role ?? null,
+      c.access === 'full' ? null : accessLabel(c.access),
+      c.plan ? ACCESS_WORDS.planLabel : null,
+      c.off?.length ? toolsLine(c.off) : null,
+      awayOf(c.chat.chat) ? AWAY_WORDS.label : null,
+      h?.may_ask ? HELPER_WORDS.ask : null,
+      h?.takes ? HELPER_WORDS.takes : null,
+    ].filter((w) => w !== null);
+  }
+
   async function plan(e: Event, chat: string): Promise<void> {
     const box = e.currentTarget as HTMLInputElement;
     const r = await app.setPlanMode(chat, box.checked);
@@ -87,8 +102,8 @@
 </script>
 
 {#if app.chatAccess.length > 0}
-  <h2 class="display d1 sub">{ACCESS_WORDS.chatsHeading}</h2>
-  <p class="muted sm lead">{ACCESS_WORDS.chatsLead}</p>
+  <div>
+  <h2 class="display d1">{ACCESS_WORDS.chatsHeading}</h2>
   {#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} testid="chat-access-error" />{/if}
   <ul class="chats" data-testid="chat-access">
     {#each app.chatAccess as c (c.chat.chat)}
@@ -98,8 +113,17 @@
       {@const last = lastRequest(app.history, c.chat)}
       {@const helper = helpOf(id)}
       <li class="row" data-testid="chat-access-row" data-plan={c.plan} data-level={c.access}>
-        <p class="who"><ChatName chat={c.chat} /></p>
-        {#if last}<p class="last sm untrusted" data-testid="chat-last-request" title={last.full}><span class="muted">{HELPER_WORDS.last}</span>{` ${last.text}`}</p>{/if}
+        <div class="who">
+          <ChatName chat={c.chat} />
+          {#if last}<span class="last sm untrusted muted" data-testid="chat-last-request" title={last.full}>{last.text}</span>{/if}
+          {#if setFor(c).length > 0}<span class="sm" data-testid="chat-set">{setFor(c).join(' · ')}</span>{/if}
+        </div>
+        {#if c.asked}
+          <p class="sm" data-testid="chat-asked-note">{HELPER_WORDS.asked(accessLabel(c.asked))}</p>
+        {/if}
+        <details class="options sm" data-testid="chat-options">
+        <summary data-testid="chat-options-open">{tr('Options')}</summary>
+        <div class="inside">
         <div class="controls">
           {#if !program && names(c.role ?? null).length > 0}
             <label class="level">
@@ -150,12 +174,9 @@
         {#if helper}
           <p class="muted sm" data-testid="chat-name-note">{HELPER_WORDS.named(helper.name)}</p>
         {/if}
-        {#if c.asked}
-          <p class="sm" data-testid="chat-asked-note">{HELPER_WORDS.asked(accessLabel(c.asked))}</p>
+        {#if program || c.plan}
+          <p class="muted sm" data-testid="chat-access-note">{program ? (c.own ? PROGRAM_ACCESS_WORDS.own : PROGRAM_ACCESS_WORDS.starts) : ACCESS_WORDS.planOn}</p>
         {/if}
-        <p class="muted sm" data-testid="chat-access-note">
-          {#if program}{c.own ? PROGRAM_ACCESS_WORDS.own : PROGRAM_ACCESS_WORDS.starts}{:else if c.plan}{ACCESS_WORDS.planOn}{:else if c.own}{tr('Set by you for this chat.')}{:else}{tr('Follows the level of new chats.')}{/if}
-        </p>
         <details class="tools sm" data-testid="chat-tools">
           <summary data-testid="chat-tools-line">{toolsLine(c.off ?? [])}</summary>
           <fieldset disabled={busy || id === ''}>
@@ -175,42 +196,59 @@
             </div>
           </fieldset>
         </details>
+        </div>
+        </details>
       </li>
     {/each}
   </ul>
+  </div>
 {/if}
 
 <style>
-  .sub {
-    margin-top: var(--gm-space-5);
-  }
-
-  .lead {
-    max-width: 760px;
-  }
-
   .chats {
     list-style: none;
-    margin: 0;
+    margin: var(--gm-space-2) 0 0;
     padding: 0;
-    display: grid;
   }
 
   .row {
+    position: relative;
     display: grid;
-    gap: var(--gm-space-2);
-    padding: var(--gm-space-3) 0;
     border-top: var(--gm-border-hair) solid var(--gm-line);
     min-width: 0;
   }
 
   .who {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: var(--gm-space-4);
     min-width: 0;
+    /* Options stands at the right of the first line, over the row. */
+    padding: 7px 7rem 7px 0;
   }
 
   .last {
     min-width: 0;
     overflow-wrap: anywhere;
+  }
+
+  /* Closed, it is a word at the right of the chat's line; its content opens under the line. */
+  .options > summary {
+    position: absolute;
+    top: 0;
+    right: 0;
+    list-style: none;
+  }
+
+  .options > summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .inside {
+    display: grid;
+    gap: var(--gm-space-3);
+    padding-bottom: var(--gm-space-4);
   }
 
   .controls {
@@ -220,6 +258,7 @@
     gap: var(--gm-space-5);
   }
 
+  .options > summary,
   .tools > summary {
     display: flex;
     align-items: center;

@@ -10,7 +10,7 @@ import StatusScreen from '../../src/screens/StatusScreen.svelte';
 import { ACCESS_LEVELS } from '../../src/lib/access.ts';
 import { ARM_DELAY_MS } from '../../src/lib/approval.ts';
 import type { ChatAccess, PendingPlan, SiteSize } from '../../src/lib/types.ts';
-import { HOSTILE, approval, byTestId, allByTestId, chatLabel, click, preview, render, settle, snapshot, started, status } from './helpers.ts';
+import { HOSTILE, approval, byTestId, allByTestId, chatLabel, click, preview, render, scope, settle, snapshot, started, status } from './helpers.ts';
 
 const chat = (over: Partial<ChatAccess> = {}): ChatAccess => ({
   chat: chatLabel(),
@@ -116,7 +116,7 @@ describe('result size per site, in Settings', () => {
 
 describe('each chat, on Status', () => {
   it('names the tools that are off and sends one switch at a time', async () => {
-    const { app, backend } = await started(snapshot({ chat_access: [chat({ off: ['git'] })] }));
+    const { app, backend } = await started(snapshot({ scopes: [scope()], chat_access: [chat({ off: ['git'] })] }));
     const { target } = render(StatusScreen, { app, go: () => undefined });
     expect(byTestId(target, 'chat-tools-line').textContent).toBe('Tools off: Git');
     expect(byTestId<HTMLInputElement>(target, 'chat-tools-git').checked).toBe(false);
@@ -132,11 +132,15 @@ describe('each chat, on Status', () => {
   });
 
   it('lists a chat with its level and plan switch, and sends the user choices', async () => {
-    const { app, backend } = await started(snapshot({ chat_access: [chat()] }));
+    const { app, backend } = await started(snapshot({ scopes: [scope()], chat_access: [chat()] }));
     const { target } = render(StatusScreen, { app, go: () => undefined });
     const rows = allByTestId(target, 'chat-access-row');
     expect(rows).toHaveLength(1);
-    expect(byTestId(rows[0] as HTMLElement, 'chat-access-note').textContent.trim()).toBe('Follows the level of new chats.');
+    // Nothing is set for this chat: no line says so, and the controls wait behind Options.
+    expect(rows[0]?.querySelector('[data-testid="chat-set"], [data-testid="chat-access-note"]')).toBeNull();
+    const options = byTestId<HTMLDetailsElement>(target, 'chat-options');
+    expect(options.open).toBe(false);
+    expect(options.contains(byTestId(target, 'chat-level'))).toBe(true);
 
     change(byTestId<HTMLSelectElement>(target, 'chat-level'), 'read_write');
     await settle();
@@ -148,18 +152,19 @@ describe('each chat, on Status', () => {
   });
 
   it('says plan mode is on and shows nothing when there are no chats', async () => {
-    const { app } = await started(snapshot({ chat_access: [chat({ plan: true, access: 'read_only', own: true })] }));
+    const { app } = await started(snapshot({ scopes: [scope()], chat_access: [chat({ plan: true, access: 'read_only', own: true })] }));
     const { target } = render(StatusScreen, { app, go: () => undefined });
     expect(byTestId(target, 'chat-access-note').textContent).toContain('Only tools that read run');
     expect(byTestId<HTMLInputElement>(target, 'chat-plan').checked).toBe(true);
+    expect(byTestId(target, 'chat-set').textContent).toContain('Read only');
 
-    const none = await started();
+    const none = await started(snapshot({ scopes: [scope()] }));
     const other = render(StatusScreen, { app: none.app, go: () => undefined });
     expect(other.target.querySelector('[data-testid="chat-access"]')).toBeNull();
   });
 
   it('gives a chat a role and takes it away, and shows one that was deleted since', async () => {
-    const { app, backend } = await started(snapshot({ chat_access: [chat({ role: 'Old one' })] }));
+    const { app, backend } = await started(snapshot({ scopes: [scope()], chat_access: [chat({ role: 'Old one' })] }));
     backend.roles.mockResolvedValue([{ name: 'Reviewer', words: 'Read.', access: 'read_only', off: [] }]);
     const { target } = render(StatusScreen, { app, go: () => undefined });
     await settle();
@@ -204,7 +209,7 @@ describe('each chat, on Status', () => {
   });
 
   it('has no control for a chat the engine could not name', async () => {
-    const { app } = await started(snapshot({ chat_access: [chat({ chat: chatLabel({ chat: '' }) })] }));
+    const { app } = await started(snapshot({ scopes: [scope()], chat_access: [chat({ chat: chatLabel({ chat: '' }) })] }));
     const { target } = render(StatusScreen, { app, go: () => undefined });
     expect(byTestId<HTMLSelectElement>(target, 'chat-level').disabled).toBe(true);
     expect(byTestId<HTMLInputElement>(target, 'chat-plan').disabled).toBe(true);
