@@ -1,21 +1,34 @@
 <script lang="ts">
-  // Granted folders: list them with their access, add one with the system
-  // folder picker (or by typing its location), change or remove one.
-  import type { AppState } from '../lib/state.svelte.ts';
-  import type { Access, ProcessInfo, ScopeView } from '../lib/types.ts';
-  import { COMMAND_SENTENCE } from '../lib/approval.ts';
+  // The folders the AI works in. Each is one of three: Everything (read,
+  // change and run commands), Files only, or Look only. Picking a folder
+  // grants it at once as Everything, and its row is the answer. A folder that
+  // is listed already is never changed by picking or dropping it: its row is
+  // pointed at instead. A dropped folder is asked about first, as dropping is
+  // easy to do by accident.
+  import type { AppState, Result } from '../lib/state.svelte.ts';
+  import type { ProcessInfo, ScopeView } from '../lib/types.ts';
   import Glyph from '../lib/components/Glyph.svelte';
   import PathText from '../lib/components/PathText.svelte';
   import { refocus } from '../lib/focus.ts';
   import Alert from '../lib/components/Alert.svelte';
   import Confirm from '../lib/components/Confirm.svelte';
   import SafeText from '../lib/components/SafeText.svelte';
-  import { exampleFolder, nativePathsIn, when } from '../lib/text.ts';
-  import { onMount } from 'svelte';
+  import { folderName } from '../lib/running.ts';
+  import { exampleFolder, nativePathsIn, oneLine, visiblePath } from '../lib/text.ts';
+  import { onMount, untrack } from 'svelte';
   import Tr from '../generated/i18n/Tr.svelte';
   import { say, tr, trn } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
+
+  /** What the AI may do in a folder. */
+  type Level = 'everything' | 'files' | 'look';
+  const levelOf = (s: ScopeView): Level => (s.access === 'read' ? 'look' : s.commands ? 'everything' : 'files');
+
+  /** Puts the level in force into a folder's list, again whenever it changes. */
+  const shows = (level: Level) => (list: HTMLSelectElement): void => {
+    list.value = level;
+  };
 
   // A granted folder can be moved or deleted at any time; look again while
   // this screen is open.
@@ -27,25 +40,36 @@
     return () => clearInterval(id);
   });
 
-  /** A folder chosen but not granted yet, and the access the user picked. */
-  let pending = $state<{ path: string; access: Access | null } | null>(null);
+  /** Whether the field for a typed path is open. */
+  let typing = $state(false);
   let typed = $state('');
   let error = $state<string | null>(null);
   let note = $state<string | null>(null);
-  let widen = $state<string | null>(null);
+  /** The listed folder that was just picked or dropped again. */
+  let here = $state<string | null>(null);
+  /** The folder that was just added, said aloud: its row shows the rest. */
+  let added = $state<string | null>(null);
+  /** The folder whose lower level waits for an answer, since programs run in it. */
+  let asking = $state<{ path: string; to: 'files' | 'look' } | null>(null);
   /** The folder whose removal is being asked about. */
   let removing = $state<string | null>(null);
   /** What removing it would change, in the engine's words. */
   let removal = $state<string | null>(null);
+  let picking = $state(false);
+  let pickButton = $state<HTMLButtonElement | null>(null);
+  let notNowButton = $state<HTMLButtonElement | null>(null);
+  let dropBox = $state<HTMLDivElement | null>(null);
+  const rows: Record<string, HTMLLIElement | undefined> = {};
 
-  /** The folder whose commands switch asks a question, and which question. */
-  let commandsAsk = $state<{ path: string; turn: 'on' | 'off' } | null>(null);
+  const busy = $derived(app.busy.has('folders'));
 
   function slashed(p: string): string {
     return p.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
   }
 
-  /** The AI's processes that run now with their folder inside this one. */
+  const listed = (path: string): ScopeView | undefined => app.scopes.find((s) => slashed(s.path) === slashed(path));
+
+  /** The AI's programs that run now with their folder inside this one. */
   function runningIn(folder: string): ProcessInfo[] {
     const f = slashed(folder);
     return app.runningProcesses.filter((p) => {
@@ -54,75 +78,48 @@
     });
   }
 
-  function toggleCommands(s: ScopeView, e: Event): void {
-    const box = e.currentTarget as HTMLInputElement;
-    // The box shows what is in force until the answer.
-    box.checked = s.commands;
-    error = null;
-    if (!s.commands) {
-      commandsAsk = { path: s.path, turn: 'on' };
-    } else if (runningIn(s.path).length > 0) {
-      commandsAsk = { path: s.path, turn: 'off' };
-    } else {
-      void setCommands(s, false, false);
-    }
+  /** Brings a folder's row into view and puts the focus on it. */
+  function pointAt(path: string): void {
+    refocus(() => {
+      const row = rows[path];
+      row?.scrollIntoView({ block: 'nearest' });
+      return row?.querySelector<HTMLElement>('select, [data-testid="remove-folder"]');
+    });
   }
 
-  async function setCommands(s: ScopeView, on: boolean, stopThem: boolean): Promise<void> {
-    const them = stopThem ? runningIn(s.path) : [];
-    const r = await app.setCommands(s.path, on);
-    commandsAsk = null;
-    refocus(() => rows[s.path]?.querySelector<HTMLElement>('[data-testid="commands-switch"]'));
+  function already(path: string): void {
+    here = path;
+    pointAt(path);
+  }
+
+  /** Grants a folder as Everything, unless it is listed already. */
+  async function add(path: string): Promise<boolean> {
+    error = null;
+    note = null;
+    here = null;
+    added = null;
+    const known = listed(path);
+    if (known) {
+      already(known.path);
+      return true;
+    }
+    const before = new Set(app.scopes.map((s) => s.path));
+    const granted: ScopeView[] = [];
+    const r = await app.addFolder(path, 'read_write', (s) => granted.push(s));
     if (!r.ok) {
       error = r.error.message;
-      return;
+      return false;
     }
-    let left = 0;
-    for (const p of them) {
-      const stopped = await app.stopProcess(p.id);
-      if (stopped.ok) continue;
-      left += 1;
-      error = stopped.error.message;
+    for (const s of granted) {
+      // The app knows a folder under another spelling of its path.
+      if (before.has(s.path)) already(s.path);
+      else {
+        added = s.path;
+        pointAt(s.path);
+      }
     }
-    note = on
-      ? tr('Commands are on in this folder. Each command still asks you first, except in Bypass or where one of your rules allows it.')
-      : them.length > 0 && left === 0
-        ? tr('Commands are off in this folder, and its processes were stopped.')
-        : tr('Commands are off in this folder. Processes already running go on; stop them under Settings, Processes.');
+    return true;
   }
-
-  async function askRemove(s: ScopeView): Promise<void> {
-    error = null;
-    const r = await app.folderRemoval(s.path);
-    if (!r.ok) {
-      error = r.error.message;
-      return;
-    }
-    removal = r.message;
-    removing = s.path;
-  }
-  let picking = $state(false);
-  let pickButton = $state<HTMLButtonElement | null>(null);
-  let panel = $state<HTMLDivElement | null>(null);
-  const rows: Record<string, HTMLLIElement | undefined> = {};
-
-  // The grant panel takes the focus on its first choice when it opens.
-  $effect(() => {
-    panel?.querySelector<HTMLInputElement>('input[type="radio"]')?.focus();
-  });
-
-  function closePanel(): void {
-    pending = null;
-    refocus(() => pickButton);
-  }
-
-  function onkeydown(e: KeyboardEvent): void {
-    if (e.key !== 'Escape' || !pending || busy || !(e.target instanceof Node) || !panel?.contains(e.target)) return;
-    e.preventDefault();
-    closePanel();
-  }
-
-  const busy = $derived(app.busy.has('folders'));
 
   async function pick(): Promise<void> {
     if (picking) return;
@@ -134,229 +131,235 @@
       if (r.error.code !== 'busy') error = r.error.message;
       return;
     }
-    if (r.path) pending = { path: r.path, access: null };
+    if (r.path) await add(r.path);
   }
 
-  function useTyped(e: SubmitEvent): void {
+  function openTyping(): void {
+    typing = !typing;
+    if (typing) refocus(() => document.getElementById('typed-path'));
+  }
+
+  async function useTyped(e: SubmitEvent): Promise<void> {
     e.preventDefault();
     const t = typed.trim();
     if (t === '') {
       error = tr('Type the location of a folder first, for example {folder}.', { folder: exampleFolder() });
       return;
     }
-    error = null;
-    pending = { path: t, access: null };
-  }
-
-  async function grant(): Promise<void> {
-    if (!pending?.access) return;
-    const { path, access } = pending;
-    const r = await app.addFolder(path, access);
-    if (r.ok) {
-      note = access === 'read' ? tr('Folder granted, read only.') : tr('Folder granted, read and write.');
-      pending = null;
+    if (await add(t)) {
       typed = '';
-      error = null;
-    } else {
-      error = r.error.message;
+      typing = false;
     }
   }
 
-  async function change(s: ScopeView, access: Access): Promise<void> {
-    const r = await app.setFolderAccess(s.path, access);
-    widen = null;
-    if (r.ok) {
-      error = null;
-      note = access === 'read' ? tr('Changed to read only.') : tr('Changed to read and write.');
-    } else {
-      error = r.error.message;
+  // A dropped folder is asked about; one that is listed already needs no question.
+  $effect(() => {
+    const dropped = app.droppedFolder;
+    if (dropped === null) return;
+    untrack(() => {
+      const known = listed(dropped);
+      if (known) {
+        app.droppedFolder = null;
+        already(known.path);
+      } else {
+        refocus(() => notNowButton);
+      }
+    });
+  });
+
+  function notNow(): void {
+    app.droppedFolder = null;
+    refocus(() => pickButton);
+  }
+
+  async function addDropped(path: string): Promise<void> {
+    app.droppedFolder = null;
+    await add(path);
+  }
+
+  function onkeydown(e: KeyboardEvent): void {
+    if (e.key !== 'Escape' || !(e.target instanceof Node) || !dropBox?.contains(e.target)) return;
+    e.preventDefault();
+    notNow();
+  }
+
+  function choose(s: ScopeView, e: Event): void {
+    const box = e.currentTarget as HTMLSelectElement;
+    const to = box.value as Level;
+    // The list shows what is in force until the answer.
+    box.value = levelOf(s);
+    error = null;
+    note = null;
+    here = null;
+    removing = null;
+    if (to !== 'everything' && runningIn(s.path).length > 0) asking = { path: s.path, to };
+    else void apply(s, to, false);
+  }
+
+  async function setLevel(s: ScopeView, to: Level): Promise<Result> {
+    if (to === 'look') return app.setFolderAccess(s.path, 'read');
+    const raise = s.access === 'read';
+    if (raise) {
+      const raised = await app.setFolderAccess(s.path, 'read_write');
+      if (!raised.ok) return raised;
     }
+    const r = await app.setCommands(s.path, to === 'everything');
+    // Raising may turn commands on by itself: never leave more than was asked for.
+    if (!r.ok && raise && to === 'files') await app.setFolderAccess(s.path, 'read');
+    return r;
+  }
+
+  async function apply(s: ScopeView, to: Level, stopThem: boolean): Promise<void> {
+    const them = stopThem ? runningIn(s.path) : [];
+    const kept = !stopThem && to !== 'everything' && runningIn(s.path).length > 0;
+    const r = await setLevel(s, to);
+    asking = null;
+    pointAt(s.path);
+    if (!r.ok) {
+      error = r.error.message;
+      return;
+    }
+    let left = 0;
+    for (const p of them) {
+      const stopped = await app.stopProcess(p.id);
+      if (stopped.ok) continue;
+      left += 1;
+      error = stopped.error.message;
+    }
+    if (kept) note = tr('Programs already running go on; stop them under Running.');
+    else if (them.length > 0 && left === 0) note = tr('The programs that ran in this folder were stopped.');
+  }
+
+  async function askRemove(s: ScopeView): Promise<void> {
+    error = null;
+    const r = await app.folderRemoval(s.path);
+    if (!r.ok) {
+      error = r.error.message;
+      return;
+    }
+    asking = null;
+    removal = r.message;
+    removing = s.path;
   }
 
   async function remove(s: ScopeView): Promise<void> {
     let report = '';
     const r = await app.removeFolder(s.path, (m) => (report = m));
     removing = null;
+    here = null;
+    added = null;
     if (r.ok) {
       error = null;
       note = report;
+      refocus(() => pickButton);
     } else {
       error = r.error.message;
     }
   }
+
+  const nameOf = (path: string): string => oneLine(visiblePath(folderName(path)));
 </script>
 
 <svelte:window {onkeydown} />
 
 <section aria-labelledby="folders-title" class="screen">
   <h1 id="folders-title" class="display d2">{tr('Folders')}</h1>
-  <div class="explain">
-    <p class="lg">{tr('An AI chat can only see and change files inside the folders you grant here.')}</p>
-    <dl class="kinds">
-      <div>
-        <dt class="strong">{tr('Read only')}</dt>
-        <dd class="muted">{tr('It can list folders and read files. Nothing is changed.')}</dd>
-      </div>
-      <div>
-        <dt class="strong">{tr('Read and write')}</dt>
-        <dd class="muted">
-          {tr("It can also create, copy, move and delete files. Each change asks you first, unless you allowed that kind of change for the rest of a task. Deleting and replacing files always asks. Deleted files go to Galamay's own trash, and changes can be undone from History.")}
-        </dd>
-      </div>
-    </dl>
-    <p class="muted sm">
-      {tr("Some places stay blocked even inside a granted folder: SSH and cloud keys, files named .env, password and token files such as .npmrc and .git-credentials, browser profiles, and Galamay's own data folder. A whole drive cannot be granted.")}
-    </p>
+  <p class="lg explain">{tr('The AI works in these folders. Commands can reach the whole computer.')}</p>
+
+  <div class="add">
+    <button type="button" class="btn btn-ink" data-testid="pick-folder" bind:this={pickButton} disabled={picking || busy} onclick={pick}
+      ><Glyph name="folder" size={16} /> {tr('Add a folder')}</button
+    >
+    <button type="button" class="text-btn sm" data-testid="type-path" aria-expanded={typing} onclick={openTyping}>{tr('Type a path')}</button>
   </div>
+  {#if typing}
+    <form class="typed" onsubmit={(e) => void useTyped(e)}>
+      <input
+        id="typed-path"
+        type="text"
+        data-testid="typed-path"
+        aria-label={tr('Location of the folder')}
+        placeholder={exampleFolder()}
+        autocomplete="off"
+        spellcheck="false"
+        bind:value={typed}
+      />
+      <button type="submit" class="btn btn-outline" data-testid="typed-add" disabled={busy}>{tr('Add')}</button>
+    </form>
+  {/if}
 
-  {#if error}<Alert kind="failed" text={nativePathsIn(say(error), [pending?.path, ...app.scopes.map((s) => s.path)])} ondismiss={() => (error = null)} testid="folders-error" />{/if}
-  {#if note && !error}<Alert kind="done" text={say(note)} ondismiss={() => (note = null)} testid="folders-note" />{/if}
-
-  {#if pending}
-    <div class="grant raised reach" data-testid="grant-panel" bind:this={panel}>
-      <p class="lg">{tr('Grant this folder to Galamay?')}</p>
-      <PathText value={pending.path} raw />
-      <fieldset class="choices">
-        <legend class="strong">{tr('How much access?')}</legend>
-        <label class="choice">
-          <input type="radio" name="access" value="read" checked={pending.access === 'read'} onchange={() => pending && (pending.access = 'read')} />
-          <span><span class="strong">{tr('Read only')}</span> <span class="muted">{tr('Look, never change.')}</span></span>
-        </label>
-        <label class="choice">
-          <input
-            type="radio"
-            name="access"
-            value="read_write"
-            checked={pending.access === 'read_write'}
-            onchange={() => pending && (pending.access = 'read_write')}
-          />
-          <span><span class="strong">{tr('Read and write')}</span> <span class="muted">{tr('Changes ask you first and can be undone.')}</span></span>
-        </label>
-      </fieldset>
+  {#if app.droppedFolder !== null}
+    {@const dropped = app.droppedFolder}
+    <div class="dropped raised reach" data-testid="dropped" bind:this={dropBox}>
+      <PathText value={dropped} raw />
       <div class="actions">
-        <button type="button" class="btn btn-outline" data-testid="grant-cancel" onclick={closePanel}>{tr('Cancel')}</button>
-        <button
-          type="button"
-          class="btn btn-ink"
-          data-testid="grant"
-          disabled={pending.access === null || busy}
-          onclick={grant}
-          >{pending.access === 'read_write'
-            ? tr('Grant read and write')
-            : pending.access === 'read'
-              ? tr('Grant read only')
-              : tr('Choose the access first')}</button
-        >
+        <button type="button" class="btn btn-ink" data-testid="dropped-add" disabled={busy} onclick={() => void addDropped(dropped)}>{tr('Add')}</button>
+        <button type="button" class="btn btn-outline" data-testid="dropped-not-now" bind:this={notNowButton} onclick={notNow}>{tr('Not now')}</button>
       </div>
-    </div>
-  {:else}
-    <div class="add">
-      <button type="button" class="btn btn-ink" data-testid="pick-folder" bind:this={pickButton} disabled={picking || busy} onclick={pick}
-        ><Glyph name="folder" size={16} /> {tr('Choose a folder')}</button
-      >
-      <form class="typed" onsubmit={useTyped}>
-        <label for="typed-path" class="muted sm">{tr('Or type its location')}</label>
-        <div class="typed-row">
-          <input
-            id="typed-path"
-            type="text"
-            data-testid="typed-path"
-            placeholder={exampleFolder()}
-            autocomplete="off"
-            spellcheck="false"
-            bind:value={typed}
-          />
-          <button type="submit" class="btn btn-outline" data-testid="typed-next">{tr('Next')}</button>
-        </div>
-      </form>
     </div>
   {/if}
 
-  <h2 class="display d1 sub">{tr('Granted folders')}</h2>
+  {#if error}<Alert kind="failed" text={nativePathsIn(say(error), [typed, ...app.scopes.map((s) => s.path)])} ondismiss={() => (error = null)} testid="folders-error" />{/if}
+  {#if note && !error}<Alert kind="done" text={say(note)} ondismiss={() => (note = null)} testid="folders-note" />{/if}
+  <p class="visually-hidden" role="status" data-testid="folder-added">{added === null ? '' : tr('{name} was added.', { name: nameOf(added) })}</p>
+
   {#if app.scopes.length === 0}
-    <p class="muted" data-testid="no-folders">{tr('None yet. Until you grant a folder, nothing on this computer can be read or changed.')}</p>
+    <p class="muted" data-testid="no-folders">{tr('No folder yet.')}</p>
   {:else}
     <ul class="list" data-testid="folder-list">
       {#each app.scopes as s (s.path)}
-        <li class="row" data-testid="folder-row" bind:this={rows[s.path]}>
+        <li class="row" class:here={here === s.path} data-testid="folder-row" bind:this={rows[s.path]}>
           <div class="what">
             <span class="glyph muted"><Glyph name="folder" size={20} /></span>
             <div class="main">
-              <PathText value={s.path} copy={tr('Copy the folder path')} copyTestid="folder-copy" />
-              <p class="sm meta">
-                <span class="strong" data-testid="folder-access">{s.access === 'read' ? tr('Read only') : tr('Read and write')}</span>
-                <span class="faint">{tr('granted {time}', { time: when(s.added_at) })}</span>
-              </p>
-              {#if s.access === 'read_write' && s.exists}
-                <label class="sm commands">
-                  <input
-                    type="checkbox"
-                    data-testid="commands-switch"
-                    checked={s.commands}
-                    disabled={app.busy.has(`commands:${s.path}`) || commandsAsk !== null}
-                    onchange={(e) => toggleCommands(s, e)}
-                  />
-                  <span><span class="strong">{tr('Let the AI run commands in this folder.')}</span>{` ${COMMAND_SENTENCE}`}</span>
-                </label>
-              {/if}
+              <span class="strong name" data-testid="folder-name"><SafeText value={folderName(s.path)} max={200} oneLine /></span>
+              <span class="sm muted"><PathText value={s.path} copy={tr('Copy the folder path')} copyTestid="folder-copy" /></span>
+              {#if here === s.path}<p class="sm strong" role="status" data-testid="folder-here">{tr('Already here.')}</p>{/if}
               {#if !s.exists}
                 <p class="sm missing" data-testid="folder-missing">
                   <Glyph name="failed" size={16} />
-                  <span><Tr text="<b>Missing.</b> This folder is not there any more. Nothing in it can be used. If it comes back under the same name, it must be granted again; remove it from the list to tidy up.">{#snippet b(words)}<span class="strong">{words}</span>{/snippet}</Tr></span>
+                  <span><Tr text="<b>Missing.</b> Add it again when it is back.">{#snippet b(words)}<span class="strong">{words}</span>{/snippet}</Tr></span>
                 </p>
               {/if}
             </div>
+            <div class="controls">
+              {#if s.exists}
+                <span class="select">
+                  <select
+                    data-testid="folder-level"
+                    aria-label={tr('What the AI may do in {name}', { name: nameOf(s.path) })}
+                    disabled={busy || app.busy.has(`commands:${s.path}`) || asking !== null}
+                    onchange={(e) => choose(s, e)}
+                    {@attach shows(levelOf(s))}
+                  >
+                    <option value="everything">{tr('Everything: files and commands')}</option>
+                    <option value="files">{tr('Files only: no commands')}</option>
+                    <option value="look">{tr('Look only: no changes')}</option>
+                  </select>
+                </span>
+              {/if}
+              {#if removing !== s.path}
+                <button type="button" class="text-btn sm" data-testid="remove-folder" aria-label={tr('Remove {name}', { name: nameOf(s.path) })} disabled={busy} onclick={() => void askRemove(s)}>{tr('Remove')}</button>
+              {/if}
+            </div>
           </div>
-          {#if commandsAsk?.path === s.path && commandsAsk.turn === 'on'}
+          {#if asking?.path === s.path}
+            {@const to = asking.to}
             <div class="confirm-slot">
               <Confirm
-                question={tr('Let the AI run commands in this folder?')}
-                confirmLabel={tr('Turn on commands')}
-                busy={app.busy.has(`commands:${s.path}`)}
-                testid="commands-on-confirm"
-                onconfirm={() => void setCommands(s, true, false)}
+                question={to === 'files' ? tr('Change this folder to Files only?') : tr('Change this folder to Look only?')}
+                confirmLabel={tr('Change and stop them')}
+                otherLabel={tr('Change, keep them running')}
+                busy={busy || app.busy.has(`commands:${s.path}`)}
+                testid="level-confirm"
+                onconfirm={() => void apply(s, to, true)}
+                onother={() => void apply(s, to, false)}
                 oncancel={() => {
-                  commandsAsk = null;
-                  refocus(() => rows[s.path]?.querySelector<HTMLElement>('[data-testid="commands-switch"]'));
+                  asking = null;
+                  pointAt(s.path);
                 }}
               >
-                {tr('{COMMAND_SENTENCE} A command runs with your rights and can read and change any file you can. Each command asks you first, except in Bypass or where one of your rules allows it.', { COMMAND_SENTENCE })}
-              </Confirm>
-            </div>
-          {:else if commandsAsk?.path === s.path && commandsAsk.turn === 'off'}
-            <div class="confirm-slot">
-              <Confirm
-                question={tr('Turn off commands in this folder?')}
-                confirmLabel={tr('Turn off and stop them')}
-                otherLabel={tr('Turn off, keep them running')}
-                busy={app.busy.has(`commands:${s.path}`)}
-                testid="commands-off-confirm"
-                onconfirm={() => void setCommands(s, false, true)}
-                onother={() => void setCommands(s, false, false)}
-                oncancel={() => {
-                  commandsAsk = null;
-                  refocus(() => rows[s.path]?.querySelector<HTMLElement>('[data-testid="commands-switch"]'));
-                }}
-              >
-                <span data-testid="commands-off-running"
-                  >{trn(runningIn(s.path).length, '{n} process the AI started in this folder still runs.', '{n} processes the AI started in this folder still run.')}</span
-                >
-                {tr('Turning commands off does not stop them by itself.')}
-              </Confirm>
-            </div>
-          {:else if widen === s.path}
-            <div class="confirm-slot">
-              <Confirm
-                question={tr('Allow changes in this folder?')}
-                confirmLabel={tr('Change to read and write')}
-                busy={busy}
-                onconfirm={() => change(s, 'read_write')}
-                oncancel={() => {
-                  widen = null;
-                  refocus(() => rows[s.path]?.querySelector<HTMLElement>('[data-testid="allow-changes"]'));
-                }}
-              >
-                {tr('An AI chat will be able to ask to create, move and delete files here. Each change still asks you first.')}
+                <span data-testid="level-running">{trn(runningIn(s.path).length, '{n} program the AI started in this folder still runs.', '{n} programs the AI started in this folder still run.')}</span>
               </Confirm>
             </div>
           {:else if removing === s.path}
@@ -375,125 +378,51 @@
                 <span data-testid="remove-preview"><SafeText value={say(removal ?? '')} max={2000} /></span>{` ${tr('Nothing in the folder is deleted.')}`}
               </Confirm>
             </div>
-          {:else}
-            <div class="row-actions">
-              {#if s.exists}
-                {#if s.access === 'read'}
-                  <button type="button" class="text-btn sm" data-testid="allow-changes" disabled={busy} onclick={() => (widen = s.path)}>{tr('Allow changes')}</button>
-                {:else}
-                  <button type="button" class="text-btn sm" disabled={busy} onclick={() => change(s, 'read')}>{tr('Make read only')}</button>
-                {/if}
-              {/if}
-              <button type="button" class="btn btn-outline" data-testid="remove-folder" disabled={busy} onclick={() => void askRemove(s)}>{tr('Remove')}</button>
-            </div>
           {/if}
         </li>
       {/each}
     </ul>
   {/if}
+
+  <details class="blocked" data-testid="what-stays-blocked">
+    <summary class="text-btn sm">{tr('What stays blocked')}</summary>
+    <p class="sm muted">
+      {tr("The AI's file tools never open these, even inside a folder you added: SSH and cloud keys, files named .env, password and token files such as .npmrc and .git-credentials, browser profiles, and Galamay's own data folder. A command is not held back by this. A whole drive cannot be added.")}
+    </p>
+  </details>
 </section>
 
 <style>
   .screen {
     display: grid;
-    gap: var(--gm-space-5);
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--gm-space-4);
   }
 
   .explain {
-    display: grid;
-    gap: var(--gm-space-4);
     max-width: 760px;
   }
 
-  .commands {
+  .add,
+  .actions {
     display: flex;
-    align-items: flex-start;
+    flex-wrap: wrap;
+    align-items: center;
     gap: var(--gm-space-3);
-    margin-top: var(--gm-space-2);
-    max-width: 760px;
-  }
-
-  .commands input {
-    margin-top: 3px;
-  }
-
-  .kinds {
-    margin: 0;
-    display: grid;
-    gap: var(--gm-space-3);
-  }
-
-  .kinds > div {
-    display: grid;
-    grid-template-columns: 140px minmax(0, 1fr);
-    gap: var(--gm-space-4);
-  }
-
-  dd {
-    margin: 0;
-  }
-
-  .add {
-    display: grid;
-    gap: var(--gm-space-4);
-    justify-items: start;
   }
 
   .typed {
-    display: grid;
-    gap: var(--gm-space-2);
-    width: 100%;
+    display: flex;
+    gap: var(--gm-space-3);
     max-width: 760px;
   }
 
-  .typed-row {
-    display: flex;
-    gap: var(--gm-space-3);
-  }
-
-  .grant {
+  .dropped {
     display: grid;
-    gap: var(--gm-space-4);
-    padding: var(--gm-space-5);
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--gm-space-3);
+    padding: var(--gm-space-4) var(--gm-space-5);
     max-width: 760px;
-  }
-
-  .choices {
-    border: 0;
-    margin: 0;
-    padding: 0;
-    display: grid;
-    gap: var(--gm-space-3);
-  }
-
-  .choices legend {
-    padding: 0;
-    margin-bottom: var(--gm-space-3);
-  }
-
-  .choice {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--gm-space-3);
-    padding: var(--gm-space-3);
-    border: var(--gm-border-hair) solid var(--gm-line-strong);
-    border-radius: var(--gm-radius-sm);
-    cursor: pointer;
-  }
-
-  .choice:has(input:checked) {
-    background: var(--gm-sunk);
-    border-color: var(--gm-keyline);
-  }
-
-  .actions {
-    display: flex;
-    gap: var(--gm-space-3);
-    flex-wrap: wrap;
-  }
-
-  .sub {
-    margin-top: var(--gm-space-4);
   }
 
   .list {
@@ -505,32 +434,64 @@
 
   .row {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--gm-space-3);
     padding: var(--gm-space-4) 0;
     border-bottom: var(--gm-border-hair) solid var(--gm-line);
   }
 
+  .row.here {
+    background: var(--gm-sunk);
+  }
+
   .what {
-    display: flex;
-    gap: var(--gm-space-4);
+    display: grid;
+    grid-template-columns: 20px minmax(0, 1fr) auto;
+    align-items: start;
+    gap: var(--gm-space-3) var(--gm-space-4);
     min-width: 0;
   }
 
   .glyph {
-    padding-top: 1px;
+    padding-top: 2px;
   }
 
   .main {
     display: grid;
-    gap: var(--gm-space-2);
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--gm-space-1);
     min-width: 0;
-    flex: 1;
   }
 
-  .meta {
+  .name {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .controls {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: var(--gm-space-3);
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  /* In a narrow window the choice stands under the folder's name. */
+  @media (max-width: 900px) {
+    .what {
+      grid-template-columns: 20px minmax(0, 1fr);
+    }
+
+    .controls {
+      grid-column: 2;
+    }
+  }
+
+  .select,
+  .select select {
+    max-width: 100%;
+    min-width: 0;
   }
 
   .missing {
@@ -543,14 +504,26 @@
     margin-top: 1px;
   }
 
-  .row-actions {
-    display: flex;
-    gap: var(--gm-space-4);
-    align-items: center;
+  .confirm-slot {
     padding-left: calc(20px + var(--gm-space-4));
   }
 
-  .confirm-slot {
-    padding-left: calc(20px + var(--gm-space-4));
+  .blocked summary {
+    list-style: none;
+    width: fit-content;
+  }
+
+  .blocked summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .blocked summary:focus-visible {
+    outline: var(--gm-border-key) solid var(--gm-keyline);
+    outline-offset: var(--gm-focus-offset);
+  }
+
+  .blocked p {
+    max-width: 760px;
+    padding-top: var(--gm-space-2);
   }
 </style>
