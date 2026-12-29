@@ -84,6 +84,9 @@
   let notesError = $state<string | null>(null);
   /** Whether the user wrote instructions of their own; the block says so once it has read them. */
   let own = $state(false);
+  function written(has: boolean): void {
+    own = has;
+  }
 
   // The control server, and whether a program may send messages into chats. Both ask first when turned on.
   const control = $derived(app.control);
@@ -166,9 +169,10 @@
     own && tr('Your own instructions'),
   ]);
   const server = $derived(app.toolServer);
+  const connected = $derived(server?.programs.length ?? 0);
   const serverNotes = $derived([
     server?.enabled === true && (server.problem ? tr('Not running') : tr('On')),
-    (server?.programs.length ?? 0) > 0 && trn(server?.programs.length ?? 0, '{n} program connected', '{n} programs connected'),
+    connected > 0 && trn(connected, '{n} program connected', '{n} programs connected'),
   ]);
   const controlNotes = $derived([
     control?.enabled === true && tr('On'),
@@ -281,7 +285,7 @@
   </Fold>
 
   <Fold title={tr('Instruction files and notes')} notes={instructionNotes} testid="fold-instructions">
-    <InstructionFiles {app} onown={(has) => (own = has)} />
+    <InstructionFiles {app} onown={written} />
     <fieldset class="boxes" disabled={app.busy.has('safety') || !app.safetySettings} data-testid="notes-settings">
       <legend class="strong">{tr('Folder notes')}</legend>
       <label class="box">

@@ -50,10 +50,11 @@ const card = (t: ParentNode, id: string): HTMLElement => t.querySelector(`[data-
 
 describe('What a request says', () => {
   it('leaves the summary out where the effects say all of it', () => {
-    const content = { kind: 'new' as const, added: 1, removed: 0, complete: true, lines: [] };
+    const content = { kind: 'new' as const, added: 1, removed: 0, complete: true, lines: [{ op: 'add' as const, new: 1, text: 'a' }] };
     const write = preview({ tool: 'fs.write', effects: [{ op: 'write', path: '/w/a' }] });
     expect([made('a'), removed('b'), preview(), preview({ tool: 'fs.copy' }), { ...write, content }].map(effectsSayAll)).toEqual([true, true, true, true, true]);
-    expect([write, preview({ tool: 'git.commit' }), preview({ tool: 'fs.replace' }), preview({ tool: 'fs.delete', effects: [] })].map(effectsSayAll)).toEqual([false, false, false, false]);
+    const short = [{ ...write, content: { ...content, complete: false } }, { ...write, content: { ...content, lines: [] } }];
+    expect([write, ...short, preview({ tool: 'git.commit' }), preview({ tool: 'fs.replace' }), preview({ tool: 'fs.delete', effects: [] })].map(effectsSayAll)).toEqual([false, false, false, false, false, false]);
   });
 
   it('keeps the summary of a commit, which alone names its message', async () => {
@@ -103,6 +104,18 @@ describe('What a request says', () => {
     const run = preview({ tool: 'proc.run', risk: 'run', reversible: false, command: { program: '/bin/true', args: [], line: 'true', background: false, wait_secs: 90, at_limit: 'background' } });
     const { target } = await page([approval(TASK, [run])]);
     expect(words(byTestId(target, 'command-details'))).toContain('Arguments None');
+  });
+});
+
+describe('The head of a request', () => {
+  it.each([
+    ['full', false, null],
+    ['full', true, 'Access in this chat Full, plan mode on'],
+    ['read_write', false, 'Access in this chat Read and write'],
+  ] as const)('names the access only where it narrows something: %s, plan %s', async (access, plan, line) => {
+    const { target } = await page([{ ...approval(TASK, [made('a')]), access, plan }]);
+    if (line === null) expect(absent(target, 'approval-access')).toBe(true);
+    else expect(words(byTestId(target, 'approval-access'))).toBe(line);
   });
 });
 

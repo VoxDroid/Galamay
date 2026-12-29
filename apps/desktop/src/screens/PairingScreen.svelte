@@ -4,7 +4,7 @@
   // the chat sites. The rest about the connection is folded. The browser's
   // words come from the extension, so they are shown as text only.
   import { AppFailure } from '../lib/backend.ts';
-  import type { AppState } from '../lib/state.svelte.ts';
+  import type { AppState, Screen } from '../lib/state.svelte.ts';
   import Glyph from '../lib/components/Glyph.svelte';
   import Confirm from '../lib/components/Confirm.svelte';
   import Alert from '../lib/components/Alert.svelte';
@@ -30,6 +30,10 @@
   /** The paired browser's name alone, for a sentence. */
   const browserName = $derived(browserText(details?.client ? { browser: details.client.browser } : null));
   const other = $derived(s?.other_browser ?? null);
+  /** The self-check leads to where a line can be put right. */
+  function go(to: Screen): void {
+    app.screen = to;
+  }
 
   let pageError = $state<string | null>(null);
   async function openPage(): Promise<void> {
@@ -356,7 +360,7 @@
           <dd><PathText value={app.dataDir} raw /></dd>
         </div>
       </dl>
-      <SelfCheck {app} go={(to) => (app.screen = to)} />
+      <SelfCheck {app} {go} />
     </details>
   {/if}
 

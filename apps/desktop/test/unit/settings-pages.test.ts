@@ -100,6 +100,18 @@ describe('Permissions', () => {
     expect(backend.setMode).not.toHaveBeenCalled();
   });
 
+  it('says why a new default access was not kept, until the line is put away', async () => {
+    const { target, backend } = await settings('privacy');
+    backend.setDefaultAccess.mockRejectedValueOnce({ code: 'failed', message: 'Not saved.' });
+    const select = byTestId<HTMLSelectElement>(target, 'default-access');
+    select.value = 'read_only';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    expect(words(byTestId(target, 'access-error'))).toContain('Not saved.');
+    await press(buttonByText(byTestId(target, 'access-error'), 'Dismiss'));
+    expect(absent(target, 'access-error')).toBe(true);
+  });
+
   it('names your own SearXNG beside the closed search choice only while it is the one in use', async () => {
     const usual = await settings('privacy');
     expect(words(byTestId(usual.target, 'web-search').querySelector('summary') as Element)).toBe('Where the AI searches');
@@ -147,6 +159,19 @@ describe('Advanced', () => {
   it('says that the tool server is on but does not run', async () => {
     const { target } = await settings('developers', { tool_server: toolServerView({ enabled: true, problem: 'The port is taken.' }) });
     expect(changed(target, 'fold-programs-server')).toBe('Not running');
+  });
+
+  it('says nothing of programs that may use Galamay while the engine is not running', async () => {
+    const { target } = await settings('developers', { tool_server: null });
+    expect(absent(target, 'fold-programs-server-changed')).toBe(true);
+  });
+
+  it('says why the choice about folder notes was not kept, until the line is put away', async () => {
+    const { target, backend } = await settings('developers');
+    backend.setSafetySettings.mockRejectedValueOnce({ code: 'failed', message: 'Not saved.' });
+    await press(byTestId(target, 'notes-in-new-chats'));
+    await press(buttonByText(byTestId(target, 'notes-error'), 'Dismiss'));
+    expect(absent(target, 'notes-error')).toBe(true);
   });
 
   it('follows your own instructions as they are saved and emptied', async () => {
@@ -243,7 +268,7 @@ describe('The Browser page', () => {
 
   it('lists the chat sites below', async () => {
     const all = await started(snapshot({ status: paired() }));
-    all.backend.sitesOverview.mockResolvedValue({ sites: [{ id: 'grok', name: 'Grok' }], chats: [] });
+    all.backend.sitesOverview.mockResolvedValue({ sites: [{ id: 'grok', name: 'Grok' }], chats: [], probes: [] });
     const { target } = render(PairingScreen, { app: all.app });
     await settle();
     expect(words(byTestId(target, 'site-row'))).toContain('Grok');

@@ -76,13 +76,14 @@ export function skippedByDenying(calls: readonly CallPreview[], at: number): num
 }
 
 /**
- * Whether a call's effects, with the lines it writes where there are any, say
- * all its summary says: then the summary is not shown a second time. A commit,
- * a tool of a server or a question to a chat is named by its summary alone.
+ * Whether a call's effects, with all the lines it writes, say all its summary
+ * says: then the summary is not shown a second time. A commit, a tool of a
+ * server or a question to a chat is named by its summary alone, and where not
+ * every line is shown the summary still says how much is written.
  */
 export function effectsSayAll(c: CallPreview): boolean {
   if (c.effects.length === 0) return false;
-  if (c.tool === 'fs.write' || c.tool === 'fs.edit') return c.content !== undefined;
+  if (c.tool === 'fs.write' || c.tool === 'fs.edit') return c.content?.complete === true && c.content.lines.length > 0;
   return c.tool === 'fs.mkdir' || c.tool === 'fs.copy' || c.tool === 'fs.move' || c.tool === 'fs.delete';
 }
 

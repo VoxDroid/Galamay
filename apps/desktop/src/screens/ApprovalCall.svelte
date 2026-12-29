@@ -335,7 +335,7 @@
         >
       {/if}
       <button type="button" class="btn btn-outline" data-testid="deny" disabled={locked} onclick={() => void answer(false)}
-        ><Glyph name="deny" size={16} /> {denyLabel}</button
+        ><Glyph name="deny" size={16} />{` ${denyLabel}`}</button
       >
       {#if command && offer && (offer.exact || offer.any)}
         <div class="always" data-testid="always">
