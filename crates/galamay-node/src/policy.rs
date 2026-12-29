@@ -717,7 +717,22 @@ impl Inner {
                 Some(Kind::External),
                 rough,
                 format!(
-                    "The server {} asks for a sign-in. Only the user can do that: in Galamay, open Tool servers and press Sign in.",
+                    "The server {} asks for a sign-in. Only the user can do that: in Galamay, open Tools and press Sign in.",
+                    crate::text::quote(server, 32)
+                ),
+            );
+        }
+        if let Some(server) = self
+            .failed_servers
+            .iter()
+            .find(|s| req.tool.starts_with(&format!("mcp.{s}.")))
+        {
+            return blocked(
+                req,
+                Some(Kind::External),
+                rough,
+                format!(
+                    "The server {} is added but not connected now. Galamay tries to connect it again; if it stays so, ask the user to look at Tools in Galamay.",
                     crate::text::quote(server, 32)
                 ),
             );

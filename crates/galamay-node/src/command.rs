@@ -279,6 +279,18 @@ impl Inner {
         matches!(self.scope_of(dir), Ok(Some((i, _))) if self.scopes[i].access == Access::ReadWrite)
     }
 
+    /// `path_var` without its folders inside a read and write grant, and
+    /// without those that are not full paths.
+    pub(crate) fn without_write_grants(&self, path_var: &OsStr) -> std::ffi::OsString {
+        let kept = std::env::split_paths(path_var).filter(|entry| {
+            entry.is_absolute()
+                // A folder that is not there yet is judged by its name.
+                && !self.in_write_grant(&self.real(entry).unwrap_or(entry.clone()))
+        });
+        // What was split apart can always be written as a list again.
+        std::env::join_paths(kept).unwrap_or_default()
+    }
+
     /// Finds the program as section 7 item 15 says.
     pub(crate) fn find_program(&self, program: &str, cwd: &Path) -> Result<PathBuf, String> {
         self.find_program_on(cfg!(windows), program, cwd, &crate::childenv::search_path())
@@ -654,7 +666,7 @@ fn rule_name(windows: bool, name: &str) -> String {
 
 fn not_found(program: &str) -> String {
     format!(
-        "No program named {} was found in the folders of PATH (Galamay never looks in the working folder, nor in PATH folders inside granted read and write folders). Give its full path, or install it and restart Galamay.",
+        "No program named {} was found in the folders of PATH (Galamay never looks in the working folder, nor in PATH folders inside granted read and write folders). Give its full path, or install it.",
         crate::text::quote(program, 64)
     )
 }
@@ -791,6 +803,20 @@ mod system_tests {
         assert!(paths::same_entry(&found, &bin.join("git")), "{found:?}");
         let git = inner.find_git_on(false, &path).unwrap();
         assert_eq!(git, crate::git::plain(&found));
+        // What a connected server is started with holds no folder the AI may
+        // write to, there or not yet, and nothing that is not a full path.
+        let kept = inner.without_write_grants(
+            &std::env::join_paths([
+                Path::new("relative"),
+                &base.join("missing"),
+                &granted,
+                &granted.join("later"),
+                &bin,
+            ])
+            .unwrap(),
+        );
+        let kept: Vec<_> = std::env::split_paths(&kept).collect();
+        assert_eq!(kept, [base.join("missing"), bin.clone()]);
         // A path with folders in it is taken as it stands, below the working
         // folder.
         let named = inner

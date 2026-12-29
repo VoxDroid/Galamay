@@ -138,6 +138,8 @@ pub(crate) struct Inner {
     pub blocked_servers: Vec<String>,
     /// Connected servers that wait for the user to sign in.
     pub signin_servers: Vec<String>,
+    /// The connected servers that are not reached now.
+    pub failed_servers: Vec<String>,
     /// What the user set for the web tools.
     pub web: crate::web::WebPolicy,
     /// Which extra tools the user switched on.
@@ -337,6 +339,7 @@ impl Node {
             skill_roots: Vec::new(),
             blocked_servers: Vec::new(),
             signin_servers: Vec::new(),
+            failed_servers: Vec::new(),
             web: crate::web::WebPolicy::default(),
             extras: galamay_protocol::extras::ExtraTools::default(),
             elevated: true,
@@ -896,6 +899,20 @@ impl Node {
     pub fn set_signin_servers(&self, servers: Vec<String>) -> Result<(), NodeError> {
         self.lock()?.signin_servers = servers;
         Ok(())
+    }
+
+    /// Registers the servers that could not be reached, replacing the earlier
+    /// list. A call of one of their tools is refused with that reason.
+    pub fn set_failed_servers(&self, servers: Vec<String>) -> Result<(), NodeError> {
+        self.lock()?.failed_servers = servers;
+        Ok(())
+    }
+
+    /// The `PATH` a connected server is started with: the folders programs
+    /// are looked for in, without any the AI may write to.
+    pub fn server_path(&self) -> Result<std::ffi::OsString, NodeError> {
+        let path = crate::childenv::search_path();
+        Ok(self.lock()?.without_write_grants(&path))
     }
 
     /// Sets what the user allows the web tools (section 6, "Web tools"),
