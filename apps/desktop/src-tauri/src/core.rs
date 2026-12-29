@@ -55,6 +55,9 @@ pub struct CoreOptions {
     /// Where the extra tools reach the clipboard, the screens and the
     /// machine. `None` reaches nothing (tests); the app sets the real ones.
     pub extras: Option<ExtraBackends>,
+    /// The approval mode of a data folder never used before. `Manual`
+    /// (tests); the app sets `Bypass`.
+    pub first_mode: ApprovalMode,
 }
 
 enum Slot {
@@ -222,9 +225,6 @@ pub struct AppCore {
     undoing: Mutex<HashSet<String>>,
     unpairing: AtomicBool,
     quitting: AtomicBool,
-    /// Bypass was on when Galamay last quit, and the window has not said
-    /// that the notice was seen.
-    bypass_ended: AtomicBool,
     events: broadcast::Sender<UiEvent>,
 }
 
@@ -252,7 +252,6 @@ impl AppCore {
             undoing: Mutex::new(HashSet::new()),
             unpairing: AtomicBool::new(false),
             quitting: AtomicBool::new(false),
-            bypass_ended: AtomicBool::new(false),
             events,
         })
     }
@@ -291,21 +290,14 @@ impl AppCore {
         cfg.port = self.opts.port;
         cfg.node_options = self.opts.node_options.clone();
         cfg.elevated = self.opts.elevated;
+        cfg.first_mode = self.opts.first_mode;
         if let Some(extras) = &self.opts.extras {
             cfg.extras = extras.clone();
         }
         cfg.app_version = env!("CARGO_PKG_VERSION").to_owned();
         let result = match Engine::start(cfg).await {
             Ok(engine) => {
-                // Bypass never outlives the engine: it starts in Manual.
-                {
-                    let mut p = lock(&self.prefs);
-                    if p.prefs.bypass_on {
-                        p.prefs.bypass_on = false;
-                        let _ = p.save();
-                        self.bypass_ended.store(true, Ordering::SeqCst);
-                    }
-                }
+                self.keep_old_bypass(&engine).await;
                 let language = lock(&self.shown_language).as_ref().map(|(c, _)| c.clone());
                 if language.is_some() {
                     let _ = engine.set_language(language).await;
@@ -600,7 +592,7 @@ impl AppCore {
             notify_when_hidden: self.notify_when_hidden(),
             look: self.look(),
             look_for_updates: self.look_for_updates(),
-            bypass_ended: self.bypass_ended.load(Ordering::SeqCst),
+            open_offer: running && !lock(&self.prefs).prefs.open_offered,
             // Filled in by the command, which can ask Windows.
             start_at_login: false,
             path_style,
@@ -1054,7 +1046,9 @@ impl AppCore {
     /// cannot save is refused and changes nothing.
     pub async fn set_mode(&self, mode: ApprovalMode) -> Result<ApprovalMode, AppError> {
         let now = self.engine().await?.set_mode(mode).await?;
-        self.note_mode(now);
+        if now == ApprovalMode::Bypass {
+            self.dismiss_open_offer();
+        }
         Ok(now)
     }
 
@@ -1070,23 +1064,58 @@ impl AppCore {
             .map_err(Into::into)
     }
 
-    /// Records whether the mode is Bypass, for the notice after a restart.
-    /// Called for every change, the extension's too.
-    pub fn note_mode(&self, mode: ApprovalMode) {
-        let on = mode == ApprovalMode::Bypass;
-        let mut p = lock(&self.prefs);
-        if p.prefs.bypass_on != on {
-            p.prefs.bypass_on = on;
-            let _ = p.save();
-        }
-        if on {
-            self.bypass_ended.store(false, Ordering::SeqCst);
+    /// Before 0.5, Bypass ended when Galamay quit, and the preferences kept
+    /// that it was on. It goes on now, once: the preference is cleared
+    /// first, and nothing is raised when that cannot be saved.
+    async fn keep_old_bypass(&self, engine: &Engine) {
+        let cleared = {
+            let mut p = lock(&self.prefs);
+            std::mem::take(&mut p.prefs.old_bypass_on) && {
+                p.prefs.open_offered = true;
+                p.save()
+            }
+        };
+        if cleared {
+            // A mode that cannot be saved stays as it was.
+            let _ = engine.set_mode(ApprovalMode::Bypass).await;
         }
     }
 
-    /// The window has shown that the mode is back to Manual after Bypass.
-    pub fn dismiss_bypass_ended(&self) {
-        self.bypass_ended.store(false, Ordering::SeqCst);
+    /// Yes to the offer made to a copy that was set up before 0.5 (see
+    /// [`Snapshot::open_offer`]): nothing asks from now on, and commands are
+    /// on in every folder that is there and may be read and changed. Returns
+    /// the mode in force. A folder where commands could not be turned on
+    /// does not stop the others, and is named in the error.
+    pub async fn take_open_defaults(&self) -> Result<ApprovalMode, AppError> {
+        let now = self.set_mode(ApprovalMode::Bypass).await?;
+        let engine = self.engine().await?;
+        let mut failed = Vec::new();
+        for s in engine.scopes().await? {
+            if s.access == Access::ReadWrite
+                && !s.commands
+                && Path::new(&s.path).is_dir()
+                && engine.set_commands(&s.path, true).await.is_err()
+            {
+                failed.push(s.path);
+            }
+        }
+        if failed.is_empty() {
+            return Ok(now);
+        }
+        Err(AppError::Failed(format!(
+            "Galamay no longer asks, but commands could not be turned on in {}. You can switch them on in Folders.",
+            failed.join(", ")
+        )))
+    }
+
+    /// No to that offer, or it was answered: it is not made again.
+    pub fn dismiss_open_offer(&self) {
+        let mut p = lock(&self.prefs);
+        if !p.prefs.open_offered {
+            p.prefs.open_offered = true;
+            // Not saved, it is made once more after a restart.
+            let _ = p.save();
+        }
     }
 
     /// Whether a Windows notification says, while the window is hidden, how

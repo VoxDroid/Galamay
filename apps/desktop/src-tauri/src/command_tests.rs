@@ -652,14 +652,14 @@ fn what_the_window_chooses_is_read_back() {
     w.get("set_notify_when_hidden", json!({"value": false}));
     let look = json!({"style": "still", "text": "large", "theme": "dark", "spacing": "compact"});
     w.get("set_look", json!({"value": look}));
-    w.get("dismiss_bypass_ended", json!({}));
+    w.get("dismiss_open_offer", json!({}));
     let s = w.get("snapshot", json!({}));
     assert_eq!(s["close_window"], "tray");
     assert_eq!(s["start_in_tray"], true);
     assert_eq!(s["look_for_updates"], false);
     assert_eq!(s["notify_when_hidden"], false);
     assert_eq!(s["look"], look);
-    assert_eq!(s["bypass_ended"], false);
+    assert_eq!(s["open_offer"], false);
     // Asked of the system, which has no entry of that name.
     assert_eq!(s["start_at_login"], false);
     assert_eq!(
@@ -667,6 +667,7 @@ fn what_the_window_chooses_is_read_back() {
         json!({"state": "not_set_up"})
     );
 
+    assert_eq!(w.get("take_open_defaults", json!({})), "bypass");
     assert_eq!(w.get("set_mode", json!({"mode": "auto"})), "auto");
     assert_eq!(w.get("mode_would_run", json!({"mode": "bypass"})), 0);
     assert_eq!(w.get("status", json!({}))["mode"], "auto");

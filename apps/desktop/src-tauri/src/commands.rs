@@ -481,10 +481,17 @@ pub async fn mode_would_run(core: Core<'_>, mode: ApprovalMode) -> Result<usize,
     core.mode_would_run(mode).await
 }
 
-/// The notice that Bypass ended with the last run was seen.
+/// Yes to the offer to stop asking, with commands on where the AI may write.
+/// Returns the mode in force.
 #[tauri::command(rename_all = "snake_case")]
-pub fn dismiss_bypass_ended(core: Core<'_>) {
-    core.dismiss_bypass_ended();
+pub async fn take_open_defaults(core: Core<'_>) -> Result<ApprovalMode, AppError> {
+    core.take_open_defaults().await
+}
+
+/// No to that offer.
+#[tauri::command(rename_all = "snake_case")]
+pub fn dismiss_open_offer(core: Core<'_>) {
+    core.dismiss_open_offer();
 }
 
 /// Sets whether a Windows notification says, while the window is hidden,

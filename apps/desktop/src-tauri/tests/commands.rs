@@ -1238,7 +1238,7 @@ async fn what_closing_the_window_does_is_kept_across_a_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_mode_is_counted_set_and_bypass_is_noted_for_the_next_start() {
+async fn the_mode_is_counted_set_and_kept_for_the_next_start() {
     let mut env = Env::new().await;
     env.grant(Access::ReadWrite).await;
     assert_eq!(env.core.status().await.unwrap().mode, ApprovalMode::Manual);
@@ -1271,32 +1271,14 @@ async fn the_mode_is_counted_set_and_bypass_is_noted_for_the_next_start() {
     c.deliver_next(1).await;
     assert!(env.core.approvals().await.unwrap().is_empty());
     assert_eq!(env.core.status().await.unwrap().mode, ApprovalMode::Bypass);
-    assert!(!env.core.snapshot().await.bypass_ended);
     c.close().await;
 
     let dir = env.data.path().to_owned();
     env.core.shutdown().await;
     let again = core_at(&dir);
     again.start().await.unwrap();
-    let s = again.snapshot().await;
-    assert!(s.bypass_ended, "the window says once that Bypass ended");
-    assert_eq!(s.status.unwrap().mode, ApprovalMode::Manual);
-    again.dismiss_bypass_ended();
-    assert!(!again.snapshot().await.bypass_ended);
+    assert_eq!(again.status().await.unwrap().mode, ApprovalMode::Bypass);
     again.shutdown().await;
-
-    let third = core_at(&dir);
-    third.start().await.unwrap();
-    assert!(!third.snapshot().await.bypass_ended, "only once");
-    // A mode below Bypass is kept by the engine, and says nothing.
-    third.set_mode(ApprovalMode::Auto).await.unwrap();
-    third.shutdown().await;
-    let fourth = core_at(&dir);
-    fourth.start().await.unwrap();
-    let s = fourth.snapshot().await;
-    assert!(!s.bypass_ended);
-    assert_eq!(s.status.unwrap().mode, ApprovalMode::Auto);
-    fourth.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
