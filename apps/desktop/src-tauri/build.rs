@@ -90,6 +90,7 @@ fn main() {
         "resume_task",
         "stop_call",
         "find_program",
+        "detect_programs",
         "command_rules",
         "add_command_rule",
         "remove_command_rule",

@@ -24,6 +24,7 @@ use galamay_engine::{ChatInstructions, SkillInfo, USER_FILE_MAX_CHARS, WorkStyle
 use galamay_engine::{ExtraBackends, ExtraTools, WindowChoice};
 use tokio::sync::{RwLock, RwLockReadGuard, broadcast};
 
+use crate::detect;
 use crate::error::AppError;
 use crate::model::{
     ControlStatus, DecideInput, EngineView, FailureKind, HistoryRow, HistoryState, PairingView,
@@ -963,6 +964,26 @@ impl AppCore {
             .find_program(name)
             .await
             .map_err(Into::into)
+    }
+
+    /// Which of the programs behind the ready-made connections are on this
+    /// computer, by the connection's id. Only what exists is looked at;
+    /// nothing is started.
+    pub async fn detect_programs(&self) -> Result<HashMap<String, bool>, AppError> {
+        let engine = self.engine().await?;
+        let mut on_path = Vec::new();
+        for name in detect::PROGRAMS {
+            if engine.find_program(name).await?.is_some() {
+                on_path.push(name);
+            }
+        }
+        Ok(detect::Look {
+            os: detect::Os::this(),
+            var: &|name| std::env::var_os(name),
+            root: Path::new("/"),
+            on_path: &|name| on_path.contains(&name),
+        }
+        .programs())
     }
 
     /// Stops an open task.

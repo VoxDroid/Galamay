@@ -30,6 +30,7 @@ mod commands;
 #[path = "../tests/common/mod.rs"]
 mod common;
 pub mod core;
+mod detect;
 pub mod error;
 #[cfg(test)]
 mod fakes;
