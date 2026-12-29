@@ -256,6 +256,8 @@ input:focus-visible,
 
 /* Inputs */
 input[type='text'],
+input[type='password'],
+input[type='url'],
 input[type='number'],
 textarea {
   font: inherit;

@@ -12,7 +12,6 @@ import ExtraToolsSettings from '../../src/screens/ExtraToolsSettings.svelte';
 import HooksBlock from '../../src/screens/HooksBlock.svelte';
 import InstructionFiles from '../../src/screens/InstructionFiles.svelte';
 import PromptsBlock from '../../src/screens/PromptsBlock.svelte';
-import ReadyServers from '../../src/screens/ReadyServers.svelte';
 import RolesBlock from '../../src/screens/RolesBlock.svelte';
 import SettingsScreen from '../../src/screens/SettingsScreen.svelte';
 import ToolServerBlock from '../../src/screens/ToolServerBlock.svelte';
@@ -33,7 +32,6 @@ async function screen(component: Component<{ app: AppState }>, over: Partial<Sna
 
 const absent = (t: ParentNode, id: string): boolean => t.querySelector(`[data-testid="${id}"]`) === null;
 const field = (t: ParentNode, id: string): HTMLInputElement => byTestId<HTMLInputElement>(t, id);
-const words = (el: Element): string => el.textContent.replace(/\s+/g, ' ').trim();
 
 async function press(el: Element): Promise<void> {
   await settle();
@@ -221,36 +219,6 @@ describe('The tool server', () => {
     const { target } = await screen(ToolServerBlock, { tool_server: toolServerView({ enabled: true, url: null, problem: 'It could not be started.', port_taken: false }) });
     expect(absent(target, 'tool-server-new-port')).toBe(true);
     expect(absent(target, 'tool-server-endpoint')).toBe(true);
-  });
-});
-
-describe('A ready-made server on Windows', () => {
-  const windows: Partial<Snapshot> = { path_style: 'windows' };
-
-  async function ready(over: Partial<Snapshot> = windows, before: (b: FakeBackend) => void = () => {}) {
-    const s = await screen(ReadyServers, over, before);
-    await s.app.loadServers();
-    await settle();
-    return s;
-  }
-
-  it('says how to install the program that starts it, and copies each command', async () => {
-    const copied = fakeClipboard();
-    const { target } = await ready(windows, (b) => void b.findProgram.mockResolvedValue(null));
-    await press(byTestId(target, 'ready-blender'));
-    expect(words(byTestId(target, 'ready-launcher'))).toContain('press the Windows key');
-    for (const copy of target.querySelectorAll('.command button')) await press(copy);
-    expect(copied).toEqual(['winget install --id=astral-sh.uv -e', 'uvx mcp-for-blender install-addon']);
-  });
-
-  it('names the address the calls go to, with the limit worth knowing where there is one', async () => {
-    const { target } = await ready();
-    await press(byTestId(target, 'ready-context7'));
-    await press(byTestId(target, 'ready-connect'));
-    expect(words(byTestId(target, 'ready-confirm'))).toContain('is sent to this address:');
-    await press(byTestId(target, 'ready-figma'));
-    await press(byTestId(target, 'ready-connect'));
-    expect(words(byTestId(target, 'ready-confirm'))).toContain('paid Dev or Full seat');
   });
 });
 

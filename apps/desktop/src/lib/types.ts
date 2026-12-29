@@ -301,7 +301,10 @@ export interface ServerTool {
   enabled: boolean;
   allow: boolean;
   read_only: boolean;
+  /** It may destroy something: it does not only read, and the server did not say it destroys nothing. */
   destructive: boolean;
+  /** The server itself says it may destroy something; only this is told as its words. */
+  says_destructive: boolean;
 }
 
 /** How the sign-in to a tool server stands. It never holds a token. */
