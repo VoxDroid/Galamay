@@ -578,6 +578,20 @@ impl Core {
         true
     }
 
+    /// The page's answer to a control client's message: when it says for
+    /// certain that nothing went in, nothing of it is waited for, and what
+    /// the user writes next is theirs.
+    pub(super) fn answered_for_another(&mut self, tab: TabId, code: Option<&str>) {
+        let nothing = |c: &str| BEFORE_TYPING.contains(&c) || NOT_PRESSED.contains(&c);
+        let chat = self.chat_id_of(tab);
+        if code.is_some_and(nothing)
+            && !self.auto.flights.iter().any(|f| f.chat == chat && !f.heard)
+            && self.auto.store.data.unconfirmed.remove(&chat)
+        {
+            self.keep();
+        }
+    }
+
     /// The schedules that Galamay before 0.5 paused because it sent nothing
     /// in Bypass go on again, from now.
     pub(super) fn resume_missed_in_bypass(&mut self) {

@@ -1511,6 +1511,9 @@ impl Core {
     fn on_delivery(&mut self, re: &MessageId, ok: bool, error: Option<String>) {
         if let Some(say) = self.says.remove(re.as_str()) {
             self.page_answered(re.as_str(), ok, error.as_deref());
+            if say.who == BY_CONTROL {
+                self.answered_for_another(say.tab, error.as_deref());
+            }
             self.say_answered(say, ok, error);
             return;
         }
