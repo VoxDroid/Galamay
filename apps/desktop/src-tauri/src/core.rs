@@ -161,6 +161,8 @@ fn history_row(t: &TaskSummary, recovered: bool) -> HistoryRow {
         steps: journal.map_or(0, |j| j.steps),
         done: journal.map_or(0, |j| j.done),
         undone: journal.map_or(0, |j| j.undone),
+        undoable: journal.map_or(0, |j| j.undoable),
+        todo: t.todo,
         tainted: journal.is_some_and(|j| j.tainted),
         recovered,
         chat: t.chat.clone().filter(|c| !c.chat.is_empty()),
@@ -922,6 +924,44 @@ impl AppCore {
     /// first.
     pub async fn todo_lists(&self) -> Result<Vec<TodoList>, AppError> {
         self.engine().await?.todo_lists().await.map_err(Into::into)
+    }
+
+    /// The AI's task list as one task left it (`todo.write`).
+    pub async fn task_todo(&self, task: &str) -> Result<Option<TodoList>, AppError> {
+        let task = validate::task_id(task)?;
+        Ok(self.engine().await?.task_todo(task))
+    }
+
+    /// Stops every task that is open and then every program of the AI that
+    /// still runs. One that cannot be stopped does not keep the others
+    /// running; the first such failure is told.
+    pub async fn stop_all(&self) -> Result<(), AppError> {
+        let engine = self.engine().await?;
+        let mut done = Vec::new();
+        for t in engine.live_tasks().await? {
+            done.push(engine.stop_task(&t.task).await);
+        }
+        for p in engine.processes().await?.iter().filter(|p| p.running) {
+            done.push(engine.stop_process(&p.id).await);
+        }
+        Ok(done.into_iter().collect::<Result<(), EngineError>>()?)
+    }
+
+    /// The address of the page on `port`, for a port that a running program
+    /// of the AI listens on now; no other port is opened.
+    pub async fn port_address(&self, port: u16) -> Result<String, AppError> {
+        let listens = self
+            .processes()
+            .await?
+            .iter()
+            .any(|p| p.running && p.ports.iter().any(|l| l.port == port));
+        if listens {
+            Ok(format!("http://localhost:{port}/"))
+        } else {
+            Err(AppError::Changed(
+                "No program the AI started listens on that port now.".into(),
+            ))
+        }
     }
 
     /// The AI's running watches on files and folders (`fs.watch`).
@@ -1917,6 +1957,7 @@ mod tests {
             started_at,
             updated_at: Some(started_at),
             journal: None,
+            todo: None,
         }
     }
 

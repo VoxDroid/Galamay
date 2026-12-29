@@ -550,6 +550,8 @@ export interface ProcessInfo {
   running: boolean;
   /** Its state in plain words. */
   state: string;
+  /** How it ended; absent while it runs, and for an earlier run's that was left running. */
+  ended?: 'ok' | 'failed' | 'stopped' | null;
   exit_code: number | null;
   /** Milliseconds since 1970. */
   started_at: number;
@@ -1136,7 +1138,8 @@ export type UiEvent =
   | { kind: 'engine_state'; engine: EngineView }
   | { kind: 'close_requested' }
   | { kind: 'show_approvals' }
-  | { kind: 'show_processes' }
+  /** A notification about a process was clicked; `id` names it. */
+  | { kind: 'show_processes'; id?: string }
   | { kind: 'show_schedules' }
   /** The user dropped something on the window: its full path, not yet checked. */
   | { kind: 'dropped'; path: string }

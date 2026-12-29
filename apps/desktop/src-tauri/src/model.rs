@@ -4,7 +4,7 @@
 use galamay_engine::{
     Access, Activity, ApprovalMode, Card, ChatLabel, ControlEndpoint, EngineEvent, JournalEntry,
     PairingDetails, PathStyle, PendingApproval, ProbeReport, RecoveryReport, Remember, Risk,
-    SafetySettings, TabId, TaskState, TodoList, UndoReport, WatchInfo,
+    SafetySettings, TabId, TaskState, TodoCount, TodoList, UndoReport, WatchInfo,
 };
 use galamay_engine::{AccessLevel, ChatAccess, PendingPlan, SiteSize};
 use serde::{Deserialize, Serialize};
@@ -161,6 +161,11 @@ pub struct HistoryRow {
     pub done: u32,
     /// Rows that were undone.
     pub undone: u32,
+    /// Steps that can still be undone.
+    pub undoable: u32,
+    /// How far the AI's own task list of this task is, when it wrote one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub todo: Option<TodoCount>,
     /// Whether file content was shown to the AI in this task.
     pub tainted: bool,
     /// Whether recovery found an interrupted step in it at start.
@@ -360,8 +365,12 @@ pub enum UiEvent {
     /// the window opens Approvals.
     ShowApprovals,
     /// The user clicked a notification about a process: the window opens
-    /// Processes.
-    ShowProcesses,
+    /// Processes, at that process.
+    ShowProcesses {
+        /// The process, when the notification is about one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
     /// The user clicked a notification about a message Galamay did not send
     /// by itself: the window opens Scheduled messages.
     ShowSchedules,

@@ -481,8 +481,13 @@ fn follow(e: &UiEvent) -> Follow {
 fn notice(e: &UiEvent, words: Option<&NativeWords>) -> Option<(String, UiEvent)> {
     match e {
         UiEvent::Engine {
-            event: galamay_engine::EngineEvent::ProcessNotice { what, .. },
-        } => Some((notify::process_text(what, words), UiEvent::ShowProcesses)),
+            event: galamay_engine::EngineEvent::ProcessNotice { id, what },
+        } => Some((
+            notify::process_text(what, words),
+            UiEvent::ShowProcesses {
+                id: Some(id.clone()),
+            },
+        )),
         UiEvent::Engine {
             event: galamay_engine::EngineEvent::UnattendedNotice { what },
         } => Some((
@@ -586,6 +591,9 @@ mod follow_tests {
             let (text, open) = notice(&e, None).unwrap();
             assert_eq!(text, english);
             assert_eq!(json!(open)["kind"], opens);
+            // A process's notice leads to its row; a schedule's names none.
+            let id = (opens == "show_processes").then_some("p1");
+            assert_eq!(json!(open).get("id").and_then(|i| i.as_str()), id);
             assert_eq!(notice(&e, Some(&words)).unwrap().0, german);
         }
     }
@@ -884,6 +892,9 @@ pub(crate) fn handler<R: tauri::Runtime>()
         commands::decide,
         commands::undo,
         commands::stop_task,
+        commands::stop_all,
+        commands::task_todo,
+        commands::open_port,
         commands::retry_start,
         commands::answer_close,
         commands::set_close_window,
