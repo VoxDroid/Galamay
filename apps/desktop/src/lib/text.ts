@@ -956,17 +956,6 @@ export function commandClassLook(c: string | null | undefined): StatusLook | nul
   return c === 'safe' || c === 'caution' || c === 'dangerous' ? COMMAND_CLASS_LOOK[c] : null;
 }
 
-/** A sentence that explains a history state. */
-export const TASK_STATE_SENTENCE: Record<HistoryState, string> = {
-  running: tr('This task is still running.'),
-  waiting_approval: tr('This task is waiting for your answer.'),
-  paused: tr('This task is paused. Write in the chat to carry on.'),
-  done: tr('This task finished.'),
-  stopped: tr('This task was stopped.'),
-  failed: tr('This task failed.'),
-  unknown: tr('This task ended before Galamay could record how.'),
-};
-
 /** What Settings says about masking values that look like secrets. */
 export const SAFETY_WORDS = {
   label: tr('Mask values that look like secrets'),

@@ -336,6 +336,7 @@ describe('Chats in History', () => {
   it("names the chat in the opened task and shows the AI's task list for it", async () => {
     const { app, backend } = await started(snapshot({ history: rows, todo_lists: [todoList()] }));
     backend.journal.mockResolvedValue([entry()]);
+    backend.taskTodo.mockResolvedValue(todoList());
     const { target } = render(HistoryScreen, { app });
     click(allByTestId(target, 'history-row')[0]?.querySelector('.row-btn') as Element);
     await settle();

@@ -88,6 +88,5 @@
  "undone": "state: the change was reversed",
  "working": "state on the chip",
  "works": "check result: the site works with Galamay",
- "{n} undone": "steps that were reversed",
  "{s} s": "{s} = seconds"
 }

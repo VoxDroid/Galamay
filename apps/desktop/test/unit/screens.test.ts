@@ -844,9 +844,6 @@ describe('History', () => {
     expect(rows[0]?.textContent).toContain('stopped');
     expect(rows[1]?.querySelector('[data-testid="history-reason"]')).toBeNull();
     expect(rows[2]?.textContent).toContain('No request was recorded');
-    click(rows[0]?.querySelector('.row-btn') as HTMLElement);
-    await settle();
-    expect(target.textContent).toContain('This task was stopped.');
   });
 
   it('says when there is nothing yet', async () => {

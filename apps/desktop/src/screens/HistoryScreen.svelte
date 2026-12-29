@@ -12,6 +12,7 @@
   import TaskDetail from './TaskDetail.svelte';
   import Confirm from '../lib/components/Confirm.svelte';
   import { refocus } from '../lib/focus.ts';
+  import { untrack } from 'svelte';
   import { STEP_LOOK, TASK_LOOK, when } from '../lib/text.ts';
   import ChatName from '../lib/components/ChatName.svelte';
   import { sitesIn } from '../lib/chat.ts';
@@ -25,6 +26,9 @@
   let shown = $state(PAGE);
   let open = $state<string | null>(null);
   let recoveryError = $state<string | null>(null);
+  const taskButtons: Record<string, HTMLButtonElement | undefined> = {};
+  /** Words are cut by the row's height, not by a button inside the row's button. */
+  const UNCUT = 20000;
   /** The recovered task whose Undo is being asked about. */
   let askingUndo = $state<string | null>(null);
   const undoButtons: Record<string, HTMLButtonElement | undefined> = {};
@@ -54,6 +58,25 @@
   function toggle(task: string): void {
     open = open === task ? null : task;
   }
+
+  // Another page names the task to open: it is shown, whatever the filter and the page were.
+  $effect(() => {
+    const task = app.openedTask;
+    if (task === null) return;
+    untrack(() => {
+      app.openedTask = null;
+      const at = app.history.findIndex((r) => r.task === task);
+      if (at < 0) return;
+      clearFilter();
+      shown = Math.max(PAGE, Math.ceil((at + 1) / PAGE) * PAGE);
+      open = task;
+      refocus(() => {
+        const button = taskButtons[task];
+        button?.scrollIntoView({ block: 'start' });
+        return button;
+      });
+    });
+  });
 
   async function undoRecovered(task: string): Promise<void> {
     askingUndo = null;
@@ -168,19 +191,19 @@
       {#each rows as row (row.task)}
         {@const look = TASK_LOOK[row.state]}
         <li class="item" data-testid="history-row" data-task={row.task} data-state={row.state}>
-          <button type="button" class="row-btn" aria-expanded={open === row.task} onclick={() => toggle(row.task)}>
+          <button type="button" class="row-btn" aria-expanded={open === row.task} bind:this={taskButtons[row.task]} onclick={() => toggle(row.task)}>
             <span class="time faint xs">{when(row.started_at)}</span>
             <span class="goal">
-              {#if row.goal}<SafeText value={row.goal} max={180} oneLine />{:else}<span class="muted">{tr('No request was recorded')}</span>{/if}
+              <span class="title">{#if row.goal}<SafeText value={row.goal} max={UNCUT} oneLine />{:else}<span class="muted">{tr('No request was recorded')}</span>{/if}</span>
               {#if row.chat || row.tab != null}
                 <span class="from xs"><ChatName chat={row.chat} tab={row.tab ?? null} testid="history-chat" /></span>
               {/if}
               <span class="counts faint xs">
-                {#if row.steps === 0}{tr('no file changes')}{:else}{trn(row.steps, '{n} step', '{n} steps')}{#if row.undone > 0}{tr(', {undone} undone', { undone: String(row.undone) })}{/if}{/if}
+                {#if row.steps === 0}{tr('no file changes')}{:else}{trn(row.steps, '{n} step', '{n} steps')}{#if row.undone > 0}{tr(', {undone} undone', { undone: String(row.undone) })}{/if}{/if}{#if row.todo}<span data-testid="history-todo">{tr(', to-do {done} of {total}', { done: String(row.todo.done), total: String(row.todo.total) })}</span>{/if}
                 {#if row.recovered}{tr(', interrupted by a crash')}{/if}
               </span>
               {#if row.reason && row.state !== 'done'}
-                <span class="reason muted sm" data-testid="history-reason"><SafeText value={say(row.reason)} max={200} oneLine /></span>
+                <span class="reason muted sm" data-testid="history-reason"><SafeText value={say(row.reason)} max={UNCUT} oneLine /></span>
               {/if}
             </span>
             <Chip {look} />
@@ -287,7 +310,17 @@
     cursor: pointer;
   }
 
-  .row-btn:hover .goal {
+  /* A long request or reason takes two lines here; the opened task has all of it. */
+  .title,
+  .reason {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+  }
+
+  .row-btn:hover .title {
     text-decoration: underline;
     text-decoration-thickness: 1px;
     text-underline-offset: 3px;
@@ -295,6 +328,18 @@
 
   .time {
     padding-top: 2px;
+  }
+
+  /* In a narrow window the time stands over the request, which keeps the width. */
+  @media (max-width: 860px) {
+    .row-btn {
+      grid-template-columns: minmax(0, 1fr) auto 16px;
+      row-gap: var(--gm-space-1);
+    }
+
+    .time {
+      grid-column: 1 / -1;
+    }
   }
 
   .goal {
@@ -310,6 +355,7 @@
   .reason,
   .from {
     min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .chev {
