@@ -35,14 +35,15 @@ unpacked inside a repository is not committed with it.
   starts in the tray when it starts at sign-in, whether it notifies while
   the window is closed, and what a new copy still has to set up or has set up
   (see A new copy), as
-  `{"close_window":"tray","start_in_tray":false,"notify_when_hidden":true,"bypass_on":false,"look":{"style":"lively","text":"medium","theme":"system","spacing":"roomy"},"language":"en","look_for_updates":true,"setup_due":false,"folder_granted":false,"tray_notice_seen":false,"first_setup":null}`
+  `{"close_window":"tray","start_in_tray":false,"notify_when_hidden":true,"bypass_on":false,"look":{"style":"lively","text":"medium","theme":"system","spacing":"roomy"},"language":"en","look_for_updates":true,"setup_due":false,"folder_granted":false,"start_chosen":false,"tray_notice_seen":false,"first_setup":null}`
   (`language` is `null` when it follows the system; `close_window` is `"ask"`, `"tray"` or `"quit"`; see Closing the window,
   Starting at sign-in, Notification and Approval mode below). A new copy
   writes `"tray"`; a file without the field is from an earlier version and
   reads as `"ask"`. A file that cannot be read is renamed to
   `desktop-prefs.json.damaged` and the app starts from the values of a new
-  file, with nothing left to set up. The `close_notice_seen` that earlier
-  versions wrote is ignored, so such a copy asks again until a choice is
+  file, except that closing the window asks and nothing is left to set up,
+  since what the file had chosen is not known. The `close_notice_seen` that
+  earlier versions wrote is ignored, so such a copy asks again until a choice is
   remembered or set, and it is dropped the next time the file is saved.
 - `desktop-tasks.json`: written by earlier versions of this app, which kept
   their own copy of task goals and states. This version neither reads,
@@ -135,15 +136,17 @@ A copy is new when its data folder has neither `desktop-prefs.json` nor
 ever:
 
 - if no folder was ever granted, Galamay makes `Galamay` in your home folder
-  and grants it read and write. A `Galamay` there that holds anything, or
-  is a link, is left alone;
+  and grants it read and write, with commands on. A `Galamay` there that holds
+  anything, or is a link, is left alone;
 - it turns on starting with the computer, hidden in the tray (see Starting at
-  sign-in), unless the copy is portable or the desktop shows no tray.
+  sign-in), unless the copy is portable, the desktop shows no tray, or you had
+  used that switch yourself.
 
 Neither is done by a debug build, or a copy that is not portable and was given
 its data folder with `--data-dir=` or `GALAMAY_DATA_DIR`. What cannot be done
 is left out without a word. The window is told what was done until you dismiss
-it, and removing the folder or turning the setting off is final.
+it, less what you have undone since, and removing the folder or turning the
+setting off is final.
 
 ## Starting at sign-in
 
@@ -194,7 +197,9 @@ While the window is hidden, a task that ended after more than 30 seconds, or
 failed after that long, and a task that paused are each said once: "The AI
 finished a task.", "A task of the AI stopped early.", "A task of the AI is
 paused. Open Galamay to see why." No request and no path is named, and a click
-opens Home. A task you stopped is not said.
+opens Home. A task you stopped is not said. The setting below turns these off
+too; the one notice about the tray (see Closing the window) is shown once
+whatever it says.
 
 While the window is hidden and more changes wait for an answer than
 before, the system shows a notification from Galamay: "2 changes wait for your

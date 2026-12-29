@@ -40,9 +40,12 @@ The rules are written down in [docs/protocol.md](docs/protocol.md); this is
 the short version.
 
 - **Nothing the AI writes is trusted.** Every reply, and everything a tool
-  reads, is data. Tool calls run only inside folders you granted, each
+  reads, is data. Tool calls run only inside granted folders, each
   granted read-only or read-write (protocol
-  [section 7](docs/protocol.md#7-scopes-and-permissions)).
+  [section 7](docs/protocol.md#7-scopes-and-permissions)). You grant them,
+  with one exception: when the first browser of a new copy pairs, the desktop
+  app makes `Galamay` in your home folder and grants it read and write, with
+  commands on, unless you had granted a folder already.
 - **Protected paths.** Keys and credentials (`.ssh`, `.gnupg`, `.aws`,
   `.env` files, `id_rsa` and others), browser profile folders and Galamay's
   own data folder are blocked even inside a granted folder.

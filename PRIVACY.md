@@ -153,8 +153,10 @@ file names or file content into the page other than as the typed text above.
 The engine's data folder is `%LOCALAPPDATA%\com.galamay.desktop\engine` for
 the desktop app (or the folder given with `--data-dir=` or
 `GALAMAY_DATA_DIR`), and the folder given with `--data` for `galamayd`. A
-portable copy keeps all of it in its own folder; only the entry that starts
-it with Windows, when you turn that on, is in the registry. Your Windows profile is
+portable copy keeps all of it in its own folder; outside it are only the entry
+that starts it with Windows, when you turn that on, in the registry, and the
+`Galamay` folder a new copy makes in your home folder for the AI to work in,
+when your browser first pairs. Your Windows profile is
 closed to other accounts on the computer; a folder elsewhere may not be, and
 whoever can read it can read what is listed here, the link key included. So
 keep a portable copy where only you can open it.
@@ -204,10 +206,10 @@ only with the extra tool described above.
 
 While its window is closed, the desktop app can show a Windows notification
 that says how many changes wait for your answer, or that a task ended, failed
-or paused. It names no file, folder or request. The first time the window goes
-to the tray, one says that Galamay is still running.
-Windows keeps it in its notification centre until you dismiss it; Settings
-turns it off.
+or paused. It names no file, folder or request. Settings turns these off. The
+first time the window goes to the tray, one notification says that Galamay is
+still running; it is shown once whatever that setting is. Windows keeps a
+notification in its notification centre until you dismiss it.
 
 Version 1 never empties the trash or the store of old file content. They grow
 with every delete and overwrite until you remove them by hand.

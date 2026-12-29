@@ -36,7 +36,9 @@ A small browser extension listens for the AI's requests, and a desktop app
 decides what may happen. It opens files only in folders you grant, asks you
 before a change, and can undo every file change. A command or another program
 can reach further and cannot be undone, so you see exactly what will run
-before you allow it.
+before you allow it. A new copy grants one folder by itself: when your browser
+first pairs it makes `Galamay` in your home folder, with commands on. Remove it
+under Folders and it is not made again.
 
 > [!NOTE]
 > Galamay is still early, and you may run into bugs. Try it first on a folder
@@ -252,9 +254,10 @@ made when you paired them.
 ## Safety model
 
 Every reply from the AI, and everything a tool reads, is treated as
-untrusted. A tool call can only touch folders you granted; a few kinds of
-paths (keys, credentials, browser profiles, Galamay's own data) are blocked
-even inside them. In Manual mode, the default, writes need your approval unless
+untrusted. A tool call can only touch granted folders (yours, and the
+`Galamay` folder a new copy makes); a few kinds of paths (keys, credentials,
+browser profiles, Galamay's own data) are blocked even inside them. In Manual
+mode, the default, writes need your approval unless
 you allowed that tool for the task, and deletes and overwrites need it every
 time, as does every change once the task has read a file's content. Accept
 edits, Auto and Bypass, which only you can turn on in the app, let more go
