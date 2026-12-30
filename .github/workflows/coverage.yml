@@ -72,6 +72,13 @@ jobs:
         working-directory: apps/desktop
         run: pnpm build:web
 
+      # The line that compiles the app names a folder for each of its crates;
+      # under the checkout it is longer than Windows allows.
+      - name: A short folder for the build
+        if: runner.os == 'Windows'
+        run: echo 'CARGO_LLVM_COV_TARGET_DIR=D:\t' >> "$GITHUB_ENV"
+        shell: bash
+
       - name: Tests
         run: cargo +nightly llvm-cov --branch --workspace --no-fail-fast --no-report
 
