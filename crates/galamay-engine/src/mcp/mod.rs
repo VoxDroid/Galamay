@@ -169,6 +169,38 @@ enum Why {
     Again,
 }
 
+/// Whether a server is connected at all: switched on and not blocked.
+fn usable(s: &ServerConfig) -> bool {
+    s.enabled && s.rule != ServerRule::Block
+}
+
+/// Marks a new attempt on a server's entry and ends what it held. Gives the
+/// attempt's number.
+fn begin(l: &mut Live, s: &ServerConfig, why: Why) -> u64 {
+    l.generation += 1;
+    l.client = None;
+    l.notes = None;
+    l.auth = None;
+    l.since = None;
+    l.tools.clear();
+    l.skipped.clear();
+    l.hello = ServerHello::default();
+    l.tried = Some(Instant::now());
+    l.trying = usable(s);
+    if why == Why::Asked {
+        l.retries = 0;
+        l.error = None;
+        l.state = if s.rule == ServerRule::Block {
+            "blocked"
+        } else if s.enabled {
+            "connecting"
+        } else {
+            "off"
+        };
+    }
+    l.generation
+}
+
 /// How long the manager waits for a server.
 #[derive(Clone, Copy)]
 struct Limits {
@@ -839,13 +871,21 @@ impl Mcp {
 
     /// Connects `name` again, as "Try again" in the desktop app does.
     pub(crate) fn reconnect(&self, name: &str) -> Result<(), String> {
-        let s = self
-            .config()
-            .servers
-            .into_iter()
-            .find(|s| s.name == name)
-            .ok_or_else(|| format!("No server is named {name}."))?;
-        self.connect(&s);
+        let (s, generation) = {
+            // Read under the lock of the connections, so a change to the
+            // settings comes wholly before this or wholly after it.
+            let mut live = lock(&self.inner.live);
+            let s = self
+                .config()
+                .servers
+                .into_iter()
+                .find(|s| s.name == name)
+                .ok_or_else(|| format!("No server is named {name}."))?;
+            let generation = begin(live.entry(s.name.clone()).or_default(), &s, Why::Asked);
+            (s, generation)
+        };
+        self.signal();
+        self.run(&s, generation, Why::Asked);
         Ok(())
     }
 
@@ -855,41 +895,19 @@ impl Mcp {
 
     /// Ends any connection of `s` and, when it is enabled, starts a new one.
     fn connect(&self, s: &ServerConfig) {
-        self.attempt(s, Why::Asked);
+        let generation = begin(
+            lock(&self.inner.live).entry(s.name.clone()).or_default(),
+            s,
+            Why::Asked,
+        );
+        self.signal();
+        self.run(s, generation, Why::Asked);
     }
 
-    fn attempt(&self, s: &ServerConfig, why: Why) {
-        let generation = {
-            let mut live = lock(&self.inner.live);
-            let l = live.entry(s.name.clone()).or_default();
-            l.generation += 1;
-            l.client = None;
-            l.notes = None;
-            l.auth = None;
-            l.since = None;
-            l.tools.clear();
-            l.skipped.clear();
-            l.hello = ServerHello::default();
-            l.tried = Some(Instant::now());
-            l.trying = s.enabled && s.rule != ServerRule::Block;
-            if why == Why::Asked {
-                l.retries = 0;
-                l.error = None;
-                l.state = if s.rule == ServerRule::Block {
-                    "blocked"
-                } else if s.enabled {
-                    "connecting"
-                } else {
-                    "off"
-                };
-            }
-            l.generation
-        };
-        // Trying again changes nothing until it works.
-        if why == Why::Asked {
-            self.signal();
-        }
-        if !s.enabled || s.rule == ServerRule::Block {
+    /// The attempt that [`begin`] announced, when the server is one that is
+    /// connected at all.
+    fn run(&self, s: &ServerConfig, generation: u64, why: Why) {
+        if !usable(s) {
             return;
         }
         let me = self.clone();
@@ -1028,24 +1046,38 @@ impl Mcp {
     /// Tries a failed server again without a word to the user. With
     /// `generation`, only if nothing happened to it since.
     fn try_again(&self, name: &str, generation: Option<u64>) {
-        let Some(s) = self.config().servers.into_iter().find(|s| s.name == name) else {
-            return;
-        };
-        let due = lock(&self.inner.live).get(name).is_some_and(|l| {
-            l.state == "failed"
-                && match generation {
-                    Some(g) => l.generation == g,
-                    // Not while an attempt runs, and not call after call.
-                    None => {
-                        !l.trying
-                            && l.tried
-                                .is_none_or(|t| t.elapsed() >= self.inner.limits.retries[0])
+        let (s, next) = {
+            // One lock from the look at the settings to the new attempt, so a
+            // server switched off or removed meanwhile is not started, and no
+            // entry is made for one that is gone.
+            let mut live = lock(&self.inner.live);
+            let Some(s) = self
+                .config()
+                .servers
+                .into_iter()
+                .find(|s| s.name == name && usable(s))
+            else {
+                return;
+            };
+            let Some(l) = live.get_mut(name).filter(|l| {
+                l.state == "failed"
+                    && match generation {
+                        Some(g) => l.generation == g,
+                        // Not while an attempt runs, and not call after call.
+                        None => {
+                            !l.trying
+                                && l.tried
+                                    .is_none_or(|t| t.elapsed() >= self.inner.limits.retries[0])
+                        }
                     }
-                }
-        });
-        if due {
-            self.attempt(&s, Why::Again);
-        }
+            }) else {
+                return;
+            };
+            let next = begin(l, &s, Why::Again);
+            (s, next)
+        };
+        // Trying again changes nothing to show until it works.
+        self.run(&s, next, Why::Again);
     }
 
     /// The AI calls `tool`: when it belongs to a server that failed, that
@@ -1270,7 +1302,7 @@ impl Mcp {
         let known = config.servers.iter().find(|s| s.name == server);
         if known.is_some_and(|s| s.rule == ServerRule::Block) {
             return CallOutput::failed(format!(
-                "Nothing was sent: the user blocked the server {server} in Galamay's settings."
+                "Nothing was sent: the user blocked the server {server} on the Tools page in Galamay."
             ));
         }
         let secs = known.map_or(config::DEFAULT_CALL_SECS, |s| s.call_secs);

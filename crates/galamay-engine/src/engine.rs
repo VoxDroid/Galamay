@@ -208,6 +208,13 @@ async fn bind(
     Err(EngineError::NoPort)
 }
 
+/// The `PATH` a server program is started with: without the folders the AI may
+/// write to. None once the node is gone.
+fn server_path(node: &std::sync::Weak<Node>) -> Option<String> {
+    let node = node.upgrade()?;
+    node.server_path().ok().and_then(|p| p.into_string().ok())
+}
+
 /// After each change in the connected servers' tools, tells the node and
 /// sends the instruction block anew.
 async fn watch_servers(
@@ -290,10 +297,7 @@ impl Engine {
         let (changed_tx, changed_rx) = mpsc::unbounded_channel();
         // Held weakly: the servers must not keep the data folder open.
         let n = Arc::downgrade(&node);
-        let server_path: crate::mcp::ServerPath = Arc::new(move || {
-            let node = n.upgrade()?;
-            node.server_path().ok().and_then(|p| p.into_string().ok())
-        });
+        let server_path: crate::mcp::ServerPath = Arc::new(move || server_path(&n));
         let (mcp, mcp_warning) = Mcp::open_on(&dir, &cfg.app_version, changed_tx, server_path);
         let attach_settings = AttachmentSettings::load(&dir);
         let (prompts, prompts_warning) =

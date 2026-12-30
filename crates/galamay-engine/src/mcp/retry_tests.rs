@@ -365,3 +365,54 @@ fn only_what_the_server_says_is_told_as_its_words() {
         [(true, false), (true, true), (false, false), (false, false)]
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_reads_the_settings_as_they_are_when_it_begins() {
+    let mut limits = quick();
+    limits.retries = [Duration::from_secs(3_600); 3];
+    let mut rig = Rig::new(limits);
+    rig.set(missing());
+    rig.until("failed", |r| r.state() == "failed").await;
+    let last = rig.tried();
+    rig.signals();
+    // The settings are replaced before the connections follow them: a retry
+    // that runs in between starts nothing that was switched off or removed.
+    let mut off = missing();
+    off.enabled = false;
+    let mut blocked = missing();
+    blocked.rule = ServerRule::Block;
+    for servers in [vec![off], vec![blocked], Vec::new()] {
+        *lock(&rig.mcp.inner.config) = McpConfig { servers };
+        // Taken on its own: the lock must be free again for the call.
+        let generation = lock(&rig.mcp.inner.live)["web"].generation;
+        rig.mcp.try_again("web", Some(generation));
+        assert_eq!((rig.tried(), rig.signals()), (last, 0));
+    }
+    // Nor does it make an entry for a server the connections no longer hold.
+    *lock(&rig.mcp.inner.config) = McpConfig {
+        servers: vec![missing()],
+    };
+    lock(&rig.mcp.inner.live).remove("web");
+    rig.mcp.try_again("web", None);
+    assert!(lock(&rig.mcp.inner.live).is_empty());
+    assert!(rig.mcp.reconnect("gone").is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_listed_after_another_server_still_gets_only_three_tries() {
+    let rig = Rig::new(quick());
+    let mut first = missing();
+    first.name = "aaa".into();
+    first.enabled = false;
+    rig.mcp
+        .set_config(McpConfig {
+            servers: vec![first, missing()],
+        })
+        .unwrap();
+    rig.until("three tries", |r| {
+        r.retries() == 3 && !lock(&r.mcp.inner.live)["web"].trying
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(rig.retries(), 3);
+}
