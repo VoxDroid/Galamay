@@ -1030,6 +1030,71 @@ mod tests {
     }
 
     #[test]
+    fn a_task_counts_only_the_finished_changes_that_can_be_undone() {
+        let d = tempfile::tempdir().unwrap();
+        let mut db = Db::open(&d.path().join("j.db"), "j").unwrap();
+        db.ensure_task("t").unwrap();
+        let mkdir = OpRecord::Mkdir {
+            path: "C:/x/A".into(),
+            created: Vec::new(),
+        };
+        let run = OpRecord::Run {
+            program: "p".into(),
+            args: Vec::new(),
+            line: "p".into(),
+            cwd: "c".into(),
+            background: false,
+            pid: None,
+            log: None,
+            detached: false,
+            end: None,
+            class: None,
+        };
+        let external = OpRecord::External {
+            server: "s".into(),
+            tool: "t".into(),
+            arguments: "{}".into(),
+            end: None,
+        };
+        let note = OpRecord::Note { text: "n".into() };
+        let commit = OpRecord::GitCommit {
+            repo: "C:/r".into(),
+            commit: None,
+        };
+        let worktree = OpRecord::GitWorktree {
+            repo: "C:/r".into(),
+            path: "C:/r/w".into(),
+            branch: "b".into(),
+        };
+        let mut add = |record: &OpRecord, status: StepStatus| {
+            let (id, _) = db.insert_pending(note_row(record)).unwrap();
+            db.update(id, status, record, None, None).unwrap();
+            id
+        };
+        for record in [&mkdir, &run, &external, &note, &commit, &worktree] {
+            add(record, StepStatus::Done);
+        }
+        add(&mkdir, StepStatus::Failed);
+        add(&mkdir, StepStatus::Undone);
+        // A worktree as this branch first wrote it, and data nobody can read.
+        let plain = add(&mkdir, StepStatus::Done);
+        let damaged = add(&mkdir, StepStatus::Done);
+        for (id, data) in [
+            (plain, serde_json::to_string(&worktree).unwrap()),
+            (damaged, "not json".to_owned()),
+        ] {
+            db.conn
+                .execute(
+                    "UPDATE journal SET data = ?1 WHERE id = ?2",
+                    params![data, id],
+                )
+                .unwrap();
+        }
+        let task = db.tasks().unwrap().remove(0);
+        assert_eq!((task.done, task.undoable), (8, 1));
+    }
+
+    #[test]
     fn a_grant_given_its_own_identity_again_stays() {
         let d = tempfile::tempdir().unwrap();
         let db = Db::open(&d.path().join("j.db"), "j").unwrap();

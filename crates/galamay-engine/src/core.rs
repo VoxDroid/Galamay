@@ -4454,7 +4454,8 @@ impl Core {
                 let chat = self
                     .tabs
                     .get(&tab)
-                    .filter(|t| t.present && !t.closed)
+                    // A closed tab is never present.
+                    .filter(|t| t.present)
                     .map(|t| t.chat.clone());
                 let Some(chat) = chat else {
                     self.reply_error(&re, ErrorCode::UnknownTab, "That chat is not open.");

@@ -298,6 +298,47 @@ mod tests {
         assert!(t.read("a").contains("3. [ ] Run the tests"));
     }
 
+    fn label(chat: &str) -> ChatLabel {
+        ChatLabel {
+            chat: chat.into(),
+            title: Some(format!("Title of {chat}")),
+            ..ChatLabel::default()
+        }
+    }
+
+    fn one() -> Vec<(String, String)> {
+        vec![("Step".into(), "todo".into())]
+    }
+
+    #[test]
+    fn only_the_lists_of_the_200_tasks_written_last_are_kept() {
+        let t = Todos::default();
+        for i in 0..=TASKS_MAX {
+            let chat = format!("c{i}");
+            t.write(&chat, &format!("t{i}"), &label(&chat), one());
+        }
+        assert_eq!(t.of_task("t0"), None);
+        assert_eq!(t.counts().len(), TASKS_MAX);
+        assert_eq!(t.lists().len(), CHATS_MAX);
+        assert_eq!(t.of_task("t1").map(|l| l.chat), Some(label("c1")));
+        // The name of a chat whose lists are all gone is not kept.
+        assert_eq!(t.lock().labels.len(), CHATS_MAX);
+        assert!(!t.lock().labels.contains_key("c0"));
+    }
+
+    #[test]
+    fn a_tasks_list_keeps_its_chats_name_after_the_chats_own_list_is_gone() {
+        let t = Todos::default();
+        t.write("first", "early", &label("first"), one());
+        // One task whose chat changes its address, as a new conversation does.
+        for i in 0..CHATS_MAX {
+            let chat = format!("c{i}");
+            t.write(&chat, "moving", &label(&chat), one());
+        }
+        assert!(t.read("first").contains("no task list"));
+        assert_eq!(t.of_task("early").map(|l| l.chat), Some(label("first")));
+    }
+
     #[test]
     fn a_damaged_file_is_kept_when_a_new_list_is_written() {
         let dir = tempfile::tempdir().unwrap();

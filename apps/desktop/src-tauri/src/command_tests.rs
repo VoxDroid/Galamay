@@ -31,7 +31,7 @@ use crate::store::CloseWindow;
 use crate::system::WindowAsk;
 use crate::updates::Updates;
 
-mod work;
+mod work_tests;
 
 struct Window {
     view: tauri::WebviewWindow<MockRuntime>,

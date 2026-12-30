@@ -121,6 +121,46 @@ async fn a_task_keeps_its_list_and_its_row_says_how_far_it_came_and_what_can_be_
     env.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_that_cannot_be_stopped_does_not_keep_the_others_from_being_tried() {
+    let mut env = Env::new().await;
+    let mut c = open_chat(&mut env).await;
+    let (program, args) = waits();
+    let run = |id: &str| {
+        json!({"id": id, "tool": "proc.run", "args": {
+            "program": program, "args": args, "cwd": env.dir(),
+            "background": true, "wait_secs": 30, "until": "started"
+        }})
+    };
+    let calls = json!([run("one"), run("two")]);
+    c.calls(1, 1, calls).await;
+    c.deliver_next(1).await;
+    // The task ends, its programs go on.
+    c.send(json!({"type": "assistant_done", "tab": 1, "chat": "chat1", "turn": 2, "text": "Done.", "complete": true}))
+        .await;
+    until(async || {
+        let history = env.core.history().await.unwrap();
+        history.iter().all(|row| !row.live)
+    })
+    .await;
+    assert_eq!(env.core.running_processes().await, 2);
+    // The list of programs cannot be read: that is told.
+    let unread =
+        galamay_node::fault::arm("engine.step", env.data.path(), 0, std::io::ErrorKind::Other);
+    assert!(env.core.stop_all().await.is_err());
+    assert_eq!(unread.fired(), 1);
+    drop(unread);
+    // The list of programs is read, and then each stop fails.
+    let armed =
+        galamay_node::fault::arm("engine.step", env.data.path(), 1, std::io::ErrorKind::Other);
+    assert!(env.core.stop_all().await.is_err());
+    assert_eq!(armed.fired(), 2);
+    drop(armed);
+    env.core.stop_all().await.unwrap();
+    until(async || env.core.running_processes().await == 0).await;
+    env.stop().await;
+}
+
 /// A program that listens on a free port of this computer and prints
 /// `port N`.
 fn listener() -> (&'static str, [&'static str; 3]) {

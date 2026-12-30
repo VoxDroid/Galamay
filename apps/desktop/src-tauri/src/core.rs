@@ -938,12 +938,16 @@ impl AppCore {
     pub async fn stop_all(&self) -> Result<(), AppError> {
         let engine = self.engine().await?;
         let mut done = Vec::new();
-        for t in engine.live_tasks().await? {
+        let tasks = engine.live_tasks().await;
+        for t in tasks.iter().flatten() {
             done.push(engine.stop_task(&t.task).await);
         }
-        for p in engine.processes().await?.iter().filter(|p| p.running) {
+        let programs = engine.processes().await;
+        for p in programs.iter().flatten().filter(|p| p.running) {
             done.push(engine.stop_process(&p.id).await);
         }
+        done.push(tasks.map(drop));
+        done.push(programs.map(drop));
         Ok(done.into_iter().collect::<Result<(), EngineError>>()?)
     }
 
