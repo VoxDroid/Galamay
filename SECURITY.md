@@ -82,7 +82,8 @@ the short version.
   Accept edits, Auto and Bypass let more go ahead without asking. Only you can
   raise the mode, in the desktop app; it is kept when Galamay quits (protocol
   [section 7, "Approval modes"](docs/protocol.md#approval-modes)). A copy set
-  up before version 0.5 keeps asking until you say otherwise. An approval
+  up before version 0.5 keeps asking until you say otherwise; one that was in
+  Bypass when the older version last quit goes on in Bypass. An approval
   counts only for the exact call you were shown; if the call or the files on
   disk changed since, it does not run.
 - **Commands.** The AI can run programs only in folders with commands on. In

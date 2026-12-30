@@ -103,7 +103,7 @@
         refocus(() => undoButton);
       }}
     >
-      {tr('Galamay puts the files back as they were before this task, newest change first. A file that was changed again since is left alone and listed in the report.')}
+      {tr('Galamay puts back the files it changed itself, newest change first. A file that was changed again since is left alone and listed in the report. What commands and other programs did stays.')}
       {row.live ? tr('The task is stopped first.') : ''}
     </Confirm>
   {/if}

@@ -20,6 +20,7 @@
   import LiveChat from './LiveChat.svelte';
   import SetupPanel from './SetupPanel.svelte';
   import UndoReportView from './UndoReportView.svelte';
+  import { older } from '../lib/version.ts';
   import { onMount } from 'svelte';
   import Tr from '../generated/i18n/Tr.svelte';
   import { say, tr, trn } from '../generated/i18n/tr.ts';
@@ -87,7 +88,8 @@
     return tr('Ask in a chat. What the AI does shows up here.');
   });
 
-  const FIRST_ASK = tr('List what is in my folder and tell me what each file is.');
+  // The folder of a new copy is empty, so it is asked to make something where it may.
+  const FIRST_ASK = $derived(app.scopes.some((f) => f.access === 'read_write') ? tr('Make a file called shopping.md with what I need for pancakes.') : tr('List what is in my folder and tell me what each file is.'));
 
   let error = $state<string | null>(null);
   let undoing = $state<string | null>(null);
@@ -161,12 +163,19 @@
     {#if app.openOffer && app.mode !== null && app.mode !== 'bypass'}
       <div class="offer raised" data-testid="open-offer">
         <p class="lg strong">{tr('Galamay can now work without asking.')}</p>
-        <p class="muted">{tr('Nothing waits for you any more, and the AI may run programs in every folder it may change. File changes can be undone. Commands cannot, and they reach the whole computer.')}</p>
+        <p class="muted">{tr('It then works without asking, also with your connected programs. A short list still asks. File changes can be undone. Commands and other programs cannot, and they reach the whole computer.')}</p>
         <div class="row">
           <button type="button" class="btn btn-ink" data-testid="offer-take" disabled={app.busy.has('mode')} onclick={() => void takeOffer()}>{tr('Let it work')}</button>
           <button type="button" class="btn btn-outline" data-testid="offer-leave" disabled={app.busy.has('mode')} onclick={() => void app.dismissOpenOffer()}>{tr('Keep it as it is')}</button>
         </div>
       </div>
+    {/if}
+
+    {#if connected && older(s?.ext_version ?? '', app.appVersion)}
+      <p class="old" data-testid="extension-old">
+        {tr('Your browser still runs an older Galamay extension, which may say wrong things about what asks.')}
+        <button type="button" class="text-btn" data-testid="extension-old-go" onclick={() => go('pairing')}>{tr('Update it')}</button>
+      </p>
     {/if}
 
     {#each problems as l (l.check)}
@@ -207,7 +216,7 @@
                 <button type="button" class="row-btn late" data-testid="lately-open" onclick={() => app.showTask(h.task)}>
                   <span class="one">{#if h.goal}<SafeText value={h.goal} max={90} oneLine />{:else}<span class="muted">{tr('No request was recorded')}</span>{/if}</span>
                   <span class="muted sm"
-                    >{when(h.started_at)}{#if h.todo}<span data-testid="lately-todo">{` · ${tr('{done} of {n}', { done: String(h.todo.done), n: String(h.todo.total) })}`}</span>{/if}</span
+                    >{when(h.started_at)}{#if h.todo}<span data-testid="lately-todo">{`, ${tr('to-do {done} of {n}', { done: String(h.todo.done), n: String(h.todo.total) })}`}</span>{/if}</span
                   >
                 </button>
                 {#if i === 0 && (h.undoable ?? 0) > 0 && undoing !== h.task}

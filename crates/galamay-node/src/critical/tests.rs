@@ -478,7 +478,7 @@ fn a_command_run_in_the_home_folder_deletes_it_with_a_dot() {
         ),
     ] {
         asks(
-            &from_place(true, || of(program, &args)),
+            &from_place("", true, || of(program, &args)),
             PLACE,
             &format!("{program} {args:?}"),
         );
@@ -486,8 +486,36 @@ fn a_command_run_in_the_home_folder_deletes_it_with_a_dot() {
     }
     // A folder inside is not the home folder.
     for line in ["cd build && rm -rf *", "rm -rf build", "rm -rf ./dist/*"] {
-        assert!(!from_place(true, || sh(line)).critical, "{line}");
+        assert!(!from_place("", true, || sh(line)).critical, "{line}");
     }
+    // A path that leads out of the folder is read from there.
+    let home = if cfg!(windows) {
+        "C:/Users/me"
+    } else {
+        "/home/me"
+    };
+    let inside = format!("{home}/Galamay");
+    for line in [
+        "rm -rf ..",
+        "rm -rf '../*'",
+        "cd .. && rm -rf *",
+        "cd sub && rm -rf ../..",
+        "cd sub && cd ../.. && rm -rf .",
+        &format!("cd {home}/other && rm -rf .."),
+    ] {
+        asks(&from_place(&inside, false, || sh(line)), PLACE, line);
+    }
+    for line in [
+        "rm -rf ../other",
+        "cd sub && rm -rf ..",
+        "cd \"$DIR\" && rm -rf ..",
+        "cd /tmp/x/y && rm -rf ..",
+        "cd .. ; true",
+    ] {
+        let risk = from_place(&inside, false, || sh(line));
+        assert!(!risk.critical, "{line}: {risk:?}");
+    }
+    assert!(!sh("rm -rf ..").critical, "a folder that is not known");
     // What the line did stays with it.
     assert!(!sh("cd / ; true").critical);
     assert!(!of("rm", &["-rf", "*"]).critical);

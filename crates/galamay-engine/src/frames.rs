@@ -293,6 +293,7 @@ pub(crate) fn undo_failures(
             step: u64::from(f.step),
             path: clip_middle(&f.path, MAX_UNDO_PATH_CHARS),
             reason: clip(&f.reason, MAX_UNDO_REASON_CHARS),
+            kept: f.kept,
         })
         .collect();
     (listed, (more > 0).then_some(more))
@@ -505,6 +506,7 @@ mod tests {
             step: u64::MAX,
             path: String::new(),
             reason: String::new(),
+            kept: true,
         })
         .unwrap();
         assert!(f.len() <= UNDO_FAILURE_FIXED_BYTES, "{}", f.len());
@@ -984,6 +986,7 @@ mod tests {
                     step: i,
                     path: format!("{}/end.txt", rep(c, 30_000)),
                     reason: rep(c, 5_000),
+                    kept: true,
                 })
                 .collect();
             let (listed, more) = undo_failures(failed);
@@ -1008,6 +1011,7 @@ mod tests {
             step: 1,
             path: "C:/a".into(),
             reason: "r".into(),
+            kept: false,
         }]);
         assert_eq!((listed.len(), more), (1, None));
     }

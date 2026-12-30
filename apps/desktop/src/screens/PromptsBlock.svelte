@@ -108,7 +108,7 @@
       </label>
       <div class="actions">
         <button type="submit" class="btn btn-ink" data-testid="prompt-save" disabled={busy || name.trim() === '' || text.trim() === ''}>{tr('Save')}</button>
-        <button type="button" class="btn btn-outline" data-testid="prompt-cancel" onclick={() => (editing = undefined)}>{tr('Cancel')}</button>
+        <button type="button" class="btn btn-outline" data-cancel data-testid="prompt-cancel" onclick={() => (editing = undefined)}>{tr('Cancel')}</button>
       </div>
     </form>
   {/if}

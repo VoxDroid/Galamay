@@ -208,6 +208,9 @@ export function readyConfig(r: ReadyServer, found: { program: string; token: str
 /** What may stand before the package without changing what is run. */
 const QUIET = new Set(['-y', '--yes', '-q', '--quiet']);
 
+/** A version or a tag behind a package's name: never another package or an address. */
+const VERSION = /^@(?:latest|next|beta|\d+(?:\.\d+){0,3}(?:-[\w.]+)?)$/u;
+
 /**
  * Whether a saved server is this ready-made connection: by what it runs or
  * reaches, never by its name alone. The card carries the maker's name, so a
@@ -218,9 +221,11 @@ export function isReady(r: ReadyServer, s: ServerConfig): boolean {
   const t = s.transport;
   if (r.kind === 'address') return t.kind !== 'stdio' && t.url.startsWith(r.mark);
   if (t.kind !== 'stdio' || lastPart(t.program).replace(/\.(?:exe|cmd|bat)$/iu, '').toLowerCase() !== r.program) return false;
+  // A variable or a folder of its own can change what is run.
+  if (t.cwd || Object.entries(t.env).some(([k, v]) => r.env?.[k] !== v)) return false;
   // A script of the program's own: exactly that command line, however it is cased.
   if (r.launcher === null) return t.args.join('\n').toLowerCase() === r.args.join('\n').toLowerCase();
   // The package as written, with or without a version behind it.
   const run = t.args.find((a) => !QUIET.has(a)) ?? '';
-  return run === r.mark || run.startsWith(`${r.mark}@`);
+  return run === r.mark || (run.startsWith(r.mark) && VERSION.test(run.slice(r.mark.length)));
 }

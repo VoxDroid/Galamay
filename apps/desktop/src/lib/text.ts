@@ -925,22 +925,6 @@ export const STEP_LOOK: Record<StepStatus, StatusLook> = {
 };
 
 /**
- * An item of the AI's task list: its status as a word beside the glyph the
- * same state has everywhere else. A status the app does not know reads as
- * not started.
- */
-export function todoLook(status: string): StatusLook {
-  switch (status) {
-    case 'doing':
-      return { palette: 'running', glyph: 'running', word: tr('in progress') };
-    case 'done':
-      return { palette: 'done', glyph: 'done', word: tr('done') };
-    default:
-      return { palette: 'waiting', glyph: 'waiting', word: tr('to do') };
-  }
-}
-
-/**
  * How risky a command is, as a chip: safe has the look of done, caution the
  * look of needs approval, dangerous the look of failed (the one chip that
  * inverts). The word always sits beside the glyph.
@@ -1318,7 +1302,7 @@ export const SCHEDULE_WORDS = {
   section: tr('Scheduled'),
   explain: tr('Galamay types a message into an open chat at a set time and sends it as yours, saying you may be away.'),
   limits:
-    tr('A busy or closed chat is waited for 15 minutes, then the message counts as missed; three in a row pause it. At most one a minute and 24 a day in one chat, 60 in all. Until you write in that chat again, Bypass counts as Auto there, and Auto asks before a delete.'),
+    tr('A busy or closed chat is waited for 15 minutes, then the message counts as missed; three in a row pause it. At most one a minute and 24 a day in one chat, 60 in all. Until you write in that chat again, Bypass counts as Auto there, and a delete there asks.'),
   sites: tr('The chat site counts these messages like your own. Some sites do not allow automatic use.'),
   none: tr('No scheduled messages yet.'),
   noChat: tr('Open a chat on one of the sites first.'),

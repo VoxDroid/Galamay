@@ -491,9 +491,10 @@ impl Inner {
         } else {
             line
         };
-        let risk = crate::risk::from_place(self.is_critical_folder(cwd), || {
-            crate::risk::classify_input(file_name(program), &whole)
-        });
+        let risk =
+            crate::risk::from_place(&cwd.to_string_lossy(), self.is_critical_folder(cwd), || {
+                crate::risk::classify_input(file_name(program), &whole)
+            });
         let preview = CommandPreview {
             program: program_shown,
             args: Vec::new(),
@@ -652,9 +653,11 @@ impl Inner {
         }
         // The class is read from the program that will run (its resolved
         // file name) and the arguments exactly as given.
-        let risk = crate::risk::from_place(self.is_critical_folder(&cwd), || {
-            self.class_in(&program, &a.args, context)
-        });
+        let risk = crate::risk::from_place(
+            &cwd.to_string_lossy(),
+            self.is_critical_folder(&cwd),
+            || self.class_in(&program, &a.args, context),
+        );
         let preview = CommandPreview {
             program: program_shown,
             args: args_shown,

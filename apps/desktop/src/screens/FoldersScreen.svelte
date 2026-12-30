@@ -266,7 +266,7 @@
 
 <section aria-labelledby="folders-title" class="screen">
   <h1 id="folders-title" class="display d2">{tr('Folders')}</h1>
-  <p class="lg explain">{tr('The AI works in these folders. Commands can reach the whole computer.')}</p>
+  <p class="lg explain">{app.scopes.length === 0 ? tr('Until you add one, the AI can see and change nothing here.') : tr('The AI works in these folders. Commands can reach the whole computer.')}</p>
 
   <div class="add">
     <button type="button" class="btn btn-ink" data-testid="pick-folder" bind:this={pickButton} disabled={picking || busy} onclick={pick}

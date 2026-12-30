@@ -162,19 +162,23 @@ pub(crate) fn preview_with(
 /// Why a call asks although the mode reads Bypass.
 pub(crate) const CAPPED_WHY: &str =
     "Bypass does not count here: you did not type the message this answers.";
+/// The same for a call of a connected program.
+pub(crate) const PROGRAM_WHY: &str = "Bypass does not count for a connected program.";
 
-/// Adds [`CAPPED_WHY`] to the reason of a call offered for approval, in its
+/// Adds `why`, one of the two above, to the reason of a call offered for approval, in its
 /// plan and in its preview, which is signed again. False, with both left as
 /// they were, when it says so already or the longer preview would not fit.
-pub(crate) fn say_why_capped(card_id: &str, plan: &mut Planned, preview: &mut CallPreview) -> bool {
-    if plan.reason.ends_with(CAPPED_WHY) {
+pub(crate) fn say_why_capped(
+    why: &str,
+    card_id: &str,
+    plan: &mut Planned,
+    preview: &mut CallPreview,
+) -> bool {
+    if plan.reason.ends_with(why) {
         return false;
     }
-    let room = MAX_SUMMARY_CHARS - CAPPED_WHY.len() - 1;
-    let reason = format!(
-        "{} {CAPPED_WHY}",
-        crate::frames::clip_middle(&plan.reason, room)
-    );
+    let room = MAX_SUMMARY_CHARS - why.len() - 1;
+    let reason = format!("{} {why}", crate::frames::clip_middle(&plan.reason, room));
     let mut longer = CallPreview {
         reason: reason.clone(),
         ..preview.clone()
@@ -191,14 +195,15 @@ pub(crate) fn say_why_capped(card_id: &str, plan: &mut Planned, preview: &mut Ca
     true
 }
 
-/// Takes [`CAPPED_WHY`] back out of a call that waits, once the mode is not
+/// Takes what [`say_why_capped`] added back out of a call that waits, once the mode is not
 /// Bypass any more, and signs the preview again. False when it was not said.
 pub(crate) fn unsay_why_capped(
     card_id: &str,
     plan: &mut Planned,
     preview: &mut CallPreview,
 ) -> bool {
-    let Some(reason) = plan.reason.strip_suffix(CAPPED_WHY) else {
+    let said = [CAPPED_WHY, PROGRAM_WHY];
+    let Some(reason) = said.iter().find_map(|w| plan.reason.strip_suffix(w)) else {
         return false;
     };
     let mut shorter = CallPreview {

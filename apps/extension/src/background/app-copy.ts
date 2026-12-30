@@ -11,8 +11,9 @@
  * so, once.
  */
 
-/** The end of the `version_name` the app gives the manifest of its copy. */
-export const FROM_APP = ' (from the Galamay app)';
+import { FROM_APP } from '../shared/internal.ts';
+
+export { FROM_APP };
 /** In `chrome.storage.local`. */
 export const APP_COPY_KEY = 'galamay.appCopy';
 

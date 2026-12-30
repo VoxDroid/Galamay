@@ -7,7 +7,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ApprovalsScreen from '../../src/screens/ApprovalsScreen.svelte';
 import { ARM_DELAY_MS, effectsSayAll } from '../../src/lib/approval.ts';
 import { MODES, asksFirst, raiseAsks } from '../../src/lib/modes.ts';
-import { todoLook } from '../../src/lib/text.ts';
 import type { AppState } from '../../src/lib/state.svelte.ts';
 import type { CallPreview, PendingApproval } from '../../src/lib/types.ts';
 import { showAll } from './setup.ts';
@@ -357,9 +356,5 @@ describe('The words beside these', () => {
     const line = (mode: string) => MODES.find((m) => m.value === mode)?.short;
     expect(line('bypass')).toBe('Nothing asks, except the clipboard, screenshots and commands that would wipe a disk or your home folder.');
     expect(line('accept_edits')).toBe('Most new and replaced files go ahead. Deleting and commands ask.');
-  });
-
-  it("says the state of an item of the AI's list in the chosen language's words", () => {
-    expect([todoLook('doing').word, todoLook('done').word, todoLook('todo').word]).toEqual(['in progress', 'done', 'to do']);
   });
 });

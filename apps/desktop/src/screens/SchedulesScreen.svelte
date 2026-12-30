@@ -246,7 +246,7 @@
       <p class="sm muted">{WORDS.timeHelp}</p>
       <div class="actions">
         <button type="submit" class="btn btn-ink" data-testid="schedule-save" disabled={busy || !complete}>{tr('Save')}</button>
-        <button type="button" class="btn btn-outline" data-testid="schedule-cancel" onclick={() => (editing = undefined)}>{tr('Cancel')}</button>
+        <button type="button" class="btn btn-outline" data-cancel data-testid="schedule-cancel" onclick={() => (editing = undefined)}>{tr('Cancel')}</button>
       </div>
     </form>
   {/if}

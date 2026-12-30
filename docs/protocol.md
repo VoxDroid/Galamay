@@ -433,7 +433,7 @@ No engine message is ever larger than the 1 MiB frame of section 2. This holds b
 
 As a last guard, the engine checks the length of every frame before it sends it. A frame over 1 MiB, which the limits above rule out, is not sent; the engine reports it to the desktop app as a warning instead.
 
-`UndoFailure`: `{ "step": 3, "path": "C:/…", "reason": "…" }`.
+`UndoFailure`: `{ "step": 3, "path": "C:/…", "reason": "…" }`, with `"kept": true` (absent otherwise) for a command, a call of another program or a question to another chat: what it did stays, which is no failure.
 
 **Limits are strict on receipt.** The engine never sends a message that breaks a limit of this section. The full list a receiver checks, in characters (Unicode scalar values, not UTF-16 code units):
 

@@ -510,7 +510,7 @@
 
   .paths {
     display: grid;
-    flex: 1 1 22ch;
+    flex: 1 1 40ch;
     gap: var(--gm-space-1);
     min-width: 0;
   }

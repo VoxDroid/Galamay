@@ -254,6 +254,11 @@
       {/each}
       {#if list.some((x) => x.hidden.length > 0)}
         <div><button type="button" class="text-btn sm" data-testid="paste-reveal" aria-pressed={shown} onclick={() => (shown = !shown)}>{shown ? tr('Hide the values') : tr('Show the values')}</button></div>
+        <p class="sm muted" data-testid="paste-stored">
+          {list.some((x) => x.hidden.length > 0 && x.server.transport.kind === 'stdio')
+            ? tr("Environment entries are stored unprotected in Galamay's data folder, in mcp-servers.json.")
+            : tr("The token is stored unprotected in Galamay's data folder, in mcp-servers.json.")}
+        </p>
       {/if}
       {#if list.some((x) => x.server.transport.kind === 'stdio')}
         <p data-testid="paste-rights">{tr('Galamay will start this program with your rights each time it runs.')} {tr('It may download code from the internet.')}</p>

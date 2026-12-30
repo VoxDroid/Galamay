@@ -19,6 +19,7 @@
   import SchedulesScreen from './screens/SchedulesScreen.svelte';
   import AboutScreen from './screens/AboutScreen.svelte';
   import HelpScreen from './screens/HelpScreen.svelte';
+  import { keepFocus } from './lib/keep-focus.ts';
   import QuitNotice from './screens/QuitNotice.svelte';
   import StartFailure from './screens/StartFailure.svelte';
   import CloseNotice from './screens/CloseNotice.svelte';
@@ -69,8 +70,14 @@
   // Ctrl+1 to Ctrl+9 open the pages by their numbers; the focus goes to
   // the page's heading, so the next Tab starts at the top of its page.
   function onkeydown(e: KeyboardEvent): void {
+    if (e.key === 'Escape') {
+      // Escape closes the form the focus is in, as its Cancel does.
+      const form = e.target instanceof Element ? e.target.closest('form') : null;
+      form?.querySelector<HTMLElement>('[data-cancel]')?.click();
+      return;
+    }
     if (!e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return;
-    if (!app.ready || app.engine.state === 'failed' || app.closeAsked || app.quitAsked) return;
+    if (!app.ready || app.engine.state === 'failed' || app.closeAsked || app.quitAsked || document.querySelector('[aria-modal="true"]')) return;
     const n = /^[1-9]$/.test(e.key) ? Number(e.key) : 0;
     const to = KEYS[n];
     if (!to) return;
@@ -82,6 +89,9 @@
       return h;
     });
   }
+
+  let shell = $state<HTMLElement | null>(null);
+  $effect(() => (shell ? keepFocus(shell) : undefined));
 
   let width = $state(0);
   /** The menu shows its glyphs alone; the names stay for a screen reader and under the pointer. */
@@ -101,7 +111,7 @@
 
 <svelte:window {onkeydown} bind:innerWidth={width} />
 
-<div class="window">
+<div class="window" bind:this={shell} inert={app.closeAsked || app.quitAsked}>
 <TitleBar {app} {go} />
 <!-- Always there, so a screen reader says what comes into it. -->
 <p class="visually-hidden" role="status" data-testid="told">{news}</p>
@@ -275,10 +285,10 @@
 
   .narrow .count {
     position: absolute;
-    right: 2px;
-    top: 2px;
-    min-width: 20px;
-    height: 20px;
+    right: -2px;
+    top: -2px;
+    min-width: 18px;
+    height: 18px;
     padding: 0 3px;
   }
 

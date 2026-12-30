@@ -161,10 +161,12 @@
         <p class="sm"><Glyph name="running" size={16} />{` ${tr('Undoing the changes of this task.')}`}</p>
       {:else}
         <p class="sm strong" data-testid="undo-restored">{trn(task.undo.restored ?? 0, 'Restored {n} change.', 'Restored {n} changes.', { n: String(task.undo.restored ?? 0) })}</p>
-        {#if task.undo.failed && task.undo.failed.length > 0}
-          <p class="sm">{trn(task.undo.failed.length + (task.undo.moreFailed ?? 0), 'Could not undo {n} change:', 'Could not undo {n} changes:')}</p>
+        {@const notUndone = (task.undo.failed ?? []).filter((f) => f.kept !== true)}
+        {#if notUndone.length < (task.undo.failed ?? []).length}<p class="sm muted" data-testid="undo-kept">{tr('What commands and other programs did stays.')}</p>{/if}
+        {#if notUndone.length > 0}
+          <p class="sm">{trn(notUndone.length + (task.undo.moreFailed ?? 0), 'Could not undo {n} change:', 'Could not undo {n} changes:')}</p>
           <ul class="plain failed" data-testid="undo-failed">
-            {#each task.undo.failed as f, i (i)}
+            {#each notUndone as f, i (i)}
               <li class="sm">
                 <span class="muted">{tr('Step {step}', { step: f.step })}</span>
                 <PathText value={f.path} copy={tr('Copy the path')} />

@@ -141,7 +141,7 @@
       <datalist id="my-command-folders">{#each folders as f (f)}<option {...{ value: f }}></option>{/each}</datalist>
       <div class="actions">
         <button type="submit" class="btn btn-ink" data-testid="my-command-save" disabled={busy || !ready}>{tr('Save')}</button>
-        <button type="button" class="btn btn-outline" data-testid="my-command-cancel" onclick={() => (editing = undefined)}>{tr('Cancel')}</button>
+        <button type="button" class="btn btn-outline" data-cancel data-testid="my-command-cancel" onclick={() => (editing = undefined)}>{tr('Cancel')}</button>
       </div>
     </form>
   {/if}

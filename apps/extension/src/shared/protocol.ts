@@ -372,6 +372,8 @@ export interface UndoFailure {
   step: number;
   path: string;
   reason: string;
+  /** What a command or another program did: it stays, and is no failure. */
+  kept?: true;
 }
 
 interface Base<T extends string> {

@@ -84,7 +84,7 @@
   function line(): string {
     if (server === null) {
       if (found) return tr('On this computer');
-      return ready?.kind === 'address' && ready.url.startsWith('https:') ? tr('An online service') : tr('Not added');
+      return ready?.kind === 'address' && ready.url.startsWith('https:') ? tr('An online service') : '';
     }
     if (server.rule === 'block') return tr('Blocked: it is never started.');
     if (!server.enabled) return tr('Off');
@@ -455,6 +455,7 @@
       <p>{tr('What the AI writes in its calls is sent to this address:')} <code class="mono">{ready.url}</code></p>
       <label class="field">{`${ready.token.label} `}<input type="password" bind:value={token} autocomplete="off" data-testid="ready-token" /></label>
       <p class="muted">{tr("The token is stored unprotected in Galamay's data folder, in mcp-servers.json.")}</p>
+      {#if !asks}<p>{tr('In Bypass they run without asking.')}</p>{/if}
       <div class="actions">
         <button type="submit" class="btn btn-ink" data-testid="ready-connect" aria-disabled={busy}>{tr('Turn on')}</button>
         <button type="button" class="btn btn-outline" data-testid="ready-cancel" onclick={cancel}>{tr('Cancel')}</button>

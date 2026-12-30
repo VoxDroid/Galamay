@@ -88,6 +88,8 @@ const NOT_KNOWN: &str =
 /// Why Galamay before 0.5 missed a time of a schedule in Bypass. It sent
 /// nothing by itself in that mode, and three misses paused a schedule.
 const OLD_BYPASS: &str = "the approval mode is Bypass, and Galamay sends nothing by itself in it";
+const MAY_GO_ON: &str =
+    "the approval mode was Bypass; Galamay sends in Bypass now, so press Resume to go on";
 /// The name of the task a control client's message begins.
 const OTHERS_GOAL: &str = "Message from another program";
 const NOT_RUNNING: &str = "Galamay was not running, or the computer slept, at that time";
@@ -656,24 +658,22 @@ impl Core {
     }
 
     /// The schedules that Galamay before 0.5 paused because it sent nothing
-    /// in Bypass go on again, from now.
-    pub(super) fn resume_missed_in_bypass(&mut self) {
-        let ids: Vec<String> = self
-            .auto
-            .store
-            .data
-            .schedules
-            .iter()
-            .filter(|s| {
-                s.paused
-                    && s.failures >= MAX_FAILURES
-                    && s.last.as_ref().and_then(|l| l.why.as_deref()) == Some(OLD_BYPASS)
-            })
-            .map(|s| s.id.clone())
-            .collect();
-        for id in ids {
-            // Not saved, it is tried again at the next start.
-            let _ = self.pause_schedule(&id, false);
+    /// in Bypass stay paused, since nobody asked for them now, and say that
+    /// they can go on.
+    pub(super) fn explain_missed_in_bypass(&mut self) {
+        let mut said = false;
+        for s in &mut self.auto.store.data.schedules {
+            let last = s.last.as_mut().filter(|_| s.paused);
+            if let Some(why) = last.and_then(|l| l.why.as_mut())
+                && why == OLD_BYPASS
+            {
+                MAY_GO_ON.clone_into(why);
+                said = true;
+            }
+        }
+        if said {
+            // Not saved, it is said again at the next start.
+            self.keep();
         }
     }
 

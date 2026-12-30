@@ -21,6 +21,7 @@ import FileContent from '../../src/ui/components/FileContent.svelte';
 import FolderContents from '../../src/ui/components/FolderContents.svelte';
 import Glyph from '../../src/ui/components/Glyph.svelte';
 import InfoView from '../../src/ui/components/InfoView.svelte';
+import { FROM_APP } from '../../src/shared/internal.ts';
 import LinkStatusLine from '../../src/ui/components/LinkStatusLine.svelte';
 import PathText from '../../src/ui/components/PathText.svelte';
 import ProcessesStrip from '../../src/ui/components/ProcessesStrip.svelte';
@@ -771,6 +772,17 @@ describe('the words around the rest', () => {
     expect(words('about-version')).toBe('unknown');
     click('info-back');
     expect(onback).toHaveBeenCalledTimes(1);
+  });
+
+  it('About says how the extension stays up to date: with the app from its folder, by hand from a release', () => {
+    for (const [version_name, says] of [[`1.2.0${FROM_APP}`, 'It stays up to date with the Galamay app.'], [undefined, 'does not update by itself']] as const) {
+      vi.stubGlobal('chrome', { runtime: { getManifest: () => ({ version: '1.2.0', version_name }) } });
+      show(InfoView, { view: 'about', onback: vi.fn() });
+      expect(words('about-version')).toBe('1.2.0');
+      expect(words('about-updates')).toContain(says);
+      clear();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('the state of the link has no buttons where the page gives them nothing to do', () => {
