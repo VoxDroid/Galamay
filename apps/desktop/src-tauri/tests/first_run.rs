@@ -232,7 +232,7 @@ async fn none_is_made_beside_a_folder_the_journal_knows() {
     core.shutdown().await;
     let prefs = data.path().join(PREFS_FILE);
     let kept = std::fs::read_to_string(&prefs).unwrap();
-    let lost = kept.replace("\"folder_granted\": true", "\"folder_granted\": false");
+    let lost = kept.replace("\"folder_granted\":true", "\"folder_granted\":false");
     assert_ne!(kept, lost);
     std::fs::write(&prefs, lost).unwrap();
     let core = copy(data.path(), home.path(), true, false);

@@ -607,11 +607,11 @@ pub(crate) mod tests {
         );
         assert_eq!(
             tray_tip(2, Some(ApprovalMode::AcceptEdits), 1, None),
-            "Galamay: 2 requests need your answer. Approval mode: Accept edits. 1 process running"
+            "Galamay: 2 requests need your answer. Approval mode: Accept edits. 1 program running"
         );
         assert_eq!(
             tray_tip(1, Some(ApprovalMode::Bypass), 3, None),
-            "Galamay: 1 request needs your answer. Approval mode: Bypass. 3 processes running"
+            "Galamay: 1 request needs your answer. Approval mode: Bypass. 3 programs running"
         );
         assert_eq!(
             process_text("p3", "p3 was stopped at its time limit.", None),

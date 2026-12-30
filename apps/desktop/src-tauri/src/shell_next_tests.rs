@@ -61,7 +61,7 @@ fn the_tray_stops_every_task_and_program_and_offers_it_only_while_there_is_one()
     let asked = m.fakes.take();
     assert_eq!(menus(&asked), [true]);
     assert!(
-        tips(&asked)[0].ends_with(". 1 process running. The AI is working"),
+        tips(&asked)[0].ends_with(". 1 program running. The AI is working"),
         "{asked:?}"
     );
     // The same again: the menu is not made anew.
