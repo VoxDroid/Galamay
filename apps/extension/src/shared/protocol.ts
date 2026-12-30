@@ -653,6 +653,8 @@ export interface WelcomeMsg extends Base<'welcome'> {
   re: string;
   app_version: string;
   path_style: PathStyle;
+  /** The version of the extension in the folder the app keeps, when it has one. */
+  extension_version?: string;
 }
 export interface InstructionsMsg extends Base<'instructions'> {
   tab: number;

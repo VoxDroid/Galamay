@@ -589,6 +589,7 @@ function buildEngine(o: Obj): EngineMessage {
         re: requireRe(re),
         app_version: str(o, 'app_version', p, 0, 128),
         path_style: oneOf(o, 'path_style', p, PATH_STYLES),
+        ...(has(o, 'extension_version') ? { extension_version: str(o, 'extension_version', p, 0, 128) } : {}),
       };
     case 'instructions':
       return {

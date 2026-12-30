@@ -75,6 +75,13 @@ export const world = {
   sent: [] as Msg[],
   panels: [] as Array<{ tab: number; path: string }>,
   log: [] as string[],
+  /** What `welcome` names besides: the app's copy of the extension. */
+  appCopyVersion: undefined as string | undefined,
+  /** The manifest's `version_name`, and what `management.getSelf` says of the install. */
+  versionName: undefined as string | undefined,
+  installType: 'normal',
+  /** How often the worker loaded the extension again. */
+  reloads: 0,
   /** Connections the worker tried to open. */
   tries: 0,
 };
@@ -97,6 +104,10 @@ export function resetWorld(): void {
   world.sent = [];
   world.panels = [];
   world.log = [];
+  world.appCopyVersion = undefined;
+  world.versionName = undefined;
+  world.installType = 'normal';
+  world.reloads = 0;
   world.tries = 0;
 }
 
@@ -157,7 +168,8 @@ class FakeApp {
       return;
     }
     opened(this);
-    this.deliver({ type: 'welcome', re: m['id'], app_version: '9.9', path_style: 'windows' });
+    const copy = world.appCopyVersion === undefined ? {} : { extension_version: world.appCopyVersion };
+    this.deliver({ type: 'welcome', re: m['id'], app_version: '9.9', path_style: 'windows', ...copy });
     if (world.restated === null) return;
     for (const r of world.restated) this.deliver(r);
     this.deliver({ type: 'synced', tasks: new Set(world.restated.map((r) => r['task']).filter(Boolean)).size });
@@ -210,7 +222,15 @@ function browser(): unknown {
     runtime: quiet({
       id: 'ext',
       getURL: (path: string) => `chrome-extension://ext/${path}`,
-      getManifest: () => ({ version: '0.0.0', permissions: ['storage'], content_scripts: [{ matches: ['https://claude.ai/*'] }] }),
+      getManifest: () => ({
+        version: '0.0.0',
+        permissions: ['storage'],
+        content_scripts: [{ matches: ['https://claude.ai/*'] }],
+        ...(world.versionName === undefined ? {} : { version_name: world.versionName }),
+      }),
+      reload: () => {
+        world.reloads++;
+      },
       onConnect: events.connect,
       onStartup: events.startup,
       onInstalled: events.installed,
@@ -221,6 +241,7 @@ function browser(): unknown {
       local: store(() => world.local, () => world.localWriteFails, () => world.localReadFails),
       session: store(() => world.session, () => world.sessionFails, () => world.sessionFails),
     }),
+    management: { getSelf: () => Promise.resolve({ installType: world.installType }) },
     permissions: quiet({ onAdded: events.added, getAll: () => Promise.resolve({ permissions: [], origins: [] }) }),
     alarms: quiet({ onAlarm: events.alarm }),
     // Chrome, not Firefox: it has a side panel and no sidebar.
