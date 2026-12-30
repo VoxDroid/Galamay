@@ -286,3 +286,52 @@ fn nothing_there_is_removed_without_complaint_and_a_bad_path_is_told() {
         .is_err()
     );
 }
+
+/// Keeps `file` from being read until the returned value goes.
+fn unreadable(file: &Path) -> impl Drop + use<> {
+    struct Held {
+        _file: Option<File>,
+        _path: PathBuf,
+    }
+    impl Drop for Held {
+        fn drop(&mut self) {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let _ = fs::set_permissions(&self._path, fs::Permissions::from_mode(0o600));
+            }
+        }
+    }
+    #[cfg(windows)]
+    let held = {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        // Shared with nobody: a second open is refused.
+        Some(File::options().read(true).share_mode(0).open(file).unwrap())
+    };
+    #[cfg(unix)]
+    let held = {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(file, fs::Permissions::from_mode(0)).unwrap();
+        None
+    };
+    Held {
+        _file: held,
+        _path: file.to_path_buf(),
+    }
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_told_or_the_copy_is_made_again() {
+    // In the package: nothing is copied.
+    let d = dirs("1.0.0");
+    let held = unreadable(&d.source.join("ui").join("page.js"));
+    let made = sync(&d.source, &d.data);
+    assert_eq!((made.folder, made.problem), (None, true));
+    drop(held);
+
+    // The manifest of the copy: it has no version to offer meanwhile.
+    sync(&d.source, &d.data);
+    let held = unreadable(&d.data.join(FOLDER).join(MANIFEST));
+    assert_eq!(version_in(&d.data.join(FOLDER)), None);
+    drop(held);
+}

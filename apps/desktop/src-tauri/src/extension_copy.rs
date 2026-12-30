@@ -8,7 +8,7 @@
 //! tools; a command still runs with the user's rights (SECURITY.md).
 
 use std::collections::BTreeMap;
-use std::fs::{self, File, TryLockError};
+use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -47,7 +47,7 @@ fn sync_with(source: &Path, data_dir: &Path, rename: Rename<'_>) -> ExtensionCop
     if !source.join(MANIFEST).is_file() {
         return ExtensionCopy::default();
     }
-    let data_dir = std::path::absolute(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
+    let data_dir = std::path::absolute(data_dir).unwrap_or(data_dir.to_path_buf());
     let problem = update(source, &data_dir, rename).is_err();
     let folder = data_dir.join(FOLDER);
     let version = version_in(&folder);
@@ -58,38 +58,54 @@ fn sync_with(source: &Path, data_dir: &Path, rename: Rename<'_>) -> ExtensionCop
     }
 }
 
+// Chains, not `?`: every step's failure ends the same way.
 fn update(source: &Path, data_dir: &Path, rename: Rename<'_>) -> io::Result<()> {
-    let files = packaged(source)?;
-    fs::create_dir_all(data_dir)?;
-    let Some(_lock) = lock(&data_dir.join(LOCK))? else {
-        // Another Galamay on this data folder is writing it now.
-        return Ok(());
-    };
+    packaged(source).and_then(|files| {
+        fs::create_dir_all(data_dir)
+            .and_then(|()| lock(&data_dir.join(LOCK)))
+            // Held by another Galamay on this data folder, it writes it now.
+            .and_then(|held| held.map_or(Ok(()), |_lock| refresh(data_dir, &files, rename)))
+    })
+}
+
+fn refresh(data_dir: &Path, files: &Files, rename: Rename<'_>) -> io::Result<()> {
     let (target, staging, outgoing) = (
         data_dir.join(FOLDER),
         data_dir.join(STAGING),
         data_dir.join(OUTGOING),
     );
     // What a start that was cut off left behind.
-    remove(&staging)?;
-    remove(&outgoing)?;
-    if holds(&target, &files) {
-        return Ok(());
-    }
-    write(&staging, &files)?;
-    let had = fs::symlink_metadata(&target).is_ok();
-    if had {
-        patiently(rename, &target, &outgoing)?;
-    }
-    if let Err(e) = patiently(rename, &staging, &target) {
-        if had {
-            patiently(rename, &outgoing, &target)?;
-        }
-        return Err(e);
-    }
-    // Left for the next start if something holds it.
-    let _ = remove(&outgoing);
-    Ok(())
+    remove(&staging)
+        .and_then(|()| remove(&outgoing))
+        .and_then(|()| {
+            if holds(&target, files) {
+                return Ok(());
+            }
+            write(&staging, files).and_then(|()| swap(&target, &staging, &outgoing, rename))
+        })
+}
+
+/// Puts `staging` where `target` is; on failure the earlier one stays.
+fn swap(target: &Path, staging: &Path, outgoing: &Path, rename: Rename<'_>) -> io::Result<()> {
+    let had = fs::symlink_metadata(target).is_ok();
+    let aside = if had {
+        patiently(rename, target, outgoing)
+    } else {
+        Ok(())
+    };
+    aside.and_then(|()| {
+        patiently(rename, staging, target)
+            .or_else(|e| {
+                let back = if had {
+                    patiently(rename, outgoing, target)
+                } else {
+                    Ok(())
+                };
+                back.and(Err(e))
+            })
+            // Left for the next start if something holds it.
+            .map(|()| drop(remove(outgoing)))
+    })
 }
 
 /// A virus scanner or an indexer can hold a new file for a moment.
@@ -106,19 +122,29 @@ fn patiently(rename: Rename<'_>, from: &Path, to: &Path) -> io::Result<()> {
 /// The lock that keeps two starts from writing at once, or `None` while
 /// another holds it. A link in its place is taken away, not followed.
 fn lock(path: &Path) -> io::Result<Option<File>> {
-    if fs::symlink_metadata(path).is_ok_and(|m| !m.is_file()) {
-        remove(path)?;
-    }
-    let file = File::options()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)?;
-    match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
-        Err(TryLockError::WouldBlock) => Ok(None),
-        Err(TryLockError::Error(e)) => Err(e),
-    }
+    let cleared = if fs::symlink_metadata(path).is_ok_and(|m| !m.is_file()) {
+        remove(path)
+    } else {
+        Ok(())
+    };
+    cleared
+        .and_then(|()| {
+            File::options()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(path)
+        })
+        .and_then(|file| {
+            file.try_lock().map_err(io::Error::from).map_or_else(
+                |e| {
+                    (e.kind() == io::ErrorKind::WouldBlock)
+                        .then_some(None)
+                        .ok_or(e)
+                },
+                |()| Ok(Some(file)),
+            )
+        })
 }
 
 /// The files of `root` by their place in it, and whether something else lies
@@ -128,18 +154,26 @@ fn tree(root: &Path) -> io::Result<(Files, bool)> {
     let mut other = false;
     let mut folders = vec![PathBuf::new()];
     while let Some(folder) = folders.pop() {
-        for entry in fs::read_dir(root.join(&folder))? {
-            let entry = entry?;
-            let kind = entry.file_type()?;
-            let place = folder.join(entry.file_name());
-            if kind.is_dir() {
-                folders.push(place);
-            } else if kind.is_file() {
-                files.insert(place, fs::read(entry.path())?);
-            } else {
-                other = true;
-            }
-        }
+        fs::read_dir(root.join(&folder)).and_then(|mut entries| {
+            entries.try_for_each(|entry| {
+                entry.and_then(|entry| {
+                    let place = folder.join(entry.file_name());
+                    entry.file_type().and_then(|kind| {
+                        if kind.is_file() {
+                            return fs::read(entry.path()).map(|bytes| {
+                                files.insert(place, bytes);
+                            });
+                        }
+                        if kind.is_dir() {
+                            folders.push(place);
+                        } else {
+                            other = true;
+                        }
+                        Ok(())
+                    })
+                })
+            })
+        })?;
     }
     Ok((files, other))
 }
@@ -148,17 +182,18 @@ fn tree(root: &Path) -> io::Result<(Files, bool)> {
 /// where the copy came from. The extension reads that to know that loading
 /// itself again brings the app's newer one.
 fn packaged(source: &Path) -> io::Result<Files> {
-    let (mut files, _) = tree(source)?;
-    let manifest = files.entry(PathBuf::from(MANIFEST)).or_default();
-    let mut json: serde_json::Value = serde_json::from_slice(manifest)?;
-    let version = json
-        .get("version")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
-    let name = format!("{version} (from the Galamay app)");
-    json["version_name"] = name.into();
-    *manifest = serde_json::to_vec_pretty(&json)?;
-    Ok(files)
+    tree(source).and_then(|(mut files, _)| {
+        let manifest = files.entry(PathBuf::from(MANIFEST)).or_default();
+        let mut json: serde_json::Value = serde_json::from_slice(manifest)?;
+        let version = json
+            .get("version")
+            .and_then(serde_json::Value::as_str)
+            .ok_or(io::ErrorKind::InvalidData)?;
+        let name = format!("{version} (from the Galamay app)");
+        json["version_name"] = name.into();
+        *manifest = format!("{json:#}").into_bytes();
+        Ok(files)
+    })
 }
 
 /// Whether `target` is a real folder with exactly these files.
@@ -168,14 +203,10 @@ fn holds(target: &Path, files: &Files) -> bool {
 }
 
 fn write(folder: &Path, files: &Files) -> io::Result<()> {
-    for (place, bytes) in files {
+    files.iter().try_for_each(|(place, bytes)| {
         let path = folder.join(place);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(path, bytes)?;
-    }
-    Ok(())
+        fs::create_dir_all(path.parent().unwrap_or(folder)).and_then(|()| fs::write(&path, bytes))
+    })
 }
 
 /// Removes what is at `path`. A link is removed itself, never what it names.
@@ -195,10 +226,15 @@ fn version_in(folder: &Path) -> Option<String> {
     let manifest = folder.join(MANIFEST);
     let real = fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir())
         && fs::symlink_metadata(&manifest).is_ok_and(|m| m.is_file());
-    let json: serde_json::Value =
-        serde_json::from_slice(&real.then(|| fs::read(&manifest).ok())??).ok()?;
-    let version = json.get("version")?.as_str()?;
-    (!version.is_empty() && version.len() <= 64).then(|| version.to_owned())
+    real.then(|| fs::read(&manifest).ok())
+        .flatten()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|json| {
+            json.get("version")
+                .and_then(serde_json::Value::as_str)
+                .filter(|v| !v.is_empty() && v.len() <= 64)
+                .map(str::to_owned)
+        })
 }
 
 #[cfg(test)]
