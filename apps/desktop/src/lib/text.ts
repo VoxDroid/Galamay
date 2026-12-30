@@ -1349,7 +1349,7 @@ export const SCHEDULE_WORDS = {
   explain:
     tr('Galamay types a message into a chat at a set time and sends it as yours, with a first line that says Galamay sent it and you may be away. It does this only while it runs, and only into a chat that is open: it opens no tab and no new chat.'),
   limits:
-    tr('If the chat is busy or not open, Galamay waits up to 15 minutes, then the message counts as missed. Three misses or failures in a row pause it. Nothing is sent in Bypass. At most one a minute and 24 a day in one chat, and 60 a day in all. After such a message, until you write in that chat, Galamay is as careful there as after the AI has read a file: Auto then asks before a delete too.'),
+    tr('If the chat is busy or not open, Galamay waits up to 15 minutes, then the message counts as missed. Three misses or failures in a row pause it. At most one a minute and 24 a day in one chat, and 60 a day in all. After such a message, until you write in that chat, Galamay is as careful there as after the AI has read a file: Bypass counts as Auto, and Auto then asks before a delete too.'),
   sites: tr("The chat site counts these messages like your own. Some sites do not allow automatic use, so know their rules before you save one."),
   none: tr('No scheduled messages yet.'),
   noChat: tr('Open a chat on one of the sites first: a message goes into a chat that is already there.'),
@@ -1383,7 +1383,7 @@ export const SCHEDULE_WORDS = {
 
 export const AWAY_WORDS = {
   label: tr('Tell the AI when its processes end'),
-  on: tr('While you are away, Galamay writes one short message into this chat when a command it left running ends. After one, until you write there, Auto asks before a delete too. Nothing in Bypass, and at most 5 in a row without a word from you.'),
+  on: tr('While you are away, Galamay writes one short message into this chat when a command it left running ends. After one, until you write there, Bypass counts as Auto, and Auto asks before a delete too. At most 5 in a row without a word from you.'),
   resting: tr('It has had 5 in a row. Write in this chat or answer an approval there, and it goes on.'),
 } as const;
 
