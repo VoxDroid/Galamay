@@ -3,7 +3,9 @@
  * own copy (crates/galamay-protocol/fixtures/limits/engine_messages.json)
  * and never copied here: every edge, and one past it, is accepted or refused
  * by the extension's validator exactly as the fixture says, and the `cause`
- * of an `error` is read as the fixture says.
+ * of an `error` is read as the fixture says. Where a case has `left_out`, the
+ * extension takes the message without that part, so that a newer app's list
+ * never costs it the state of a task.
  */
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -24,6 +26,8 @@ interface Case {
   edits: Edit[];
   valid: boolean;
   cause?: string | null;
+  /** The part the extension leaves out of a message it takes although it is not `valid`. */
+  left_out?: Key[];
 }
 
 const FIXTURES = path.resolve(import.meta.dirname, '..', '..', '..', '..', 'crates', 'galamay-protocol', 'fixtures');
@@ -89,7 +93,15 @@ describe('the shared receiver limits', () => {
   });
 
   it.each(table.cases.map((c) => [c.name, c] as const))('%s', (_name, c) => {
-    const r = validateEngineMessage(build(c));
+    const m = build(c);
+    const r = validateEngineMessage(m);
+    if (c.left_out !== undefined) {
+      expect(c.valid).toBe(false);
+      apply(m, { at: c.left_out, remove: true });
+      expect(r).toEqual(validateEngineMessage(m));
+      expect(r.ok).toBe(true);
+      return;
+    }
     expect(r.ok, r.ok ? 'accepted' : r.error).toBe(c.valid);
     if (r.ok && c.cause !== undefined) expect(causeRead(r.value as { type: string; cause?: string })).toBe(c.cause);
   });

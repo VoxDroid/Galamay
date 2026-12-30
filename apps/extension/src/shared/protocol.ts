@@ -727,9 +727,9 @@ export interface TodoItem {
 export interface TaskTodo {
   items: TodoItem[];
 }
-/** At most this many items, each of at most this many characters (after masking). */
+/** At most this many items, each of 1 to this many characters (after masking). */
 export const TODO_ITEMS_MAX = 50;
-export const TODO_TEXT_CHARS = 1024;
+export const TODO_TEXT_CHARS = 300;
 /**
  * Ends what the engine sends right after `welcome` (section 3, "After
  * welcome"): every task it knows was named before it, so a task the

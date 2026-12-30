@@ -477,7 +477,7 @@ function todoList(v: unknown, path: string): TaskTodo {
     items: arr(o, 'items', path, 0, TODO_ITEMS_MAX).map((e, i) => {
       const at = `${path}.items[${i}]`;
       const item = obj(e, at);
-      return { text: chars(item, 'text', at, 0, TODO_TEXT_CHARS), status: oneOf(item, 'status', at, TODO_STATUSES) };
+      return { text: chars(item, 'text', at, 1, TODO_TEXT_CHARS), status: oneOf(item, 'status', at, TODO_STATUSES) };
     }),
   };
 }
