@@ -305,6 +305,7 @@ describe('Switching on a ready-made address', () => {
     const { target, saved } = await page();
     await flip(target, 'github');
     const form = byTestId(target, 'ready-token-form');
+    expect(words(form)).not.toContain('In Bypass');
     expect(words(form)).toContain('is sent to this address: https://api.githubcopilot.com/mcp/');
     await submit(target, 'ready-token-form');
     expect(words(byTestId(card(target, 'github'), 'server-error'))).toContain('Paste the access token first.');
@@ -313,6 +314,12 @@ describe('Switching on a ready-made address', () => {
     await submit(target, 'ready-token-form');
     expect(saved()[0]).toMatchObject({ name: 'github', transport: { headers: { Authorization: 'Bearer test-token' } } });
     expect(absent(target, 'ready-token-form')).toBe(true);
+  });
+
+  it('says there that nothing asks, when nothing does', async () => {
+    const { target } = await page({ snap: { status: status({ mode: 'bypass' }) } });
+    await flip(target, 'github');
+    expect(words(byTestId(target, 'ready-token-form'))).toContain('In Bypass they run without asking.');
   });
 
   it('takes an optional token or none, and can be left', async () => {

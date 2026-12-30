@@ -6,6 +6,8 @@ mod common;
 #[path = "../../../../crates/galamay-node/tests/common/link.rs"]
 mod link;
 
+use std::path::Path;
+
 use common::{Env, fwd};
 use galamay_node::Access;
 
