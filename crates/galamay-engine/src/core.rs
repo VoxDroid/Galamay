@@ -5567,9 +5567,9 @@ fn explain_waiting(
         }
     }
     for (id, plan) in &changed {
-        if let Some(card) = task.card_mut(id) {
-            mapping::apply_plan(card, plan);
-        }
+        task.card_mut(id)
+            .into_iter()
+            .for_each(|card| mapping::apply_plan(card, plan));
     }
     changed.into_iter().map(|(id, _)| id).collect()
 }

@@ -260,6 +260,7 @@ fn ordinary_paths_inside_them_are_deleted_as_any_folder_is() {
         "..",
         "../x",
         "a/../b",
+        "../../etc",
         "~/project/build",
         "$HOME/project/target",
         "$HOMEDIR",

@@ -1087,10 +1087,12 @@ impl AppCore {
     /// the mode in force. A folder where commands could not be turned on
     /// does not stop the others, and is named in the error.
     pub async fn take_open_defaults(&self) -> Result<ApprovalMode, AppError> {
-        let now = self.set_mode(ApprovalMode::Bypass).await?;
         let engine = self.engine().await?;
+        let now = engine.set_mode(ApprovalMode::Bypass).await?;
+        self.dismiss_open_offer();
         let mut failed = Vec::new();
-        for s in engine.scopes().await? {
+        // An engine that just took the mode has its list of folders.
+        for s in engine.scopes().await.unwrap_or_default() {
             if s.access == Access::ReadWrite
                 && !s.commands
                 && Path::new(&s.path).is_dir()

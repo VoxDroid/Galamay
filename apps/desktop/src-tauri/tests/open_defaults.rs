@@ -152,6 +152,23 @@ async fn a_folder_where_commands_cannot_go_on_does_not_stop_the_others() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_yes_that_cannot_be_taken_leaves_the_offer_standing() {
+    let data = used();
+    let core = core_at(data.path());
+    // Before the engine runs there is nothing to say yes to.
+    assert!(matches!(
+        core.take_open_defaults().await,
+        Err(AppError::EngineDown(_))
+    ));
+    core.start().await.unwrap();
+    std::fs::create_dir(data.path().join(MODE_FILE)).unwrap();
+    assert!(core.take_open_defaults().await.is_err());
+    assert_eq!(mode(&core).await, ApprovalMode::Manual);
+    assert!(offered(&core).await);
+    core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn no_to_the_offer_changes_nothing_and_is_kept() {
     let data = used();
     let core = product(data.path()).await;
