@@ -39,7 +39,7 @@
 </script>
 
 <section aria-labelledby="sites-title" class="sites">
-  <h2 id="sites-title" class="display d1">{SITES_WORDS.title}</h2>
+  <h2 id="sites-title" class="display d1" tabindex="-1">{SITES_WORDS.title}</h2>
 
   {#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} testid="sites-error" />{/if}
 
@@ -101,6 +101,11 @@
 
   h2 {
     margin: 0;
+  }
+
+  /* It takes the focus when the self-check leads here; it is no control. */
+  h2:focus {
+    outline: none;
   }
 
   .list {

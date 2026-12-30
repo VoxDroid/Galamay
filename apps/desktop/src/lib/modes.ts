@@ -3,6 +3,7 @@
 // that would ask are affected; a blocked call stays blocked.
 
 import { say, tr } from '../generated/i18n/tr.ts';
+import type { AppState } from './state.svelte.ts';
 import type { AllowedBy, ApprovalMode } from './types.ts';
 
 export interface ModeInfo {
@@ -19,7 +20,7 @@ export const MODES: readonly ModeInfo[] = [
   {
     value: 'accept_edits',
     label: tr('Accept edits'),
-    short: tr('New and replaced files go ahead. Deleting and commands ask.'),
+    short: tr('Most new and replaced files go ahead. Deleting and commands ask.'),
     does:
       tr("New files and folders, and copying or moving a single file without replacing one, go ahead without asking. Replacing a file goes ahead without asking until the AI has read a file's content in this task. Deleting and moving a folder always ask. After the AI has read a file's content, changes in places where programs run files by themselves (such as .git, .vscode, build and test configuration, scripts) ask too. Commands always ask."),
   },
@@ -33,7 +34,7 @@ export const MODES: readonly ModeInfo[] = [
   {
     value: 'bypass',
     label: tr('Bypass'),
-    short: tr('Nothing asks, except for the clipboard, screenshots and destructive commands.'),
+    short: tr('Nothing asks, except the clipboard, screenshots and commands that would wipe a disk or your home folder.'),
     does:
       tr('Nothing asks, commands included, except the clipboard, screenshots and commands that would wipe a disk or your home folder. A chat Galamay has written into by itself, and a program that connects to Galamay, count as Auto.'),
   },
@@ -77,9 +78,16 @@ function rank(mode: ApprovalMode): number {
 }
 
 /**
- * Whether going from one mode to another asks first: only a raise while
- * changes wait for an answer, since it may let them run at once.
+ * Whether going from one mode to another asks first: only a raise that lets
+ * waiting changes run. `wouldRun` is how many it lets run, null when the
+ * engine could not say.
  */
-export function asksFirst(from: ApprovalMode, to: ApprovalMode, waiting: number): boolean {
-  return rank(to) > rank(from) && waiting > 0;
+export function asksFirst(from: ApprovalMode, to: ApprovalMode, wouldRun: number | null): boolean {
+  return rank(to) > rank(from) && wouldRun !== 0;
+}
+
+/** `asksFirst` as things stand: the engine is asked only where something waits. */
+export async function raiseAsks(app: AppState, from: ApprovalMode, to: ApprovalMode): Promise<boolean> {
+  const counted = rank(to) > rank(from) && app.waitingCount > 0;
+  return asksFirst(from, to, counted ? await app.modeWouldRun(to) : 0);
 }

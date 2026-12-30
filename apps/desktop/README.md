@@ -199,7 +199,7 @@ Under the modes the page lists what always asks and, folded, the exact rules.
 
 Lowering the mode takes effect at once; the engine then offers again any
 waiting calls the higher mode would have let run. Raising it takes effect at
-once when nothing waits for an answer. While changes wait, a raise asks
+once unless waiting changes would then run. Such a raise asks
 first: the focus starts on **Cancel**, Cancel or Escape change nothing, and
 the question says how many of them will then run at once, as the engine
 counts them (`Engine::would_run_without_asking`). If the engine cannot save a

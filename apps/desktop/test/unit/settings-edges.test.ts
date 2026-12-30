@@ -147,6 +147,7 @@ describe('With the engine not running', () => {
 
   it('raises nothing when the engine stopped while the question was open and it is cancelled', async () => {
     const { app, backend, target } = await screen({ approvals: [approval('t1', [preview()])] });
+    backend.modeWouldRun.mockResolvedValue(1);
     await press(target, 'mode-auto');
     app.status = null;
     await press(target, 'mode-confirm-cancel');

@@ -1198,7 +1198,6 @@ export const EXTRA_CALL_WORDS = {
 
 /** What Settings says about the control server, for developers. */
 export const CONTROL_WORDS = {
-  legend: tr('For developers'),
   label: tr('Control server'),
   help: tr("A program on this computer, such as a coding agent, can see Galamay's chats, tasks and events. It cannot approve a request, grant a folder or change a setting."),
   onQuestion: tr('Turn the control server on?'),
@@ -1285,7 +1284,7 @@ export const CHAT_STATE_WORDS: Record<PageState, { word: string; needs: string |
 /** What the Sites screen says. */
 export const SITES_WORDS = {
   title: tr('Chat sites'),
-  lead: tr('Open starts a new chat in your default browser. You sign in on the site yourself.'),
+  lead: tr('Open starts a new chat in your default browser. Galamay works only in the browser with its extension. You sign in on the site yourself.'),
   noExtension: tr('The sites are listed here once the browser with the Galamay extension connects.'),
   noChat: tr('No chat open.'),
   open: tr('Open'),

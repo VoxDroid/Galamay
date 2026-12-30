@@ -11,7 +11,8 @@
   import SafeText from './SafeText.svelte';
   import { say } from '../../generated/i18n/tr.ts';
 
-  let { app, go, auto = false }: { app: AppState; go: (s: Screen) => void; auto?: boolean } = $props();
+  /** `without`: lines that get no way on, because this page is where it would lead. */
+  let { app, go, auto = false, without = [] }: { app: AppState; go: (s: Screen) => void; auto?: boolean; without?: readonly string[] } = $props();
 
   const lines = $derived(app.selfCheck);
   const running = $derived(app.busy.has('self-check'));
@@ -41,7 +42,7 @@
           <div class="words">
             <p class="strong">{SELF_CHECK_WORDS.names[l.check]}</p>
             <p class="muted sm detail"><SafeText value={say(l.detail)} max={800} /></p>
-            {#if l.state !== 'ok' && place}
+            {#if l.state !== 'ok' && place && !without.includes(l.check)}
               <button type="button" class="text-btn sm" onclick={() => go(place.screen)}>{place.label}</button>
             {/if}
           </div>

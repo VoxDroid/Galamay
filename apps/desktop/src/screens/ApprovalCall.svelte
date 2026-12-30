@@ -45,6 +45,7 @@
     still,
     onseen,
     after = 0,
+    everyTime = false,
     remember = false,
     onremember,
     answering,
@@ -58,8 +59,10 @@
     /** Whether the list has just moved: another request may have come under the pointer. */
     still: Stillness;
     onseen: () => void;
-    /** How many of the calls listed after this one do not run when it is denied. */
+    /** How many later changes of the reply do not run when it is denied. */
     after?: number;
+    /** The engine takes only an answer for this once. */
+    everyTime?: boolean;
     /** The user asked not to be asked again for changes of this kind. */
     remember?: boolean;
     /** Given when this card holds the box for that: the request has no other card. */
@@ -70,7 +73,7 @@
 
   const tool = $derived(toolInfo(call.tool));
   const hold = $derived(needsHold([call]));
-  const rememberable = $derived(canRememberForTask([call]));
+  const rememberable = $derived(!everyTime && canRememberForTask([call]));
   const long = $derived(call.effects.length > 8);
   const paths = $derived(call.effects.flatMap((e) => [e.path, e.from, e.to]));
   const contents = $derived(call.contents);
@@ -187,7 +190,8 @@
 {#snippet changes(copy: string | undefined)}
   {#each call.effects as e, i (i)}
     <li class="effect">
-      <span class="op sm strong">{OP_WORDS[e.op]}</span>
+      <!-- A commit's one effect names the repository, not a file. -->
+      <span class="op sm strong">{call.tool === 'git.commit' ? tr('Commit in') : OP_WORDS[e.op]}</span>
       <span class="paths">
         {#if e.op === 'move' || e.op === 'copy'}
           <PathText value={e.from ?? ''} {copy} />

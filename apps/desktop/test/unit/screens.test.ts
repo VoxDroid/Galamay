@@ -1397,6 +1397,7 @@ describe('The approval mode', () => {
 
   it('asks before Auto while a change waits, with the focus on Cancel; Escape and Cancel change nothing', async () => {
     const { app, backend } = await started(snapshot({ approvals: [approval(T1, [preview()])] }));
+    backend.modeWouldRun.mockResolvedValue(1);
     const { target } = render(SettingsScreen, { app, part: 'privacy' });
     click(byTestId(target, 'mode-auto'));
     await settle();
@@ -1425,7 +1426,7 @@ describe('The approval mode', () => {
 
   it('asks before Accept edits too while a change waits, and says how many would run', async () => {
     const { app, backend } = await started(snapshot({ approvals: [approval(T1, [preview()])] }));
-    backend.modeWouldRun.mockResolvedValueOnce(1);
+    backend.modeWouldRun.mockResolvedValue(1);
     const { target } = render(SettingsScreen, { app, part: 'privacy' });
     click(byTestId(target, 'mode-accept_edits'));
     await settle();
@@ -1442,7 +1443,7 @@ describe('The approval mode', () => {
 
   it('says how many waiting changes a raise lets run, and keeps the mode when the engine refuses', async () => {
     const { app, backend } = await started(snapshot({ approvals: [approval(T1, [preview(), preview({ call_id: 'c2' })])] }));
-    backend.modeWouldRun.mockResolvedValueOnce(1).mockResolvedValueOnce(2);
+    backend.modeWouldRun.mockResolvedValue(1);
     const { target } = render(SettingsScreen, { app, part: 'privacy' });
     click(byTestId(target, 'mode-auto'));
     await settle();
@@ -1450,6 +1451,7 @@ describe('The approval mode', () => {
     expect(byTestId(target, 'mode-confirm-waiting').textContent).toContain('1 of them runs at once.');
     click(byTestId(target, 'mode-confirm-cancel'));
     await settle();
+    backend.modeWouldRun.mockResolvedValue(2);
     click(byTestId(target, 'mode-bypass'));
     await settle();
     expect(byTestId(target, 'mode-confirm-waiting').textContent).toContain('2 changes wait for your answer now.');

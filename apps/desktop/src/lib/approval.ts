@@ -65,16 +65,6 @@ export function listableHost(host: string): boolean {
 
 export const REMEMBER_TEXT = tr("Don't ask again for this kind of change in this task, until the AI reads a file");
 
-/** The tools that can ask and change nothing: denying one skips nothing, and none of them is skipped (protocol section 9, "Batch order"). */
-const READS_THAT_ASK: ReadonlySet<string> = new Set(['web.fetch', 'web.search', 'clipboard.read', 'screen.capture']);
-
-/** How many of the listed calls after `calls[at]` do not run when it is denied. */
-export function skippedByDenying(calls: readonly CallPreview[], at: number): number {
-  const denied = calls[at];
-  if (!denied || READS_THAT_ASK.has(denied.tool)) return 0;
-  return calls.slice(at + 1).filter((c) => !READS_THAT_ASK.has(c.tool)).length;
-}
-
 /**
  * Whether a call's effects, with all the lines it writes, say all its summary
  * says: then the summary is not shown a second time. A commit, a tool of a
@@ -90,7 +80,8 @@ export function effectsSayAll(c: CallPreview): boolean {
 /**
  * "Allow for the rest of this task" is only for calls that create
  * something: deletes, overwrites and folder moves ask every time whatever
- * was remembered (protocol section 7).
+ * was remembered (protocol section 7). Some that create ask every time too,
+ * a commit for one: the engine says which (`PendingApproval.every_time`).
  */
 export function canRememberForTask(calls: readonly CallPreview[]): boolean {
   return calls.length > 0 && calls.every((c) => c.risk === 'write' && !movesFolder(c));

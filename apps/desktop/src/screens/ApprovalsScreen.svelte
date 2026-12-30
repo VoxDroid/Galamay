@@ -17,7 +17,7 @@
   import { accessLabel } from '../lib/access.ts';
   import { SvelteSet } from 'svelte/reactivity';
   import { tick, untrack } from 'svelte';
-  import { ARM_DELAY_MS, BRIEF_FROM, REMEMBER_TEXT, canRememberForTask, commonReason, fingerprint, isBrief, needsHold, skippedByDenying } from '../lib/approval.ts';
+  import { ARM_DELAY_MS, BRIEF_FROM, REMEMBER_TEXT, canRememberForTask, commonReason, fingerprint, isBrief, needsHold } from '../lib/approval.ts';
   import { FROM_PROGRAM, allowAllLabel, nativePathsIn } from '../lib/text.ts';
   import Tr from '../generated/i18n/Tr.svelte';
   import { Stillness } from '../lib/still.svelte.ts';
@@ -32,6 +32,11 @@
   const batchErrors = $state<Record<string, string | undefined>>({});
   /** By task: the calls that were listed when "Don't ask again" was ticked. */
   const ticked = $state<Record<string, string[] | undefined>>({});
+
+  /** The calls of a request the engine can remember an answer for. */
+  function forTask(p: PendingApproval): PendingApproval['calls'] {
+    return p.calls.filter((c, i) => p.every_time?.[i] !== true && canRememberForTask([c]));
+  }
 
   function keysOf(p: PendingApproval): string[] {
     return p.calls.map((c) => fingerprint(p.task, c));
@@ -51,12 +56,13 @@
   let heading = $state<HTMLHeadingElement | null>(null);
 
   /**
-   * Called while the answered cards are still there. What it returns puts the
-   * focus on the first card after them that is left, else on the heading. The
-   * page is not scrolled: a button must not slide under the pointer.
+   * Called while the answered cards, or the answered plan, are still there.
+   * What it returns puts the focus on the first plan or card after them that
+   * is left, else on the heading. The page is not scrolled: a button must not
+   * slide under the pointer.
    */
   function answering(answered: readonly HTMLElement[]): () => void {
-    const cards = [...(section as HTMLElement).querySelectorAll<HTMLElement>('[data-testid="approval-call"]')];
+    const cards = [...(section as HTMLElement).querySelectorAll<HTMLElement>('[data-testid="plan"], [data-testid="approval-call"]')];
     const from = Math.max(...answered.map((a) => cards.indexOf(a)));
     return () => {
       void tick().then(() => {
@@ -103,15 +109,30 @@
 
   async function answerAll(p: PendingApproval, allow: boolean): Promise<void> {
     if (!still.holds() || !armedBatches.has(batchKey(p))) return;
-    // The engine remembers only what creates something, so the rest is answered on its own, first.
-    const more = allow && isTicked(p) ? p.calls.filter((c) => canRememberForTask([c])) : [];
+    const more = allow && isTicked(p) ? forTask(p) : [];
     const once = p.calls.filter((c) => !more.includes(c));
-    const answered = answering([...(section as HTMLElement).querySelectorAll<HTMLElement>(`[data-task="${CSS.escape(p.task)}"] [data-testid="approval-call"]`)]);
-    let r = once.length > 0 ? await app.decide(p.task, once, allow, 'once') : ({ ok: true } as const);
-    if (r.ok && more.length > 0) r = await app.decide(p.task, more, allow, 'task');
-    // A changed request is reported by the app with the new request.
-    batchErrors[p.task] = r.ok || r.error.code === 'busy' || r.error.code === 'changed' ? undefined : r.error.message;
-    if (r.ok) answered();
+    const group = `[data-task="${CSS.escape(p.task)}"]`;
+    const cardsOf = (calls: PendingApproval['calls']): HTMLElement[] =>
+      calls.map((c) => (section as HTMLElement).querySelector(`${group} [data-call="${CSS.escape(c.call_id)}"]`) as HTMLElement);
+    const answeredAll = answering(cardsOf(p.calls));
+    const answeredMore = more.length > 0 ? answering(cardsOf(more)) : null;
+    // Two answers, since the engine remembers only what creates something.
+    // That one goes first: where it is refused, nothing is decided, so a
+    // delete is never left allowed behind an answer that failed.
+    let r = more.length > 0 ? await app.decide(p.task, more, allow, 'task') : null;
+    const half = r?.ok === true && once.length > 0;
+    if ((r === null || r.ok) && once.length > 0) r = await app.decide(p.task, once, allow, 'once');
+    const result = r as NonNullable<typeof r>;
+    if (result.ok) {
+      batchErrors[p.task] = undefined;
+      answeredAll();
+    } else if (half) {
+      batchErrors[p.task] = tr('Only part of it was answered. What is listed still waits for you.');
+      (answeredMore as () => void)();
+    } else {
+      // A changed request is reported by the app with the new request.
+      batchErrors[p.task] = result.error.code === 'busy' || result.error.code === 'changed' ? undefined : result.error.message;
+    }
   }
 
   /** Tasks whose simple changes are shown as rows; they stay so while the list gets shorter, so nothing grows under the pointer. */
@@ -138,7 +159,7 @@
     <Alert text={app.withdrawn} kind="note" ondismiss={() => (app.withdrawn = null)} testid="withdrawn" />
   {/if}
 
-  <PlanApprovals {app} list={still} />
+  <PlanApprovals {app} list={still} answering={(plan: HTMLElement) => answering([plan])} />
 
   {#if app.approvals.length === 0 && app.pendingPlans.length === 0}
     <div class="empty" data-testid="no-approvals">
@@ -199,23 +220,26 @@
               row={rows.includes(c) ? { reason } : null}
               {still}
               onseen={() => seenKeys.add(key)}
-              after={skippedByDenying(p.calls, i)}
-              remember={isTicked(p)}
+              after={p.later?.[i] ?? 0}
+              everyTime={p.every_time?.[i] === true}
+              remember={single && isTicked(p)}
               onremember={single ? (on: boolean) => setTick(p, on) : undefined}
               answering={(card: HTMLElement) => answering([card])}
             />
           {/each}
         </div>
 
+        <!-- Outside the batch: after half an answer there may be one card left. -->
+        {#if batchErrors[p.task]}
+          {@const failed = batchErrors[p.task] as string}
+          <Alert kind="failed" text={say(failed)} ondismiss={() => (batchErrors[p.task] = undefined)} testid="batch-error" />
+        {/if}
+
         {#if !single}
           {@const armed = armedBatches.has(bk) && !still.moved && !app.busy.has(`decide:${p.task}`)}
-          {@const failed = batchErrors[p.task]}
           <div class="batch" data-testid="batch">
             <p class="strong">{trn(p.calls.length, 'All {n} change for this request at once', 'All {n} changes for this request at once')}</p>
-            {#if failed}
-              <Alert kind="failed" text={say(failed)} ondismiss={() => (batchErrors[p.task] = undefined)} />
-            {/if}
-            {#if p.calls.some((c) => canRememberForTask([c]))}
+            {#if forTask(p).length > 0}
               <label class="remember sm">
                 <input type="checkbox" data-testid="remember-all" disabled={!armed} checked={isTicked(p)} onchange={(e) => setTick(p, e.currentTarget.checked)} />
                 <span>{REMEMBER_TEXT}</span>

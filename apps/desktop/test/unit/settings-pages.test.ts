@@ -93,11 +93,19 @@ describe('Permissions', () => {
     expect(backend.setMode).toHaveBeenCalledWith('bypass');
   });
 
-  it('asks before a raise while a change waits', async () => {
+  it('asks before a raise that lets a waiting change run', async () => {
     const { target, backend } = await settings('privacy', { approvals: [approval('t1', [preview()])] });
+    backend.modeWouldRun.mockResolvedValue(1);
     await press(byTestId(target, 'mode-bypass'));
     expect(absent(target, 'mode-confirm')).toBe(false);
     expect(backend.setMode).not.toHaveBeenCalled();
+  });
+
+  it('sets the mode at once where no waiting change would run', async () => {
+    const { target, backend } = await settings('privacy', { approvals: [approval('t1', [preview()])] });
+    await press(byTestId(target, 'mode-accept_edits'));
+    expect(absent(target, 'mode-confirm')).toBe(true);
+    expect(backend.setMode).toHaveBeenCalledWith('accept_edits');
   });
 
   it('says why a new default access was not kept, until the line is put away', async () => {
@@ -237,6 +245,31 @@ describe('The Browser page', () => {
     expect(app.screen).toBe('folders');
   });
 
+  it('leads from the self-check to the sites further down, and offers no way to this page itself', async () => {
+    const { target, app } = await browser(paired());
+    // The page is drawn into the document, as the window has it, so that focus can move.
+    const more = byTestId(target, 'connection-details');
+    await press(byTestId(more, 'self-check-run'));
+    app.selfCheck = [
+      { check: 'extension', state: 'problem', detail: 'Not connected.' },
+      { check: 'page', state: 'problem', detail: 'No chat page.' },
+    ];
+    flushSync();
+    expect(byTestId(more, 'self-check-extension').querySelector('button')).toBeNull();
+    app.screen = 'pairing';
+    await press(buttonByText(byTestId(more, 'self-check-page'), 'See the sites'));
+    expect(document.activeElement?.textContent).toBe('Chat sites');
+    expect(app.screen).toBe('pairing');
+  });
+
+  it('says that the sites work only in the browser with the extension', async () => {
+    const all = await started(snapshot({ status: paired() }));
+    all.backend.sitesOverview.mockResolvedValue({ sites: [{ id: 'grok', name: 'Grok' }], chats: [], probes: [] });
+    const { target } = render(PairingScreen, { app: all.app });
+    await settle();
+    expect(words(target)).toContain('Galamay works only in the browser with its extension.');
+  });
+
   it('uses the other browser only after the question: unpair, then a code', async () => {
     const { target, backend } = await browser(paired());
     await press(byTestId(target, 'use-other-browser'));
@@ -272,6 +305,16 @@ describe('The Browser page', () => {
     const { target } = render(PairingScreen, { app: all.app });
     await settle();
     expect(words(byTestId(target, 'site-row'))).toContain('Grok');
+  });
+});
+
+describe('A change of the mode', () => {
+  it('is named only where the browser made it', async () => {
+    const { app, backend } = await started();
+    backend.emit({ kind: 'engine', event: { event: 'mode_changed', mode: 'manual', previous: 'auto', by: 'extension' } });
+    expect(app.modeNote).toBe('The browser extension changed the approval mode to Manual.');
+    backend.emit({ kind: 'engine', event: { event: 'mode_changed', mode: 'auto', previous: 'manual', by: 'app' } });
+    expect(app.modeNote).toBeNull();
   });
 });
 

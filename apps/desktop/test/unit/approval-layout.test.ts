@@ -5,8 +5,8 @@
 import { flushSync } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ApprovalsScreen from '../../src/screens/ApprovalsScreen.svelte';
-import { ARM_DELAY_MS, effectsSayAll, skippedByDenying } from '../../src/lib/approval.ts';
-import { asksFirst } from '../../src/lib/modes.ts';
+import { ARM_DELAY_MS, effectsSayAll } from '../../src/lib/approval.ts';
+import { MODES, asksFirst, raiseAsks } from '../../src/lib/modes.ts';
 import { todoLook } from '../../src/lib/text.ts';
 import type { AppState } from '../../src/lib/state.svelte.ts';
 import type { CallPreview, PendingApproval } from '../../src/lib/types.ts';
@@ -19,7 +19,6 @@ const absent = (t: ParentNode, id: string): boolean => t.querySelector(`[data-te
 
 const made = (id: string): CallPreview => preview({ call_id: id, tool: 'fs.mkdir', summary: `Create folder ${id}`, effects: [{ op: 'mkdir', path: `C:/w/${id}` }] });
 const removed = (id: string): CallPreview => preview({ call_id: id, tool: 'fs.delete', risk: 'delete', summary: `Delete ${id}`, effects: [{ op: 'delete', path: `C:/w/${id}` }] });
-const searched = preview({ call_id: 's', tool: 'web.search', risk: 'external', reversible: false, summary: 'Search for tea', effects: [{ op: 'call', from: 'galamay.web/search' }] });
 
 beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }));
 afterEach(() => vi.useRealTimers());
@@ -120,45 +119,119 @@ describe('The head of a request', () => {
 });
 
 describe('What denying a change skips', () => {
-  it('counts the changes listed after it, and nothing for a read', () => {
-    const calls = [made('a'), searched, made('b'), removed('c')];
-    expect(calls.map((_, i) => skippedByDenying(calls, i))).toEqual([2, 0, 1, 0]);
-    expect(skippedByDenying(calls, 9)).toBe(0);
+  it('says on the button how many later changes the engine counts, unlisted ones included', async () => {
+    const { target } = await page([{ ...approval(TASK, [removed('a'), removed('b'), removed('c')]), later: [4, 1, 0] }]);
+    expect(allByTestId(target, 'deny').map(words)).toEqual(['Deny, skips 4 later steps', 'Deny, skips 1 later step', 'Deny']);
   });
 
-  it('says it on the button', async () => {
-    const { target } = await page([approval(TASK, [removed('a'), removed('b'), removed('c')])]);
-    expect(allByTestId(target, 'deny').map(words)).toEqual(['Deny, skips 2 later steps', 'Deny, skips 1 later step', 'Deny']);
+  it('gives no number where the engine sent none', async () => {
+    const { target } = await page([approval(TASK, [removed('a'), removed('b')])]);
+    expect(allByTestId(target, 'deny').map(words)).toEqual(['Deny', 'Deny']);
   });
 });
 
 describe('Not being asked again', () => {
   const calls = [made('a'), removed('b')];
+  const commit = preview({ call_id: 'g', tool: 'git.commit', reversible: false, summary: 'Commit 1 file', effects: [{ op: 'write', path: 'C:/w' }] });
 
-  it('is one box for a request with several calls, and remembers only what creates something', async () => {
+  async function allowAll(s: Awaited<ReturnType<typeof page>>): Promise<void> {
+    byTestId(s.target, 'allow-all').dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+    await vi.advanceTimersByTimeAsync(5_000);
+    await settle();
+  }
+
+  const sent = (b: FakeBackend) => b.decide.mock.calls.map(([d]) => [d.calls.map((c) => c.call_id), d.remember]);
+
+  /** A request with a new folder and a delete, its box ticked. */
+  async function tickedMix(left: PendingApproval[] = [approval(TASK, calls)]) {
+    const s = await page([approval(TASK, calls)]);
+    readAndWait();
+    click(byTestId(s.target, 'remember-all'));
+    s.backend.approvals.mockResolvedValue(left);
+    return s;
+  }
+
+  it('is one box for a request with several calls, and remembers what creates something first', async () => {
     const s = await page([approval(TASK, calls)]);
     expect(absent(s.target, 'remember-task')).toBe(true);
     readAndWait();
     click(byTestId(s.target, 'remember-all'));
-    byTestId(s.target, 'allow-all').dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
-    await vi.advanceTimersByTimeAsync(5_000);
-    await settle();
-    expect(s.backend.decide.mock.calls.map(([d]) => [d.calls.map((c) => c.call_id), d.remember])).toEqual([
-      [['b'], 'once'],
+    await allowAll(s);
+    expect(sent(s.backend)).toEqual([
       [['a'], 'task'],
+      [['b'], 'once'],
+    ]);
+    expect(absent(s.target, 'batch-error')).toBe(true);
+  });
+
+  it('decides nothing else where the first of the two answers is refused', async () => {
+    const s = await tickedMix();
+    s.backend.decide.mockRejectedValueOnce({ code: 'failed', message: 'Nothing was decided.' });
+    await allowAll(s);
+    expect(sent(s.backend)).toEqual([[['a'], 'task']]);
+    expect(words(byTestId(s.target, 'batch-error'))).toContain('Nothing was decided.');
+  });
+
+  it.each(['failed', 'changed'])('says that the rest still waits where the second answer is %s', async (code) => {
+    const s = await tickedMix([approval(TASK, [removed('b')])]);
+    s.backend.decide.mockResolvedValueOnce(undefined).mockRejectedValueOnce({ code, message: 'No.' });
+    await allowAll(s);
+    // One card is left, with no buttons for all: the line is still there.
+    expect(absent(s.target, 'batch')).toBe(true);
+    expect(words(byTestId(s.target, 'batch-error'))).toContain('Only part of it was answered.');
+    click(byTestId(s.target, 'batch-error').querySelector('button') as HTMLElement);
+    expect(absent(s.target, 'batch-error')).toBe(true);
+  });
+
+  it('keeps quiet of a request that changed before anything was answered', async () => {
+    const s = await page([approval(TASK, calls)]);
+    readAndWait();
+    s.backend.decide.mockRejectedValueOnce({ code: 'changed', message: 'It changed.' });
+    click(byTestId(s.target, 'deny-all'));
+    await settle();
+    expect(absent(s.target, 'batch-error')).toBe(true);
+  });
+
+  it('leaves out what the engine asks about every time, such as a commit', async () => {
+    const s = await page([{ ...approval(TASK, [made('a'), commit, removed('b')]), every_time: [false, true, true] }]);
+    readAndWait();
+    click(byTestId(s.target, 'remember-all'));
+    await allowAll(s);
+    expect(sent(s.backend)).toEqual([
+      [['a'], 'task'],
+      [['g', 'b'], 'once'],
     ]);
   });
 
-  it('goes with the card pressed where it creates something, and never with a delete', async () => {
+  it('offers no box where nothing can be remembered', async () => {
+    const one = await page([{ ...approval(TASK, [commit]), every_time: [true] }]);
+    readAndWait();
+    expect(absent(one.target, 'remember-task')).toBe(true);
+    expect(words(byTestId(one.target, 'effects'))).toContain('Commit in C:/w');
+    one.destroy();
+    const two = await page([{ ...approval(TASK, [commit, removed('b')]), every_time: [true, true] }]);
+    expect(absent(two.target, 'remember-all')).toBe(true);
+  });
+
+  it('is for the buttons for all: a card pressed on its own is allowed once', async () => {
     const s = await page([approval(TASK, [made('a'), removed('b')])]);
     readAndWait();
     click(byTestId(s.target, 'remember-all'));
     click(byTestId(card(s.target, 'a'), 'allow'));
     await settle();
-    expect(s.backend.decide).toHaveBeenLastCalledWith(expect.objectContaining({ remember: 'task' }));
-    click(byTestId(card(s.target, 'b'), 'deny'));
-    await settle();
     expect(s.backend.decide).toHaveBeenLastCalledWith(expect.objectContaining({ remember: 'once' }));
+  });
+
+  it('shows on the one card that is left, ticked as it was, and goes with it', async () => {
+    const s = await page([approval(TASK, [made('a'), removed('b')])]);
+    readAndWait();
+    click(byTestId(s.target, 'remember-all'));
+    await now(s, [approval(TASK, [made('a')])]);
+    readAndWait();
+    expect(byTestId<HTMLInputElement>(s.target, 'remember-task').checked).toBe(true);
+    click(byTestId(s.target, 'allow'));
+    await settle();
+    expect(s.backend.decide).toHaveBeenLastCalledWith(expect.objectContaining({ remember: 'task' }));
   });
 
   it('can be unticked, and is unticked when a call that was not there joins', async () => {
@@ -171,6 +244,44 @@ describe('Not being asked again', () => {
     click(box());
     await now(s, [approval(TASK, [made('a'), made('b'), made('c')])]);
     expect(box().checked).toBe(false);
+  });
+});
+
+describe('A plan that was answered', () => {
+  const planOf = (chat: string, seq: number) => ({ chat: { chat, site: 'chatgpt', title: chat }, seq, text: `Plan of ${chat}`, at: 0 });
+
+  it.each(['plan-approve', 'plan-reject'])('hands the focus to the next plan, then to the first card, then to the heading: %s', async (button) => {
+    const plans = [planOf('one', 1), planOf('two', 1)];
+    const request = approval(TASK, [removed('a')]);
+    const s = await started(snapshot({ pending_plans: plans, approvals: [request] }));
+    const { target } = render(ApprovalsScreen, { app: s.app });
+    await settle();
+    const answer = async (left: typeof plans): Promise<void> => {
+      // A plan that has just moved up cannot be pressed at once.
+      vi.advanceTimersByTime(ARM_DELAY_MS + 10);
+      flushSync();
+      s.backend.pendingPlans.mockResolvedValue(left);
+      click(byTestId(target, button));
+      await vi.advanceTimersByTimeAsync(100);
+      await settle();
+    };
+    await answer([plans[1] as (typeof plans)[number]]);
+    expect(document.activeElement).toBe(byTestId(target, 'plan'));
+    await answer([]);
+    expect(document.activeElement).toBe(card(target, 'a'));
+  });
+
+  it('keeps the focus where the answer was not taken', async () => {
+    const s = await started(snapshot({ pending_plans: [planOf('one', 1)] }));
+    const { target } = render(ApprovalsScreen, { app: s.app });
+    await settle();
+    vi.advanceTimersByTime(ARM_DELAY_MS + 10);
+    flushSync();
+    s.backend.answerPlan.mockRejectedValueOnce({ code: 'failed', message: 'A newer plan came.' });
+    click(byTestId(target, 'plan-approve'));
+    await settle();
+    expect(document.activeElement).not.toBe(target.querySelector('h1'));
+    expect(words(byTestId(target, 'plan-error'))).toContain('A newer plan came.');
   });
 });
 
@@ -234,14 +345,33 @@ describe('A screen reader', () => {
 });
 
 describe('The words beside these', () => {
-  it('asks before a raise only while changes wait', () => {
-    expect([asksFirst('manual', 'bypass', 0), asksFirst('manual', 'auto', 1), asksFirst('manual', 'accept_edits', 1), asksFirst('bypass', 'manual', 3), asksFirst('auto', 'auto', 1)]).toEqual([
-      false,
-      true,
-      true,
-      false,
-      false,
-    ]);
+  it('asks before a raise only where it lets waiting changes run', () => {
+    expect([
+      asksFirst('manual', 'bypass', 0),
+      asksFirst('manual', 'auto', 1),
+      asksFirst('manual', 'accept_edits', null),
+      asksFirst('bypass', 'manual', 3),
+      asksFirst('auto', 'auto', 1),
+    ]).toEqual([false, true, true, false, false]);
+  });
+
+  it('counts with the engine only where something waits and the mode goes up', async () => {
+    const quiet = await started(snapshot());
+    expect(await raiseAsks(quiet.app, 'manual', 'bypass')).toBe(false);
+    const s = await started(snapshot({ approvals: [approval(TASK, [removed('a')])] }));
+    expect(await raiseAsks(s.app, 'bypass', 'manual')).toBe(false);
+    expect([quiet.backend.modeWouldRun.mock.calls.length, s.backend.modeWouldRun.mock.calls.length]).toEqual([0, 0]);
+    expect(await raiseAsks(s.app, 'manual', 'auto')).toBe(false);
+    s.backend.modeWouldRun.mockResolvedValue(1);
+    expect(await raiseAsks(s.app, 'manual', 'auto')).toBe(true);
+    s.backend.modeWouldRun.mockRejectedValue({ code: 'failed', message: 'No count.' });
+    expect(await raiseAsks(s.app, 'manual', 'auto')).toBe(true);
+  });
+
+  it('says in one line what a mode still asks about', () => {
+    const line = (mode: string) => MODES.find((m) => m.value === mode)?.short;
+    expect(line('bypass')).toBe('Nothing asks, except the clipboard, screenshots and commands that would wipe a disk or your home folder.');
+    expect(line('accept_edits')).toBe('Most new and replaced files go ahead. Deleting and commands ask.');
   });
 
   it("says the state of an item of the AI's list in the chosen language's words", () => {

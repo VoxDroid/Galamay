@@ -30,9 +30,10 @@
   /** The paired browser's name alone, for a sentence. */
   const browserName = $derived(browserText(details?.client ? { browser: details.client.browser } : null));
   const other = $derived(s?.other_browser ?? null);
-  /** The self-check leads to where a line can be put right. */
+  /** The self-check leads to where a line can be put right: the sites are further down this page. */
   function go(to: Screen): void {
-    app.screen = to;
+    if (to === 'pairing') document.getElementById('sites-title')?.focus();
+    else app.screen = to;
   }
 
   let pageError = $state<string | null>(null);
@@ -360,7 +361,7 @@
           <dd><PathText value={app.dataDir} raw /></dd>
         </div>
       </dl>
-      <SelfCheck {app} {go} />
+      <SelfCheck {app} {go} without={['extension']} />
     </details>
   {/if}
 

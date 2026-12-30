@@ -241,6 +241,7 @@ describe('A question opened while a drawing had the focus', () => {
 describe('The settings', () => {
   it('take an answer to a mode switch that comes after the page was left: it only must not throw', async () => {
     const { app, backend } = await started(snapshot({ status: status({ mode: 'manual' }), approvals: [{ task: 't1', tab: 1, calls: [preview()] }] }));
+    backend.modeWouldRun.mockResolvedValue(1);
     const shown = render(SettingsScreen, { app, part: 'privacy' });
     await settle();
     await press(byTestId(shown.target, 'mode-auto'));

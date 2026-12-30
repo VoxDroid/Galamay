@@ -4,7 +4,7 @@
   // secrets, the web and the command rules.
   import type { AppState } from '../lib/state.svelte.ts';
   import type { ApprovalMode } from '../lib/types.ts';
-  import { ALWAYS_ASKS, EVERY_MODE, MODES, asksFirst } from '../lib/modes.ts';
+  import { ALWAYS_ASKS, EVERY_MODE, MODES, raiseAsks } from '../lib/modes.ts';
   import ModeConfirm from './ModeConfirm.svelte';
   import AccessSettings from './AccessSettings.svelte';
   import CommandRules from './CommandRules.svelte';
@@ -26,10 +26,10 @@
     const from = app.mode;
     if (from === null) return;
     modeError = null;
-    if (asksFirst(from, to, app.waitingCount)) {
-      // The radio shows the mode in force until the raise is confirmed.
-      (e.currentTarget as HTMLInputElement).checked = false;
-      showMode(from);
+    // The radio shows the mode in force until the new one is, or is confirmed.
+    (e.currentTarget as HTMLInputElement).checked = false;
+    showMode(from);
+    if (await raiseAsks(app, from, to)) {
       raising = to;
       return;
     }

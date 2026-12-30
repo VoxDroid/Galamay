@@ -519,10 +519,10 @@ describe('Answering a whole request at once', () => {
     backend.decide.mockRejectedValueOnce({ code: 'refused', message: 'That task has ended.' });
     click(button(target, 'deny-all'));
     await settle();
-    const batch = byTestId(target, 'batch');
-    expect(batch.textContent).toContain('That task has ended.');
-    click(buttonByText(batch, 'Dismiss'));
-    expect(batch.textContent).not.toContain('That task has ended.');
+    const said = byTestId(target, 'batch-error');
+    expect(said.textContent).toContain('That task has ended.');
+    click(buttonByText(said, 'Dismiss'));
+    expect(absent(target, 'batch-error')).toBe(true);
   });
 
   it('needs a hold when one of them deletes, and then sends them all', async () => {
