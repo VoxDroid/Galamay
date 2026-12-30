@@ -396,6 +396,13 @@ impl Core {
         self.confirmed(&chat);
     }
 
+    /// Whether a `say` to `chat` left something on it: it counts as one
+    /// Galamay wrote into, or a message to it may still go in.
+    pub(super) fn has_say_mark(&self, chat: &str) -> bool {
+        let data = &self.auto.store.data;
+        data.alone.contains_key(chat) || data.unconfirmed.contains(chat)
+    }
+
     /// The conversation `left` goes by `chat` now: what a `say` to it set,
     /// and one on its way, go with it.
     pub(super) fn carry_say(&mut self, left: &str, chat: &str) {

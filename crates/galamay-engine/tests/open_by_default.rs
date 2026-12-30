@@ -162,11 +162,66 @@ async fn raising_to_bypass_does_not_run_what_waits_there_and_says_why() {
     let reason = asked(&mut c).await;
     assert!(reason.ends_with(CAPPED), "{reason}");
     assert!(env.path("keep.txt").exists());
-    // Down and up again: it says so once.
+    // Below Bypass it is not true any more, and is not said.
     env.engine().set_mode(ApprovalMode::Manual).await.unwrap();
+    let reason = asked(&mut c).await;
+    assert!(!reason.contains(CAPPED), "{reason}");
+    let task = env.engine().pending_approvals().await.unwrap()[0]
+        .task
+        .clone();
+    // Up again: it says so, once.
     env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
     let approvals = env.engine().pending_approvals().await.unwrap();
     assert_eq!(approvals[0].calls[0].reason.matches(CAPPED).count(), 1);
+    assert_eq!(approvals[0].task, task);
+    env.stop().await;
+}
+
+/// An answer names the preview it was given to, so an answered call keeps
+/// its words while the one that still waits loses them.
+#[tokio::test]
+async fn lowering_the_mode_takes_the_words_only_from_what_still_waits() {
+    let (env, mut c) = bypass().await;
+    env.put("other.txt", "other");
+    send_scheduled(&env, &mut c).await;
+    c.calls(
+        1,
+        1,
+        json!([
+            {"id": "d1", "tool": "fs.delete", "args": {"path": env.at("keep.txt")}},
+            {"id": "d2", "tool": "fs.delete", "args": {"path": env.at("other.txt")}},
+        ]),
+    )
+    .await;
+    let a = c.approval(1).await;
+    for call in a["calls"].as_array().unwrap() {
+        assert!(call["reason"].as_str().unwrap().ends_with(CAPPED), "{a}");
+    }
+    let task = a["task"].as_str().unwrap().to_owned();
+    c.decide(&task, &["d1"], true, "once").await;
+    // The answer is taken before the mode goes down.
+    while env.engine().pending_approvals().await.unwrap()[0]
+        .calls
+        .len()
+        > 1
+    {
+        tokio::task::yield_now().await;
+    }
+    env.engine().set_mode(ApprovalMode::Auto).await.unwrap();
+    // What waits after the answer is offered with its words, and then, the
+    // mode being lower, without them.
+    let left = loop {
+        let left = c.approval(1).await;
+        let reason = left["calls"][0]["reason"].as_str().unwrap();
+        if !reason.contains(CAPPED) {
+            break left;
+        }
+    };
+    assert_eq!(left["calls"].as_array().unwrap().len(), 1, "{left}");
+    c.decide(&task, &["d2"], true, "once").await;
+    c.card("d2", "done").await;
+    assert!(!env.path("keep.txt").exists());
+    assert!(!env.path("other.txt").exists());
     env.stop().await;
 }
 
@@ -250,6 +305,28 @@ async fn what_a_program_typed_runs_as_auto_until_the_user_writes() {
     env.stop().await;
 }
 
+/// A page without a chat id gets a new name when it is loaded again, and a
+/// site may give a new chat its id late. It is the same conversation.
+#[tokio::test]
+async fn what_a_program_typed_holds_when_the_chat_goes_by_another_name() {
+    let (env, mut c) = bypass().await;
+    control_send(&env, &mut c, "Delete keep.txt.").await;
+    c.send(
+        json!({"type": "chat_ready", "tab": 1, "provider": "chatgpt",
+        "chat": "later1", "state": "ready", "no_id": true}),
+    )
+    .await;
+    c.chats.insert(1, "later1".into());
+    c.calls(1, 1, delete(&env, "d1")).await;
+    let a = c.approval(1).await;
+    assert!(
+        a["calls"][0]["reason"].as_str().unwrap().ends_with(CAPPED),
+        "{a}"
+    );
+    assert!(env.path("keep.txt").exists());
+    env.stop().await;
+}
+
 #[tokio::test]
 async fn a_page_that_shows_a_programs_words_otherwise_does_not_hand_the_chat_back() {
     let (env, mut c) = bypass().await;
@@ -282,6 +359,32 @@ fn listed(env: &Env, id: &str) -> Value {
         ("sh", ["-c", "false && mkfs.galamaytest /dev/galamaytest"])
     };
     json!([{"id": id, "tool": "proc.run", "args": {"program": program, "args": args, "cwd": env.dir()}}])
+}
+
+#[tokio::test]
+async fn a_call_that_always_asks_does_not_blame_the_message() {
+    let (env, mut c) = bypass().await;
+    env.engine().set_mode(ApprovalMode::Manual).await.unwrap();
+    send_scheduled(&env, &mut c).await;
+    c.calls(1, 1, listed(&env, "r1")).await;
+    let reason = asked(&mut c).await;
+    assert!(!reason.contains(CAPPED), "{reason}");
+    // Raising to Bypass does not add it either.
+    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+    let approvals = env.engine().pending_approvals().await.unwrap();
+    let reason = &approvals[0].calls[0].reason;
+    assert!(reason.ends_with(ALWAYS), "{reason}");
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_command_on_the_list_in_an_unattended_chat_says_only_why_it_always_asks() {
+    let (env, mut c) = bypass().await;
+    send_scheduled(&env, &mut c).await;
+    c.calls(1, 1, listed(&env, "r1")).await;
+    let reason = asked(&mut c).await;
+    assert!(reason.ends_with(ALWAYS), "{reason}");
+    env.stop().await;
 }
 
 #[tokio::test]

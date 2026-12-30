@@ -2350,7 +2350,9 @@ impl Core {
                                     auto_rule(mode, &p, &rules)
                                 };
                                 by_mode = by_mode || rule.is_some();
-                                if capped && !by_mode {
+                                // Said only where Bypass would have run it.
+                                if capped && !by_mode && mode_allows(ApprovalMode::Bypass, &pv, &p)
+                                {
                                     mapping::say_why_capped(&c.card_id, &mut p, &mut pv);
                                 }
                                 c.preview = Some(pv);
@@ -2825,12 +2827,21 @@ impl Core {
     /// running is not touched.
     fn take_back_by_mode(&mut self) {
         let rules = self.rules.clone();
+        let below = self.mode < ApprovalMode::Bypass;
         for (task_id, tab) in self.approving_tasks() {
             let mode = self.mode_for(tab);
             let (again, ids) = self
                 .tasks
                 .get_mut(&task_id)
-                .map(|task| decide_again(task, mode, &rules))
+                .map(|task| {
+                    let (mut again, mut ids) = decide_again(task, mode, &rules);
+                    if below {
+                        let unsaid = unexplain_waiting(task);
+                        again |= !unsaid.is_empty();
+                        ids.extend(unsaid);
+                    }
+                    (again, ids)
+                })
                 .unwrap_or_default();
             if ids.is_empty() {
                 continue;
@@ -5560,8 +5571,32 @@ fn explain_waiting(
     let mut changed = Vec::new();
     for c in task.batch.iter_mut().flat_map(|b| &mut b.calls) {
         let waits = c.offered && c.decision.is_none() && mode_decides(mode, c, rules).is_none();
+        // As when the batch was offered: only where Bypass would have run it.
         if let (true, Some(pv), Some(p)) = (waits, &mut c.preview, &mut c.plan)
+            && mode_allows(ApprovalMode::Bypass, pv, p)
             && mapping::say_why_capped(&c.card_id, p, pv)
+        {
+            changed.push((c.card_id.clone(), p.clone()));
+        }
+    }
+    for (id, plan) in &changed {
+        task.card_mut(id)
+            .into_iter()
+            .for_each(|card| mapping::apply_plan(card, plan));
+    }
+    changed.into_iter().map(|(id, _)| id).collect()
+}
+
+/// Takes the words of [`explain_waiting`] back out of each call of `task`
+/// that still waits, which are not true once the mode is below Bypass, and
+/// returns the ids of the cards that changed. A call already answered keeps
+/// the preview its answer names.
+fn unexplain_waiting(task: &mut Task) -> Vec<String> {
+    let mut changed = Vec::new();
+    for c in task.batch.iter_mut().flat_map(|b| &mut b.calls) {
+        let waits = c.offered && c.decision.is_none();
+        if let (true, Some(pv), Some(p)) = (waits, &mut c.preview, &mut c.plan)
+            && mapping::unsay_why_capped(&c.card_id, p, pv)
         {
             changed.push((c.card_id.clone(), p.clone()));
         }

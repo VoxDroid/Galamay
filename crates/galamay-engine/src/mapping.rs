@@ -191,6 +191,29 @@ pub(crate) fn say_why_capped(card_id: &str, plan: &mut Planned, preview: &mut Ca
     true
 }
 
+/// Takes [`CAPPED_WHY`] back out of a call that waits, once the mode is not
+/// Bypass any more, and signs the preview again. False when it was not said.
+pub(crate) fn unsay_why_capped(
+    card_id: &str,
+    plan: &mut Planned,
+    preview: &mut CallPreview,
+) -> bool {
+    let Some(reason) = plan.reason.strip_suffix(CAPPED_WHY) else {
+        return false;
+    };
+    let mut shorter = CallPreview {
+        reason: reason.trim_end().to_owned(),
+        ..preview.clone()
+    };
+    preview_token(card_id, &shorter)
+        .map(|token| {
+            shorter.preview = token;
+            plan.reason.clone_from(&shorter.reason);
+            *preview = shorter;
+        })
+        .is_some()
+}
+
 /// The card status for a plan verdict.
 pub(crate) fn plan_status(v: Verdict) -> CardStatus {
     match v {

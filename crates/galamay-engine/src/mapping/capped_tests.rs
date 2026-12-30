@@ -84,3 +84,17 @@ fn a_long_reason_makes_room_for_the_sentence() {
     assert_eq!(pv.reason, p.reason);
     assert_eq!(Some(pv.preview), preview_token("k", &pv));
 }
+
+#[test]
+fn the_sentence_is_taken_back_and_the_preview_signed_again() {
+    let (mut p, mut pv) = (plan("It asks."), preview("It asks."));
+    pv.preview = preview_token("k", &pv).unwrap();
+    let before = pv.clone();
+    assert!(say_why_capped("k", &mut p, &mut pv));
+    assert!(unsay_why_capped("k", &mut p, &mut pv));
+    assert_eq!(p.reason, "It asks.");
+    assert_eq!(pv, before);
+    // Nothing to take back: nothing changes.
+    assert!(!unsay_why_capped("k", &mut p, &mut pv));
+    assert_eq!(pv, before);
+}
