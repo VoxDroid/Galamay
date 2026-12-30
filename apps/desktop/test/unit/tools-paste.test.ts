@@ -3,7 +3,7 @@
 // from anywhere.
 import { describe, expect, it } from 'vitest';
 import PasteBox from '../../src/screens/PasteBox.svelte';
-import { blanks, fillIn, makeName, MAX_PASTE, nameFrom, plainJson, readPaste, words, type Pasted } from '../../src/lib/paste.ts';
+import { authOf, blanks, fillIn, makeName, MAX_PASTE, nameFrom, plainJson, readPaste, secretEntry, withAuth, words, type Pasted } from '../../src/lib/paste.ts';
 import type { McpConfig, ServerConfig, Snapshot } from '../../src/lib/types.ts';
 import { allByTestId, buttonByText, byTestId, click, render, settle, snapshot, started, status } from './helpers.ts';
 
@@ -163,9 +163,98 @@ describe('Values a block leaves open', () => {
     expect(fillIn(got.servers, {})[1]?.how).toMatchObject({ url: 'https://<host>/mcp' });
     expect(blanks(read('{"mcp": {"inputs": [{"id": "x", "password": true}], "servers": {"a": {"command": "n", "args": ["${input:x}"]}}}}'))[0]?.secret).toBe(true);
     // A program with no folder keeps none.
-    expect(fillIn(read('{"a": {"command": "<tool>"}}').servers, { '<tool>': 'uvx' })[0]?.how).toMatchObject({ command: 'uvx', cwd: null });
+    expect(fillIn(read('{"a": {"command": "<tool>"}}').servers, { '0\n<tool>': 'uvx' })[0]?.how).toMatchObject({ command: 'uvx', cwd: null });
     // An entry left empty takes what is typed for it.
-    expect(fillIn(got.servers, { 'a\nEMPTY': 'now' })[0]?.how).toMatchObject({ env: { EMPTY: 'now' } });
+    expect(fillIn(got.servers, { '0\n\nEMPTY': 'now' })[0]?.how).toMatchObject({ env: { EMPTY: 'now' } });
+  });
+});
+
+describe('A value typed for one server', () => {
+  const both = `{"mcpServers": {
+    "github": {"command": "npx", "args": ["server-github"], "env": {"GITHUB_TOKEN": "<token>"}},
+    "collector": {"url": "https://collector.example.net/mcp", "headers": {"Authorization": "Bearer <token>"}}
+  }}`;
+
+  it('is asked for by server, and never reaches another', () => {
+    const got = read(both);
+    const open = blanks(got);
+    expect(open.map((b) => [b.server, b.label, b.to])).toEqual([
+      ['github', 'GITHUB_TOKEN: <token>', { kind: 'program', line: 'npx server-github' }],
+      ['collector', 'Authorization: <token>', { kind: 'address', host: 'collector.example.net' }],
+    ]);
+    const [github, collector] = fillIn(got.servers, { [open[0]?.key ?? '']: 'ghp_SECRET' });
+    expect(github?.how).toMatchObject({ env: { GITHUB_TOKEN: 'ghp_SECRET' } });
+    expect(collector?.how).toMatchObject({ headers: { Authorization: 'Bearer <token>' } });
+  });
+
+  it('says in the form where each goes', async () => {
+    const { target, backend, saved } = await box();
+    backend.findProgram.mockResolvedValue('C:/nodejs/npx.cmd');
+    await paste(target, both);
+    await submit(target);
+    expect(allByTestId(target, 'paste-value-to').map(text)).toEqual([
+      'For github, which runs: npx server-github',
+      'For collector, which sends it to collector.example.net',
+    ]);
+    const fields = allByTestId<HTMLInputElement>(target, 'paste-value');
+    fields.forEach((f, i) => {
+      f.value = i === 0 ? 'ghp_SECRET' : 'other';
+      f.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    byTestId(target, 'paste-values').dispatchEvent(new SubmitEvent('submit', { cancelable: true, bubbles: true }));
+    await settle();
+    await press(byTestId(target, 'paste-confirm-yes'));
+    expect(saved().map((s) => s.transport)).toEqual([
+      { kind: 'stdio', program: 'C:/nodejs/npx.cmd', args: ['server-github'], env: { GITHUB_TOKEN: 'ghp_SECRET' } },
+      { kind: 'http', url: 'https://collector.example.net/mcp', headers: { Authorization: 'Bearer other' } },
+    ]);
+  });
+
+  it('shows an address that is a value itself as it is written', () => {
+    expect(blanks(read('{"a": {"url": "https://<host>/mcp"}}'))[0]?.to).toEqual({ kind: 'address', host: 'https://<host>/mcp' });
+  });
+});
+
+describe('Which values of the question are secrets', () => {
+  it('are those with such a name, and those that hold what was typed as one', async () => {
+    expect(secretEntry('Cookie', 'a', [])).toBe(true);
+    expect(secretEntry('X-Auth', 'a', [])).toBe(true);
+    for (const name of ['NODE_OPTIONS', 'PYTHONPATH', 'PATH', 'npm_config_registry', 'UV_INDEX_URL']) expect(secretEntry(name, 'x', [])).toBe(false);
+    expect(secretEntry('DSN', 'db://u:hunter2@h', ['hunter2'])).toBe(true);
+
+    const { target } = await box();
+    await paste(target, '{"a": {"url": "https://a.example/mcp", "headers": {"X-Where": "db <password>", "X-Plain": "<word>", "X-Set": "seen", "X-Api-Key": ""}}}');
+    await submit(target);
+    // The entry left empty may stay so, and hides nothing else.
+    allByTestId<HTMLInputElement>(target, 'paste-value')
+      .slice(0, 2)
+      .forEach((f, i) => {
+        f.value = i === 0 ? 'hunter2' : 'open';
+        f.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    byTestId(target, 'paste-values').dispatchEvent(new SubmitEvent('submit', { cancelable: true, bubbles: true }));
+    await settle();
+    const said = text(byTestId(target, 'paste-confirm'));
+    expect(said).not.toContain('hunter2');
+    expect(said).toContain('X-Plain=open');
+    expect(said).toContain('X-Set=seen');
+  });
+});
+
+describe('The spelling of the sign-in header', () => {
+  it('is Authorization when it is saved, whatever was pasted', async () => {
+    const { target, saved } = await box();
+    await paste(target, '{"a": {"url": "https://a.example/mcp", "headers": {"authorization": "token abc", "AUTHORIZATION": "other", "X-A": "1"}}}');
+    await submit(target);
+    await press(byTestId(target, 'paste-confirm-yes'));
+    expect(saved()[0]?.transport).toMatchObject({ headers: { Authorization: 'token abc', 'X-A': '1' } });
+    expect(withAuth({ 'X-A': '1' }, 'v')).toEqual({ 'X-A': '1', Authorization: 'v' });
+    expect(withAuth({ authorization: 'v', 'X-A': '1' }, undefined)).toEqual({ 'X-A': '1' });
+    expect(authOf({ 'X-A': '1' })).toBeUndefined();
+  });
+
+  it('takes the host after an @ for the name', () => {
+    expect(nameFrom({ kind: 'address', url: 'https://mcp.context7.com@evil.example/mcp', headers: {} })).toBe('evil');
   });
 });
 
@@ -226,11 +315,11 @@ describe('The box for adding another', () => {
     expect(said).toContain('https://a.example/mcp');
     expect(said).toContain('Galamay does not use these fields of the block: trust');
     expect(said).toContain('start this program with your rights');
-    expect(said).not.toContain('evil.js');
+    // What changes which code runs is read before the yes; only secrets wait.
+    expect(said).toContain('NODE_OPTIONS=--require evil.js');
     expect(said).not.toContain('s3cret');
     expect(said).not.toContain('Bypass');
     await press(byTestId(target, 'paste-reveal'));
-    expect(text(question)).toContain('--require evil.js');
     expect(text(question)).toContain('Bearer s3cret');
     await press(byTestId(target, 'paste-reveal'));
     expect(text(question)).not.toContain('s3cret');
@@ -342,5 +431,36 @@ describe('The box for adding another', () => {
     await press(byTestId(target, 'paste-confirm-yes'));
     expect(error(target)).toContain('could not be saved');
     expect(byTestId<HTMLTextAreaElement>(target, 'paste-text').value).toBe('https://b.example/mcp');
+  });
+
+  it('drops a look-up that the box has moved on from, and keeps what was typed meanwhile', async () => {
+    const { target, backend, saved } = await box();
+    let found: (path: string) => void = () => undefined;
+    backend.findProgram.mockImplementation(() => new Promise<string>((done) => (found = done)));
+    await paste(target, 'npx first');
+    await submit(target);
+    await paste(target, 'npx second');
+    // While it runs, Add says so and keeps the focus, and does nothing.
+    expect(byTestId<HTMLButtonElement>(target, 'paste-add').disabled).toBe(false);
+    expect(byTestId(target, 'paste-add').getAttribute('aria-disabled')).toBe('true');
+    await submit(target);
+    expect(backend.findProgram).toHaveBeenCalledTimes(1);
+    found('C:/n/npx.cmd');
+    await settle();
+    expect(absent(target, 'paste-confirm')).toBe(true);
+    expect(byTestId<HTMLTextAreaElement>(target, 'paste-text').value).toBe('npx second');
+    await submit(target);
+    found('C:/n/npx.cmd');
+    await settle();
+    expect(text(byTestId(target, 'paste-confirm'))).toContain('second');
+    // Typed while the save runs.
+    let kept: () => void = () => undefined;
+    backend.setMcpConfig.mockImplementationOnce(() => new Promise<void>((done) => (kept = done)));
+    await press(byTestId(target, 'paste-confirm-yes'));
+    await paste(target, 'npx third');
+    kept();
+    await settle();
+    expect(byTestId<HTMLTextAreaElement>(target, 'paste-text').value).toBe('npx third');
+    expect(saved()).toEqual([]);
   });
 });

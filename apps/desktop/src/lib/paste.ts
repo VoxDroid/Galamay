@@ -25,15 +25,19 @@ export interface Pasted {
   unused: string[];
 }
 
-/** A value the block left for the person to fill in. */
+/** A value the block left for the person to fill in, for one server only. */
 export interface Blank {
-  /** The text that stands for it, or the name of an entry left empty. */
+  /** Which server, and the text that stands for it or the entry left empty. */
   key: string;
   /** What to call it. */
   label: string;
   secret: boolean;
   /** An entry left empty may stay so. */
   optional: boolean;
+  /** The server it is for, as the block names it. */
+  server: string;
+  /** Where it goes: the host it is sent to, or the command line it is given to. */
+  to: { kind: 'address'; host: string } | { kind: 'program'; line: string };
 }
 
 export type Read = { servers: Pasted[]; inputs: Record<string, { label: string; secret: boolean }> } | { error: string };
@@ -42,6 +46,26 @@ export type Read = { servers: Pasted[]; inputs: Record<string, { label: string; 
 export const MAX_PASTE = 100_000;
 
 const SECRET = /token|key|secret|passw|credential|\bpat\b|authorization|x{6}/iu;
+
+/** Names whose values are not shown before they are asked for. */
+const HIDDEN = new RegExp(`${SECRET.source}|cookie|auth`, 'iu');
+
+/** Whether an entry's or header's value is a secret: by its name, or because it holds one that was typed as such. */
+export const secretEntry = (name: string, value: string, typed: readonly string[]): boolean => HIDDEN.test(name) || typed.some((t) => value.includes(t));
+
+const isAuth = (name: string): boolean => name.toLowerCase() === 'authorization';
+
+/** The Authorization header, however its name is written. */
+export const authOf = (headers: Record<string, string>): string | undefined => Object.entries(headers).find(([name]) => isAuth(name))?.[1];
+
+/** The headers with `value` as their one Authorization, under that spelling, or with none. */
+export function withAuth(headers: Record<string, string>, value: string | undefined): Record<string, string> {
+  const all = Object.entries(headers);
+  const at = all.findIndex(([name]) => isAuth(name));
+  const out = all.filter(([name]) => !isAuth(name));
+  if (value !== undefined) out.splice(at < 0 ? out.length : at, 0, ['Authorization', value]);
+  return Object.fromEntries(out);
+}
 
 const record = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
@@ -122,7 +146,8 @@ const stem = (file: string): string => file.replace(/\.(?:exe|cmd|bat|com|js|cjs
 /** A short name for a program or an address that came without one. */
 export function nameFrom(how: Pasted['how']): string {
   if (how.kind === 'address') {
-    const host = /^[a-z]+:\/\/(\[[^\]]*\]|[^/?#:]+)/iu.exec(how.url)?.[1] ?? '';
+    // What stands before an @ is a name to sign in with, not the host.
+    const host = /^[a-z]+:\/\/(?:[^/?#]*@)?(\[[^\]]*\]|[^/?#:]+)/iu.exec(how.url)?.[1] ?? '';
     if (host === 'localhost' || /^[\d.]+$|^\[/u.test(host)) return 'local';
     const parts = host.split('.');
     return parts.slice(0, -1).find((p) => !['mcp', 'api', 'www'].includes(p)) ?? host;
@@ -260,30 +285,46 @@ function texts(how: Pasted['how']): { entry: string; text: string }[] {
   return [{ entry: '', text: how.command }, ...how.args.map((text) => ({ entry: '', text })), { entry: '', text: how.cwd ?? '' }, ...named(how.env)];
 }
 
-const emptyKey = (server: string, entry: string): string => `${server}\n${entry}`;
+// Each server has its own keys: what is typed for one never reaches another.
+const askedKey = (server: number, placeholder: string): string => `${String(server)}\n${placeholder}`;
+const emptyKey = (server: number, entry: string): string => `${String(server)}\n\n${entry}`;
+
+function goesTo(how: Pasted['how']): Blank['to'] {
+  if (how.kind === 'program') return { kind: 'program', line: [how.command, ...how.args].join(' ') };
+  return { kind: 'address', host: URL.canParse(how.url) ? new URL(how.url).host : how.url };
+}
 
 /** What has to be filled in before the servers can be saved. */
 export function blanks(read: Extract<Read, { servers: Pasted[] }>): Blank[] {
-  const out = new Map<string, Blank>();
-  for (const s of read.servers) {
+  return read.servers.flatMap((s, i) => {
+    const goes = { server: s.name, to: goesTo(s.how) };
+    /** Each placeholder, with the entries it stands in. */
+    const found = new Map<string, Set<string>>();
+    const empty: Blank[] = [];
     for (const { entry, text } of texts(s.how)) {
-      for (const [key] of text.matchAll(PLACEHOLDER)) {
-        const said = read.inputs[key];
-        const label = said?.label ?? (entry ? `${entry}: ${key}` : key);
-        out.set(key, { key, label, secret: said?.secret === true || SECRET.test(label), optional: false });
+      for (const [placeholder] of text.matchAll(PLACEHOLDER)) {
+        const entries = found.get(placeholder) ?? new Set<string>();
+        if (entry) entries.add(entry);
+        found.set(placeholder, entries);
       }
-      if (entry && text === '') out.set(emptyKey(s.name, entry), { key: emptyKey(s.name, entry), label: entry, secret: SECRET.test(entry), optional: true });
+      if (entry && text === '') empty.push({ key: emptyKey(i, entry), label: entry, secret: SECRET.test(entry), optional: true, ...goes });
     }
-  }
-  return [...out.values()];
+    const asked = [...found].map(([placeholder, entries]): Blank => {
+      const said = read.inputs[placeholder];
+      const label = said?.label ?? (entries.size > 0 ? `${[...entries].join(', ')}: ${placeholder}` : placeholder);
+      const secret = said?.secret === true || [label, ...entries].some((x) => SECRET.test(x));
+      return { key: askedKey(i, placeholder), label, secret, optional: false, ...goes };
+    });
+    return [...asked, ...empty];
+  });
 }
 
 /** The servers with what was typed put in. */
 export function fillIn(servers: Pasted[], answers: Record<string, string>): Pasted[] {
-  return servers.map((s) => {
-    const put = (text: string): string => text.replace(PLACEHOLDER, (key) => answers[key] ?? key);
+  return servers.map((s, i) => {
+    const put = (text: string): string => text.replace(PLACEHOLDER, (placeholder) => answers[askedKey(i, placeholder)] ?? placeholder);
     const all = (r: Record<string, string>): Record<string, string> =>
-      Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v === '' ? (answers[emptyKey(s.name, k)] ?? '') : put(v)]));
+      Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v === '' ? (answers[emptyKey(i, k)] ?? '') : put(v)]));
     const how: Pasted['how'] =
       s.how.kind === 'address'
         ? { kind: 'address', url: put(s.how.url), headers: all(s.how.headers) }
