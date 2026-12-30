@@ -2,9 +2,9 @@
   // The folders the AI works in. Each is one of three: Everything (read,
   // change and run commands), Files only, or Look only. Picking a folder
   // grants it at once as Everything, and its row is the answer. A folder that
-  // is listed already is never changed by picking or dropping it: its row is
-  // pointed at instead. A dropped folder is asked about first, as dropping is
-  // easy to do by accident.
+  // has a grant already keeps what was chosen for it when it is picked or
+  // dropped again: its row is pointed at instead. A dropped folder is asked
+  // about first, as dropping is easy to do by accident.
   import type { AppState, Result } from '../lib/state.svelte.ts';
   import type { ProcessInfo, ScopeView } from '../lib/types.ts';
   import Glyph from '../lib/components/Glyph.svelte';
@@ -63,11 +63,8 @@
 
   const busy = $derived(app.busy.has('folders'));
 
-  function slashed(p: string): string {
-    return p.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
-  }
-
-  const listed = (path: string): ScopeView | undefined => app.scopes.find((s) => slashed(s.path) === slashed(path));
+  const trimmed = (p: string): string => p.replaceAll('\\', '/').replace(/\/+$/, '');
+  const slashed = (p: string): string => trimmed(p).toLowerCase();
 
   /** The AI's programs that run now with their folder inside this one. */
   function runningIn(folder: string): ProcessInfo[] {
@@ -92,17 +89,17 @@
     pointAt(path);
   }
 
-  /** Grants a folder as Everything, unless it is listed already. */
+  /**
+   * Grants a folder as Everything. The app decides whether it has a grant
+   * already, by the folder itself and not by its path: that one keeps what was
+   * chosen for it, one made again under a listed path is refused, and one that
+   * was moved is listed where it is now.
+   */
   async function add(path: string): Promise<boolean> {
     error = null;
     note = null;
     here = null;
     added = null;
-    const known = listed(path);
-    if (known) {
-      already(known.path);
-      return true;
-    }
     const before = new Set(app.scopes.map((s) => s.path));
     const granted: ScopeView[] = [];
     const r = await app.addFolder(path, 'read_write', (s) => granted.push(s));
@@ -111,7 +108,6 @@
       return false;
     }
     for (const s of granted) {
-      // The app knows a folder under another spelling of its path.
       if (before.has(s.path)) already(s.path);
       else {
         added = s.path;
@@ -152,18 +148,15 @@
     }
   }
 
-  // A dropped folder is asked about; one that is listed already needs no question.
+  // A dropped folder is asked about. One under a listed path needs no
+  // question: adding it cannot grant anything new. The case counts, as two
+  // folders may differ in nothing else.
   $effect(() => {
     const dropped = app.droppedFolder;
     if (dropped === null) return;
     untrack(() => {
-      const known = listed(dropped);
-      if (known) {
-        app.droppedFolder = null;
-        already(known.path);
-      } else {
-        refocus(() => notNowButton);
-      }
+      if (app.scopes.some((s) => trimmed(s.path) === trimmed(dropped))) void addDropped(dropped);
+      else refocus(() => notNowButton);
     });
   });
 
@@ -183,6 +176,21 @@
     notNow();
   }
 
+  /** The keys that would change the choice of a closed list at once. */
+  const STEPS = /^(?:Arrow(?:Up|Down|Left|Right)|Page(?:Up|Down)|Home|End)$/;
+
+  /** Opens the list for them instead: a level is in force once it is chosen, not passed by. */
+  function openInstead(e: KeyboardEvent & { currentTarget: HTMLSelectElement }): void {
+    const letter = e.key.length === 1 && e.key !== ' ';
+    if (e.altKey || e.ctrlKey || e.metaKey || !(letter || STEPS.test(e.key))) return;
+    e.preventDefault();
+    try {
+      e.currentTarget.showPicker();
+    } catch {
+      // An engine that cannot open it from here still does with Enter or Space.
+    }
+  }
+
   function choose(s: ScopeView, e: Event): void {
     const box = e.currentTarget as HTMLSelectElement;
     const to = box.value as Level;
@@ -196,17 +204,11 @@
     else void apply(s, to, false);
   }
 
-  async function setLevel(s: ScopeView, to: Level): Promise<Result> {
+  /** One step each, so that no other level is ever in force in between. */
+  function setLevel(s: ScopeView, to: Level): Promise<Result> {
     if (to === 'look') return app.setFolderAccess(s.path, 'read');
-    const raise = s.access === 'read';
-    if (raise) {
-      const raised = await app.setFolderAccess(s.path, 'read_write');
-      if (!raised.ok) return raised;
-    }
-    const r = await app.setCommands(s.path, to === 'everything');
-    // Raising may turn commands on by itself: never leave more than was asked for.
-    if (!r.ok && raise && to === 'files') await app.setFolderAccess(s.path, 'read');
-    return r;
+    if (s.access === 'read') return app.setFolderAccess(s.path, 'read_write', to === 'everything');
+    return app.setCommands(s.path, to === 'everything');
   }
 
   async function apply(s: ScopeView, to: Level, stopThem: boolean): Promise<void> {
@@ -290,11 +292,11 @@
 
   {#if app.droppedFolder !== null}
     {@const dropped = app.droppedFolder}
-    <div class="dropped raised reach" data-testid="dropped" bind:this={dropBox}>
-      <PathText value={dropped} raw />
+    <div class="dropped raised reach" role="group" aria-label={tr('Add this folder?')} data-testid="dropped" bind:this={dropBox}>
+      <div id="dropped-path"><PathText value={dropped} raw /></div>
       <div class="actions">
-        <button type="button" class="btn btn-ink" data-testid="dropped-add" disabled={busy} onclick={() => void addDropped(dropped)}>{tr('Add')}</button>
-        <button type="button" class="btn btn-outline" data-testid="dropped-not-now" bind:this={notNowButton} onclick={notNow}>{tr('Not now')}</button>
+        <button type="button" class="btn btn-ink" data-testid="dropped-add" aria-describedby="dropped-path" disabled={busy} onclick={() => void addDropped(dropped)}>{tr('Add')}</button>
+        <button type="button" class="btn btn-outline" data-testid="dropped-not-now" aria-describedby="dropped-path" bind:this={notNowButton} onclick={notNow}>{tr('Not now')}</button>
       </div>
     </div>
   {/if}
@@ -318,7 +320,7 @@
               {#if !s.exists}
                 <p class="sm missing" data-testid="folder-missing">
                   <Glyph name="failed" size={16} />
-                  <span><Tr text="<b>Missing.</b> Add it again when it is back.">{#snippet b(words)}<span class="strong">{words}</span>{/snippet}</Tr></span>
+                  <span><Tr text="<b>Missing.</b> If it moved, add it again where it is now.">{#snippet b(words)}<span class="strong">{words}</span>{/snippet}</Tr></span>
                 </p>
               {/if}
             </div>
@@ -330,6 +332,7 @@
                     aria-label={tr('What the AI may do in {name}', { name: nameOf(s.path) })}
                     disabled={busy || app.busy.has(`commands:${s.path}`) || asking !== null}
                     onchange={(e) => choose(s, e)}
+                    onkeydown={openInstead}
                     {@attach shows(levelOf(s))}
                   >
                     <option value="everything">{tr('Everything: files and commands')}</option>

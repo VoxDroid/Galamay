@@ -249,13 +249,16 @@ AI works in these folders. Commands can reach the whole computer." **Add a
 folder** opens the system's folder picker (**Type a path** takes a location),
 and the folder is granted at once, read and write; the engine turns commands
 on in a new grant. Each row has one choice of three: **Everything** (read,
-change and run commands), **Files only** and **Look only**. A folder that is
-listed already is never changed by picking or dropping it, however its path
-is spelled: the row says "Already here." A folder dropped on the window is
-asked about first (**Add**, **Not now**). Going down to Files only or Look
+change and run commands), **Files only** and **Look only**. A folder that has
+a grant already keeps what was chosen for it when it is picked or dropped
+again, however its path is spelled: the row says "Already here." One that was
+moved is listed where it is now; a new folder under a listed path is refused
+until the old entry is removed. The arrow and letter keys open a row's list,
+so a level is in force only once it is chosen. A folder dropped on the window
+is asked about first (**Add**, **Not now**). Going down to Files only or Look
 only while programs the AI started run in the folder asks: **Change and stop
 them**, **Change, keep them running**, or Cancel. A folder that is not there
-any more says "Missing." and can be removed. The places that stay blocked are
+any more says "Missing." and can be removed, or added again where it is now. The places that stay blocked are
 behind **What stays blocked**.
 
 An approval for a command (`risk` `run`) says "Run a command.", the same

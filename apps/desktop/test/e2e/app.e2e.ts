@@ -838,10 +838,7 @@ describe('History after the app restarts', () => {
     const ext = await Extension.connect(port);
     await ext.hello(linkKey);
     await tab(b, 'folders');
-    await (await byTestId(b, 'typed-path')).setValue(fwd(dirs.root));
-    await clickTestId(b, 'typed-next');
-    await b.$('input[value="read_write"]').click();
-    await clickTestId(b, 'grant');
+    await addByPath(b, fwd(dirs.root));
     await byTestId(b, 'folder-row');
 
     // One task that finishes, one left waiting for an answer.

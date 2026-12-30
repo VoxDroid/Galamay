@@ -80,7 +80,8 @@ export interface Backend {
   stopWatch(id: string): Promise<void>;
   pickFolder(): Promise<string | null>;
   addFolder(path: string, access: Access): Promise<ScopeView>;
-  setFolderAccess(path: string, access: Access): Promise<ScopeView>;
+  /** With `commands`, a change to read and write sets them in the same step. */
+  setFolderAccess(path: string, access: Access, commands?: boolean): Promise<ScopeView>;
   removeFolder(path: string): Promise<ScopeRemoval>;
   /** What removing a folder would change; changes nothing. */
   folderRemoval(path: string): Promise<ScopeRemoval>;
@@ -323,7 +324,7 @@ export const tauriBackend: Backend = {
   stopWatch: (id) => call('stop_watch', { id }),
   pickFolder: () => call('pick_folder'),
   addFolder: (path, access) => call('add_folder', { path, access }),
-  setFolderAccess: (path, access) => call('set_folder_access', { path, access }),
+  setFolderAccess: (path, access, commands) => call('set_folder_access', { path, access, commands }),
   removeFolder: (path) => call('remove_folder', { path }),
   folderRemoval: (path) => call('folder_removal', { path }),
   modeWouldRun: (mode) => call('mode_would_run', { mode }),

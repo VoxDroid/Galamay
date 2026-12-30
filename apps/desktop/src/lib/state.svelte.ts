@@ -882,7 +882,7 @@ export class AppState {
     );
   }
 
-  /** Grants a folder; `report` is the grant as the app has it, unchanged when the folder was listed already. */
+  /** Grants a folder; `report` is the grant as the app has it. A folder that had one keeps what was chosen for it. */
   addFolder(path: string, access: Access, report: (granted: ScopeView) => void = () => undefined): Promise<Result> {
     return this.guarded('folders', async () => {
       report(await this.backend.addFolder(path, access));
@@ -891,10 +891,10 @@ export class AppState {
     });
   }
 
-  setFolderAccess(path: string, access: Access): Promise<Result> {
+  setFolderAccess(path: string, access: Access, commands?: boolean): Promise<Result> {
     return this.guarded('folders', async () => {
       try {
-        await this.backend.setFolderAccess(path, access);
+        await this.backend.setFolderAccess(path, access, commands);
       } finally {
         this.invalidate('scopes');
         await this.flush();

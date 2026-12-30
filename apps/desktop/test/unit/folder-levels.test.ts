@@ -35,7 +35,7 @@ async function kept(first: ScopeView[] = [], over: Partial<Snapshot> = {}) {
   };
   s.backend.scopes.mockImplementation(() => Promise.resolve(folders));
   s.backend.addFolder.mockImplementation((path, access) => Promise.resolve(put(path, { access, commands: access === 'read_write' })));
-  s.backend.setFolderAccess.mockImplementation((path, access) => Promise.resolve(put(path, { access, commands: access === 'read_write' })));
+  s.backend.setFolderAccess.mockImplementation((path, access, commands) => Promise.resolve(put(path, { access, commands: commands ?? access === 'read_write' })));
   s.backend.setCommands.mockImplementation((path, commands) => Promise.resolve(put(path, { commands })));
   const shown = render(FoldersScreen, { app: s.app });
   await settle();
@@ -137,21 +137,40 @@ describe('Folders', () => {
     expect(absent(target, 'typed-path')).toBe(true);
   });
 
-  it('never changes a folder that is listed: it says so and points at its row', async () => {
+  it('says a folder that has a grant already is here, however it is spelled, and points at its row', async () => {
     const { backend, target } = await kept([scope({ path: DIR })]);
+    // The app answers with the grant the folder has.
+    backend.addFolder.mockResolvedValue(scope({ path: DIR }));
     backend.pickFolder.mockResolvedValueOnce('c:\\users\\me\\projects\\');
     await press(byTestId(target, 'pick-folder'));
-    expect(backend.addFolder).not.toHaveBeenCalled();
+    expect(backend.addFolder).toHaveBeenCalledWith('c:\\users\\me\\projects\\', 'read_write');
     expect(text(byTestId(target, 'folder-here'))).toBe('Already here.');
     expect(document.activeElement).toBe(level(target));
     expect(level(target).value).toBe('look');
-
-    // The app knows it under a spelling the window cannot compare.
-    backend.addFolder.mockResolvedValueOnce(scope({ path: DIR }));
-    await typePath(target, 'C:/Users/me/PROJEC~1');
-    expect(backend.addFolder).toHaveBeenCalledWith('C:/Users/me/PROJEC~1', 'read_write');
-    expect(text(byTestId(target, 'folder-here'))).toBe('Already here.');
     expect(text(byTestId(target, 'folder-added'))).toBe('');
+  });
+
+  it('shows why a folder made again under a listed path was not added', async () => {
+    const { backend, target } = await kept([scope({ path: DIR })]);
+    const stale = { code: 'refused', message: 'It is still listed. Remove that grant first, then grant this folder.' };
+    backend.addFolder.mockRejectedValueOnce(stale);
+    backend.pickFolder.mockResolvedValueOnce(DIR);
+    await press(byTestId(target, 'pick-folder'));
+    expect(absent(target, 'folder-here')).toBe(true);
+    closeFailure(target, 'Remove that grant first');
+  });
+
+  it('lists a folder that was moved where it is now', async () => {
+    const { backend, target } = await screen({ scopes: [scope({ path: DIR, exists: false })] });
+    const moved = scope({ path: 'D:/Projects' });
+    backend.addFolder.mockResolvedValueOnce(moved);
+    backend.scopes.mockResolvedValue([moved]);
+    backend.pickFolder.mockResolvedValueOnce('D:/Projects');
+    await press(byTestId(target, 'pick-folder'));
+    expect(backend.addFolder).toHaveBeenCalledWith('D:/Projects', 'read_write');
+    expect(allByTestId(target, 'folder-row')).toHaveLength(1);
+    expect(absent(target, 'folder-missing')).toBe(true);
+    expect(text(byTestId(target, 'folder-added'))).toBe('Projects was added.');
   });
 });
 
@@ -198,12 +217,72 @@ describe('A dropped folder', () => {
     expect(absent(target, 'dropped')).toBe(true);
   });
 
-  it('needs no question when it is listed already', async () => {
-    const { app, backend, target } = await drop(DIR, [scope({ path: DIR })]);
-    expect(app.droppedFolder).toBeNull();
-    expect(absent(target, 'dropped')).toBe(true);
-    expect(text(byTestId(target, 'folder-here'))).toBe('Already here.');
+  it('says what it asks about to whoever cannot see it', async () => {
+    const { target } = await drop(DIR);
+    const box = byTestId(target, 'dropped');
+    expect(box.getAttribute('role')).toBe('group');
+    expect(box.getAttribute('aria-label')).toBe('Add this folder?');
+    for (const id of ['dropped-add', 'dropped-not-now']) {
+      const described = byTestId(box, id).getAttribute('aria-describedby') as string;
+      expect(text(box.querySelector(`#${described}`))).toContain(DIR);
+    }
+  });
+
+  it('needs no question under a listed path, and the app says what became of it', async () => {
+    const first = [scope({ path: DIR })];
+    const s = await kept(first);
+    s.backend.addFolder.mockResolvedValueOnce(scope({ path: DIR }));
+    s.backend.emit({ kind: 'dropped', path: 'C:\\Users\\me\\Projects\\' });
+    await settle();
+    expect(s.app.droppedFolder).toBeNull();
+    expect(absent(s.target, 'dropped')).toBe(true);
+    expect(s.backend.addFolder).toHaveBeenCalledWith('C:\\Users\\me\\Projects\\', 'read_write');
+    expect(text(byTestId(s.target, 'folder-here'))).toBe('Already here.');
+    // Made again under that path: the refusal is shown.
+    s.backend.addFolder.mockRejectedValueOnce(refused);
+    s.backend.emit({ kind: 'dropped', path: DIR });
+    await settle();
+    closeFailure(s.target);
+  });
+
+  it('is asked about when only the case of the listed path matches', async () => {
+    const { app, backend, target } = await drop('C:/Users/me/projects', [scope({ path: DIR })]);
+    expect(app.droppedFolder).toBe('C:/Users/me/projects');
+    expect(absent(target, 'dropped')).toBe(false);
     expect(backend.addFolder).not.toHaveBeenCalled();
+  });
+});
+
+describe('The keys on a folder\'s level', () => {
+  const key = (el: Element, name: string, over: KeyboardEventInit = {}): boolean => {
+    const e = new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true, ...over });
+    el.dispatchEvent(e);
+    return e.defaultPrevented;
+  };
+
+  it('open the list where they would have changed the choice at once', async () => {
+    const { target } = await screen({ scopes: [scope({ path: DIR })] });
+    const select = level(target);
+    const open = vi.fn();
+    select.showPicker = open;
+    const changing = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End', 'f', 'E'];
+    for (const name of changing) expect(key(select, name), name).toBe(true);
+    expect(open).toHaveBeenCalledTimes(changing.length);
+    // What opens or leaves the list, and shortcuts, are left to the browser.
+    for (const name of ['Enter', ' ', 'Tab', 'Escape', 'F4']) expect(key(select, name), name).toBe(false);
+    for (const held of [{ altKey: true }, { ctrlKey: true }, { metaKey: true }]) expect(key(select, 'ArrowDown', held)).toBe(false);
+    expect(open).toHaveBeenCalledTimes(changing.length);
+  });
+
+  it('change nothing where the list cannot be opened from a key', async () => {
+    const { backend, target } = await screen({ scopes: [scope({ path: DIR })] });
+    const select = level(target);
+    select.showPicker = () => {
+      throw new DOMException('Not allowed', 'NotAllowedError');
+    };
+    expect(key(select, 'ArrowUp')).toBe(true);
+    expect(select.value).toBe('look');
+    expect(backend.setFolderAccess).not.toHaveBeenCalled();
   });
 });
 
@@ -217,40 +296,35 @@ describe('The level of a folder', () => {
     expect(backend.setFolderAccess).not.toHaveBeenCalled();
     expect(level(target).value).toBe('files');
     await pickLevel(level(target), 'look');
-    expect(backend.setFolderAccess).toHaveBeenLastCalledWith(DIR, 'read');
+    expect(backend.setFolderAccess).toHaveBeenLastCalledWith(DIR, 'read', undefined);
     expect(level(target).value).toBe('look');
+    // Up from Look only in one step: commands are never on unless chosen.
+    backend.setCommands.mockClear();
     await pickLevel(level(target), 'files');
-    expect(backend.setFolderAccess).toHaveBeenLastCalledWith(DIR, 'read_write');
-    expect(backend.setCommands).toHaveBeenLastCalledWith(DIR, false);
+    expect(backend.setFolderAccess).toHaveBeenLastCalledWith(DIR, 'read_write', false);
+    expect(backend.setCommands).not.toHaveBeenCalled();
     expect(level(target).value).toBe('files');
     await pickLevel(level(target), 'everything');
     expect(backend.setCommands).toHaveBeenLastCalledWith(DIR, true);
     await pickLevel(level(target), 'look');
     await pickLevel(level(target), 'everything');
+    expect(backend.setFolderAccess).toHaveBeenLastCalledWith(DIR, 'read_write', true);
     expect(level(target).value).toBe('everything');
     expect(absent(target, 'level-confirm')).toBe(true);
     expect(absent(target, 'folders-note')).toBe(true);
     expect(document.activeElement).toBe(level(target));
   });
 
-  it('says why it could not change, and never leaves more than was asked for', async () => {
+  it('says why it could not change, and shows the level still in force', async () => {
     const { backend, target } = await kept([scope({ path: DIR })]);
-    const elevated = { code: 'refused', message: 'Galamay runs with administrator rights, so it runs no commands.' };
     backend.setFolderAccess.mockRejectedValueOnce(refused);
     await pickLevel(level(target), 'everything');
-    expect(backend.setCommands).not.toHaveBeenCalled();
-    closeFailure(target);
-    // Raised, but commands stay refused: Everything was asked for, Files only is less.
-    backend.setCommands.mockRejectedValueOnce(elevated);
-    await pickLevel(level(target), 'everything');
-    expect(backend.setFolderAccess).toHaveBeenLastCalledWith(DIR, 'read_write');
-    closeFailure(target, 'runs no commands');
-    await pickLevel(level(target), 'look');
-    // Raising turned commands on and they could not be turned off: back to Look only.
-    backend.setCommands.mockRejectedValueOnce(refused);
-    await pickLevel(level(target), 'files');
-    expect(backend.setFolderAccess).toHaveBeenLastCalledWith(DIR, 'read');
     expect(level(target).value).toBe('look');
+    closeFailure(target);
+    await pickLevel(level(target), 'files');
+    backend.setCommands.mockRejectedValueOnce(refused);
+    await pickLevel(level(target), 'everything');
+    expect(level(target).value).toBe('files');
     closeFailure(target);
   });
 
@@ -325,10 +399,11 @@ describe('What the window keeps of folders', () => {
 describe('A listed folder', () => {
   it('that is gone says Missing and can only be removed', async () => {
     const { target } = await screen({ scopes: [scope({ path: 'C:/Users/me/Gone', exists: false })] });
-    expect(text(byTestId(target, 'folder-missing'))).toBe('Missing. Add it again when it is back.');
+    expect(text(byTestId(target, 'folder-missing'))).toBe('Missing. If it moved, add it again where it is now.');
     expect(absent(target, 'folder-level')).toBe(true);
-    // Picking it again points at the row, at its one button.
+    // Back again and picked, it points at the row, at its one button.
     const { backend, target: other } = await screen({ scopes: [scope({ path: DIR, exists: false })] });
+    backend.addFolder.mockResolvedValueOnce(scope({ path: DIR }));
     backend.pickFolder.mockResolvedValueOnce(DIR);
     await press(byTestId(other, 'pick-folder'));
     expect(document.activeElement).toBe(byTestId(other, 'remove-folder'));
