@@ -100,7 +100,7 @@ export interface TabRecord {
   /** The task that had already ended when the user last wrote in this tab: the chip says no more about how it ended. */
   endSeen?: string;
   /** Why a program of this tab was not stopped from here. */
-  processNote?: { process: string; text: string };
+  processNote?: { chat: string; process: string; text: string };
 }
 
 /**

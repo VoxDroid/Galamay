@@ -52,8 +52,11 @@ fn a_folder_looked_at_only_is_raised_with_the_commands_that_were_asked_for() {
             .unwrap()
     };
 
+    let mut before = (Access::Read, false);
     for commands in [false, true, false] {
-        let raised = e.node.set_scope_write(&path, commands).unwrap();
+        let (was, raised) = e.node.set_scope_write(&path, commands).unwrap();
+        assert_eq!((was.access, was.commands), before);
+        before = (raised.access, raised.commands);
         assert_eq!(raised.path, added.path);
         assert_eq!(raised.access, Access::ReadWrite);
         assert_eq!(raised.commands, commands);

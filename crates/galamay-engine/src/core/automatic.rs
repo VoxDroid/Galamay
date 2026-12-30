@@ -198,7 +198,7 @@ pub(crate) struct Auto {
     /// Chats whose page said it is busy, and until when they are left alone.
     held: HashMap<String, Duration>,
     /// Texts sent for control clients: their echo is not the user writing.
-    others: VecDeque<String>,
+    others: VecDeque<Typed>,
     ticks: u64,
 }
 
@@ -210,12 +210,23 @@ impl Auto {
         }
     }
 
-    fn sent_for_another(&mut self, text: &str) {
+    fn sent_for_another(&mut self, typed: Typed) {
         if self.others.len() >= OTHERS_MAX {
             self.others.pop_front();
         }
-        self.others.push_back(squeeze(text));
+        self.others.push_back(typed);
     }
+}
+
+/// A text typed for a control client, and what it changed in the record.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Typed {
+    tab: TabId,
+    chat: String,
+    words: String,
+    /// What the chat was marked with before, to put back when nothing was
+    /// typed. `None` once another text went to the chat: then it stays.
+    was: Option<Option<String>>,
 }
 
 /// An ended process that waits to be told.
@@ -506,7 +517,14 @@ impl Core {
         }
         self.free_chat(&chat);
         let words = squeeze(text);
-        if let Some(i) = self.auto.others.iter().position(|t| echoes(t, &words)) {
+        // In the chat it was typed into, which may have got its address since,
+        // or in the tab; the same words in another chat are the user's.
+        if let Some(i) = self
+            .auto
+            .others
+            .iter()
+            .position(|t| (t.tab == tab || t.chat == chat) && echoes(&t.words, &words))
+        {
             self.auto.others.remove(i);
             // It arrived as typed, so the user's next message is theirs.
             if !self.flying(&chat) && self.auto.store.data.unconfirmed.remove(&chat) {
@@ -567,36 +585,71 @@ impl Core {
 
     /// A message a control client types into the chat of `tab`. It is told
     /// from the user's own, and the chat counts as one Galamay wrote into,
-    /// until the user writes there. Written to the record first; false when
+    /// until the user writes there. Written to the record first; `None` when
     /// that could not be done, and nothing may then be sent.
-    pub(super) fn typed_for_another(&mut self, tab: TabId, text: &str) -> bool {
+    pub(super) fn typed_for_another(&mut self, tab: TabId, text: &str) -> Option<Typed> {
         let chat = self.chat_id_of(tab);
         let before = self.auto.store.data.clone();
-        self.auto
-            .store
-            .data
-            .alone
-            .insert(chat.clone(), OTHERS_GOAL.to_owned());
+        let alone = &mut self.auto.store.data.alone;
+        let was = alone.insert(chat.clone(), OTHERS_GOAL.to_owned());
         // As for a message of Galamay's own: if the page shows it as other
         // words than were typed, those are not the user writing.
-        self.auto.store.data.unconfirmed.insert(chat);
+        self.auto.store.data.unconfirmed.insert(chat.clone());
         if self.auto.store.save().is_err() {
             self.auto.store.data = before;
-            return false;
+            return None;
         }
-        self.auto.sent_for_another(text);
-        true
+        // An earlier one that turns out not typed no longer decides.
+        for t in self.auto.others.iter_mut().filter(|t| t.chat == chat) {
+            t.was = None;
+        }
+        let typed = Typed {
+            tab,
+            chat,
+            words: squeeze(text),
+            was: Some(was),
+        };
+        self.auto.sent_for_another(typed.clone());
+        Some(typed)
     }
 
     /// The page's answer to a control client's message: when it says for
     /// certain that nothing went in, nothing of it is waited for, and what
     /// the user writes next is theirs.
-    pub(super) fn answered_for_another(&mut self, tab: TabId, code: Option<&str>) {
-        let nothing = |c: &str| BEFORE_TYPING.contains(&c) || NOT_PRESSED.contains(&c);
-        let chat = self.chat_id_of(tab);
-        if code.is_some_and(nothing)
-            && !self.flying(&chat)
-            && self.auto.store.data.unconfirmed.remove(&chat)
+    pub(super) fn answered_for_another(&mut self, typed: &Typed, code: Option<&str>) {
+        match code {
+            Some(c) if BEFORE_TYPING.contains(&c) => self.not_typed_for_another(typed),
+            // It stood in the message box, so the chat stays marked.
+            Some(c) if NOT_PRESSED.contains(&c) => self.not_waited_for(&typed.chat),
+            _ => {}
+        }
+    }
+
+    /// Nothing of `typed` went anywhere: the chat is as it was before.
+    pub(super) fn not_typed_for_another(&mut self, typed: &Typed) {
+        let same = |t: &Typed| (t.tab, &t.chat, &t.words) == (typed.tab, &typed.chat, &typed.words);
+        let entry = self.auto.others.iter().rposition(same);
+        let was = entry
+            .and_then(|i| self.auto.others.remove(i))
+            .and_then(|t| t.was);
+        let alone = &mut self.auto.store.data.alone;
+        if let Some(was) = was
+            && alone.get(&typed.chat).is_some_and(|g| g == OTHERS_GOAL)
+        {
+            match was {
+                Some(goal) => alone.insert(typed.chat.clone(), goal),
+                None => alone.remove(&typed.chat),
+            };
+            self.keep();
+        }
+        self.not_waited_for(&typed.chat);
+    }
+
+    fn not_waited_for(&mut self, chat: &str) {
+        let another = |s: &PendingSay| s.typed.as_ref().is_some_and(|t| t.chat == chat);
+        if !self.flying(chat)
+            && !self.says.values().any(another)
+            && self.auto.store.data.unconfirmed.remove(chat)
         {
             self.keep();
         }

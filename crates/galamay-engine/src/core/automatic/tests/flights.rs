@@ -143,12 +143,23 @@ fn a_chat_is_named_by_its_title_its_site_or_neither() {
     assert_eq!(chat_name(&label), "a chat");
 }
 
+fn typed(chat: &str, words: &str) -> Typed {
+    Typed {
+        tab: 9,
+        chat: chat.into(),
+        words: words.into(),
+        was: None,
+    }
+}
+
 /// The echoes of control clients are remembered, the newest thirty-two.
 #[tokio::test]
 async fn only_the_newest_control_texts_are_known_as_echoes() {
     let mut r = Rig::ready();
     for n in 0..=OTHERS_MAX {
-        r.core.auto.sent_for_another(&format!("text {n}"));
+        r.core
+            .auto
+            .sent_for_another(typed("chat1", &format!("text {n}")));
     }
     let mark = |r: &mut Rig| {
         r.core

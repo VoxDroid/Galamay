@@ -279,14 +279,26 @@ impl Inner {
         matches!(self.scope_of(dir), Ok(Some((i, _))) if self.scopes[i].access == Access::ReadWrite)
     }
 
-    /// `path_var` without its folders inside a read and write grant, and
-    /// without those that are not full paths.
+    /// Whether `dir`, there or not yet, is surely outside every read and
+    /// write grant. False when its place cannot be found out.
+    fn surely_outside(&self, dir: &Path) -> bool {
+        let place = dir
+            .to_str()
+            .and_then(|text| paths::parse(text, self.opts.home.as_deref()).ok())
+            .and_then(|parsed| paths::resolve(&parsed).ok());
+        // A folder that is not there yet is judged by the ones above it.
+        place.is_some_and(|res| match self.scope_of(&res.path) {
+            Ok(Some((i, _))) => self.scopes[i].access != Access::ReadWrite,
+            found => found.is_ok(),
+        })
+    }
+
+    /// `path_var` without its folders inside a read and write grant, without
+    /// those that are not full paths, and without those that cannot be
+    /// judged.
     pub(crate) fn without_write_grants(&self, path_var: &OsStr) -> std::ffi::OsString {
-        let kept = std::env::split_paths(path_var).filter(|entry| {
-            entry.is_absolute()
-                // A folder that is not there yet is judged by its name.
-                && !self.in_write_grant(&self.real(entry).unwrap_or(entry.clone()))
-        });
+        let kept = std::env::split_paths(path_var)
+            .filter(|entry| entry.is_absolute() && self.surely_outside(entry));
         // What was split apart can always be written as a list again.
         std::env::join_paths(kept).unwrap_or_default()
     }
@@ -880,6 +892,34 @@ mod system_tests {
         assert!(not.starts_with("Git was not found"), "{not}");
         let not = inner.find_git_on(true, &only).unwrap_err();
         assert!(not.starts_with("Git was not found"), "{not}");
+    }
+
+    /// A folder that is not there yet counts as the one a link above it leads
+    /// to, and one that cannot be judged is left out.
+    #[test]
+    fn a_server_never_gets_a_folder_that_leads_to_one_the_ai_may_write_to() {
+        let d = tempfile::tempdir().unwrap();
+        let base = crate::git::plain(&d.path().canonicalize().unwrap());
+        let (granted, readable) = (base.join("granted"), base.join("readable"));
+        std::fs::create_dir(&granted).unwrap();
+        std::fs::create_dir(&readable).unwrap();
+        let link = base.join("link");
+        link_to(&link, &granted);
+        let (node, _) = Node::open(base.join("data")).unwrap();
+        for (dir, access) in [(&granted, Access::ReadWrite), (&readable, Access::Read)] {
+            node.add_scope(&display(dir), access).unwrap();
+        }
+        #[cfg(windows)]
+        let unclear = PathBuf::from("C:\\tools:stream");
+        #[cfg(unix)]
+        let unclear = {
+            use std::os::unix::ffi::OsStrExt;
+            base.join(OsStr::from_bytes(b"\xff"))
+        };
+        let path = std::env::join_paths([&link.join("later"), &unclear, &link, &readable]).unwrap();
+        let kept = node.lock().unwrap().without_write_grants(&path);
+        let kept: Vec<_> = std::env::split_paths(&kept).collect();
+        assert_eq!(kept, [readable]);
     }
 
     /// A link to nothing, and a program spelled another way than the disk

@@ -28,6 +28,8 @@ fn question() -> Command {
         "string:org.kde.StatusNotifierWatcher",
         "string:IsStatusNotifierHostRegistered",
     ]);
+    // A program of the system, not of the AppImage.
+    galamay_engine::clean_env(&mut asked);
     asked
 }
 

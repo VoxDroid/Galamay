@@ -56,7 +56,7 @@ async fn a_level_is_set_at_once_and_told_to_the_chats() {
         assert!(matches!(got, Err(EngineError::Stopped)), "step {steps}");
         steps += 1;
     }
-    assert!(steps >= 3, "{steps}");
+    assert!(steps >= 2, "{steps}");
     env.stop().await;
 }
 
@@ -110,9 +110,9 @@ async fn a_change_that_no_longer_fits_the_instructions_is_taken_back() {
     assert_eq!(listed(engine, refused).await.access, Access::Read);
 
     // Commands add their tools to the block: more than the room left. The
-    // fourth step takes the change back; when that does not come back, it is
+    // third step takes the change back; when that does not come back, it is
     // not said to have been taken back.
-    let fails = galamay_node::fault::arm("engine.step", env.data.path(), 3, Other);
+    let fails = galamay_node::fault::arm("engine.step", env.data.path(), 2, Other);
     let got = engine.set_scope_write(&writable, true).await;
     assert!(matches!(got, Err(EngineError::Stopped)));
     assert_eq!(fails.fired(), 1);
@@ -123,5 +123,13 @@ async fn a_change_that_no_longer_fits_the_instructions_is_taken_back() {
     assert!(why.to_string().contains("cannot grant more folders"));
     let kept = listed(engine, &writable).await;
     assert_eq!((kept.access, kept.commands), (Access::ReadWrite, false));
+
+    // With the block over its limit, what takes something away still holds.
+    engine.set_commands(&writable, true).await.unwrap();
+    let less = engine.set_scope_write(&writable, false).await.unwrap();
+    assert_eq!((less.access, less.commands), (Access::ReadWrite, false));
+    engine.set_commands(&writable, true).await.unwrap();
+    let less = engine.add_scope(&writable, Access::Read).await.unwrap();
+    assert_eq!((less.access, less.commands), (Access::Read, false));
     env.stop().await;
 }

@@ -862,6 +862,8 @@ struct PendingSay {
     tab: TabId,
     /// Who sent it, for the log.
     who: &'static str,
+    /// What a control client's message left in the record.
+    typed: Option<automatic::Typed>,
     sent: Duration,
     reply: oneshot::Sender<Result<SayOutcome, EngineError>>,
 }
@@ -1571,8 +1573,8 @@ impl Core {
     fn on_delivery(&mut self, re: &MessageId, ok: bool, error: Option<String>) {
         if let Some(say) = self.says.remove(re.as_str()) {
             self.page_answered(re.as_str(), ok, error.as_deref());
-            if say.who == BY_CONTROL {
-                self.answered_for_another(say.tab, error.as_deref());
+            if let Some(typed) = &say.typed {
+                self.answered_for_another(typed, error.as_deref());
             }
             self.say_answered(say, ok, error);
             return;
@@ -4859,11 +4861,15 @@ impl Core {
             )));
             return None;
         }
-        if who == BY_CONTROL && !self.typed_for_another(tab, &text) {
-            let _ = reply.send(Err(EngineError::Refused(
-                "Galamay could not save its record of the message, so nothing was sent.".into(),
-            )));
-            return None;
+        let mut typed = None;
+        if who == BY_CONTROL {
+            typed = self.typed_for_another(tab, &text);
+            if typed.is_none() {
+                let _ = reply.send(Err(EngineError::Refused(
+                    "Galamay could not save its record of the message, so nothing was sent.".into(),
+                )));
+                return None;
+            }
         }
         let chars = text.chars().count();
         let sent = self.now();
@@ -4885,6 +4891,7 @@ impl Core {
                     PendingSay {
                         tab,
                         who,
+                        typed,
                         sent,
                         reply,
                     },
@@ -4892,6 +4899,9 @@ impl Core {
                 Some(id)
             }
             None => {
+                if let Some(typed) = typed {
+                    self.not_typed_for_another(&typed);
+                }
                 let _ = reply.send(Err(EngineError::Refused(
                     "Galamay could not queue the message for the extension, so nothing was sent."
                         .into(),

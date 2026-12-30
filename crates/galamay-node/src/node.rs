@@ -1183,17 +1183,24 @@ impl Node {
     /// Makes the granted folder at `path` read and write with commands on or
     /// off, in one step, so that a folder looked at only never has commands
     /// on unless they were asked for.
-    pub fn set_scope_write(&self, path: &str, commands: bool) -> Result<Scope, NodeError> {
+    /// Returns the grant as it was and as it is now.
+    pub fn set_scope_write(&self, path: &str, commands: bool) -> Result<(Scope, Scope), NodeError> {
         let mut inner = self.lock()?;
         let s = inner.granted(path)?;
         inner.db.set_scope_write(s.key, commands)?;
         inner.load_scopes()?;
-        Ok(Scope {
+        let was = Scope {
             path: display_full(&s.root),
-            access: Access::ReadWrite,
+            access: s.access,
             added_at: s.added_at,
+            commands: s.commands,
+        };
+        let now = Scope {
+            access: Access::ReadWrite,
             commands,
-        })
+            ..was.clone()
+        };
+        Ok((was, now))
     }
 
     /// Whether commands are on for some granted folder.

@@ -992,7 +992,8 @@ fn begin<R: Runtime>(
     webview: Option<PathBuf>,
 ) -> tauri::Result<()> {
     let system = app.state::<System<R>>();
-    options.no_tray = !(system.tray_there)();
+    let tray = (system.tray_there)();
+    options.no_tray = !tray;
     options.first_run = first_run(
         cfg!(debug_assertions),
         given.is_some(),
@@ -1001,7 +1002,8 @@ fn begin<R: Runtime>(
     );
     options.extension_source = app.path().resource_dir().ok().map(|r| r.join("extension"));
     let core = AppCore::new(data_dir(given, app.path().app_local_data_dir()), options);
-    if at_sign_in && core.start_in_tray() {
+    // Without an icon to bring it back, it does not start out of sight.
+    if at_sign_in && tray && core.start_in_tray() {
         app.state::<StartHidden>().0.store(true, Ordering::SeqCst);
     }
     app.manage(core.clone());

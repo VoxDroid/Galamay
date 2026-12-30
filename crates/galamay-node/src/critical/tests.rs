@@ -340,6 +340,7 @@ fn every_way_of_saying_delete_is_read() {
         "cd /etc && cd . && rm -rf *",
         "pushd /usr ; rm -rf *",
         "rsync -a --delete empty/ ~/",
+        "cd ~ && rsync -a --delete empty/ .",
     ] {
         asks(&sh(line), PLACE, line);
     }
@@ -373,6 +374,7 @@ fn every_way_of_saying_delete_is_read() {
         "cd /d C:\\ && rd /s /q .",
         "robocopy C:\\empty C:\\ /mir",
         "robocopy empty %USERPROFILE% /purge /e",
+        "cd /d C:\\ && robocopy empty . /mir",
     ] {
         asks(&cmd(line), PLACE, line);
     }
@@ -400,6 +402,7 @@ fn an_ordinary_clean_up_is_not_on_the_list() {
         "rm -rf *",
         "rm -rf node_modules && npm ci",
         "rsync -a --delete dist/ server/",
+        "rsync -a --delete dist/ .",
         "rsync -a src/ ~/",
         "sudo rm -rf /tmp/x",
     ] {

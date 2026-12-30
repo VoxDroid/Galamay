@@ -629,12 +629,19 @@ fn the_updater_is_there_only_in_a_build_with_its_key() {
 
 /// An app with what `begin` finds in its state.
 fn before_setup(fakes: &Fakes, offscreen: bool) -> tauri::App<MockRuntime> {
-    mock_builder()
-        .manage(fakes.clone())
-        .manage(System {
+    before_setup_on(
+        fakes,
+        System {
             offscreen,
             ..fakes::system::<MockRuntime>()
-        })
+        },
+    )
+}
+
+fn before_setup_on(fakes: &Fakes, system: System<MockRuntime>) -> tauri::App<MockRuntime> {
+    mock_builder()
+        .manage(fakes.clone())
+        .manage(system)
         .manage(Hub::default())
         .manage(Updates::new(false))
         .manage(Notified::default())
@@ -685,6 +692,17 @@ fn a_start_makes_the_window_and_the_tray_icon_and_starts_the_engine() {
         assert!(!fakes.asked().contains(&Asked::BuildTray));
         tauri::async_runtime::block_on(app.state::<Arc<AppCore>>().shutdown());
     }
+
+    // Where no icon would show, it does not start out of sight.
+    let system = System {
+        offscreen: true,
+        tray_there: || false,
+        ..fakes::system::<MockRuntime>()
+    };
+    let app = before_setup_on(&fakes, system);
+    set_up(&app, data.path(), true).unwrap();
+    assert!(!app.state::<StartHidden>().0.load(Ordering::SeqCst));
+    tauri::async_runtime::block_on(app.state::<Arc<AppCore>>().shutdown());
 }
 
 #[test]

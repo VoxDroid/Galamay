@@ -275,5 +275,12 @@ async fn an_old_bypass_that_cannot_be_cleared_raises_nothing() {
             .unwrap()
             .contains("bypass_on")
     );
+    // Nothing of it is lost: once it can be kept, a setting saved now leaves
+    // it for the next start.
+    std::fs::remove_dir(data.path().join(format!("{PREFS_FILE}.tmp"))).unwrap();
+    core.set_start_in_tray(true).unwrap();
     core.shutdown().await;
+    let next = product(data.path()).await;
+    assert_eq!(mode(&next).await, ApprovalMode::Bypass);
+    next.shutdown().await;
 }

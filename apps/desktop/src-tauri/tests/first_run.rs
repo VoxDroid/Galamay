@@ -218,6 +218,30 @@ async fn after_a_folder_was_granted_none_is_made_even_when_it_was_removed() {
     n.core.shutdown().await;
 }
 
+/// A folder granted before, whose note was never kept, still counts.
+#[tokio::test(flavor = "multi_thread")]
+async fn none_is_made_beside_a_folder_the_journal_knows() {
+    let data = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let mine = tempfile::tempdir().unwrap();
+    let core = copy(data.path(), home.path(), true, false);
+    core.start().await.unwrap();
+    core.add_folder(mine.path().to_str().unwrap(), Access::Read)
+        .await
+        .unwrap();
+    core.shutdown().await;
+    let prefs = data.path().join(PREFS_FILE);
+    let kept = std::fs::read_to_string(&prefs).unwrap();
+    let lost = kept.replace("\"folder_granted\": true", "\"folder_granted\": false");
+    assert_ne!(kept, lost);
+    std::fs::write(&prefs, lost).unwrap();
+    let core = copy(data.path(), home.path(), true, false);
+    core.start().await.unwrap();
+    assert_eq!(set_up(&core, true).await, (true, 1));
+    assert!(!home.path().join("Galamay").exists());
+    core.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_portable_copy_and_a_desktop_without_a_tray_do_not_start_with_the_computer() {
     for (at_sign_in, no_tray) in [(false, false), (true, true)] {

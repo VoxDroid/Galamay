@@ -108,6 +108,23 @@ describe('Stop on a running program', () => {
     expect(tabIn(side, 1)?.['processNote']).toBeUndefined();
   });
 
+  it('keeps a refusal to the chat it was asked in, when the tab shows another by then', async () => {
+    const { p, side, chat } = await withProgram();
+    side.say({ k: 'stop_process', tab: 1, process: 'p1' });
+    await pass(50);
+    p.say({ k: 'state', chatId: 'other', session: 'another-session-01', state: 'ready' });
+    p.say({ k: 'in_use', on: true, chatId: 'other', remember: false });
+    await pass(200);
+    expect(chatOf()).not.toBe(chat);
+    // The other chat has a program of the same name.
+    listed(chatOf());
+    app({ type: 'error', re: told('stop_process')[0]?.['id'], code: 'not_waiting', message: 'no' });
+    await pass(200);
+    expect(tabIn(side, 1)?.['processNote']).toBeUndefined();
+    expect(tabIn(side, 1)?.['stopping'] ?? []).toEqual([]);
+    expect(snapshot(side)['lastError']).toBeNull();
+  });
+
   it('says nothing of a tab that is gone by then', async () => {
     const { side } = await withProgram();
     side.say({ k: 'stop_process', tab: 1, process: 'p1' });

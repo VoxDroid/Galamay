@@ -101,8 +101,11 @@ export class AppCopy {
   }
 
   private async act(offered: string): Promise<void> {
+    const type = await this.d.installType();
+    // The note was closed meanwhile, or another app is connected.
+    if (this.offered !== offered) return;
     // An install from a store is updated by the browser.
-    if ((await this.d.installType()) !== 'development') {
+    if (type !== 'development') {
       this.offered = null;
       return;
     }
@@ -110,6 +113,7 @@ export class AppCopy {
     // Asked first: this runs with every change while a task goes on.
     if (fromApp && this.d.busy()) return;
     const kept = await this.kept();
+    if (this.offered !== offered) return;
     if (!fromApp) {
       if (kept.told === true) this.offered = null;
       else this.set('load_app_folder');
@@ -123,7 +127,7 @@ export class AppCopy {
     // Kept before it is done: if it cannot be kept, nothing loads again, so nothing loops.
     await this.keep({ reloadedFor: offered });
     // Something began meanwhile: taken back, and done at the next chance.
-    if (this.d.busy()) await this.keep({ reloadedFor: '' });
+    if (this.offered !== offered || this.d.busy()) await this.keep({ reloadedFor: '' });
     else this.d.reload();
   }
 

@@ -1641,7 +1641,7 @@ fn critical_why(name: &str, args: &[String], a: &Args, d: Dialect, depth: u8) ->
     } else if name == "find" {
         critical::find_deletes(args, HERE.get())
     } else {
-        critical::mirrors_onto(name, args, &a.lc)
+        critical::mirrors_onto(name, args, &a.lc, HERE.get())
     };
     if place {
         return Some(Acc::critical(critical::PLACE));
