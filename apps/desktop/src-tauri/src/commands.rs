@@ -215,14 +215,22 @@ pub async fn add_folder(
     core.add_folder(&path, access).await
 }
 
+/// Changes a folder between read only and read and write. With `commands`, a
+/// change to read and write sets them in the same step.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn set_folder_access(
     core: Core<'_>,
     path: String,
     access: Access,
+    commands: Option<bool>,
 ) -> Result<ScopeView, AppError> {
     path_len_ok(&path)?;
-    core.set_folder_access(&path, access).await
+    match commands {
+        Some(commands) if access == Access::ReadWrite => {
+            core.set_folder_write(&path, commands).await
+        }
+        _ => core.set_folder_access(&path, access).await,
+    }
 }
 
 #[tauri::command(rename_all = "snake_case")]

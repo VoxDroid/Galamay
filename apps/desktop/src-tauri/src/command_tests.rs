@@ -604,6 +604,20 @@ fn folders_are_granted_changed_and_taken_back_from_the_window() {
         w.get("set_folder_access", json!({"path": path, "access": "read"}))["access"],
         "read"
     );
+    // Read and write with the commands named: set in the same step. Read only
+    // takes none, whatever is named.
+    let raised = w.get(
+        "set_folder_access",
+        json!({"path": path, "access": "read_write", "commands": false}),
+    );
+    assert_eq!(raised["access"], "read_write");
+    assert_eq!(raised["commands"], false);
+    let lowered = w.get(
+        "set_folder_access",
+        json!({"path": path, "access": "read", "commands": true}),
+    );
+    assert_eq!(lowered["access"], "read");
+    assert_eq!(lowered["commands"], false);
     assert_eq!(
         w.get("folder_removal", json!({"path": path}))["changes"]
             .as_array()
