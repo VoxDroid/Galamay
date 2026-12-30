@@ -505,6 +505,7 @@ impl Scanner {
         let (text, closed) = self.balanced();
         self.out.unsure |= !closed;
         self.sub(text);
+        self.stays("$()", false);
     }
 
     /// After `${`: a variable, with what is substituted in its default.
@@ -570,6 +571,21 @@ impl Scanner {
             .split_once('=')
             .map(|(name, _)| name.trim_end_matches(':'));
         self.out.unsure |= unclear || depth > 0 || set.is_some_and(steers_programs);
+        // `${HOME}` alone is the home folder.
+        let written = format!("${{{text}}}");
+        let home = critical::place(&written) == Place::Critical;
+        self.stays(&written, home);
+    }
+
+    /// Writes into an argument what was taken out of it, where it names a
+    /// folder: before a path, so that `$(pwd)/*` is not read as the root, or
+    /// `always`.
+    fn stays(&mut self, written: &str, always: bool) {
+        // Between quotes the path may follow after the closing one.
+        let next = self.peek(usize::from(self.peek(0) == Some('"')));
+        if !self.cmd.words.is_empty() && (always || matches!(next, Some('/' | '\\'))) {
+            self.word.push_str(written);
+        }
     }
 
     /// After `$'`: text in which a backslash writes any character.
@@ -643,6 +659,7 @@ impl Scanner {
             }
         }
         self.sub(text);
+        self.stays("$()", false);
     }
 
     fn redirect(&mut self) {

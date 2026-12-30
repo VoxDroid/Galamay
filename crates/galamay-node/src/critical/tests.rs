@@ -305,6 +305,9 @@ fn ordinary_paths_inside_them_are_deleted_as_any_folder_is() {
 #[test]
 fn every_way_of_saying_delete_is_read() {
     for line in [
+        "rm -rf ${HOME}",
+        "rm -rf \"${HOME}\"/*",
+        "rm -rf ${HOME}/",
         "rm -r -f /",
         "rm -fr ~",
         "rm --recursive --force /",
@@ -339,6 +342,8 @@ fn every_way_of_saying_delete_is_read() {
         asks(&sh(line), PLACE, line);
     }
     for line in [
+        "Remove-Item -Recurse ${env:USERPROFILE}",
+        "Remove-Item -Recurse ${env:SystemRoot}\\*",
         "Remove-Item -Recurse -Force C:\\",
         "Remove-Item C:\\Windows -Recurse",
         "ri -r -fo $env:USERPROFILE",
@@ -417,6 +422,39 @@ fn an_ordinary_clean_up_is_not_on_the_list() {
         "cd && rd /s /q .",
         "robocopy a C:\\ /e",
     ] {
+        let risk = cmd(line);
+        assert!(!risk.critical, "{line}: {risk:?}");
+    }
+}
+
+/// A variable that is not one of the home or system folders stands for a
+/// folder of its own, not for nothing.
+#[test]
+fn a_folder_named_by_a_variable_is_not_taken_for_the_root() {
+    for line in [
+        "rm -rf \"$DIR\"/*",
+        "rm -rf ${DIR}/*",
+        "rm -rf $BUILD/",
+        "rm -rf \"${OUT}\"",
+        "rm -rf $(pwd)/*",
+        "rm -rf `pwd`/*",
+        "rm -rf \"$(mktemp -d)\"/*",
+        "rm -rf ${DIR:?}/*",
+        "rm -rf \"${DIR}\"/*",
+        "rm -rf \"`pwd`\"/*",
+    ] {
+        let risk = sh(line);
+        assert!(!risk.critical, "{line}: {risk:?}");
+    }
+    for line in [
+        "Remove-Item -Recurse \"$dir\\*\"",
+        "Remove-Item -Recurse $env:TEMP\\* # clean up",
+        "Remove-Item -Recurse (Join-Path $dir out)",
+    ] {
+        let risk = ps(line);
+        assert!(!risk.critical, "{line}: {risk:?}");
+    }
+    for line in ["rd /s /q %BUILD%\\", "del /s /q \"%OUT%\\*\""] {
         let risk = cmd(line);
         assert!(!risk.critical, "{line}: {risk:?}");
     }
