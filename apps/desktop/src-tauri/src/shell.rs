@@ -985,6 +985,7 @@ fn begin<R: Runtime>(
         (system.portable)().is_some(),
         app.path().home_dir(),
     );
+    options.extension_source = app.path().resource_dir().ok().map(|r| r.join("extension"));
     let core = AppCore::new(data_dir(given, app.path().app_local_data_dir()), options);
     if at_sign_in && core.start_in_tray() {
         app.state::<StartHidden>().0.store(true, Ordering::SeqCst);
@@ -1061,6 +1062,7 @@ pub(crate) fn handler<R: tauri::Runtime>()
         commands::open_process_log,
         commands::open_project_page,
         commands::open_newest_release,
+        commands::open_extension_folder,
         commands::mcp_config,
         commands::set_mcp_config,
         commands::mcp_servers,

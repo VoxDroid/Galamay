@@ -25,6 +25,7 @@ use galamay_engine::{ExtraBackends, ExtraTools, WindowChoice};
 use tokio::sync::{RwLock, RwLockReadGuard, broadcast};
 
 use crate::error::AppError;
+use crate::extension_copy::{self, ExtensionCopy};
 use crate::model::{
     ControlStatus, DecideInput, EngineView, FailureKind, HistoryRow, HistoryState, PairingView,
     ScopeView, Snapshot, StatusView, ToolServerView, UiEvent, UndoOutcome,
@@ -62,6 +63,8 @@ pub struct CoreOptions {
     /// `None` sets up nothing (tests, a build of a developer, a data folder
     /// that was given).
     pub first_run: Option<FirstRun>,
+    /// Where the packages put the browser extension; `None` copies nothing.
+    pub extension_source: Option<PathBuf>,
 }
 
 /// What a new copy may set up by itself.
@@ -243,6 +246,8 @@ pub struct AppCore {
     bypass_ended: AtomicBool,
     /// Whether the tray's menu has "Stop everything" now.
     tray_stop: AtomicBool,
+    /// The extension's folder in the data folder, as the last start left it.
+    extension: Mutex<ExtensionCopy>,
     events: broadcast::Sender<UiEvent>,
 }
 
@@ -276,6 +281,7 @@ impl AppCore {
             quitting: AtomicBool::new(false),
             bypass_ended: AtomicBool::new(false),
             tray_stop: AtomicBool::new(false),
+            extension: Mutex::default(),
             events,
         })
     }
@@ -318,6 +324,8 @@ impl AppCore {
             cfg.extras = extras.clone();
         }
         cfg.app_version = env!("CARGO_PKG_VERSION").to_owned();
+        // Before the engine listens, so that its first `welcome` is true.
+        cfg.extension_version = self.copy_extension().await;
         let result = match Engine::start(cfg).await {
             Ok(engine) => {
                 // Bypass never outlives the engine: it starts in Manual.
@@ -355,6 +363,28 @@ impl AppCore {
             engine: slot.view(),
         });
         result
+    }
+
+    /// Puts the packaged extension into the data folder and returns the
+    /// version that lies there. What fails is kept for the window.
+    async fn copy_extension(&self) -> Option<String> {
+        let source = self.opts.extension_source.clone()?;
+        let data_dir = self.data_dir.clone();
+        let done = tokio::task::spawn_blocking(move || extension_copy::sync(&source, &data_dir));
+        // The task ends early only if it panicked: then there is no copy.
+        let copy = done.await.unwrap_or_default();
+        let version = copy.version.clone();
+        *lock(&self.extension) = copy;
+        version
+    }
+
+    /// The folder to load in a browser, when there is one.
+    pub fn extension_folder(&self) -> Result<PathBuf, AppError> {
+        lock(&self.extension)
+            .folder
+            .clone()
+            .filter(|f| std::fs::symlink_metadata(f).is_ok_and(|m| m.is_dir()))
+            .ok_or_else(|| AppError::Failed("The browser extension's folder is not there.".into()))
     }
 
     /// Stops the engine and waits until its data folder is released. Safe to
@@ -514,6 +544,7 @@ impl AppCore {
     pub async fn snapshot(&self) -> Snapshot {
         let engine = self.engine_view().await;
         let running = engine == EngineView::Running;
+        let extension = lock(&self.extension).clone();
         let (warnings, recovery, path_style) = match self.engine().await {
             Ok(e) => (
                 e.start_warnings().to_vec(),
@@ -627,6 +658,8 @@ impl AppCore {
             look_for_updates: self.look_for_updates(),
             bypass_ended: self.bypass_ended.load(Ordering::SeqCst),
             first_setup: self.first_setup(),
+            extension_folder: extension.folder.map(|f| f.display().to_string()),
+            extension_problem: extension.problem.then(|| extension_copy::PROBLEM.into()),
             // Filled in by the command, which can ask Windows.
             start_at_login: false,
             path_style,

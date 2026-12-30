@@ -4,6 +4,17 @@ The Tauri app that hosts the engine (`crates/galamay-engine`): it pairs the
 browser extension, grants folders, answers approvals and shows the history
 with undo. It depends on the engine crate only.
 
+## The extension's folder
+
+Packages carry the Chrome build of the extension as the resource `extension`
+(`tauri.release.json`, which also builds it first; the portable zip has it
+beside the program). At each start `src/extension_copy.rs` copies it into
+`browser-extension` in the data folder when that differs, through a folder
+beside it that is swapped in, without following links, under a lock file
+(`.browser-extension.lock`). A build without the resource does nothing, and
+the setup page offers the download. A failure is kept and shown on the setup
+page and under Settings, Browser; the app starts all the same.
+
 ## Files in the data folder
 
 The data folder of a portable copy is always the program's own folder. Else

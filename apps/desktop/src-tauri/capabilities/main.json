@@ -58,6 +58,7 @@
     "allow-open-process-log",
     "allow-open-project-page",
     "allow-open-newest-release",
+    "allow-open-extension-folder",
     "allow-mcp-config",
     "allow-set-mcp-config",
     "allow-mcp-servers",

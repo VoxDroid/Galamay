@@ -213,6 +213,11 @@ pub struct Snapshot {
     /// What a new copy set up by itself when its first browser paired: null
     /// on a copy used before, and once seen.
     pub first_setup: Option<FirstSetup>,
+    /// The folder a browser loads the extension from, kept up to date by the
+    /// app; null in a build that carries no extension.
+    pub extension_folder: Option<String>,
+    /// Why that folder could not be written, when it could not.
+    pub extension_problem: Option<String>,
     /// The AI's processes, while the engine runs.
     pub processes: Vec<galamay_engine::ProcessInfo>,
     /// The process settings, while the engine runs.
