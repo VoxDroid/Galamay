@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use common::*;
 use galamay_engine::{
-    Access, ApprovalMode, Clock as _, ControlSettings, Engine, Limits, MODE_FILE, ManualClock,
-    NodeOptions, ScheduleDraft, UNATTENDED_FILE, When,
+    Access, ApprovalMode, ControlSettings, Engine, Limits, MODE_FILE, ManualClock, NodeOptions,
+    ScheduleDraft, UNATTENDED_FILE, When,
 };
 use serde_json::{Value, json};
 
