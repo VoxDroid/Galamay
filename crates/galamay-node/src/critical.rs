@@ -33,10 +33,14 @@ const SPELLED: &[(&str, &str)] = &[
     ("${env:programfiles(x86)}", "c:/program files (x86)"),
     ("$env:programfiles(x86)", "c:/program files (x86)"),
     ("%programfiles(x86)%", "c:/program files (x86)"),
+    ("${env:homedrive}${env:homepath}", "~"),
+    ("$env:homedrive$env:homepath", "~"),
     ("%homedrive%%homepath%", "~"),
     ("${env:userprofile}", "~"),
     ("$env:userprofile", "~"),
     ("%userprofile%", "~"),
+    ("${env:homepath}", "~"),
+    ("$env:homepath", "~"),
     ("%homepath%", "~"),
     ("${env:home}", "~"),
     ("$env:home", "~"),
@@ -107,6 +111,31 @@ fn all_of_it(part: &str) -> bool {
     part.contains('*') && part.chars().all(|c| "*?.[]!{},".contains(c))
 }
 
+/// `${HOME:?}`, `${HOME:-x}`, `${HOME%/}` and the like, which a shell reads
+/// as the home folder, written as `~`. Any other text as it is.
+fn guarded_home(path: String) -> String {
+    let Some(rest) = ["${home", "${userprofile"]
+        .iter()
+        .find_map(|name| path.strip_prefix(name))
+        .filter(|rest| {
+            [":?", ":-", ":=", "?", "-", "=", "%"]
+                .iter()
+                .any(|sign| rest.starts_with(sign))
+        })
+    else {
+        return path;
+    };
+    let mut open = 1;
+    let closes = rest.char_indices().find(|(_, c)| {
+        open += i32::from(*c == '{') - i32::from(*c == '}');
+        open == 0
+    });
+    match closes {
+        Some((at, _)) => format!("~{}", &rest[at + 1..]),
+        None => path,
+    }
+}
+
 /// What the path `word` names, as a command line writes it.
 pub(crate) fn place(word: &str) -> Place {
     let mut path = word
@@ -126,6 +155,7 @@ pub(crate) fn place(word: &str) -> Place {
     if let Some(meant) = meant {
         path = meant;
     }
+    let path = guarded_home(path);
     if path.is_empty() {
         return Place::Other;
     }
@@ -327,7 +357,30 @@ pub(crate) fn disk(name: &str, args: &[String], lc: &[String]) -> Option<&'stati
     let has = |word: &str| lc.iter().any(|a| a == word);
     let any = |words: &[&str]| words.iter().any(|w| has(w));
     let on_a_device = args.iter().any(|a| device(a));
+    // macOS: `diskutil [quiet] verb`, and a group such as `apfs` before it.
+    let verbs: Vec<&str> = lc
+        .iter()
+        .map(String::as_str)
+        .skip_while(|a| *a == "quiet")
+        .collect();
+    let (group, verb) = match verbs.as_slice() {
+        [group @ ("apfs" | "cs" | "corestorage"), verb, ..] => (*group, *verb),
+        [verb, ..] => ("", *verb),
+        [] => ("", ""),
+    };
+    if name == "tmutil" && (verb.starts_with("delete") || verb == "thinlocalsnapshots")
+        || name == "diskutil" && verb == "deletesnapshot"
+    {
+        return Some(BOOT);
+    }
     let wipes = match name {
+        "diskutil" => {
+            matches!(
+                verb,
+                "zerodisk" | "randomdisk" | "secureerase" | "partitiondisk" | "reformat"
+            ) || verb.starts_with("erase")
+                || !group.is_empty() && verb.starts_with("delete")
+        }
         "diskpart" | "mke2fs" | "mkntfs" | "mkdosfs" | "mkswap" | "clear-disk"
         | "format-volume" | "remove-partition" => true,
         _ if name == "mkfs" || name.starts_with("mkfs.") || name.starts_with("newfs") => true,

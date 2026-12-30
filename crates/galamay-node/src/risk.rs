@@ -574,7 +574,9 @@ impl Scanner {
         // `${HOME}` alone is the home folder.
         let written = format!("${{{text}}}");
         let home = critical::place(&written) == Place::Critical;
-        self.stays(&written, home);
+        // A name alone may be a loop's variable: `rm -rf ${f}`.
+        let named = !text.is_empty() && text.chars().all(is_name);
+        self.stays(&written, home || named);
     }
 
     /// Writes into an argument what was taken out of it, where it names a
@@ -1136,7 +1138,14 @@ impl Scanner {
                     if words.iter().any(|w| w.starts_with("/f")) && set.starts_with(['\'', '`']) {
                         self.sub(set.trim_matches(['\'', '`']).to_string());
                     }
-                    self.push('*');
+                    // One word stands for the set; a critical place in it
+                    // is the one, as a loop over it may delete it.
+                    let named = set
+                        .split([' ', '\t', ',', ';'])
+                        .find(|item| critical::place(item) == Place::Critical);
+                    for ch in named.unwrap_or("*").chars() {
+                        self.push(ch);
+                    }
                     self.end_word();
                 }
                 (_, false) => self.out.unsure = true,
@@ -1262,6 +1271,10 @@ fn script(text: &str, d: Dialect, depth: u8) -> Acc {
     let here = HERE.get();
     // What this pipeline lists is a critical place.
     let mut listed = false;
+    // What a loop or a block that goes through such a place calls each thing.
+    let mut each: Vec<String> = Vec::new();
+    // `foreach ($x in (`: what it goes through comes as the next command.
+    let mut naming: Option<String> = None;
     if sc.unsure {
         acc.raise(Caution, UNREAD);
         acc.merge(match d {
@@ -1303,6 +1316,32 @@ fn script(text: &str, d: Dialect, depth: u8) -> Acc {
             acc.merge(Acc::critical(critical::PLACE));
         }
         listed |= any_program(&cmd.words, lists_critical);
+        // `gci ~ | % { rm $_ -r }`, `for f in ~/*; do rm -rf "$f"; done`
+        if let Some(var) = naming.take()
+            && any_program(&cmd.words, lists_critical)
+        {
+            each.push(var);
+        }
+        if d == Dialect::Ps {
+            match cmd.words.as_slice() {
+                [var, word] if var.starts_with('$') && word.eq_ignore_ascii_case("in") => {
+                    naming = Some(var.to_lowercase());
+                }
+                [first, ..] if cmd.pipe_in && runs_each(first) => {
+                    if listed {
+                        each.extend(["$_".to_owned(), "$psitem".to_owned()]);
+                    } else {
+                        // Another pipeline: these name other things now.
+                        each.retain(|v| v != "$_" && v != "$psitem");
+                    }
+                }
+                _ => {}
+            }
+        }
+        each.extend(loop_variable(&cmd.words, d));
+        if deletes_each(&cmd.words, &each, d) {
+            acc.merge(Acc::critical(critical::PLACE));
+        }
         if cmd.words.is_empty() {
             // Only a redirection: `>x`.
             acc.raise(Caution, "it writes to a file");
@@ -1454,6 +1493,111 @@ fn is_critical_target(word: &str) -> bool {
     }
 }
 
+/// `ForEach-Object` and its short names.
+fn runs_each(name: &str) -> bool {
+    matches!(
+        name.to_lowercase().as_str(),
+        "foreach-object" | "foreach" | "%"
+    )
+}
+
+/// The variable of a loop that goes through a critical place, as the commands
+/// in the loop write it: `for x in ~/*`, `for /d %i in (C:\*)`,
+/// `foreach ($x in Get-ChildItem ~)`.
+fn loop_variable(words: &[String], d: Dialect) -> Option<String> {
+    let at = words.iter().position(|w| w.eq_ignore_ascii_case("in"))?;
+    let var = words.get(at.checked_sub(1)?)?.to_lowercase();
+    let (before, over) = (&words[..at], &words[at + 1..]);
+    let is_for = |w: &String| w.trim_start_matches('@').eq_ignore_ascii_case("for");
+    let goes_through = match d {
+        Dialect::Posix => {
+            return (before.iter().any(is_for) && over.iter().any(|w| is_critical_target(w)))
+                .then(|| format!("${var}"));
+        }
+        // The set is one word, and `/r` takes the folder to start in.
+        Dialect::Cmd => {
+            before.iter().any(is_for)
+                && (over.first().is_some_and(|w| is_critical_target(w))
+                    || before
+                        .windows(2)
+                        .any(|w| w[0].eq_ignore_ascii_case("/r") && is_critical_target(&w[1])))
+        }
+        Dialect::Ps => var.starts_with('$') && lists_critical(over),
+    };
+    goes_through.then_some(var)
+}
+
+/// Whether a command deletes each thing a loop or a block gives it, under one
+/// of the names in `each`.
+fn deletes_each(words: &[String], each: &[String], d: Dialect) -> bool {
+    if each.is_empty() {
+        return false;
+    }
+    // cmd writes the body of a loop on the line of the loop, after `do`.
+    let body = match words.iter().position(|w| w.eq_ignore_ascii_case("do")) {
+        Some(at) if d == Dialect::Cmd => &words[at + 1..],
+        _ => words,
+    };
+    let mut body = body.to_vec();
+    if let Some(first) = body.first_mut() {
+        *first = first.trim_start_matches('@').to_owned();
+    }
+    let Some(start) = body
+        .iter()
+        .position(|w| !is_assignment(w) && !KEYWORDS.contains(&w.to_lowercase().as_str()))
+    else {
+        return false;
+    };
+    // Through `sudo`, `env` and the like, the delete stands further along.
+    let first = base_name(&body[start]);
+    let through = LAUNCHERS.contains(&first.as_str()) || elevates(&first);
+    let end = if through { body.len() } else { start + 1 };
+    let Some(at) = (start..end).find(|&k| removes(&base_name(&body[k]))) else {
+        return false;
+    };
+    let name = base_name(&body[at]);
+    let args = &body[at + 1..];
+    // PowerShell's pipeline form asks without `-Recurse`, and so does this.
+    let whole = d == Dialect::Ps
+        || recursively(&name, &Args::new(args))
+        || words.iter().any(|w| w.eq_ignore_ascii_case("/r"));
+    let cmd_switches = matches!(name.as_str(), "del" | "erase" | "rd" | "rmdir");
+    whole
+        && critical::targets(args, cmd_switches, d == Dialect::Ps)
+            .iter()
+            .any(|word| {
+                // `${f}` is `$f`.
+                let mut word = word.to_lowercase();
+                if let Some((var, rest)) = word.strip_prefix("${").and_then(|w| w.split_once('}')) {
+                    word = format!("${var}{rest}");
+                }
+                // `"$f"/*` is all that is in it, which is as much.
+                let word = word.trim_end_matches(['/', '\\', '*']);
+                each.iter().any(|var| {
+                    word.strip_prefix(var.as_str()).is_some_and(|rest| {
+                        rest.is_empty() || matches!(rest, ".fullname" | ".name" | ".pspath")
+                    })
+                })
+            })
+}
+
+/// The programs that run what follows as someone else.
+fn elevates(name: &str) -> bool {
+    matches!(
+        name,
+        "sudo"
+            | "doas"
+            | "su"
+            | "pkexec"
+            | "runas"
+            | "gsudo"
+            | "psexec"
+            | "psexec64"
+            | "runuser"
+            | "run0"
+    )
+}
+
 /// The programs that delete what they are given.
 fn removes(name: &str) -> bool {
     matches!(
@@ -1504,21 +1648,9 @@ fn critical_why(name: &str, args: &[String], a: &Args, d: Dialect, depth: u8) ->
     }
     // What runs as someone else is dangerous by that alone; what it runs is
     // still looked at for this list.
-    matches!(
-        name,
-        "sudo"
-            | "doas"
-            | "su"
-            | "pkexec"
-            | "runas"
-            | "gsudo"
-            | "psexec"
-            | "psexec64"
-            | "runuser"
-            | "run0"
-    )
-    .then(|| started_anywhere(args, depth))
-    .filter(|inner| inner.critical)
+    elevates(name)
+        .then(|| started_anywhere(args, depth))
+        .filter(|inner| inner.critical)
 }
 
 /// Whether a substitution's text is a download.
@@ -2687,10 +2819,13 @@ fn ps_cmdlet(name: &str, a: &Args, depth: u8) -> Option<Acc> {
         | "sp" | "new-itemproperty" | "clear-content" | "clc" | "clear-item" | "set-acl"
         | "invoke-item" | "ii" => Acc::of(Caution, "it changes files or settings"),
         "start-process" | "saps" | "start" => {
-            if a.contains("runas") {
+            let started = started_process(&a.lc, depth);
+            // What runs as an administrator is dangerous by that alone; what
+            // it runs is still looked at for the list that always asks.
+            if a.contains("runas") && !started.critical {
                 return Some(Acc::of(Dangerous, "it asks for administrator rights"));
             }
-            started_process(&a.lc, depth)
+            started
         }
         "stop-process" | "kill" | "spps" | "stop-service" | "restart-service" | "start-service"
         | "set-service" | "suspend-service" | "invoke-command" | "icm" | "new-object"
@@ -5401,12 +5536,27 @@ fn started_process(words: &[String], depth: u8) -> Acc {
     }
     let mut acc = Acc::of(Caution, "it starts or stops programs or services");
     for rest in [every, without] {
-        let line: Vec<String> = program
-            .into_iter()
-            .chain(rest)
-            .flat_map(|x| x.split_whitespace().map(str::to_owned))
-            .collect();
-        acc.merge(simple(&line, Dialect::Posix, depth + 1));
+        let line = |parts: fn(char) -> bool| -> Vec<String> {
+            program
+                .into_iter()
+                .chain(rest.iter().copied())
+                .flat_map(|x| x.split(parts).filter(|w| !w.is_empty()).map(str::to_owned))
+                .collect()
+        };
+        acc.merge(simple(
+            &line(char::is_whitespace),
+            Dialect::Posix,
+            depth + 1,
+        ));
+        // `-ArgumentList '/c','rd /s x'`: a list, read for what always asks.
+        let listed = simple(
+            &line(|c| c.is_whitespace() || c == ','),
+            Dialect::Posix,
+            depth + 1,
+        );
+        if listed.critical {
+            acc.merge(listed);
+        }
     }
     acc
 }

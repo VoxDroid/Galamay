@@ -497,3 +497,172 @@ fn targets_leave_out_options_and_keep_paths() {
     let args = words(&["/s", "/q", "/s/q", "/a:h", "/", "x,y", "-"]);
     assert_eq!(targets(&args, true, true), ["/", "x", "y", "-"]);
 }
+
+#[test]
+fn the_careful_spellings_of_the_home_folder_are_the_home_folder() {
+    for line in [
+        "rm -rf ${HOME:?}/*",
+        "rm -rf \"${HOME:?}/\"",
+        "rm -rf \"${HOME:?HOME is not set}\"",
+        "rm -rf ${HOME:-/tmp}",
+        "rm -rf ${HOME-/tmp}/*",
+        "rm -rf \"${HOME:=/root}\"",
+        "rm -rf ${HOME%/}/",
+        "rm -rf ${USERPROFILE:?}",
+        "rm -rf ${HOME:-${USERPROFILE}}/*",
+    ] {
+        asks(&sh(line), PLACE, line);
+    }
+    for line in [
+        "Remove-Item -Recurse -Force $env:HOMEPATH",
+        "Remove-Item -Recurse -Force ${env:HOMEPATH}\\*",
+        "Remove-Item -Recurse -Force \"$env:HOMEDRIVE$env:HOMEPATH\"",
+        "rm -r -fo ${env:HOMEDRIVE}${env:HOMEPATH}",
+    ] {
+        asks(&ps(line), PLACE, line);
+    }
+    for line in [
+        "rm -rf ${HOME:?}/project/build",
+        "rm -rf \"${HOME:?}/.cache/x\"",
+        "rm -rf ${HOME:+/tmp/x}",
+        "rm -rf ${HOMEDIR:?}",
+    ] {
+        assert!(!sh(line).critical, "{line}");
+    }
+}
+
+#[test]
+fn a_mac_s_disks_and_backups_are_on_the_list() {
+    for args in [
+        vec!["eraseDisk", "JHFS+", "X", "disk2"],
+        vec!["eraseVolume", "APFS", "X", "disk2s1"],
+        vec!["quiet", "zeroDisk", "disk2"],
+        vec!["randomDisk", "1", "disk2"],
+        vec!["secureErase", "0", "disk2"],
+        vec!["partitionDisk", "disk2", "GPT", "APFS", "X", "100%"],
+        vec!["reformat", "disk2s1"],
+        vec!["apfs", "deleteContainer", "disk2"],
+        vec!["apfs", "deleteVolume", "disk2s1"],
+        vec!["apfs", "eraseVolume", "disk2s1"],
+        vec!["cs", "delete", "x"],
+    ] {
+        asks(&of("diskutil", &args), WIPES, &format!("{args:?}"));
+    }
+    for args in [
+        vec!["delete", "/Volumes/x/Backups.backupdb/mac"],
+        vec!["deletelocalsnapshots", "/"],
+        vec!["thinlocalsnapshots", "/", "99999999999", "4"],
+    ] {
+        asks(&of("tmutil", &args), BOOT, &format!("{args:?}"));
+    }
+    asks(
+        &of(
+            "diskutil",
+            &["apfs", "deleteSnapshot", "disk1s1", "-uuid", "x"],
+        ),
+        BOOT,
+        "snapshot",
+    );
+    asks(&sh("sudo diskutil eraseDisk free x disk2"), WIPES, "sudo");
+    for line in [
+        "diskutil list",
+        "diskutil info disk2",
+        "diskutil apfs list",
+        "diskutil unmount disk2",
+        "tmutil listbackups",
+        "tmutil startbackup",
+    ] {
+        assert!(!sh(line).critical, "{line}");
+    }
+}
+
+#[test]
+fn what_is_started_as_an_administrator_is_still_read_for_this_list() {
+    for (line, why) in [
+        (
+            "Start-Process powershell -Verb RunAs -ArgumentList 'Format-Volume -DriveLetter D'",
+            WIPES,
+        ),
+        (
+            "Start-Process cmd -ArgumentList '/c rd /s /q C:\\' -Verb RunAs",
+            PLACE,
+        ),
+        (
+            "Start-Process cmd -Verb RunAs -ArgumentList '/c','format d: /q /y'",
+            WIPES,
+        ),
+        (
+            "Start-Process cmd -ArgumentList '/c','rd /s /q C:\\' -Verb RunAs",
+            PLACE,
+        ),
+        ("saps diskpart -Verb RunAs", WIPES),
+        (
+            "Start-Process vssadmin -ArgumentList 'delete shadows /all' -Verb RunAs",
+            BOOT,
+        ),
+    ] {
+        asks(&ps(line), why, line);
+    }
+    let plain = ps("Start-Process cmd -ArgumentList '/c dir' -Verb RunAs");
+    assert!(!plain.critical);
+    assert_eq!(plain.why, "it asks for administrator rights");
+}
+
+#[test]
+fn a_loop_over_one_of_these_places_deletes_it() {
+    for line in [
+        "Get-ChildItem $HOME | ForEach-Object { Remove-Item $_ -Recurse -Force }",
+        "gci ~ | % { rm $_.FullName -r -fo }",
+        "gci C:\\ -Force | foreach { del $PSItem -Recurse }",
+        "foreach ($d in Get-ChildItem $HOME) { Remove-Item $d -Recurse -Force }",
+        "foreach ($d in (Get-ChildItem C:\\)) { rm -r $d.FullName }",
+    ] {
+        asks(&ps(line), PLACE, line);
+    }
+    for line in [
+        "for /d %i in (C:\\*) do rd /s /q %i",
+        "for /d %i in (C:\\*) do (rd /s /q %i)",
+        "for /d %%i in (\"%USERPROFILE%\\*\") do @rd /s /q \"%%i\"",
+        "for /r C:\\ %i in (*) do del /q %i",
+        "for /d %i in (build C:\\Windows) do rmdir /s /q %i",
+    ] {
+        asks(&cmd(line), PLACE, line);
+    }
+    for line in [
+        "for f in ~/*; do rm -rf \"$f\"; done",
+        "for f in /*; do sudo rm -rf ${f}; done",
+        "for f in /*; do X=1 env rm -rf \"${f}\"; done",
+        "for f in build \"$HOME\"; do rm -r \"$f\"/*; done",
+        "cd ~ && for f in *; do rm -rf $f; done",
+    ] {
+        asks(&sh(line), PLACE, line);
+    }
+    for line in [
+        "Get-ChildItem build | ForEach-Object { Remove-Item $_ -Recurse -Force }",
+        "Get-ChildItem $HOME | ForEach-Object { $_.Name }",
+        "Get-ChildItem $HOME | ForEach-Object { Remove-Item build -Recurse }",
+        "gci ~ | % { $_.Name }; gci build | % { rm $_ -r }",
+        "foreach ($d in Get-ChildItem build) { Remove-Item $d -Recurse }",
+        "foreach ($d in Get-ChildItem $HOME) { Write-Output $d }",
+    ] {
+        assert!(!ps(line).critical, "{line}");
+    }
+    for line in [
+        "for /d %i in (build\\*) do rd /s /q %i",
+        "for /d %i in (C:\\*) do echo %i",
+        "for /d %i in (C:\\*) do rd /s /q build",
+        "for %i in (C:\\*) do del /q %i",
+        "for /d %i in (C:\\*) do rd /s /q %i\\node_modules",
+    ] {
+        assert!(!cmd(line).critical, "{line}");
+    }
+    for line in [
+        "for f in build/*; do rm -rf \"$f\"; done",
+        "for f in ~/*; do echo \"$f\"; done",
+        "for f in ~/*; do rm -f \"$f\"; done",
+        "for f in ~/*; do rm -rf \"$f/node_modules\"; done",
+        "for f in ~/*; do rm -rf build; done",
+    ] {
+        assert!(!sh(line).critical, "{line}");
+    }
+}
