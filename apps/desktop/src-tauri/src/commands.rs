@@ -270,6 +270,18 @@ pub async fn stop_task(core: Core<'_>, task: String) -> Result<(), AppError> {
     core.stop_task(&task).await
 }
 
+/// Stops every open task and every program of the AI.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn stop_all(core: Core<'_>) -> Result<(), AppError> {
+    core.stop_all().await
+}
+
+/// The AI's task list as one task left it.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn task_todo(core: Core<'_>, task: String) -> Result<Option<TodoList>, AppError> {
+    core.task_todo(&task).await
+}
+
 /// Where a program typed by name alone is, for the Tool servers form. The
 /// window shows the path for the user to accept; nothing is saved here.
 #[tauri::command(rename_all = "snake_case")]
@@ -567,6 +579,18 @@ pub async fn stop_process(core: Core<'_>, id: String) -> Result<(), AppError> {
 #[tauri::command(rename_all = "snake_case")]
 pub async fn restart_process(core: Core<'_>, id: String) -> Result<(), AppError> {
     core.restart_process(&id).await
+}
+
+/// Opens the page one of the AI's programs serves. The window names a port
+/// only; Galamay makes the address.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn open_port<R: Runtime>(
+    app: AppHandle<R>,
+    core: Core<'_>,
+    port: u16,
+) -> Result<(), AppError> {
+    let address = core.port_address(port).await?;
+    opener::open_address(&address).and_then(|cmd| system::start_program(&app, cmd, "the page"))
 }
 
 /// Sends a message about a process into the chat that started it.

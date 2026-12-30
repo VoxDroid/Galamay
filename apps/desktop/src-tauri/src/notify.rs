@@ -255,13 +255,13 @@ pub fn tray_tip(
 }
 
 /// The text of a notification about one of the AI's processes: the
-/// engine's plain notice, which names the process by its id, never a path.
-/// The engine writes English, so in another language the notification says
-/// only that there is news.
-pub fn process_text(what: &str, words: Option<&NativeWords>) -> String {
+/// engine's plain notice, which names the process by its program and id,
+/// never a path. The engine writes English, so in another language the
+/// notification gives the name and says that there is news.
+pub fn process_text(name: &str, what: &str, words: Option<&NativeWords>) -> String {
     words.map_or_else(
         || format!("A process started by the AI: {what}"),
-        |w| w.process.clone(),
+        |w| format!("{name}: {}", w.process),
     )
 }
 
@@ -580,7 +580,7 @@ pub(crate) mod tests {
         assert_eq!(tray_tip(0, None, 0, Some(&w)), "Galamay");
         assert_eq!(text(1, Some(&w)), "1 warten");
         assert_eq!(text(4000, Some(&w)), "100 warten");
-        assert_eq!(process_text("p3 ended.", Some(&w)), "Neues");
+        assert_eq!(process_text("p3", "p3 ended.", Some(&w)), "p3: Neues");
     }
 
     #[test]
@@ -614,7 +614,7 @@ pub(crate) mod tests {
             "Galamay: 1 request needs your answer. Approval mode: Bypass. 3 processes running"
         );
         assert_eq!(
-            process_text("p3 was stopped at its time limit.", None),
+            process_text("p3", "p3 was stopped at its time limit.", None),
             "A process started by the AI: p3 was stopped at its time limit."
         );
     }

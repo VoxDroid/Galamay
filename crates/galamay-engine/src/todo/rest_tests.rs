@@ -9,7 +9,7 @@ fn write(t: &Todos, chat: &str) -> String {
         chat: chat.into(),
         ..ChatLabel::default()
     };
-    t.write(chat, &label, vec![("sweep".into(), "todo".into())])
+    t.write(chat, "t1", &label, vec![("sweep".into(), "todo".into())])
 }
 
 #[test]

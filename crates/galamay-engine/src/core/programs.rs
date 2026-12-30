@@ -856,7 +856,8 @@ impl Core {
             | M::ChatClosed { tab }
             | M::UserMessage { tab, .. }
             | M::AssistantDone { tab, .. }
-            | M::ProbeResult { tab, .. } => Some(*tab),
+            | M::ProbeResult { tab, .. }
+            | M::StopProcess { tab, .. } => Some(*tab),
             _ => None,
         };
         if tab.is_some_and(|t| t < 0) {

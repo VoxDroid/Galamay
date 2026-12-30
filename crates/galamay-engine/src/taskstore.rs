@@ -97,6 +97,9 @@ pub struct TaskSummary {
     /// What the node's journal knows (steps, undo), when it has the task.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub journal: Option<galamay_node::TaskInfo>,
+    /// How far the AI's task list of this task is, when it wrote one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub todo: Option<crate::todo::TodoCount>,
 }
 
 /// Joins the task record and the journal's tasks, newest first.
@@ -118,6 +121,7 @@ pub(crate) fn summaries(
                 started_at: r.started_at,
                 updated_at: Some(r.at),
                 journal: None,
+                todo: None,
             },
         );
     }
@@ -138,6 +142,7 @@ pub(crate) fn summaries(
                         started_at: created_ms,
                         updated_at: None,
                         journal: Some(info),
+                        todo: None,
                     },
                 );
             }

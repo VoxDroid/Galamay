@@ -838,15 +838,18 @@ impl Db {
             "SELECT t.id, t.created_at, t.tainted,
                     (SELECT COUNT(*) FROM journal j WHERE j.task = t.id),
                     (SELECT COUNT(*) FROM journal j WHERE j.task = t.id AND j.status = 'done'),
-                    (SELECT COUNT(*) FROM journal j WHERE j.task = t.id AND j.status = 'undone')
+                    (SELECT COUNT(*) FROM journal j WHERE j.task = t.id AND j.status = 'undone'),
+                    (SELECT COUNT(*) FROM journal j WHERE j.task = t.id AND j.status = 'done'
+                        AND CASE WHEN json_valid(j.data) THEN json_extract(j.data, '$.op') END
+                            NOT IN ('run', 'external', 'note', 'git_commit', 'git_worktree'))
              FROM tasks t ORDER BY t.created_at DESC, t.id",
         )?;
-        type Raw = (String, i64, i64, i64, i64, i64);
+        type Raw = (String, i64, i64, i64, i64, i64, i64);
         let raw: Vec<Raw> = st
             .query_map([], |r| Raw::try_from(r))
             .and_then(Iterator::collect)?;
         let mut out = Vec::new();
-        for (id, created_at, tainted, steps, done, undone) in raw {
+        for (id, created_at, tainted, steps, done, undone, undoable) in raw {
             let remembered = self.task_state(&id)?.remembered;
             let n = |v: i64| u32::try_from(v).unwrap_or(u32::MAX);
             out.push(TaskInfo {
@@ -857,6 +860,7 @@ impl Db {
                 steps: n(steps),
                 done: n(done),
                 undone: n(undone),
+                undoable: n(undoable),
             });
         }
         Ok(out)
@@ -1050,6 +1054,71 @@ mod tests {
             .update(999, StepStatus::Done, &note, None, None)
             .unwrap_err();
         assert!(why.to_string().contains("999"), "{why}");
+    }
+
+    #[test]
+    fn a_task_counts_only_the_finished_changes_that_can_be_undone() {
+        let d = tempfile::tempdir().unwrap();
+        let mut db = Db::open(&d.path().join("j.db"), "j").unwrap();
+        db.ensure_task("t").unwrap();
+        let mkdir = OpRecord::Mkdir {
+            path: "C:/x/A".into(),
+            created: Vec::new(),
+        };
+        let run = OpRecord::Run {
+            program: "p".into(),
+            args: Vec::new(),
+            line: "p".into(),
+            cwd: "c".into(),
+            background: false,
+            pid: None,
+            log: None,
+            detached: false,
+            end: None,
+            class: None,
+        };
+        let external = OpRecord::External {
+            server: "s".into(),
+            tool: "t".into(),
+            arguments: "{}".into(),
+            end: None,
+        };
+        let note = OpRecord::Note { text: "n".into() };
+        let commit = OpRecord::GitCommit {
+            repo: "C:/r".into(),
+            commit: None,
+        };
+        let worktree = OpRecord::GitWorktree {
+            repo: "C:/r".into(),
+            path: "C:/r/w".into(),
+            branch: "b".into(),
+        };
+        let mut add = |record: &OpRecord, status: StepStatus| {
+            let (id, _) = db.insert_pending(note_row(record)).unwrap();
+            db.update(id, status, record, None, None).unwrap();
+            id
+        };
+        for record in [&mkdir, &run, &external, &note, &commit, &worktree] {
+            add(record, StepStatus::Done);
+        }
+        add(&mkdir, StepStatus::Failed);
+        add(&mkdir, StepStatus::Undone);
+        // A worktree as this branch first wrote it, and data nobody can read.
+        let plain = add(&mkdir, StepStatus::Done);
+        let damaged = add(&mkdir, StepStatus::Done);
+        for (id, data) in [
+            (plain, serde_json::to_string(&worktree).unwrap()),
+            (damaged, "not json".to_owned()),
+        ] {
+            db.conn
+                .execute(
+                    "UPDATE journal SET data = ?1 WHERE id = ?2",
+                    params![data, id],
+                )
+                .unwrap();
+        }
+        let task = db.tasks().unwrap().remove(0);
+        assert_eq!((task.done, task.undoable), (8, 1));
     }
 
     #[test]

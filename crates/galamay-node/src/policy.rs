@@ -1009,7 +1009,7 @@ impl Inner {
                     crate::tools::ProcCall::Ports { stop: Some(n) } => {
                         format!("Stop the process of yours that listens on TCP port {n}")
                     }
-                    crate::tools::ProcCall::TodoWrite { items } => format!(
+                    crate::tools::ProcCall::TodoWrite { items, .. } => format!(
                         "Update the task list: {} {}",
                         items.len(),
                         if items.len() == 1 { "item" } else { "items" }

@@ -1,0 +1,13 @@
+{
+  "v": 3,
+  "type": "processes",
+  "id": "e11",
+  "tab": 1742,
+  "chat": "c-8f2e",
+  "list": [
+    { "id": "p3", "command": "npm run dev", "running": true, "state": "running", "started_at": 1767000000000, "running_ms": 5300 },
+    { "id": "p2", "command": "cargo.exe test", "running": false, "state": "exited with code 101", "started_at": 1766999900000, "running_ms": 41200, "ended": "failed" },
+    { "id": "p1", "command": "node.exe server.js", "running": false, "state": "stopped by you", "started_at": 1766999800000, "running_ms": 900, "ended": "stopped" },
+    { "id": "p0", "command": "git.exe fetch", "running": false, "state": "exited with code 0", "started_at": 1766999700000, "running_ms": 1200, "ended": "ok" }
+  ]
+}

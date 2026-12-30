@@ -46,7 +46,8 @@ engine.stop().await;                         // releases the data folder
 | `scopes()`, `add_scope(path, access)`, `remove_scope(path)` | Granted folders. A change sends the instruction block again to every chat tab. A folder that would make the block longer than 100,000 characters is not granted (`EngineError::Refused`; earlier grants are unchanged). `remove_scope` returns whether anything was granted there. |
 | `scope_removal(path)` | What removing that grant would change, for the user to confirm first; changes nothing. A `ScopeRemoval`: `changes`, each `removed` (`listed`, `access`, `folder` when found, `after`: `none`, `read`/`read_write` with `through`, or `unknown` with `why`) or `relisted` (`listed`, `now`, `access`), and a plain `message`. Warns when removing a read-only grant inside a read and write one makes the folder writable (`docs/protocol.md` section 7 item 2). |
 | `remove_scope_report(path)` | Removes like `remove_scope` and returns a `ScopeRemoval` saying what is true now, read from the grants as the removal left them. |
-| `tasks()` | `TaskSummary` for every task, newest first: id, goal, latest state and reason, tab, start and update times (milliseconds), and the journal's `TaskInfo` when the journal has the task. Goal and state come from the task record and survive a restart. |
+| `tasks()` | `TaskSummary` for every task, newest first: id, goal, latest state and reason, tab, start and update times (milliseconds), and the journal's `TaskInfo` when the journal has the task (its `undoable` counts the done steps undo can reverse), and `todo { done, total }` when the AI wrote a task list. Goal and state come from the task record and survive a restart. |
+| `task_todo(task)` | The AI's task list as that task last wrote it, or `None` (`docs/protocol.md` section 6, "Task list"). |
 | `journal(task)` | The task's journal entries; each says who let it run in `allowed_by` (`user`, `user_for_task`, `remembered`, or `mode` with the mode; absent for rows from before this was recorded). |
 | `live_tasks()` | Tasks that are not ended, with state, goal and step count. |
 | `pending_approvals()` | Calls waiting for a decision, per task; each `CallPreview` carries its `preview` token and, for a folder, its `contents`. |
@@ -165,9 +166,9 @@ Then the engine's events, as they happen:
 | `reply_ignored` | `tab`, `turn`, `reason` |
 | `reply_too_large` | `tab`, `turn`, `chars`, `limit` (UTF-16 code units; the reply was not read, the AI was told, and it counts as a format error) |
 | `mode_changed` | `mode`, `previous`, `by`: `app` or `extension` (the extension can only lower it) |
-| `process_started`, `process_changed` | `info`: a `ProcessInfo` (id, chat, tab, task, step, card id, program, args, line, folder, background, running, state, exit code, start, run time, last output, time left, who stopped it, lines and bytes, log, pid, detached) |
+| `process_started`, `process_changed` | `info`: a `ProcessInfo` (id, chat, tab, task, step, card id, program, args, line, folder, background, running, state, exit code, start, run time, last output, time left, who stopped it, lines and bytes, log, pid, detached, and `ended`: `ok`, `failed` or `stopped`) |
 | `process_output` | `id`, `lines` (lines so far; at most four of these a second; `process_output` reads them) |
-| `process_notice` | `id`, `what`: a process failed or was stopped at its limit or for too much output |
+| `process_notice` | `id`, `what`: a background process failed (exit code other than 0, a signal, or too much output) |
 | `servers_changed`, `chats_changed` | a connected server, or a chat tab or site, changed |
 | `probe_report` | the extension's answer to a site check |
 | `access_changed`, `default_access_changed` | the access level or plan switch of a chat, or the level of new chats, changed |

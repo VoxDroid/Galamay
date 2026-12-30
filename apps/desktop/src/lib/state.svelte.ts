@@ -533,7 +533,9 @@ export class AppState {
         if (!this.closeAsked) this.screen = 'approvals';
         return;
       case 'show_processes':
-        if (!this.closeAsked) this.screen = 'processes';
+        if (this.closeAsked) return;
+        if (e.id) this.showProcess(e.id);
+        else this.screen = 'processes';
         return;
       case 'show_schedules':
         if (!this.closeAsked) this.screen = 'schedules';

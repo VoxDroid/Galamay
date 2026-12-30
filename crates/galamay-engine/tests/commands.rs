@@ -669,7 +669,9 @@ async fn the_ai_restarts_a_background_process_as_the_same_process_with_its_log()
     assert!(body[at..].contains("| started"), "{body}");
     // The log file holds the same, with how the first run ended before it.
     let file = std::fs::read_to_string(&log).unwrap();
-    let ended = file.find("# ended: stopped by you").expect("the first end");
+    let ended = file
+        .find("# ended: stopped by the AI")
+        .expect("the first end");
     let again = file.find("restarted at").expect("the restart line");
     assert!(ended < again, "{file}");
     assert!(file[again..].contains("| started"), "{file}");

@@ -309,12 +309,14 @@ pub(crate) fn bounded(message: EngineMessage) -> EngineMessage {
             reason,
             by_user,
             activity,
+            todo,
         } => M::TaskState {
             tab,
             task,
             state,
             reason: reason.map(|r| clip(&r, MAX_NOTE_CHARS)),
             by_user,
+            todo,
             activity: activity.map(|a| galamay_protocol::wire::Activity {
                 kind: a.kind,
                 text: clip(&a.text, galamay_protocol::wire::MAX_ACTIVITY_CHARS),
@@ -544,6 +546,7 @@ mod tests {
                     text: String::new(),
                     why: None,
                 }),
+                todo: None,
             },
             M::SendText {
                 tab: i64::MIN,
@@ -948,6 +951,7 @@ mod tests {
                     text: rep(c, 1_000_000),
                     why: None,
                 }),
+                todo: None,
             });
             assert!(state.len() <= MAX_FRAME_BYTES);
             let error = frame(M::Error {

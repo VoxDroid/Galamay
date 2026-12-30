@@ -340,6 +340,7 @@ fn notice_of_a_process() -> UiEvent {
     UiEvent::Engine {
         event: galamay_engine::EngineEvent::ProcessNotice {
             id: "p1".into(),
+            name: "p1".into(),
             what: "It ended.".into(),
         },
     }

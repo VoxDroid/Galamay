@@ -407,6 +407,10 @@ pub(crate) enum JobMsg {
     },
     /// A batch's `chat.*` call (section 13).
     Chat(Box<ChatCall>),
+    /// A batch's `todo.write` replaced the task's list.
+    TodoWritten {
+        task: String,
+    },
     /// The AI turned plan mode on in this chat.
     PlanEntered {
         chat: String,
@@ -1167,6 +1171,7 @@ impl Core {
             by_user: is_users_stop(reason.as_deref()),
             reason,
             activity,
+            todo: None,
         });
     }
 
@@ -1798,6 +1803,7 @@ impl Core {
             reason: None,
             by_user: false,
             activity: None,
+            todo: None,
         });
         Some(id)
     }
@@ -2475,6 +2481,9 @@ impl Core {
             return;
         }
         if any_offered {
+            // The list the AI put before its changes is shown while they
+            // wait for an answer.
+            self.write_planned_todo(task_id);
             self.tasks
                 .get_mut(task_id)
                 .into_iter()
@@ -2484,6 +2493,63 @@ impl Core {
         } else {
             self.start_run(task_id);
         }
+    }
+
+    /// Keeps and sends the task list of each `todo.write` that comes before
+    /// the first change of the planned batch. It changes nothing on the
+    /// computer, and the batch writes it once more when it runs.
+    fn write_planned_todo(&mut self, task_id: &str) {
+        let todos = &self.todos;
+        let written: Vec<String> = self
+            .tasks
+            .get(task_id)
+            .into_iter()
+            .flat_map(|task| {
+                let chat = self.chat_id_of(task.tab);
+                task.batch
+                    .iter()
+                    .flat_map(|batch| &batch.calls)
+                    .take_while(|c| reads_only(&c.call.tool))
+                    .filter(|c| c.call.tool == TODO_WRITE)
+                    .filter_map(move |c| {
+                        let args = serde_json::Value::Object(c.call.args.clone());
+                        let parsed = galamay_node::parse_proc_call(TODO_WRITE, &args);
+                        // One that was blocked, as one that cannot be read
+                        // is, writes nothing.
+                        match (&c.refused, parsed) {
+                            (None, Ok(ProcCall::TodoWrite { items, .. })) => {
+                                Some(todos.write(&chat, task_id, &task.chat, items))
+                            }
+                            _ => None,
+                        }
+                    })
+            })
+            .collect();
+        if !written.is_empty() {
+            self.send_todo(task_id);
+        }
+    }
+
+    /// Tells the extension the task's list: a `task_state` with its state as
+    /// it stands and `todo`.
+    fn send_todo(&mut self, task_id: &str) {
+        let todo = self.todos.for_wire(task_id, self.safety.mask_secrets);
+        self.tasks
+            .get(task_id)
+            .zip(todo)
+            .map(|(task, todo)| EngineMessage::TaskState {
+                tab: task.tab,
+                task: task_id.to_owned(),
+                state: task.state,
+                reason: task.reason.clone(),
+                by_user: false,
+                activity: task.activity.clone(),
+                todo: Some(todo),
+            })
+            .into_iter()
+            .for_each(|message| {
+                let _ = self.send(message);
+            });
     }
 
     /// The node could not plan: nothing ran; the AI is told so.
@@ -3843,6 +3909,7 @@ impl Core {
                 reason,
                 by_user: false,
                 activity,
+                todo: self.todos.for_wire(&id, self.safety.mask_secrets),
             });
             let Some(task) = self.tasks.get(&id) else {
                 continue;
@@ -4139,6 +4206,7 @@ impl Core {
                 reason,
                 by_user: false,
                 activity: Some(activity),
+                todo: None,
             });
         }
     }
@@ -4478,6 +4546,21 @@ impl Core {
                         _ => ErrorCode::NotWaiting,
                     };
                     self.reply_error(&re, code, e.to_string());
+                }
+            }
+            ExtensionMessage::StopProcess { tab, process } => {
+                let chat = self
+                    .tabs
+                    .get(&tab)
+                    // A closed tab is never present.
+                    .filter(|t| t.present)
+                    .map(|t| t.chat.clone());
+                let Some(chat) = chat else {
+                    self.reply_error(&re, ErrorCode::UnknownTab, "That chat is not open.");
+                    return;
+                };
+                if let Err(why) = self.procs.stop_in_chat(&process, &chat) {
+                    self.reply_error(&re, ErrorCode::NotWaiting, why);
                 }
             }
             ExtensionMessage::Stop { task } => {
@@ -5354,6 +5437,7 @@ impl Core {
     fn on_job(&mut self, job: JobMsg) {
         match job {
             JobMsg::Chat(call) => self.on_chat_call(*call),
+            JobMsg::TodoWritten { task } => self.send_todo(&task),
             JobMsg::PlanEntered { chat } => {
                 self.send_instructions_to_chat(&chat);
                 self.enforce_access();
@@ -6008,6 +6092,22 @@ fn node_outcomes(requests: &[Request], told: Result<Vec<Outcome>, NodeError>) ->
         .collect()
 }
 
+/// The tool that replaces the task list.
+const TODO_WRITE: &str = "todo.write";
+
+/// The outcome of a call left out because call `failed` of its batch, a
+/// change before it, did not succeed.
+fn left_out_outcome(req: &Request, failed: &str) -> Outcome {
+    let mut out = skipped_outcome(req, failed);
+    if req.tool == TODO_WRITE {
+        out.body = format!(
+            "The task list was not changed, because call {} did not succeed. Send it again with what is really done.",
+            quoted(failed, 32)
+        );
+    }
+    out
+}
+
 /// Runs a batch on a blocking thread, one group of calls at a time (see
 /// [`run_groups`]). Before each group the stop flag is checked: a stop lets
 /// the running call finish and starts no further call. After a call that did
@@ -6029,6 +6129,10 @@ fn run_batch(
     // The first change of the batch that did not succeed: the changes after
     // it are skipped; reads still run (section 9).
     let mut failed: Option<String> = None;
+    // The first change that did not happen, as one that only still runs
+    // may yet. The task list is not written after it: it would mark done
+    // what was not.
+    let mut not_done: Option<String> = None;
     let finish = |index: usize, outcome: Outcome| {
         let _ = tx.send(JobMsg::CallFinished {
             task: task.to_owned(),
@@ -6046,6 +6150,9 @@ fn run_batch(
         };
         if let Some(why) = blocked {
             let change = !reads_only(&first.tool);
+            if change {
+                not_done.get_or_insert_with(|| first.id.clone());
+            }
             match (&failed, change) {
                 (Some(id), true) => finish(group.start, skipped_outcome(first, id)),
                 _ => {
@@ -6080,6 +6187,9 @@ fn run_batch(
             }
             late.push(i);
             let change = !reads_only(&req.tool);
+            if change {
+                not_done.get_or_insert_with(|| req.id.clone());
+            }
             if change && failed.is_some() {
                 finish(
                     i,
@@ -6102,16 +6212,29 @@ fn run_batch(
                 },
             );
         }
-        // After a failed change, only the reads of a group run.
+        // After a failed change, only the reads of a group run, and the
+        // task list while no change before it is known not to have happened.
         let runs: Vec<usize> = group
             .clone()
             .filter(|i| !late.contains(i))
-            .filter(|&i| failed.is_none() || items.get(i).is_some_and(|(r, _)| reads_only(&r.tool)))
+            .filter(|&i| {
+                items.get(i).is_some_and(|(r, _)| {
+                    if r.tool == TODO_WRITE {
+                        not_done.is_none()
+                    } else {
+                        failed.is_none() || reads_only(&r.tool)
+                    }
+                })
+            })
             .collect();
-        let requests: Vec<Request> = runs
+        // The node takes the calls of a group in one go and has no way to
+        // run the task list: among other calls, the engine runs it below.
+        let own = |r: &Request| group.len() > 1 && r.tool.starts_with("todo.");
+        let (to_node, requests): (Vec<usize>, Vec<Request>) = runs
             .iter()
-            .filter_map(|&i| items.get(i).map(|(r, _)| r.clone()))
-            .collect();
+            .filter_map(|&i| items.get(i).map(|(r, _)| (i, r.clone())))
+            .filter(|(_, r)| !own(r))
+            .unzip();
         for &index in &runs {
             let _ = tx.send(JobMsg::CallStarted {
                 task: task.to_owned(),
@@ -6154,27 +6277,27 @@ fn run_batch(
             && server_call.is_none()
             && proc_call.is_none()
             && extra_call.is_none();
-        let single = |o: Outcome| vec![(runs[0], o)];
+        let single = |o: Outcome| vec![(to_node[0], o)];
         let outcomes: Vec<(usize, Outcome)> = if requests.is_empty() {
             Vec::new()
         } else if let Some(r) = chat_call {
             single(run_chat_call(
-                node, gate, ctx, task, runs[0], r, approvals, stop,
+                node, gate, ctx, task, to_node[0], r, approvals, stop,
             ))
         } else if let Some(r) = extra_call {
             single(run_extra_call(
-                node, gate, ctx, task, runs[0], r, approvals, stop,
+                node, gate, ctx, task, to_node[0], r, approvals, stop,
             ))
         } else if let Some(r) = server_call {
             single(run_server_call(
-                node, gate, ctx, task, runs[0], r, approvals, stop,
+                node, gate, ctx, task, to_node[0], r, approvals, stop,
             ))
         } else if let Some(r) = proc_call {
             single(run_proc_call(
-                node, gate, ctx, task, runs[0], r, approvals, stop,
+                node, gate, ctx, task, to_node[0], r, approvals, stop,
             ))
         } else {
-            run_group(node, gate, ctx, task, &runs, &requests, approvals, stop)
+            run_group(node, gate, ctx, task, &to_node, &requests, approvals, stop)
         };
         let mut ran = outcomes.into_iter().peekable();
         for index in group.clone() {
@@ -6184,7 +6307,7 @@ fn run_batch(
             let Some((req, _)) = items.get(index) else {
                 continue;
             };
-            let outcome = match ran.next_if(|(i, _)| *i == index) {
+            let mut outcome = match ran.next_if(|(i, _)| *i == index) {
                 // The call ran: the user's hooks for after it look at what
                 // came of it. Their words are added; the status is not
                 // touched.
@@ -6193,12 +6316,38 @@ fn run_batch(
                         .after(node, task, attach_node_files(node, ctx, task, index, o))
                 }
                 Some((_, o)) => ctx.hooks.after(node, task, o),
+                // The task list of a group, unless a change of the group
+                // turned out not to have happened.
+                None if own(req) && (req.tool != TODO_WRITE || not_done.is_none()) => {
+                    let o = run_proc_call(node, gate, ctx, task, index, req, approvals, stop);
+                    ctx.hooks.after(node, task, o)
+                }
                 // A call of the group with no outcome of its own was left
-                // out because of a change before it that failed.
-                None => skipped_outcome(req, failed.as_deref().unwrap_or_default()),
+                // out because of a change before it.
+                None => {
+                    let cause = if req.tool == TODO_WRITE {
+                        &not_done
+                    } else {
+                        &failed
+                    };
+                    left_out_outcome(req, cause.as_deref().unwrap_or_default())
+                }
             };
-            if outcome.status != Status::Ok && !reads_only(&outcome.tool) && failed.is_none() {
-                failed = Some(outcome.call_id.clone());
+            // A list written after a call that has not ended yet says so.
+            if let Some(id) = failed
+                .as_deref()
+                .filter(|_| req.tool == TODO_WRITE && outcome.status == Status::Ok)
+            {
+                outcome.body.push_str(&format!(
+                    "\nCall {} still runs: mark its step done only once it has ended.",
+                    quoted(id, 32)
+                ));
+            }
+            if outcome.status != Status::Ok && !reads_only(&outcome.tool) {
+                failed.get_or_insert_with(|| outcome.call_id.clone());
+                if outcome.status != Status::Running {
+                    not_done.get_or_insert_with(|| outcome.call_id.clone());
+                }
             }
             finish(index, outcome);
         }
@@ -7247,11 +7396,18 @@ fn run_proc_call(
             Ok(body) => done(Status::Ok, body, None),
             Err(why) => done(Status::Blocked, why, None),
         },
-        ProcCall::TodoWrite { items } => done(
-            Status::Ok,
-            ctx.todos.write(&ctx.chat, &ctx.label, items),
-            None,
-        ),
+        ProcCall::TodoWrite { items, note } => {
+            let mut body = ctx.todos.write(&ctx.chat, task, &ctx.label, items);
+            if let Some(note) = note {
+                body.push('\n');
+                body.push_str(&note);
+            }
+            // An engine that is stopping hears nothing more.
+            let _ = ctx.tx.send(JobMsg::TodoWritten {
+                task: task.to_owned(),
+            });
+            done(Status::Ok, body, None)
+        }
         ProcCall::TodoRead => done(Status::Ok, ctx.todos.read(&ctx.chat), None),
         ProcCall::ProjectInstructions { path } => {
             match ctx

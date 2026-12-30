@@ -90,6 +90,8 @@ pub struct Engine {
     tools: Box<ToolServer>,
     chats: ChatControls,
     site_settings: std::sync::Mutex<SiteSettings>,
+    /// The AI's task lists, shared with the core and its jobs.
+    todos: crate::todo::Todos,
 }
 
 /// Seconds since 1970.
@@ -373,6 +375,7 @@ impl Engine {
         let (site_settings, sites_warning) = SiteSettings::load(&dir);
         let (unattended, unattended_warning) = Store::open(&dir);
 
+        let todos = crate::todo::Todos::open(&dir);
         let core = tokio::spawn(
             Core::new(
                 shared.clone(),
@@ -387,7 +390,7 @@ impl Engine {
                     mcp.clone(),
                     AttachStore::default(),
                     (attach_settings, safety_settings),
-                    crate::todo::Todos::open(&dir),
+                    todos.clone(),
                 ),
             )
             .with_controls(chats.clone(), site_settings.clone())
@@ -502,6 +505,7 @@ impl Engine {
             tools,
             chats,
             site_settings: std::sync::Mutex::new(site_settings),
+            todos,
         })
     }
 
@@ -1755,7 +1759,19 @@ impl Engine {
         let n = self.node.clone();
         let journal = step(&self.dir, move || n.tasks()).await?;
         let records = self.shared.task_store().all();
-        Ok(summaries(records, journal))
+        let mut all = summaries(records, journal);
+        let mut lists = self.todos.counts();
+        for t in &mut all {
+            t.todo = lists.remove(&t.id);
+        }
+        Ok(all)
+    }
+
+    /// The AI's task list as `task` last wrote it, for the details of a task
+    /// that may be long over; `None` when it wrote none, or so long ago that
+    /// the list is not kept any more.
+    pub fn task_todo(&self, task: &str) -> Option<crate::todo::TodoList> {
+        self.todos.of_task(task)
     }
 
     /// The chat tabs the extension reported and has not closed, by tab

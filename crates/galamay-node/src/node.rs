@@ -1115,6 +1115,7 @@ impl Node {
                 cwd: display_full(Path::new(&r.cwd)),
                 pid: r.pid,
                 log: r.log,
+                may_run: r.left_running || r.detached,
                 state: match (r.left_running, r.detached) {
                     (true, _) => "left running when Galamay quit; Galamay can no longer stop it".into(),
                     (false, true) => "Galamay stopped while it ran; it may still be running, and Galamay can no longer stop it".into(),

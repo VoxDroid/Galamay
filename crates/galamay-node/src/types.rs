@@ -691,6 +691,9 @@ pub struct TaskInfo {
     pub done: u32,
     /// Rows that were undone.
     pub undone: u32,
+    /// Rows that are done and that undo can reverse: not a command, a call
+    /// to a connected server, a note, a commit or a worktree.
+    pub undoable: u32,
 }
 
 /// What recovery found for one interrupted step.
@@ -889,6 +892,9 @@ pub struct OpenRun {
     pub pid: Option<u32>,
     /// Its log file, when it had one.
     pub log: Option<String>,
+    /// Whether it may still run: it was left running, or it outlives a
+    /// Galamay that stopped while it ran.
+    pub may_run: bool,
     /// In plain words, what is known of it.
     pub state: String,
     /// When it started, in seconds since 1970.

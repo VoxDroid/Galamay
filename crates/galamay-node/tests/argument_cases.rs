@@ -377,7 +377,8 @@ fn what_the_git_tools_take_is_checked() {
 
 #[test]
 fn what_the_engines_tools_take_is_checked() {
-    let item = json!({"text": "a", "status": "todo"});
+    // What other tools write is taken and clipped (`todo_shapes.rs`); only a
+    // list with nothing to show is refused.
     let shape = "Argument `items` of todo.write";
     let mut cases = all(
         "todo.write",
@@ -385,22 +386,12 @@ fn what_the_engines_tools_take_is_checked() {
         vec![
             json!({}),
             json!({"items": []}),
-            json!({"items": vec![item.clone(); 200]}),
-            json!({"items": ["a"]}),
-            json!({"items": [{"text": "a"}]}),
-            json!({"items": [{"text": "a", "status": "todo", "x": 1}]}),
-            json!({"items": [{"text": "a", "status": "later"}]}),
+            json!({"items": "a"}),
+            json!({"items": [1, null]}),
+            json!({"items": [{"status": "todo"}]}),
+            json!({"items": [{"text": "  ", "status": "todo"}]}),
         ],
     );
-    cases.extend(all(
-        "todo.write",
-        "characters on one line",
-        vec![
-            json!({"items": [{"text": "  ", "status": "todo"}]}),
-            json!({"items": [{"text": "a\nb", "status": "todo"}]}),
-            json!({"items": [{"text": "a".repeat(301), "status": "todo"}]}),
-        ],
-    ));
     cases.extend([
         ("plan.submit", json!({"text": "  "}), "must be your plan"),
         (

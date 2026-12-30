@@ -291,6 +291,7 @@ fn a_frame_over_the_limit_is_not_sent_and_is_said() {
         reason: None,
         by_user: false,
         activity: None,
+        todo: None,
     }));
     assert!(r.out.try_recv().is_err());
     assert!(matches!(

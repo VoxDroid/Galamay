@@ -11,11 +11,11 @@ use serde_json::json;
 use tempfile::TempDir;
 use tokio::sync::{broadcast, mpsc::unbounded_channel};
 
-struct Rig {
+pub(super) struct Rig {
     data: TempDir,
     node: Arc<Node>,
-    procs: Procs,
-    events: broadcast::Receiver<EngineEvent>,
+    pub(super) procs: Procs,
+    pub(super) events: broadcast::Receiver<EngineEvent>,
 }
 
 fn shared(dir: &Path) -> (Arc<Shared>, broadcast::Receiver<EngineEvent>) {
@@ -51,12 +51,12 @@ fn rig_on(data: TempDir) -> Rig {
     }
 }
 
-fn rig() -> Rig {
+pub(super) fn rig() -> Rig {
     rig_on(tempfile::tempdir().unwrap())
 }
 
 impl Rig {
-    fn put(&self, p: Proc) {
+    pub(super) fn put(&self, p: Proc) {
         let mut st = self.procs.lock();
         st.next = st.next.max(p.n);
         st.procs.insert(p.n, p);
@@ -103,7 +103,7 @@ fn told_to_end(told: &mut tokio::sync::mpsc::UnboundedReceiver<Control>) {
 }
 
 /// A background process of `chat` that runs.
-fn proc(n: u64, chat: &str) -> Proc {
+pub(super) fn proc(n: u64, chat: &str) -> Proc {
     let now = Instant::now();
     Proc {
         n,
@@ -146,10 +146,11 @@ fn proc(n: u64, chat: &str) -> Proc {
         stdin: None,
         unended: String::new(),
         shell: None,
+        typed: None,
     }
 }
 
-fn ended(n: u64, chat: &str, code: Option<i64>) -> Proc {
+pub(super) fn ended(n: u64, chat: &str, code: Option<i64>) -> Proc {
     Proc {
         ended: Some(Instant::now()),
         exit_code: code,
@@ -365,7 +366,7 @@ fn a_process_that_has_written_too_much_is_stopped_once() {
     assert!(
         std::iter::from_fn(|| r.events.try_recv().ok()).any(|e| matches!(
             e,
-            EngineEvent::ProcessNotice { what, .. } if what == "p1 was stopped: too much output."
+            EngineEvent::ProcessNotice { what, .. } if what == "tool (p1) was stopped: too much output."
         ))
     );
 }
@@ -719,6 +720,7 @@ fn an_id_of_an_earlier_run_is_said_to_be_gone_with_the_restart() {
         cwd: "there".into(),
         pid: None,
         log: None,
+        may_run: true,
         state: "left running; Galamay can no longer stop it".into(),
         started_at: 0,
     });

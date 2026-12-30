@@ -43,7 +43,7 @@ async fn each_chat_keeps_its_own_task_list() {
         .step(
             2,
             2,
-            json!([{"id": "w", "tool": "todo.write", "args": {"items": [{"text": "x", "status": "maybe"}]}}]),
+            json!([{"id": "w", "tool": "todo.write", "args": {"items": [{"status": "todo"}]}}]),
         )
         .await;
     let text = st["text"].as_str().unwrap();

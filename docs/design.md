@@ -383,7 +383,7 @@ A notification from the desktop app says only what needs the user, in one plain 
 
 News of a task is one plain sentence with no request and no path ("The AI finished a task."), only for one that ran more than 30 seconds or paused, and opens Home. The first time the window goes to the tray, one notification says that Galamay is still running; it is never repeated.
 
-Notices about the AI's processes follow the same rule: the engine's sentence, which names the process by its id ("p3 was stopped at its time limit."), never a command line or path.
+Notices about the AI's processes follow the same rule: the engine's sentence, only for a background program that failed, which names it by its program, for a build tool also the command, and its id ("npm run dev (p3) exited with code 1."), never an option or a path, and no other word of the line.
 
 ### Commands and processes in the desktop app
 

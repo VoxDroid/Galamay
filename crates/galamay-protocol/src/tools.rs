@@ -511,7 +511,7 @@ fn make_builtin() -> Vec<ToolDef> {
                 Control,
                 false,
                 vec![req("items", Todos)],
-                "Replace your task list (status todo, doing or done). Keep it current; the user sees it.",
+                "Task list the user sees (todo, doing, done). Keep one for 3+ steps; mark done after an ok.",
             );
             d.undoable = false;
             d

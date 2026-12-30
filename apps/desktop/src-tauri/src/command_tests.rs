@@ -31,6 +31,8 @@ use crate::store::CloseWindow;
 use crate::system::WindowAsk;
 use crate::updates::Updates;
 
+mod work_tests;
+
 struct Window {
     view: tauri::WebviewWindow<MockRuntime>,
     core: Arc<AppCore>,
@@ -179,6 +181,9 @@ fn engine_commands(settings: &Value) -> Vec<(&'static str, Value)> {
         ("decide", json!({"input": decision})),
         ("undo", json!({"task": "t1", "step": 1})),
         ("stop_task", json!({"task": "t1"})),
+        ("stop_all", json!({})),
+        ("task_todo", json!({"task": "t1"})),
+        ("open_port", json!({"port": 3000})),
         ("resume_task", json!({"task": "t1"})),
         ("stop_call", json!({"task": "t1", "call_id": "c1"})),
         ("find_program", json!({"name": "node"})),
@@ -794,6 +799,7 @@ fn what_is_not_there_is_refused_in_the_form_the_window_reads() {
         ("open_site", json!({"site": "chatgpt"})),
         ("resume_task", json!({"task": "t1"})),
         ("stop_call", json!({"task": "t1", "call_id": "c1"})),
+        ("open_port", json!({"port": 9})),
     ] {
         match w.call(cmd, args) {
             Err(e) => {
@@ -975,6 +981,7 @@ fn events_reach_the_window_in_their_order_and_missed_ones_make_it_read_again() {
     let notice = UiEvent::Engine {
         event: galamay_engine::EngineEvent::ProcessNotice {
             id: "p".into(),
+            name: "p1".into(),
             what: "ended".into(),
         },
     };
