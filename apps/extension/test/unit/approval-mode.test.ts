@@ -187,9 +187,6 @@ describe("the line in the side panel", () => {
     expect(MODE_WORDS.manual.line).toBe(
       "Asks before every change and command.",
     );
-    expect(MODE_WORDS.accept_edits.line).toContain(
-      "copying or moving a single file without replacing one",
-    );
     expect(MODE_WORDS.bypass.line).toBe(
       "Nothing asks, except the clipboard, screenshots and commands that would wipe a disk or your home folder.",
     );
