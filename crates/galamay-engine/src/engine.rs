@@ -1866,11 +1866,9 @@ impl Engine {
     /// A higher mode applies at once to calls waiting for approval: each one
     /// it allows is decided as allowed, as if the user had allowed it, and
     /// runs with every check of an approved call. A lower mode revokes
-    /// nothing already allowed. `manual`, `accept_edits` and `auto` are kept
-    /// across a restart; `bypass` never is, so the engine starts in `manual`
-    /// after it. A higher mode that cannot be saved is not set
-    /// ([`EngineError::Refused`]); a lower one is set anyway, with a
-    /// warning.
+    /// nothing already allowed. Every mode is kept across a restart. A higher
+    /// mode that cannot be saved is not set ([`EngineError::Refused`]); a
+    /// lower one is set anyway, with a warning.
     pub async fn set_mode(&self, mode: ApprovalMode) -> Result<ApprovalMode, EngineError> {
         self.ask(|reply| Api::SetMode { mode, reply }).await?
     }

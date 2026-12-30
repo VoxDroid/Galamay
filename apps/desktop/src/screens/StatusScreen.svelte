@@ -70,7 +70,7 @@
     if (waiting > 0) return tr('Nothing changes until you answer.');
     if (app.engine.state !== 'running' || !s) return tr('This takes a moment.');
     if (!paired)
-      return tr('Galamay turns web AI chats like ChatGPT and Gemini into agents on this computer. They can edit your files, run commands and use other programs, and Galamay asks you first. Start by connecting its browser extension to this app.');
+      return tr('Galamay turns web AI chats like ChatGPT and Gemini into agents on this computer. They can edit your files, run commands and use other programs. Start by connecting its browser extension to this app.');
     if (!connected && otherBrowser === 'firefox')
       return browserName
         ? tr('Firefox tried to connect, but Galamay works with one browser at a time and is paired with {browser}. To use the other browser, unpair under Settings, Pairing, then pair it there.', { browser: browserName })

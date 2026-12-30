@@ -8,7 +8,7 @@
     "copyright": "MIT or Apache 2.0, at your choice",
     "homepage": "https://github.com/VoxDroid/Galamay",
     "shortDescription": "Turns web AI chats into agents on your computer",
-    "longDescription": "Galamay turns web AI chats like ChatGPT and Gemini into agents on your computer. They can edit files in the folders you grant, run commands where you allow them, and use programs such as Blender through MCP. Galamay asks you first and can undo file changes.",
+    "longDescription": "Galamay turns web AI chats like ChatGPT and Gemini into agents on your computer. They can edit files in the folders you grant, run commands where you allow them, and use programs such as Blender through MCP. Galamay can undo file changes.",
     "resources": { "../../../target/release-files/LICENSES.txt": "LICENSES.txt" },
     "license": "MIT OR Apache-2.0",
     "linux": {
