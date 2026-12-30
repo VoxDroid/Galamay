@@ -332,6 +332,7 @@ fn every_way_of_saying_delete_is_read() {
         "find ~ -type f -delete",
         "find -L /etc -exec rm -rf {} +",
         "find ~ -print0 | xargs -0 rm -rf",
+        "find / -print0 | xargs -0 -I{} rm -rf {}",
         "ls / | xargs rm -rf",
         "cd / && rm -rf *",
         "cd ~; rm -rf .",
