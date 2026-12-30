@@ -1,10 +1,12 @@
 <script lang="ts">
-  // What an ended task did, before its steps: the files it changed (the
-  // folder they share named once), how many commands ran, how long it took,
-  // and Undo. All of it is in the steps too.
+  // What an ended task did, before its steps: the files and folders it changed
+  // (the folder they share named once), how many commands ran, how long it
+  // took, and Undo. All of it is in the steps too. A command or a tool of a
+  // server may change files no step names, so "No files changed." is said only
+  // where that is sure; and a long task counts only the steps still kept.
   import type { Card } from '../../shared/protocol.ts';
   import { canUndo, type TaskView } from '../../shared/internal.ts';
-  import { changedFiles, commandsRun } from '../lib/receipt.ts';
+  import { changedFiles, changedNothing, commandsRun } from '../lib/receipt.ts';
   import { commonFolder } from '../lib/visible.ts';
   import { durationText } from '../lib/text.ts';
   import PathText from './PathText.svelte';
@@ -19,6 +21,8 @@
   const common = $derived(commonFolder(changed.files));
   const names = $derived(common?.names ?? changed.files);
   const total = $derived(changed.files.length + changed.unnamed);
+  const earlier = $derived(task.earlier ?? 0);
+  const nothing = $derived(total === 0 && changedNothing(task.cards, earlier));
   const commands = $derived(commandsRun(task.cards));
   const failed = $derived(task.cards.filter((c: Card) => c.status === 'failed' || c.status === 'blocked' || c.status === 'denied').length);
 </script>
@@ -33,11 +37,16 @@
 
 <div class="receipt" data-testid="receipt">
   <p class="counts sm">
-    <span class="strong" data-testid="receipt-changed">{total === 0 ? tr('No files changed.') : trn(total, '{n} file changed', '{n} files changed')}</span>
+    {#if total > 0 || nothing}
+      <span class="strong" data-testid="receipt-changed">{nothing ? tr('No files changed.') : trn(total, '{n} file or folder changed', '{n} files or folders changed')}</span>
+    {/if}
     {#if commands > 0}<span data-testid="receipt-commands">{trn(commands, '{n} command run', '{n} commands run')}</span>{/if}
     {#if failed > 0}<span data-testid="receipt-failed">{trn(failed, '{n} step did not run or failed', '{n} steps did not run or failed')}</span>{/if}
     {#if elapsed !== null}<span class="muted" data-testid="receipt-time">{durationText(elapsed)}</span>{/if}
   </p>
+  {#if earlier > 0}
+    <p class="sm muted" data-testid="receipt-partial">{tr("Counted from the steps kept here. The app's History has all of them.")}</p>
+  {/if}
   {#if common !== null}
     <p class="sm muted" data-testid="receipt-folder">{`${tr('In')} `}<PathText value={common.folder} /></p>
   {/if}

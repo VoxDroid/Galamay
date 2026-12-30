@@ -12,7 +12,7 @@ import ChatLimitsLine from '../../src/ui/components/ChatLimitsLine.svelte';
 import PathText from '../../src/ui/components/PathText.svelte';
 import Receipt from '../../src/ui/components/Receipt.svelte';
 import TaskPanel from '../../src/ui/components/TaskPanel.svelte';
-import { changedFiles, commandsRun } from '../../src/ui/lib/receipt.ts';
+import { changedFiles, changedNothing, commandsRun } from '../../src/ui/lib/receipt.ts';
 import { baseName, commonFolder, displayPath, piecesText, segments, setPathStyle } from '../../src/ui/lib/visible.ts';
 import { saysMore } from '../../src/ui/lib/text.ts';
 import { applyTaskState, emptyState } from '../../src/background/state.ts';
@@ -151,7 +151,8 @@ describe('what an ended task did', () => {
   it('says it in short, with the shared folder once and Undo', () => {
     const undo = vi.fn();
     show(Receipt, { task: task({ state: 'done', cards }), connected: true, undo, elapsed: 65_000 });
-    expect(words('receipt-changed')).toBe('4 files changed');
+    expect(words('receipt-changed')).toBe('4 files or folders changed');
+    expect(one('receipt-partial')).toBeNull();
     expect(words('receipt-commands')).toBe('2 commands run');
     expect(words('receipt-failed')).toBe('3 steps did not run or failed');
     expect(words('receipt-time')).toBe('1 min 5 s');
@@ -174,6 +175,40 @@ describe('what an ended task did', () => {
     expect(words('receipt-more')).toContain('2 more');
     expect(all('receipt-file')).toHaveLength(7);
     expect(one('receipt-folder')).toBeNull();
+  });
+
+  it.each<[string, Partial<Card>]>([
+    ['a command', { tool: 'proc.run' }],
+    ['a command that failed', { tool: 'proc.shell', status: 'failed' }],
+    ['a command still running', { tool: 'proc.restart', status: 'running' }],
+    ['typing into a command', { tool: 'proc.write' }],
+    ['a tool of a connected server', { tool: 'mcp.blender.render' }],
+    ['a commit', { tool: 'git.commit' }],
+    ["the folder's notes", { tool: 'notes.write' }],
+    ['a tool this version does not know', { tool: 'fs.shred' }],
+    ['a delete that failed part way, for all that is known', { tool: 'fs.delete', status: 'failed' }],
+  ])('does not say that no file changed after %s', (_what, more) => {
+    receipt({ cards: [step(1, more)] });
+    expect(one('receipt-changed')).toBeNull();
+    expect(one('receipt-time')).not.toBeNull();
+    expect(changedNothing([step(1, more)], 0)).toBe(false);
+  });
+
+  it('says it where no step could have changed one, or none that could ran', () => {
+    const quiet = [step(1, { tool: 'git.status' }), step(2, { tool: 'web.fetch' }), step(3, { tool: 'proc.run', status: 'denied' }), step(4, { tool: 'mcp.a.b', status: 'skipped' }), step(5, { tool: 'fs.write', status: 'undone' })];
+    expect(changedNothing(quiet, 0)).toBe(true);
+    receipt({ cards: quiet });
+    expect(words('receipt-changed')).toBe('No files changed.');
+  });
+
+  it('says it counts only the steps kept here, and never that nothing changed, once earlier ones were dropped', () => {
+    receipt({ cards: [step(9, { tool: 'fs.read' })], earlier: 8 });
+    expect(one('receipt-changed')).toBeNull();
+    expect(words('receipt-partial')).toBe("Counted from the steps kept here. The app's History has all of them.");
+    clear();
+    receipt({ cards: [step(9, { tool: 'fs.write', paths: ['/p/a'] })], earlier: 8 });
+    expect(words('receipt-changed')).toBe('1 file or folder changed');
+    expect(one('receipt-partial')).not.toBeNull();
   });
 
   it('comes before the steps, which open by themselves only when something went wrong', () => {

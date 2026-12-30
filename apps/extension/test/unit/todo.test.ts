@@ -43,8 +43,9 @@ describe('the list on the wire', () => {
     ['an item without words', { items: [{ status: 'todo' }] }],
     ['too many items', { items: Array.from({ length: TODO_ITEMS_MAX + 1 }, () => item('a')) }],
     ['words too long', { items: [item('a'.repeat(TODO_TEXT_CHARS + 1))] }],
-  ])('is refused with %s', (_what, todo) => {
-    expect(wire(todo).ok).toBe(false);
+  ])('is left out of the state, which still counts, with %s', (_what, todo) => {
+    const r = wire(todo);
+    expect(r.ok && r.value.type === 'task_state' ? [r.value.state, 'todo' in r.value] : null).toEqual(['running', false]);
   });
 });
 

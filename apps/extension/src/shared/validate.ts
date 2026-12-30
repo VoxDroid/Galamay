@@ -482,6 +482,15 @@ function todoList(v: unknown, path: string): TaskTodo {
   };
 }
 
+/** The list as a field of a task state, or nothing for one this version cannot read (a newer app's). */
+function readableTodo(v: unknown, path: string): { todo?: TaskTodo } {
+  try {
+    return { todo: todoList(v, path) };
+  } catch {
+    return {};
+  }
+}
+
 function processEntry(v: unknown, path: string): ProcessEntry {
   const o = obj(v, path);
   // A way of ending this version does not know is left out, not refused.
@@ -636,7 +645,8 @@ function buildEngine(o: Obj): EngineMessage {
         // A reason this version does not know is left out, not refused.
         if (has(a, 'why') && (ACTIVITY_WHYS as readonly unknown[]).includes(a['why'])) activity.why = a['why'] as ActivityWhy;
       }
-      const todo = has(o, 'todo') ? { todo: todoList(o['todo'], `${p}.todo`) } : {};
+      // A list this version cannot read is left out; the state still counts.
+      const todo = has(o, 'todo') ? readableTodo(o['todo'], `${p}.todo`) : {};
       return { ...m, ...(reason === undefined ? {} : { reason }), ...(o['by_user'] === true ? { by_user: true } : {}), ...(activity === undefined ? {} : { activity }), ...todo };
     }
     case 'undo_report': {
