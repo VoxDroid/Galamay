@@ -142,15 +142,13 @@ describe('The closed groups of Permissions', () => {
   });
 
   it('say what is not', async () => {
-    const { target } = await settings(
-      'privacy',
-      {
-        status: status({ default_access: 'read_only' }),
-        safety_settings: { mask_secrets: false, notes_in_new_chats: true, pause_on_model_change: true },
-        command_rules: [{ id: 'r1', program: 'git', scope: 'exact', args: ['status'] }],
-      },
-      (b) => b.webSettings.mockResolvedValue({ enabled: false, allow_local: true, read_hosts: ['docs.rs'], write_hosts: [], search_source: 'searxng', searxng_url: 'https://search.example.org' }),
-    );
+    const { app, target } = await settings('privacy', {
+      status: status({ default_access: 'read_only' }),
+      safety_settings: { mask_secrets: false, notes_in_new_chats: true, pause_on_model_change: true },
+      command_rules: [{ id: 'r1', program: 'git', scope: 'exact', args: ['status'] }],
+    });
+    app.webSettings = { enabled: false, allow_local: true, read_hosts: ['docs.rs'], write_hosts: [], search_source: 'searxng', searxng_url: 'https://search.example.org' };
+    flushSync();
     expect(FOLDS.slice(1).map((f) => words(byTestId(target, `${f}-changed`)))).toEqual([
       'Read only',
       'Secrets are not masked, Pause the task when the model changes',

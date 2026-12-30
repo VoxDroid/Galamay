@@ -420,7 +420,7 @@ describe('how Galamay works', () => {
 
   it('says where Galamay works in the footer, which opens the settings', async () => {
     const b = await panel();
-    expect(words('works-in')).toBe('Every chat');
+    expect(words('works-in')).toBe('Works in every chat');
     show(b, { settings: { ...defaultSettings(), mode: 'ask' } });
     expect(words('works-in')).toBe('Only when I ask');
     show(b, { settings: { ...defaultSettings(), mode: 'off' } });

@@ -89,7 +89,7 @@
   function worksIn(s: Snapshot): string {
     if (s.settings.mode === 'off') return tr('Galamay is off');
     if (tabInfo !== null && s.settings.offSites.includes(tabInfo.provider)) return tr('Off on {name}', { name: tabInfo.providerName });
-    return s.settings.mode === 'ask' ? tr('Only when I ask') : tr('Every chat');
+    return s.settings.mode === 'ask' ? tr('Only when I ask') : tr('Works in every chat');
   }
 
   async function back(): Promise<void> {
