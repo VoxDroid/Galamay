@@ -700,34 +700,6 @@ describe('Galamay, from first start to undo', () => {
     expect(await (await byTestId(b, 'mode-manual')).isSelected()).toBe(true);
   });
 
-  it('keeps the arm on Home under the bar that says Bypass is on', async () => {
-    await viewport(b, { width: 1000, height: 560 });
-    await tab(b, 'settings');
-    await clickTestId(b, 'mode-bypass');
-    await clickTestId(b, 'mode-confirm-yes');
-    await byTestId(b, 'bypass-band');
-    await tab(b, 'status');
-    // The part of the arm's picture that shows begins where the page does, below the bar.
-    const gap = (): Promise<number> =>
-      b.execute(() => {
-        const stage = document.querySelector<HTMLElement>('[data-testid="stage"]');
-        const page = document.querySelector('main')?.getBoundingClientRect();
-        const bar = document.querySelector('[data-testid="bypass-band"]')?.getBoundingClientRect();
-        const cut = /inset\(([\d.]+)px/.exec(stage?.style.clipPath ?? '')?.[1];
-        if (!stage || !page || !bar || cut === undefined) return 999;
-        const from = stage.getBoundingClientRect().top + Number(cut);
-        return from < bar.bottom ? 998 : Math.abs(from - page.top);
-      });
-    await until('the arm to begin below the bar', async () => (await gap()) < 1);
-    await b.execute(() => document.querySelector('main')?.scrollTo({ top: 90 }));
-    await sleep(1500);
-    expect(await gap()).toBeLessThan(1);
-    await shots(b, '28c-home-bypass-scrolled');
-    await clickTestId(b, 'bypass-off');
-    await until('the bar to go', async () => !(await b.$('[data-testid="bypass-band"]').isExisting()));
-    await viewport(b, null);
-  });
-
   it('unpairs once however fast it is confirmed', async () => {
     await tab(b, 'pairing');
     await clickTestId(b, 'unpair');
@@ -1011,7 +983,7 @@ describe('Closing the window', () => {
    * was told once that it goes on in the tray.
    */
   const saved = (value: 'ask' | 'tray' | 'quit'): string =>
-    `{"close_window":"${value}","start_in_tray":false,"notify_when_hidden":true,"bypass_on":false,"look":{"style":"lively","text":"medium","theme":"system","spacing":"roomy"},"language":null,"look_for_updates":true,"setup_due":false,"folder_granted":false,"tray_notice_seen":true,"first_setup":null}`;
+    `{"close_window":"${value}","start_in_tray":false,"notify_when_hidden":true,"open_offered":true,"look":{"style":"lively","text":"medium","theme":"system","spacing":"roomy"},"language":null,"look_for_updates":true,"setup_due":false,"folder_granted":false,"start_chosen":false,"tray_notice_seen":true,"first_setup":null}`;
   let app: App;
 
   beforeAll(async () => {
@@ -1308,26 +1280,13 @@ describe('Copying, keys and settings', () => {
     await until('notifications on in the file', () => prefs()['notify_when_hidden'] === true);
   });
 
-  it('warns on every screen while Bypass is on, and keeps only Manual for the next start', async () => {
+  it('keeps Bypass for the next start', async () => {
     const b = app.browser;
     await tab(b, 'settings');
     await clickTestId(b, 'mode-bypass');
-    await byTestId(b, 'mode-confirm');
-    expect(await textOf(b, 'mode-confirm')).toContain('Bypass lasts until Galamay quits');
-    await shots(b, '28c-mode-bypass-question');
     await clickTestId(b, 'mode-confirm-yes');
-    await byTestId(b, 'bypass-band');
-    for (const t of ['status', 'pairing', 'folders', 'approvals', 'history']) {
-      await tab(b, t);
-      expect(await textOf(b, 'bypass-band')).toContain('Bypass is on: every change runs without asking.');
-    }
-    await shots(b, '28d-bypass-band');
-    await until('Bypass noted for the next start', () => prefs()['bypass_on'] === true);
-    // Bypass is never kept: the engine's record, if any, says Manual.
     const record = path.join(dirs.data, 'engine-mode.json');
-    if (existsSync(record)) {
-      expect((JSON.parse(readFileSync(record, 'utf8')) as Record<string, unknown>)['mode']).toBe('manual');
-    }
+    await until('Bypass in the record', () => readFileSync(record, 'utf8').includes('"bypass"'));
   });
 
   it('stays in the tray when started with Windows and that is the setting', async () => {
@@ -1340,13 +1299,9 @@ describe('Copying, keys and settings', () => {
     expect(windowShown(dirs.data)).toBe(false);
     await showAgain(dirs.data);
     expect(windowShown(dirs.data)).toBe(true);
-    // Bypass did not outlive the last run, and the window says so once.
-    await byTestId(b, 'bypass-ended');
-    expect(await b.$('[data-testid="bypass-band"]').isExisting()).toBe(false);
-    expect(prefs()['bypass_on']).toBe(false);
-    await shots(b, '28e-bypass-ended');
-    await clickTestId(b, 'bypass-ended-dismiss');
-    await until('the notice to go', async () => !(await b.$('[data-testid="bypass-ended"]').isExisting()));
+    // Bypass outlived the last run.
+    await tab(b, 'settings');
+    expect(await (await byTestId(b, 'mode-bypass')).isSelected()).toBe(true);
   });
 
   it('shows the window when started any other way', async () => {
@@ -1354,9 +1309,8 @@ describe('Copying, keys and settings', () => {
     await until('the app to be gone', () => !appRunning(dirs.data));
     app = await launch(dirs.data);
     await until('the window', () => windowShown(dirs.data));
-    expect(await app.browser.$('[data-testid="bypass-ended"]').isExisting()).toBe(false);
-    await tab(app.browser, 'approvals');
-    expect(await textOf(app.browser, 'mode-line')).toContain('Approval mode: Manual.');
+    await tab(app.browser, 'settings');
+    expect(await (await byTestId(app.browser, 'mode-bypass')).isSelected()).toBe(true);
   });
 });
 
@@ -1420,11 +1374,13 @@ describe('Commands, processes, About and Help', () => {
     ext.send({ type: 'assistant_done', tab: 1, chat: 'chat1', turn: 2, text: 'Done.', complete: true });
   });
 
-  it('turns commands on for a folder only after asking', async () => {
+  it('has commands on in a new folder, and asks before turning them on again', async () => {
     await tab(b, 'folders');
     const box = await byTestId(b, 'commands-switch');
-    expect(await box.isSelected()).toBe(false);
+    expect(await box.isSelected()).toBe(true);
     await box.click();
+    await until('commands to be off', async () => !(await (await byTestId(b, 'commands-switch')).isSelected()));
+    await clickTestId(b, 'commands-switch');
     await byTestId(b, 'commands-on-confirm');
     expect(await box.isSelected()).toBe(false);
     await shots(b, '30-folders-commands-question');

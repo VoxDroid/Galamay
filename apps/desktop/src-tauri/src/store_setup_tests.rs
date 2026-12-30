@@ -64,15 +64,19 @@ fn a_new_copy_without_a_tray_asks_and_an_older_one_keeps_its_choice() {
 }
 
 #[test]
-fn what_a_new_copy_knows_is_written_once_its_data_folder_is_there() {
+fn what_a_new_copy_knows_is_written_once_its_data_folder_can_be_made() {
     let d = tempfile::tempdir().unwrap();
-    let data = d.path().join("data");
+    let parent = d.path().join("parent");
+    let data = parent.join("data");
+    // A file is where the folder above it belongs.
+    fs::write(&parent, b"").unwrap();
     let mut p = PrefsFile::open(&data);
     p.write_if_missing();
     p.look_again(&data);
-    assert!(!data.exists(), "the folder is the engine's to make");
-    // The engine made it, with its journal.
-    fs::create_dir(&data).unwrap();
+    assert!(!data.exists());
+    // It is out of the way, and the engine made the folder and its journal.
+    fs::remove_file(&parent).unwrap();
+    fs::create_dir_all(&data).unwrap();
     fs::write(data.join("journal.db"), b"").unwrap();
     p.look_again(&data);
     let again = PrefsFile::open(&data);

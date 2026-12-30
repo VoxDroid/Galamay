@@ -340,8 +340,8 @@ impl PrefsFile {
         }
     }
 
-    /// Writes the file where there is none yet: the data folder of a new copy
-    /// is made by its engine, after the first try to save.
+    /// Writes the file where there is none yet: the data folder could not be
+    /// made, or written to, when a new copy first tried.
     pub fn write_if_missing(&mut self) {
         if !self.path.exists() && save(&self.path, &self.prefs).is_ok() {
             self.kept = self.prefs.clone();
