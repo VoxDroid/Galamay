@@ -13,10 +13,12 @@ says where Galamay works, with a way to change it, and opens a new chat on
 up to six sites.
 
 The side panel, from the top: a header with one button that opens the
-settings view (where Galamay works, the site, the pace, collapsing, the
-saved prompts, Pairing, Help and About); a connection line only while the
+settings view (where Galamay works, the site, the pace, collapsing, Pairing,
+Help and About; while a task goes on, a line there says so and leads back to
+it); a connection line only while the
 app is not connected ("Open the Galamay app.", with "Try now", and "Still
-not connecting?" for the other-browser case); the work; and one footer line
+not connecting?" for the other-browser case); the work; the saved prompts,
+folded, on a chat page; and one footer line
 with where Galamay works, the approval mode and "Attach a page". While the
 browser is not paired there is only the header, that line and "Pair with
 the app". The work is the task of the tab: a head that stays in view (state,
@@ -24,11 +26,15 @@ time, Stop, what Galamay is doing, "Send now" and "Continue" when they
 apply), the request if one waits, the AI's to-do list, the programs running
 in the chat, and the steps. A finished step is one line that opens;
 running, failed, blocked, denied and asking ones start open. An ended task
-shows first what it did (files changed, the folder they share named once,
-commands run, time, "Undo this task"), then "All steps". With no chat page in
+shows first what it did (files and folders changed, the folder they share
+named once, commands run, time, "Undo this task"), then "All steps". "No files
+changed." is said only where no step could have changed one that it does not
+name (no command, no tool of a connected server) and no earlier step was
+dropped from the panel. With no chat page in
 the tab it offers a new chat on up to four sites, the rest under "All
-sites"; a chat tab that was opened before Galamay was installed says
-"Reload this page to use Galamay here", with a Reload button.
+sites"; a chat tab that Galamay never heard from, such as one opened before it
+was installed, says "Reload this page to use Galamay here", with a Reload
+button.
 
 Supported chat sites: **Google AI Studio** (`aistudio.google.com`),
 **Gemini** (`gemini.google.com`), **ChatGPT** (`chatgpt.com`), **Grok**
@@ -134,7 +140,7 @@ What differs, and where it is kept: the manifest is made from the Chrome one by 
 2. In Firefox, open `about:debugging#/runtime/this-firefox`, choose "Load Temporary Add-on" and pick `dist/firefox/manifest.json`.
 3. Open the sidebar (the Galamay button in the toolbar, or View, Sidebar). It shows "Galamay is not allowed on the chat sites yet." Press "Allow the chat sites" and accept. (Or grant them in `about:addons`, Galamay, Permissions.) Reload any open chat page.
 4. Start the Galamay desktop app, open Settings, Pairing and pair with the six-digit code. The app should show Firefox, and the sidebar the link as connected.
-5. Open one supported chat site, signed in, and in the sidebar choose "Use Galamay in this chat". Send one message that asks for a folder listing. Check that: the chip shows on the page, the instruction block goes in front of the message and is collapsed, the AI's request is collapsed, a result is typed into the chat, and the sidebar shows the steps and, for a change, the approval.
+5. Open one supported chat site, signed in. Send one message that asks for a folder listing. Check that: the chip shows on the page, the instruction block goes in front of the message and is collapsed, the AI's request is collapsed, a result is typed into the chat, and the sidebar shows the steps and, for a change, the approval.
 6. Switch tabs: the sidebar follows the active tab. Close the sidebar and open it again: the state is the same.
 7. Take a site's permission back in `about:addons`: the sidebar lists the site again.
 
@@ -393,7 +399,9 @@ the development build, the two mock chat origins):
     waits for the user, with the reason after the word, from one table of
     fixed words (`NEEDS_YOU_WORDS`): a bot check, a question or dialog, a
     message limit, signed out. "Done" and "failed" stand until the user
-    writes again. With "not connected" the line is "Open the Galamay app.".
+    writes again. With "not connected" the line is "Open the Galamay app.";
+    "Pair with the Galamay app." where the browser is not paired with it, and
+    "Galamay needs an update." where an app of another version answered.
   - The chip is the only thing of Galamay's the page lets the pointer reach.
     A click on it opens the side panel for the tab (in Firefox it says to
     click the toolbar button), and while a task goes on a Stop button stops
