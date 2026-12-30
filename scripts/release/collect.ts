@@ -7,7 +7,7 @@
 // its installers, the portable zip, the extension and the licence texts. The
 // packages come from `tauri build --config src-tauri/tauri.release.json`, the
 // extension from `pnpm build` and `pnpm build:firefox`.
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -78,6 +78,8 @@ mkdirSync(inside, { recursive: true });
 if (!readFileSync(program).includes('__TAURI_BUNDLE_TYPE_VAR_UNK')) throw new Error('target/release/galamay.exe is marked as an installed copy: build it again.');
 copyFileSync(program, path.join(inside, 'galamay.exe'));
 copyFileSync(licences, path.join(inside, 'LICENSES.txt'));
+// What the app copies for the browser to load; its version was checked above.
+cpSync(path.join(ROOT, 'apps/extension/dist/production'), path.join(inside, 'extension'), { recursive: true });
 writeFileSync(
   path.join(inside, 'portable.txt'),
   [
