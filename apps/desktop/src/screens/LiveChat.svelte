@@ -20,7 +20,7 @@
 
   const todo = $derived(todoListFor(app.todoLists, g.chat));
   /** The task the list stands under. One that an ended task left says nothing about these. */
-  const listed = $derived(todo === null ? undefined : todo.task == null ? g.rows[0]?.task : todo.task);
+  const listed = $derived(todo?.task ?? g.rows[0]?.task);
   const uses = $derived(instructionUseFor(app.instructionUses, g.chat));
   const model = $derived(app.chatOf(g.tab)?.chat.model ?? g.chat?.model ?? null);
   const pageMode = $derived(app.chatOf(g.tab)?.mode ?? null);
