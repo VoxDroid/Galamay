@@ -309,12 +309,19 @@ card for each connection, added or not: the ready-made ones
 program is on this computer (`detect_programs` looks only whether files
 exist), comes first. A card has the name, what it is for, one switch, one line
 of how it is doing with the button that fixes it (**Try again**, **Sign in**, a
-box for a new token), and **Details**: the program and its arguments or the
-address, the names of its environment entries, what a failure said, the steps
-on the other side, the server's tools, **Edit by hand** and **Remove**, which
+box for a new token), and **Details**: the program, its arguments and its
+start folder or the address, the names of its environment entries or headers,
+what a failure said, the steps on the other side, the server's tools, **Edit by hand** and **Remove**, which
 asks first. While the approval mode asks, Details also has Ask, Allow and
 Block and each tool's **Allow without asking**; in Bypass only Block is there.
 A tool's description is shown as "The server says: ..." in plain text.
+
+A saved server is a ready-made card only when it reaches that address, or is
+started by that launcher (`uvx`, `npx`, or `cmd` with exactly Roblox's script)
+with that package first; anything else is a card of its own. The card says the
+saved name when it differs. The focus stays on what was pressed while it is
+saved, goes somewhere near when that goes away, and Escape leaves any open
+form or question.
 
 Switching a ready-made program on the first time shows its whole command line
 and asks: Galamay will start it with your rights each time it runs. A
@@ -324,18 +331,20 @@ other asks.
 **Add another** is one box for a command line, an address or the JSON block a
 README gives (`mcpServers` or `servers`; `command`, `args`, `env`, `cwd`,
 `url`, `headers`). `src/lib/paste.ts` reads it, a bare program name is looked
-up with `find_program`, placeholders such as `<token>` are asked for, and
+up with `find_program`, placeholders such as `<token>` are asked for (for each
+server apart, each field saying which server it is for and where it goes), and
 before anything is saved the question shows every command line, argument,
-folder, address and the names of the environment entries and headers, their
-values hidden until **Show the values**, since pasted text can come from
-anywhere.
+folder, address, environment entry and header, since pasted text can come from
+anywhere. Only secrets wait for **Show the values**: a name that sounds like
+one, or a value that was typed as one. The others can change which code runs.
 
 **Edit by hand** takes a program (full path, arguments one per line, an
 optional starting folder, environment entries `NAME=value`) or an address (URL
 and an optional token, sent as `Authorization: Bearer`; `https://`, or
 `wss://` for a WebSocket, and `http://` or `ws://` for this computer only,
 checked before saving), with a time limit per call (1 to 3,600 seconds, 120 by
-default). Changing how a program is started asks first. The window says that a
+default). An `Authorization` header that is no `Bearer` token is kept unless a
+token is typed in its place or **Remove that header** is ticked. Changing how a program is started asks first. The window says that a
 token and environment entries are stored unprotected in `mcp-servers.json` in
 the data folder. Every change is saved as the whole set with `set_mcp_config`,
 which the engine checks.

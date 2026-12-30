@@ -219,7 +219,8 @@ input:focus-visible,
   background: var(--gm-sunk);
 }
 
-.btn:disabled {
+.btn:disabled,
+.btn[aria-disabled='true'] {
   cursor: not-allowed;
   background: transparent;
   color: var(--gm-text-faint);
@@ -371,7 +372,9 @@ input[type='radio']:checked::before {
 }
 
 input[type='checkbox']:disabled,
-input[type='radio']:disabled {
+input[type='radio']:disabled,
+input[type='checkbox'][aria-disabled='true'],
+input[type='radio'][aria-disabled='true'] {
   cursor: not-allowed;
   background: transparent;
   border-style: dashed;
@@ -380,7 +383,9 @@ input[type='radio']:disabled {
 /* A disabled box that is on stays filled, so it still reads as on while a
    question about it is open. */
 input[type='checkbox']:disabled:checked,
-input[type='radio']:disabled:checked {
+input[type='radio']:disabled:checked,
+input[type='checkbox'][aria-disabled='true']:checked,
+input[type='radio'][aria-disabled='true']:checked {
   background: var(--gm-text-faint);
   border-color: var(--gm-text-faint);
 }

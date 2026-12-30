@@ -7,12 +7,13 @@
   import type { AppState } from '../lib/state.svelte.ts';
   import type { ServerConfig, ServerRule, ServerStatus, ServerTool } from '../lib/types.ts';
   import { readyConfig, type About, type Launcher, type ReadyServer } from '../lib/ready-servers.ts';
-  import { makeName } from '../lib/paste.ts';
+  import { authOf, makeName, withAuth } from '../lib/paste.ts';
   import { refocus } from '../lib/focus.ts';
   import { onWindows } from '../lib/text.ts';
   import Alert from '../lib/components/Alert.svelte';
   import Confirm from '../lib/components/Confirm.svelte';
   import CopyButton from '../lib/components/CopyButton.svelte';
+  import HostName from '../lib/components/HostName.svelte';
   import PathText from '../lib/components/PathText.svelte';
   import SafeText from '../lib/components/SafeText.svelte';
   import ServerForm from './ServerForm.svelte';
@@ -53,7 +54,9 @@
   const asks = $derived(app.status?.mode !== 'bypass');
   const on = $derived(server !== null && server.enabled && server.rule !== 'block');
   const transport = $derived(server?.transport ?? null);
-  const hasToken = $derived(transport !== null && transport.kind !== 'stdio' && Boolean(transport.headers['Authorization']));
+  const hasToken = $derived(transport !== null && transport.kind !== 'stdio' && Boolean(authOf(transport.headers)));
+  /** The name it is saved under, when the card calls it something else. */
+  const savedAs = $derived(ready && server && server.name !== ready.name ? server.name : null);
 
   let error = $state<string | null>(null);
   /** What is asked before a ready-made connection is added. */
@@ -65,6 +68,10 @@
   let allowing = $state<string | null>(null);
   let toggle = $state<HTMLInputElement | null>(null);
   let details = $state<HTMLDetailsElement | null>(null);
+  let card = $state<HTMLLIElement | null>(null);
+
+  /** Puts the focus on that part of the card, once it is drawn. */
+  const focusOn = (testid: string): void => refocus(() => card?.querySelector<HTMLElement>(`[data-testid="${testid}"]`));
 
   const phase = $derived(server === null ? 'none' : (status?.state ?? 'unknown'));
   const signingIn = $derived(status !== undefined && (status.sign_in.state === 'waiting' || status.sign_in.state === 'failed'));
@@ -83,13 +90,14 @@
     if (!server.enabled) return tr('Off');
     const program = server.transport.kind === 'stdio';
     const there = ready?.there ?? '';
+    const still = ready?.still ?? '';
     switch (status?.state) {
       case undefined:
         return tr('Not known yet');
       case 'connecting':
         return program ? tr('Connecting. The first time can take a few minutes, while it downloads.') : tr('Connecting.');
       case 'ready':
-        return `${trn(status.tools.length, 'Connected, {n} tool.', 'Connected, {n} tools.')} ${there}`.trim();
+        return `${trn(status.tools.length, 'Connected, {n} tool.', 'Connected, {n} tools.')} ${still}`.trim();
       case 'failed':
         return `${program ? tr('Not connected.') : tr('Not connected. Galamay keeps trying.')} ${there}`.trim();
       case 'sign_in':
@@ -109,10 +117,16 @@
   async function add(r: ReadyServer, program: string): Promise<void> {
     const made = { ...readyConfig(r, { program, token }), name: freshName(r) };
     const result = await app.saveServers({ servers: [...servers, made] });
+    if (!result.ok) {
+      // What was typed stays, so it need not be fetched again.
+      error = result.error.message;
+      focusOn(step === null ? 'server-switch' : step.at === 'token' ? 'ready-token' : 'ready-confirm-yes');
+      return;
+    }
+    error = null;
     token = '';
     step = null;
-    if (result.ok) onnote(tr('{name} is on.', { name: r.title }));
-    else error = result.error.message;
+    onnote(tr('{name} is on.', { name: r.title }));
     refocus(() => toggle);
   }
 
@@ -133,12 +147,15 @@
   function start(r: ReadyServer): void {
     error = null;
     if (r.kind === 'program') void look(r);
-    else if (r.token) step = { at: 'token' };
-    else void add(r, '');
+    else if (r.token) {
+      step = { at: 'token' };
+      focusOn('ready-token');
+    } else void add(r, '');
   }
 
   function withToken(e: SubmitEvent, r: ReadyServer): void {
     e.preventDefault();
+    if (busy) return;
     if (r.kind === 'address' && r.token?.needed && token.trim() === '') {
       error = tr('Paste the access token first.');
       return;
@@ -152,6 +169,25 @@
     token = '';
     error = null;
     refocus(() => toggle);
+  }
+
+  function lookAgain(r: ReadyServer): void {
+    if (r.kind === 'program' && !app.busy.has('find-program')) void look(r);
+  }
+
+  // Escape leaves what is open here. A question takes its own Escape while
+  // the focus is in it.
+  function onkeydown(e: KeyboardEvent): void {
+    if (e.key !== 'Escape' || e.defaultPrevented || busy) return;
+    const at = e.target;
+    if (!(at instanceof Element) || !card?.contains(at) || at.closest('.confirm')) return;
+    if (step) cancel();
+    else if (at.closest('[data-testid="server-new-token"]')) {
+      token = '';
+      error = null;
+      refocus(() => toggle);
+    } else return;
+    e.preventDefault();
   }
 
   const install = (l: Launcher): Launcher['elsewhere'] => (onWindows() ? { command: l.install } : l.elsewhere);
@@ -172,6 +208,7 @@
     const box = e.currentTarget as HTMLInputElement;
     // The switch shows what is saved, until that changes.
     box.checked = on;
+    if (busy || app.busy.has('find-program')) return;
     if (server === null) {
       if (ready && step === null) start(ready);
       return;
@@ -184,15 +221,20 @@
   /** A new token in place of the one turned away. */
   async function saveToken(e: SubmitEvent, name: string, to: Extract<ServerConfig['transport'], { url: string }>): Promise<void> {
     e.preventDefault();
+    if (busy) return;
     const typed = token.trim();
     if (typed === '') {
       error = tr('Paste the access token first.');
       return;
     }
-    const transport = { ...to, headers: { ...to.headers, Authorization: `Bearer ${typed}` } };
+    const transport = { ...to, headers: withAuth(to.headers, `Bearer ${typed}`) };
     const same = JSON.stringify(transport) === JSON.stringify(to);
-    if (!(await change(name, (s) => ({ ...s, transport }), tr('The token of {name} is saved.', { name })))) return;
+    if (!(await change(name, (s) => ({ ...s, transport }), tr('The token of {name} is saved.', { name })))) {
+      focusOn('ready-token');
+      return;
+    }
     token = '';
+    refocus(() => toggle);
     // The same token again changes nothing saved, so it is tried here.
     if (same) await app.reconnectServer(name);
   }
@@ -206,6 +248,12 @@
     },
     { value: 'block', label: tr('Block'), detail: tr('Galamay does not start it, the AI is not told about its tools, and any call is refused.') },
   ];
+
+  async function allowServer(name: string): Promise<void> {
+    ruling = false;
+    await change(name, (x) => ({ ...x, rule: 'allow' }), tr('{name} now runs without asking in Auto mode.', { name }));
+    focusOn('server-rule-allow');
+  }
 
   function setRule(name: string, rule: ServerRule): void {
     if (rule === 'allow') {
@@ -223,28 +271,46 @@
   function pickRule(e: Event, saved: ServerConfig, rule: ServerRule): void {
     // The buttons show the rule in force until it is saved.
     (e.currentTarget as HTMLElement).closest('fieldset')?.querySelectorAll('input').forEach((b) => (b.checked = b.value === saved.rule));
-    setRule(saved.name, rule);
+    if (!busy) setRule(saved.name, rule);
   }
 
   function blockBox(e: Event, saved: ServerConfig): void {
     const box = e.currentTarget as HTMLInputElement;
     const blocked = saved.rule === 'block';
     box.checked = blocked;
-    setRule(saved.name, blocked ? 'ask' : 'block');
+    if (!busy) setRule(saved.name, blocked ? 'ask' : 'block');
   }
 
-  function setTool(name: string, tool: string, set: Partial<{ enabled: boolean; allow: boolean }>, done: string): void {
-    void change(name, (s) => {
+  async function setTool(name: string, tool: string, set: Partial<{ enabled: boolean; allow: boolean }>, done: string): Promise<void> {
+    await change(name, (s) => {
       const was = s.tools[tool] ?? { enabled: true, allow: false };
       return { ...s, tools: { ...s.tools, [tool]: { ...was, ...set } } };
     }, done);
   }
 
+  function flipTool(name: string, t: ServerTool, e: Event): void {
+    if (busy) {
+      (e.currentTarget as HTMLInputElement).checked = t.enabled;
+      return;
+    }
+    void setTool(name, t.name, { enabled: !t.enabled }, t.enabled ? tr('{name} is off.', { name: t.call_name }) : tr('{name} is on.', { name: t.call_name }));
+  }
+
   function toggleAllow(name: string, t: ServerTool, e: Event): void {
     const box = e.currentTarget as HTMLInputElement;
     box.checked = t.allow;
-    if (t.allow) setTool(name, t.name, { allow: false }, tr('{name} asks before each call again.', { name: t.call_name }));
+    if (busy) return;
+    if (t.allow) void setTool(name, t.name, { allow: false }, tr('{name} asks before each call again.', { name: t.call_name }));
     else allowing = t.name;
+  }
+
+  /** The box that asked, once it is drawn again: the tool's by its place in the list. */
+  const allowBox = (at: number): void => refocus(() => card?.querySelectorAll<HTMLElement>('[data-testid="server-tool"]')[at]?.querySelector<HTMLElement>('[data-testid="tool-allow"]'));
+
+  async function allowTool(name: string, t: ServerTool, at: number): Promise<void> {
+    allowing = null;
+    await setTool(name, t.name, { allow: true }, tr('{name} now runs without asking.', { name: t.call_name }));
+    allowBox(at);
   }
 
   async function remove(name: string): Promise<void> {
@@ -259,7 +325,21 @@
       else refocus(() => document.getElementById('tools-title'));
     } else {
       error = result.error.message;
+      focusOn('server-remove');
     }
+  }
+
+  function keep(): void {
+    removing = false;
+    focusOn('server-remove');
+  }
+
+  function edit(): void {
+    if (!busy) editing = true;
+  }
+
+  function askRemove(): void {
+    if (!busy) removing = true;
   }
 
   function edited(name: string, message: string): void {
@@ -276,19 +356,22 @@
 
 </script>
 
-<li class="card tool reach" data-testid={server ? 'server-row' : 'ready-row'} data-name={server?.name ?? ready?.name} data-ready={ready?.name} data-state={phase}>
+<svelte:window {onkeydown} />
+
+<li bind:this={card} class="card tool reach" data-testid={server ? 'server-row' : 'ready-row'} data-name={server?.name ?? ready?.name} data-ready={ready?.name} data-state={phase}>
   <div class="head">
     <h2 class="strong name"><SafeText value={title} oneLine /></h2>
     <input
       type="checkbox"
       role="switch"
       class="switch"
-      aria-label={title}
+      aria-label={savedAs === null ? title : `${title} (${savedAs})`}
       aria-describedby={`${uid}-state`}
       data-testid="server-switch"
       bind:this={toggle}
       checked={on}
-      disabled={busy || app.mcpConfig === null || app.busy.has('find-program')}
+      disabled={app.mcpConfig === null}
+      aria-disabled={busy || app.busy.has('find-program')}
       onchange={flip}
     />
   </div>
@@ -301,18 +384,42 @@
       <Tr text={'A program on this computer: {name}'}>{#snippet name()}<SafeText value={file} max={60} oneLine />{/snippet}</Tr>
     {:else}
       {@const at = about.host}
-      <Tr text={'At {host}'}>{#snippet host()}<SafeText value={at} max={80} oneLine />{/snippet}</Tr>
+      <Tr text={'At {host}'}>{#snippet host()}<HostName value={at} />{/snippet}</Tr>
     {/if}
   </p>
+  {#if savedAs !== null}
+    {@const saved = savedAs}
+    <p class="sm muted" data-testid="server-saved-as"><Tr text={'Saved as {name}'}>{#snippet name()}<SafeText value={saved} max={60} oneLine />{/snippet}</Tr></p>
+  {/if}
 
   <p class="sm state" id={`${uid}-state`} data-testid="server-state" role="status">{line()}</p>
 
-  {#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} testid="server-error" />{/if}
+  {#if error}
+    <Alert
+      kind="failed"
+      text={say(error)}
+      ondismiss={() => {
+        error = null;
+        refocus(() => toggle);
+      }}
+      testid="server-error"
+    />
+  {/if}
 
   {#if on && phase === 'failed' && server}
     {@const name = server.name}
     <div>
-      <button type="button" class="btn btn-ink" data-testid="server-retry" disabled={app.busy.has(`server:${name}`)} onclick={() => void app.reconnectServer(name)}>{tr('Try again')}</button>
+      <button
+        type="button"
+        class="btn btn-ink"
+        data-testid="server-retry"
+        aria-disabled={app.busy.has(`server:${name}`)}
+        onclick={() => {
+          // The button goes when this works, so the focus moves first.
+          toggle?.focus();
+          void app.reconnectServer(name);
+        }}>{tr('Try again')}</button
+      >
     </div>
   {/if}
 
@@ -320,10 +427,10 @@
     {@const { name, to } = tokenFor}
     <form class="box" onsubmit={(e) => void saveToken(e, name, to)} data-testid="server-new-token">
       <label class="field">{tr('Access token')} <input type="password" bind:value={token} autocomplete="off" data-testid="ready-token" /></label>
-      <div><button type="submit" class="btn btn-ink" data-testid="server-token-save" disabled={busy}>{tr('Save')}</button></div>
+      <div><button type="submit" class="btn btn-ink" data-testid="server-token-save" aria-disabled={busy}>{tr('Save')}</button></div>
     </form>
   {:else if needsSignIn && server && status}
-    <SignInBlock {app} name={server.name} {status} allowed={on} onerror={fail} {onnote} />
+    <SignInBlock {app} name={server.name} {status} allowed={on} onerror={fail} {onnote} home={() => toggle} />
   {/if}
 
   {#if step?.at === 'install' && ready}
@@ -338,7 +445,7 @@
         <p>{tr('It is started by {from}, which is not on this computer. {text}', { from: launcher.from, text: how.text })}</p>
       {/if}
       <div class="actions">
-        <button type="button" class="btn btn-ink" data-testid="ready-look-again" disabled={app.busy.has('find-program')} onclick={() => made.kind === 'program' && void look(made)}>{tr('Look again')}</button>
+        <button type="button" class="btn btn-ink" data-testid="ready-look-again" aria-disabled={app.busy.has('find-program')} onclick={() => lookAgain(made)}>{tr('Look again')}</button>
         <button type="button" class="btn btn-outline" data-testid="ready-cancel" onclick={cancel}>{tr('Cancel')}</button>
       </div>
     </div>
@@ -349,7 +456,7 @@
       <label class="field">{`${ready.token.label} `}<input type="password" bind:value={token} autocomplete="off" data-testid="ready-token" /></label>
       <p class="muted">{tr("The token is stored unprotected in Galamay's data folder, in mcp-servers.json.")}</p>
       <div class="actions">
-        <button type="submit" class="btn btn-ink" data-testid="ready-connect" disabled={busy}>{tr('Turn on')}</button>
+        <button type="submit" class="btn btn-ink" data-testid="ready-connect" aria-disabled={busy}>{tr('Turn on')}</button>
         <button type="button" class="btn btn-outline" data-testid="ready-cancel" onclick={cancel}>{tr('Cancel')}</button>
       </div>
     </form>
@@ -383,11 +490,19 @@
         {#if args.length > 0}
           <p class="sm line"><Tr text={'Arguments: {list}'}>{#snippet list()}{#each args as a, i (i)}{i > 0 ? ' ' : ''}<code class="mono"><SafeText value={a} max={400} /></code>{/each}{/snippet}</Tr></p>
         {/if}
+        {#if transport.cwd}
+          {@const cwd = transport.cwd}
+          <p class="sm" data-testid="server-folder"><Tr text={'Starts in: {path}'}>{#snippet path()}<PathText value={cwd} />{/snippet}</Tr></p>
+        {/if}
         {#if envNames.length > 0}
           <p class="sm"><Tr text={'Environment (values hidden): {names}'}>{#snippet names()}<SafeText value={envNames.join(', ')} max={600} />{/snippet}</Tr></p>
         {/if}
       {:else if transport}
+        {@const headerNames = Object.keys(transport.headers)}
         <p class="sm"><Tr text={'Address: {address}'}>{#snippet address()}<SafeText value={transport.url} max={400} />{/snippet}</Tr></p>
+        {#if headerNames.length > 0}
+          <p class="sm"><Tr text={'Headers (values hidden): {names}'}>{#snippet names()}<SafeText value={headerNames.join(', ')} max={600} />{/snippet}</Tr></p>
+        {/if}
       {/if}
       {#if ready && !server}
         {#if ready.kind === 'program'}
@@ -424,18 +539,18 @@
 
       {#if server}
         {#if asks}
-          <fieldset class="rule sm" disabled={busy} data-testid="server-rule" data-rule={server.rule}>
+          <fieldset class="rule sm" data-testid="server-rule" data-rule={server.rule}>
             <legend class="strong sm">{tr('When the AI calls its tools')}</legend>
             {#each RULES as r (r.value)}
               <label
-                ><input type="radio" name={`${uid}-rule`} value={r.value} data-testid={`server-rule-${r.value}`} checked={server.rule === r.value} onchange={(e) => pickRule(e, server, r.value)} />{` ${r.label}`}</label
+                ><input type="radio" name={`${uid}-rule`} value={r.value} data-testid={`server-rule-${r.value}`} checked={server.rule === r.value} aria-disabled={busy} onchange={(e) => pickRule(e, server, r.value)} />{` ${r.label}`}</label
               >
             {/each}
             <span class="muted" data-testid="server-rule-detail">{RULES.find((r) => r.value === server.rule)?.detail}</span>
           </fieldset>
         {:else}
           <label class="choice-line sm"
-            ><input type="checkbox" data-testid="server-block" checked={server.rule === 'block'} disabled={busy} onchange={(e) => blockBox(e, server)} /> {tr('Block: never start it, and refuse every call')}</label
+            ><input type="checkbox" data-testid="server-block" checked={server.rule === 'block'} aria-disabled={busy} onchange={(e) => blockBox(e, server)} /> {tr('Block: never start it, and refuse every call')}</label
           >
         {/if}
         {#if ruling}
@@ -444,23 +559,23 @@
             confirmLabel={tr('Allow in Auto mode')}
             {busy}
             testid="server-rule-confirm"
-            onconfirm={() => {
+            onconfirm={() => void allowServer(server.name)}
+            oncancel={() => {
               ruling = false;
-              void change(server.name, (x) => ({ ...x, rule: 'allow' }), tr('{name} now runs without asking in Auto mode.', { name: server.name }));
+              focusOn('server-rule-allow');
             }}
-            oncancel={() => (ruling = false)}
           >
             {tr('In Auto mode every call of its tools will run without your approval. Galamay cannot limit them to your folders or undo them.')}
           </Confirm>
         {/if}
 
         {#if status && (!needsSignIn || asksToken) && server.transport.kind !== 'stdio' && (status.sign_in.state !== 'not_needed' || status.sign_in.stored)}
-          <SignInBlock {app} name={server.name} {status} allowed={on} onerror={fail} {onnote} />
+          <SignInBlock {app} name={server.name} {status} allowed={on} onerror={fail} {onnote} home={() => toggle} />
         {/if}
 
         {#if status && status.tools.length > 0}
           <ul class="tools" data-testid="server-tools">
-            {#each status.tools as t (t.name)}
+            {#each status.tools as t, place (t.name)}
               <li class="one" data-testid="server-tool" data-tool={t.name}>
                 <code class="mono sm">{t.call_name}</code>
                 {#if t.description}<p class="sm"><Tr text={'The server says: {words}'}>{#snippet words()}<SafeText value={t.description} max={1000} />{/snippet}</Tr></p>{/if}
@@ -476,11 +591,11 @@
                     confirmLabel={tr('Allow without asking')}
                     {busy}
                     testid="tool-allow-confirm"
-                    onconfirm={() => {
+                    onconfirm={() => void allowTool(server.name, t, place)}
+                    oncancel={() => {
                       allowing = null;
-                      setTool(server.name, t.name, { allow: true }, tr('{name} now runs without asking.', { name: t.call_name }));
+                      allowBox(place);
                     }}
-                    oncancel={() => (allowing = null)}
                   >
                     {tr('Its calls then run without your approval in every approval mode. They are not limited to your folders and cannot be undone.')}
                   </Confirm>
@@ -491,12 +606,12 @@
                         type="checkbox"
                         data-testid="tool-enabled"
                         checked={t.enabled}
-                        disabled={busy}
-                        onchange={() => setTool(server.name, t.name, { enabled: !t.enabled }, t.enabled ? tr('{name} is off.', { name: t.call_name }) : tr('{name} is on.', { name: t.call_name }))}
+                        aria-disabled={busy}
+                        onchange={(e) => flipTool(server.name, t, e)}
                       /> {tr('On')}</label
                     >
                     {#if asks}
-                      <label><input type="checkbox" data-testid="tool-allow" checked={t.allow} disabled={busy || !t.enabled} onchange={(e) => toggleAllow(server.name, t, e)} /> {tr('Allow without asking')}</label>
+                      <label><input type="checkbox" data-testid="tool-allow" checked={t.allow} disabled={!t.enabled} aria-disabled={busy} onchange={(e) => toggleAllow(server.name, t, e)} /> {tr('Allow without asking')}</label>
                     {/if}
                   </div>
                 {/if}
@@ -509,15 +624,24 @@
         {/if}
 
         {#if editing}
-          <ServerForm {app} {server} {servers} ondone={edited} oncancel={() => { editing = false; refocus(() => details?.querySelector('summary')); }} />
+          <ServerForm
+            {app}
+            {server}
+            {servers}
+            ondone={edited}
+            oncancel={() => {
+              editing = false;
+              focusOn('server-edit');
+            }}
+          />
         {:else if removing}
-          <Confirm question={tr('Remove {name}?', { name: server.name })} confirmLabel={tr('Remove')} {busy} testid="server-remove-confirm" onconfirm={() => void remove(server.name)} oncancel={() => (removing = false)}>
+          <Confirm question={tr('Remove {name}?', { name: server.name })} confirmLabel={tr('Remove')} {busy} testid="server-remove-confirm" onconfirm={() => void remove(server.name)} oncancel={keep}>
             {tr('Its settings, any token among them, are deleted, and the AI can no longer call its tools.')}
           </Confirm>
         {:else}
           <div class="actions">
-            <button type="button" class="btn btn-outline" data-testid="server-edit" disabled={busy} onclick={() => (editing = true)}>{tr('Edit by hand')}</button>
-            <button type="button" class="btn btn-outline" data-testid="server-remove" disabled={busy} onclick={() => (removing = true)}>{tr('Remove')}</button>
+            <button type="button" class="btn btn-outline" data-testid="server-edit" aria-disabled={busy} onclick={edit}>{tr('Edit by hand')}</button>
+            <button type="button" class="btn btn-outline" data-testid="server-remove" aria-disabled={busy} onclick={askRemove}>{tr('Remove')}</button>
           </div>
         {/if}
       {/if}

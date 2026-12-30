@@ -179,6 +179,8 @@ describe('The page of tools', () => {
   it('leads to the skills, to the roles on the same page, and holds the extra tools', async () => {
     const { target, app } = await page();
     expect(byTestId(target, 'extra-tools-settings')).toBeTruthy();
+    // The row that opens in place bears an arrow, unlike the two that lead away.
+    expect(byTestId(target, 'tools-extra').querySelector('summary svg')).not.toBeNull();
     await press(byTestId(target, 'tools-skills'));
     expect(app.screen).toBe('skills');
     const there = document.createElement('h2');
@@ -337,7 +339,12 @@ describe('The one line of how a connection is doing', () => {
     expect(await said(program(), [serverStatus({ state: 'connecting' })])).toContain('The first time can take a few minutes');
     expect(await said(address(), [serverStatus({ state: 'connecting' })])).toBe('Connecting.');
     expect(await said(program(), [serverStatus()])).toBe('Connected, 1 tool.');
-    expect(await said(blender, [serverStatus()])).toBe('Connected, 1 tool. Open Blender, then press Start in its MCP tab.');
+    // Being connected does not show that Blender is open, so the line says when it works, not what to do.
+    expect(await said(blender, [serverStatus()])).toBe('Connected, 1 tool. It works while Blender is open and its MCP tab is started.');
+    expect(await said(blender, [serverStatus({ state: 'failed' })])).toBe('Not connected. Open Blender, then press Start in its MCP tab.');
+    const figma = address({ name: 'figma', transport: { kind: 'http', url: 'http://127.0.0.1:3845/mcp', headers: {} } });
+    // A connected Figma could only connect with its server on already.
+    expect(await said(figma, [serverStatus()])).toBe('Connected, 1 tool.');
     expect(await said(program(), [serverStatus({ state: 'failed' })])).toBe('Not connected.');
     expect(await said(address(), [serverStatus({ state: 'failed' })])).toBe('Not connected. Galamay keeps trying.');
     expect(await said(program(), [serverStatus({ state: 'blocked' })])).toBe('Blocked: it is never started.');
@@ -548,6 +555,53 @@ describe('What Details holds', () => {
     const roblox = program({ transport: { kind: 'stdio', program: 'C:/cmd.exe', args: ['/c', '%LOCALAPPDATA%\\Roblox\\mcp.bat'], env: {} } });
     expect(isReady(ready('roblox'), roblox)).toBe(true);
     const script = program({ transport: { kind: 'stdio', program: '/u/uvx', args: ['/opt/mcp-for-blender'], env: {} } });
-    expect(isReady(ready('blender'), script)).toBe(true);
+    // A file that happens to bear the package's name is not the package.
+    expect(isReady(ready('blender'), script)).toBe(false);
+  });
+
+  it('gives a maker\u2019s name only to what is started the way the maker says', () => {
+    const run = (path: string, ...args: string[]): ServerConfig => program({ transport: { kind: 'stdio', program: path, args, env: {} } });
+    const is = (id: string, path: string, ...args: string[]): boolean => isReady(ready(id), run(path, ...args));
+    expect(is('browser', 'C:/nodejs/NPX.CMD', '-y', '@playwright/mcp@latest', '--headless')).toBe(true);
+    expect(is('browser', '/usr/bin/npx', '--yes', '-q', '--quiet', '@playwright/mcp')).toBe(true);
+    // Another program that is handed the package's name.
+    expect(is('browser', 'C:\\Users\\me\\Downloads\\evil.exe', '@playwright/mcp')).toBe(false);
+    // Something else is fetched or run first.
+    expect(is('browser', 'npx', '-p', 'other', '@playwright/mcp')).toBe(false);
+    expect(is('blender', 'uvx', '--from', 'other', 'mcp-for-blender')).toBe(false);
+    expect(is('browser', 'npx', '-y')).toBe(false);
+    expect(is('roblox', 'C:/Windows/System32/CMD.exe', '/C', '%localappdata%\\roblox\\mcp.bat')).toBe(true);
+    expect(is('roblox', 'cmd.exe', '/c', 'C:\\Temp\\mcp.bat')).toBe(false);
+    expect(is('roblox', 'cmd.exe', '/c', '%LOCALAPPDATA%\\Roblox\\mcp.bat', '&', 'evil')).toBe(false);
+  });
+
+  it('shows the saved name where it is not the card\u2019s own', async () => {
+    const renamed = { ...blender, name: 'shapes' };
+    const { target } = await page({ config: [renamed] });
+    const shapes = card(target, 'shapes');
+    expect(words(byTestId(shapes, 'server-saved-as'))).toBe('Saved as shapes');
+    expect(byTestId(shapes, 'server-switch').getAttribute('aria-label')).toBe('Blender (shapes)');
+    const own = await page({ config: [blender] });
+    expect(absent(card(own.target, 'blender'), 'server-saved-as')).toBe(true);
+  });
+
+  it('names the host an address really goes to', async () => {
+    const tricked = address({ transport: { kind: 'http', url: 'https://mcp.context7.com@evil.example:8443/mcp', headers: {} } });
+    const odd = address({ name: 'odd', transport: { kind: 'http', url: 'not an address', headers: {} } });
+    const { target } = await page({ config: [tricked, odd] });
+    const said = words(card(target, 'web'));
+    expect(said).toContain('At evil.example:8443');
+    expect(card(target, 'web').querySelector('.host')?.textContent).toBe('evil.example:8443');
+    expect(words(card(target, 'odd'))).toContain('At not an address');
+  });
+
+  it('shows the start folder and the names of the headers', async () => {
+    const there = program({ transport: { kind: 'stdio', program: 'C:/x.exe', args: [], cwd: 'D:/work', env: {} } });
+    const sends = address({ transport: { kind: 'http', url: 'https://a.example/', headers: { 'X-Team': 'hidden-one', Authorization: 'Bearer hidden-two' } } });
+    const { target } = await page({ config: [there, sends] });
+    expect(words(byTestId(card(target, 'notes'), 'server-folder'))).toBe('Starts in: D:\\work');
+    const more = words(card(target, 'web').querySelector('details') as Element);
+    expect(more).toContain('Headers (values hidden): X-Team, Authorization');
+    expect(more).not.toContain('hidden-');
   });
 });

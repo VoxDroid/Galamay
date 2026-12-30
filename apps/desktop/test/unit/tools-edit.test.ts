@@ -179,7 +179,7 @@ describe('Editing a tool server by hand', () => {
     expect(byTestId<HTMLTextAreaElement>(target, 'server-env').value).toBe('A=1');
     await press(byTestId(target, 'server-cancel'));
     expect(absent(target, 'server-form')).toBe(true);
-    expect(document.activeElement).toBe(card(target, 'notes').querySelector('summary'));
+    expect(document.activeElement).toBe(byTestId(card(target, 'notes'), 'server-edit'));
   });
 
   it('says why the engine did not take it', async () => {
@@ -339,5 +339,54 @@ describe('Signing in to a tool server', () => {
     expect(absent(target, 'sign-in')).toBe(true);
     expect(absent(target, 'sign-in-state')).toBe(true);
     expect(absent(target, 'sign-out')).toBe(false);
+  });
+});
+
+describe('A sign-in header that is no Bearer token', () => {
+  const basic = (name: string): ServerConfig => remote({ transport: { kind: 'http', url: 'https://tools.example.com/mcp', headers: { [name]: 'token abc', 'X-Team': 'a' } } });
+  const headers = (saved: ServerConfig[]): Record<string, string> => (saved[0]?.transport as { headers: Record<string, string> }).headers;
+
+  it('is said to be there, and kept by a save that changes nothing', async () => {
+    for (const name of ['Authorization', 'authorization']) {
+      const { target, saved, backend } = await screen([basic(name)]);
+      await edit(target, 'web');
+      expect(text(byTestId(target, 'server-other-auth'))).toContain('It is kept unless you type a token here or remove it.');
+      expect(byTestId<HTMLInputElement>(target, 'server-token').value).toBe('');
+      await save(target);
+      expect(backend.setMcpConfig).toHaveBeenCalledTimes(1);
+      expect(headers(saved())).toEqual({ Authorization: 'token abc', 'X-Team': 'a' });
+      document.body.textContent = '';
+    }
+  });
+
+  it('is replaced by a typed token, or removed when asked', async () => {
+    const typed = await screen([basic('authorization')]);
+    await edit(typed.target, 'web');
+    type(typed.target, 'server-token', 'new');
+    await save(typed.target);
+    expect(headers(typed.saved())).toEqual({ Authorization: 'Bearer new', 'X-Team': 'a' });
+    document.body.textContent = '';
+    const removed = await screen([basic('Authorization')]);
+    await edit(removed.target, 'web');
+    await press(byTestId(removed.target, 'server-drop-auth'));
+    await save(removed.target);
+    expect(headers(removed.saved())).toEqual({ 'X-Team': 'a' });
+  });
+
+  it('a Bearer token is in the field under either spelling, and not spoken of', async () => {
+    const { target } = await screen([remote({ transport: { kind: 'http', url: 'https://tools.example.com/mcp', headers: { authorization: 'Bearer low' } } })]);
+    await edit(target, 'web');
+    expect(byTestId<HTMLInputElement>(target, 'server-token').value).toBe('low');
+    expect(absent(target, 'server-other-auth')).toBe(true);
+  });
+
+  it('counts as a token on the card, and a new one takes its place', async () => {
+    const low = remote({ transport: { kind: 'http', url: 'https://tools.example.com/mcp', headers: { authorization: 'Bearer old' } } });
+    const refused = serverStatus({ name: 'web', state: 'sign_in', tools: [], sign_in: { state: 'needed', stored: false, host: '', scopes: [] } });
+    const { target, saved } = await screen([low], [refused]);
+    type(target, 'ready-token', 'new');
+    byTestId<HTMLFormElement>(target, 'server-new-token').dispatchEvent(new SubmitEvent('submit', { cancelable: true, bubbles: true }));
+    await settle();
+    expect(headers(saved())).toEqual({ Authorization: 'Bearer new' });
   });
 });

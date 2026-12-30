@@ -3,6 +3,7 @@
   // browser opens, and nothing opens without the user's yes (protocol
   // section 6, "Connected servers").
   import type { AppState } from '../lib/state.svelte.ts';
+  import { refocus } from '../lib/focus.ts';
   import type { PlanHost, ServerStatus, SignInPlan } from '../lib/types.ts';
   import Alert from '../lib/components/Alert.svelte';
   import Confirm from '../lib/components/Confirm.svelte';
@@ -18,6 +19,7 @@
     allowed,
     onerror,
     onnote,
+    home,
   }: {
     app: AppState;
     name: string;
@@ -26,7 +28,13 @@
     allowed: boolean;
     onerror: (message: string | null) => void;
     onnote: (message: string) => void;
+    /** Where the focus goes when there is no button left here. */
+    home: () => HTMLElement | null;
   } = $props();
+
+  let root = $state<HTMLDivElement | null>(null);
+  /** Keeps the focus by what was just done. */
+  const back = (): void => refocus(() => (root?.isConnected ? root.querySelector('button') : null) ?? home());
 
   const signIn = $derived(status.sign_in);
   const signing = $derived(app.busy.has(`sign-in:${name}`));
@@ -50,6 +58,7 @@
   }
 
   async function prepare(): Promise<void> {
+    if (signing) return;
     onerror(null);
     const r = await app.prepareSignIn(name);
     if (!r.ok) {
@@ -72,14 +81,18 @@
     // The button pressed named the hosts that are apart, when there are any.
     const r = await app.startSignIn(name, id, secret, plan.apart.length > 0);
     onerror(r.ok ? null : r.error.message);
+    back();
   }
 
   async function cancel(): Promise<void> {
+    if (signing) return;
     const r = await app.cancelSignIn(name);
     onerror(r.ok ? null : r.error.message);
+    back();
   }
 
   async function signOut(): Promise<void> {
+    if (signing) return;
     const r = await app.signOutServer(name);
     if (r.ok) {
       onerror(null);
@@ -87,10 +100,11 @@
     } else {
       onerror(r.error.message);
     }
+    back();
   }
 </script>
 
-<div class="signin sm" data-testid="server-sign-in" data-state={signIn.state}>
+<div bind:this={root} class="signin sm" data-testid="server-sign-in" data-state={signIn.state}>
   {#if signIn.state !== 'needed' && signIn.state !== 'not_needed'}
     <p data-testid="sign-in-state">
       {#if signIn.state === 'waiting'}
@@ -113,7 +127,10 @@
       busy={signing}
       testid="sign-in-confirm"
       onconfirm={() => void openBrowser(plan)}
-      oncancel={() => (planned = null)}
+      oncancel={() => {
+        planned = null;
+        back();
+      }}
     >
       {#if apart}
         <Alert kind="note" testid="sign-in-apart">
@@ -166,13 +183,13 @@
   {:else}
     <div class="actions">
       {#if signIn.state === 'waiting'}
-        <button type="button" class="btn btn-outline" data-testid="sign-in-cancel" disabled={signing} onclick={() => void cancel()}>{tr('Cancel sign-in')}</button>
+        <button type="button" class="btn btn-outline" data-testid="sign-in-cancel" aria-disabled={signing} onclick={() => void cancel()}>{tr('Cancel sign-in')}</button>
       {:else}
         {#if signIn.state !== 'signed_in' && allowed}
-          <button type="button" class="btn btn-ink" data-testid="sign-in" disabled={signing} onclick={() => void prepare()}>{tr('Sign in')}</button>
+          <button type="button" class="btn btn-ink" data-testid="sign-in" aria-disabled={signing} onclick={() => void prepare()}>{tr('Sign in')}</button>
         {/if}
         {#if signIn.stored}
-          <button type="button" class="btn btn-outline" data-testid="sign-out" disabled={signing} onclick={() => void signOut()}>{tr('Sign out')}</button>
+          <button type="button" class="btn btn-outline" data-testid="sign-out" aria-disabled={signing} onclick={() => void signOut()}>{tr('Sign out')}</button>
         {/if}
       {/if}
     </div>

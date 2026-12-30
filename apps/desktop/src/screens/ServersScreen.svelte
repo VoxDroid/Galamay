@@ -5,10 +5,12 @@
   // as a whole set, which the engine checks first.
   import type { AppState } from '../lib/state.svelte.ts';
   import type { ServerConfig } from '../lib/types.ts';
+  import { refocus } from '../lib/focus.ts';
   import { isReady, READY_SERVERS, type About, type ReadyServer } from '../lib/ready-servers.ts';
   import { lastPart } from '../lib/paste.ts';
   import { onWindows } from '../lib/text.ts';
   import Alert from '../lib/components/Alert.svelte';
+  import Glyph from '../lib/components/Glyph.svelte';
   import ToolCard from './ToolCard.svelte';
   import PasteBox from './PasteBox.svelte';
   import ExtraToolsSettings from './ExtraToolsSettings.svelte';
@@ -29,7 +31,8 @@
   function about(s: ServerConfig): About {
     const t = s.transport;
     if (t.kind === 'stdio') return { kind: 'program', name: lastPart(t.program) };
-    return { kind: 'address', host: t.url.replace(/^[a-z]+:\/\//iu, '').replace(/[/?#].*$/u, '') };
+    // The host alone: what stands before an @ in an address is not where it goes.
+    return { kind: 'address', host: URL.canParse(t.url) ? new URL(t.url).host : t.url };
   }
 
   let note = $state<string | null>(null);
@@ -81,11 +84,14 @@
 
   const statusOf = (name: string | undefined) => app.servers?.find((s) => s.name === name);
 
-  /** The page of skills, at the part named. */
+  /** The page of skills, at the part named, with the keyboard on its heading. */
   async function toSkills(part: string | null): Promise<void> {
     app.screen = 'skills';
     await tick();
-    if (part) document.getElementById(part)?.scrollIntoView({ block: 'start' });
+    const heading = document.getElementById(part ?? 'skills-title');
+    heading?.setAttribute('tabindex', '-1');
+    heading?.focus({ preventScroll: true });
+    if (part) heading?.scrollIntoView({ block: 'start' });
   }
 </script>
 
@@ -97,7 +103,17 @@
 
   {#if app.serversError}<Alert kind="failed" text={say(app.serversError)} testid="servers-load-error" />{/if}
   <div aria-live="polite">
-    {#if note}<Alert kind="done" text={say(note)} ondismiss={() => (note = null)} testid="servers-note" />{/if}
+    {#if note}
+      <Alert
+        kind="done"
+        text={say(note)}
+        ondismiss={() => {
+          note = null;
+          refocus(() => document.getElementById('tools-title'));
+        }}
+        testid="servers-note"
+      />
+    {/if}
   </div>
 
   <ul class="grid" data-testid="tool-cards" aria-busy={!looked}>
@@ -124,7 +140,7 @@
     <li>
       <details data-testid="tools-extra">
         <summary class="row">
-          <span class="strong">{tr('Extra tools')}</span>
+          <span class="strong">{tr('Extra tools')} <span class="chev"><Glyph name="expand" size={16} /></span></span>
           <span class="sm muted">{tr('System information, databases, the clipboard and screenshots')}</span>
         </summary>
         <div class="extra"><ExtraToolsSettings {app} /></div>
@@ -194,6 +210,18 @@
 
   summary.row::-webkit-details-marker {
     display: none;
+  }
+
+  /* The row opens in place: the arrow points down when it is open. */
+  .chev {
+    display: inline-flex;
+    vertical-align: middle;
+    transform: rotate(-90deg);
+    transition: transform var(--gm-dur-reach) var(--gm-ease-reach);
+  }
+
+  details[open] .chev {
+    transform: none;
   }
 
   .extra {

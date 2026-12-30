@@ -3,6 +3,7 @@
 // the one its maker gives. Nothing here is started or saved until the user
 // switches it on, on the Tools page.
 import { tr } from '../generated/i18n/tr.ts';
+import { lastPart } from './paste.ts';
 import type { ServerConfig } from './types.ts';
 
 /** A program that starts servers, looked for in PATH. `null`: part of Windows. */
@@ -52,8 +53,10 @@ interface Common {
   note?: string;
   /** The steps are for Windows only, so it is not offered elsewhere. */
   windowsOnly?: boolean;
-  /** What to do in the other program, said on the card while it is added. */
+  /** What to do in the other program, said on the card while it is not connected. */
   there?: string;
+  /** Said of a connected one, where being connected does not show that the other program is ready. */
+  still?: string;
 }
 
 export type ReadyServer = Common &
@@ -68,6 +71,7 @@ export const READY_SERVERS: readonly ReadyServer[] = [
     name: 'blender',
     mark: 'mcp-for-blender',
     there: tr('Open Blender, then press Start in its MCP tab.'),
+    still: tr('It works while Blender is open and its MCP tab is started.'),
     title: 'Blender',
     detail: tr('Build and change the scene you have open.'),
     maker: tr('MCP for Blender, a community project'),
@@ -89,6 +93,7 @@ export const READY_SERVERS: readonly ReadyServer[] = [
     name: 'roblox',
     mark: 'mcp.bat',
     there: tr('Open your place in Roblox Studio.'),
+    still: tr('It works while your place is open in Roblox Studio.'),
     title: 'Roblox Studio',
     detail: tr('Read and change the place you have open.'),
     maker: 'Roblox',
@@ -200,11 +205,22 @@ export function readyConfig(r: ReadyServer, found: { program: string; token: str
   return { ...base, transport: { kind: 'http', url: r.url, headers: token ? { Authorization: `Bearer ${token}` } : {} } };
 }
 
-/** Whether a saved server is this ready-made connection: by what it runs or reaches, never by its name alone. */
+/** What may stand before the package without changing what is run. */
+const QUIET = new Set(['-y', '--yes', '-q', '--quiet']);
+
+/**
+ * Whether a saved server is this ready-made connection: by what it runs or
+ * reaches, never by its name alone. The card carries the maker's name, so a
+ * program has to be started the way the maker says: by that launcher, running
+ * that package or script and nothing in front of it.
+ */
 export function isReady(r: ReadyServer, s: ServerConfig): boolean {
   const t = s.transport;
   if (r.kind === 'address') return t.kind !== 'stdio' && t.url.startsWith(r.mark);
-  if (t.kind !== 'stdio') return false;
-  // The package as written, with or without a version behind it, or the script at the end of a path.
-  return t.args.some((a) => a === r.mark || a.startsWith(`${r.mark}@`) || a.endsWith(`\\${r.mark}`) || a.endsWith(`/${r.mark}`));
+  if (t.kind !== 'stdio' || lastPart(t.program).replace(/\.(?:exe|cmd|bat)$/iu, '').toLowerCase() !== r.program) return false;
+  // A script of the program's own: exactly that command line, however it is cased.
+  if (r.launcher === null) return t.args.join('\n').toLowerCase() === r.args.join('\n').toLowerCase();
+  // The package as written, with or without a version behind it.
+  const run = t.args.find((a) => !QUIET.has(a)) ?? '';
+  return run === r.mark || run.startsWith(`${r.mark}@`);
 }
