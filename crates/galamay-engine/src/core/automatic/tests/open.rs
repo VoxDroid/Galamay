@@ -129,11 +129,26 @@ async fn a_message_of_galamays_own_on_its_way_is_still_waited_for() {
     let id = answer.try_recv().unwrap().unwrap();
     let (reply, _sent) = oneshot::channel();
     r.core.on_auto(Request::RunNow { id, reply });
+    // Its echo comes, and the scheduled one is still to come.
+    r.core.typed_for_another(1, WORDS).unwrap();
+    assert!(!r.core.heard_user_message(1, WORDS, false));
+    assert!(marked(&r) && waited(&r) && r.core.auto.others.is_empty());
     let typed = r.core.typed_for_another(1, WORDS).unwrap();
     r.core
         .answered_for_another(&typed, Some("composer_not_found"));
     assert!(!r.core.heard_user_message(1, WORDS, false));
     assert!(marked(&r) && waited(&r));
+}
+
+/// What marked the chat since stays when an earlier text was not typed.
+#[tokio::test]
+async fn a_later_mark_is_not_taken_back() {
+    let mut r = Rig::ready();
+    let typed = r.core.typed_for_another(1, WORDS).unwrap();
+    let alone = &mut r.core.auto.store.data.alone;
+    alone.insert("chat1".into(), "Morning check".into());
+    r.core.not_typed_for_another(&typed);
+    assert_eq!(r.core.alone(1), Some("Morning check"));
 }
 
 #[tokio::test]

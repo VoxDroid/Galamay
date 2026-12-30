@@ -119,6 +119,8 @@ fn after_a_crash_every_way_into_the_node_says_to_restart_it() {
     fails(n.set_elevated(false), why);
     fails(n.set_tainted("t"), why);
     fails(n.set_commands(&folder, true), why);
+    fails(n.set_scope_write(&folder, true), why);
+    assert_eq!(n.listed_scope(&folder), None);
     fails(n.commands_on(), why);
     fails(n.undo("t", None), why);
     fails(n.find_program("cmd"), why);

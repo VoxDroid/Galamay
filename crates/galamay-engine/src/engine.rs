@@ -768,7 +768,7 @@ impl Engine {
     pub async fn add_scope(&self, path: &str, access: Access) -> Result<Scope, EngineError> {
         // By the folder and not by its path: one that was moved keeps its
         // grant when the change is taken back.
-        let earlier = self.listed_scope(path).await?;
+        let earlier = self.listed_scope(path).await;
         let n = self.node.clone();
         let p = path.to_owned();
         let scope = step(&self.dir, move || n.add_scope(&p, access)).await?;
@@ -819,10 +819,11 @@ impl Engine {
 
     /// The grant the folder at `path` has of its own, however the path is
     /// spelled; changes nothing.
-    pub async fn listed_scope(&self, path: &str) -> Result<Option<Scope>, EngineError> {
+    pub async fn listed_scope(&self, path: &str) -> Option<Scope> {
         let n = self.node.clone();
         let p = path.to_owned();
-        blocking(&self.dir, move || n.listed_scope(&p)).await
+        let found = blocking(&self.dir, move || n.listed_scope(&p)).await;
+        found.ok().flatten()
     }
 
     /// Switches commands on or off for a granted read and write folder

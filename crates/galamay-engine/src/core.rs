@@ -639,15 +639,11 @@ fn later_changes(calls: &[BatchCall], at: usize) -> usize {
         changes(c) && (c.refused.is_some() || matches!(c.decision, Some((false, _))))
     };
     let (before, rest) = calls.split_at(at);
-    let Some((denied, after)) = rest.split_first() else {
-        return 0;
-    };
-    if !changes(denied) || before.iter().any(stops) {
+    let mut rest = rest.iter();
+    if !rest.next().is_some_and(changes) || before.iter().any(stops) {
         return 0;
     }
-    after
-        .iter()
-        .take_while(|c| !stops(c))
+    rest.take_while(|c| !stops(c))
         .filter(|c| changes(c))
         .count()
 }

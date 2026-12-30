@@ -752,7 +752,7 @@ impl AppCore {
         // A folder that has a grant keeps what was chosen for it, so picking or
         // dropping it again changes neither its access nor its commands; one
         // that was moved is listed where it is now.
-        let listed = engine.listed_scope(&path).await?;
+        let listed = engine.listed_scope(&path).await;
         let access = listed.map_or(access, |s| s.access);
         let s = engine.add_scope(&path, access).await?;
         self.note_grant();
@@ -822,7 +822,7 @@ impl AppCore {
         self.listed(&engine, path).await?;
         // The folder that stands there now has to be the listed one, and not
         // a link to another folder of the list.
-        let there = engine.listed_scope(path).await?;
+        let there = engine.listed_scope(path).await;
         if there.is_none_or(|s| s.path != path) {
             return Err(AppError::Refused(
                 "This folder is no longer there, so its access cannot be changed. Remove it from the list, or put the folder back and try again.".into(),
@@ -1295,7 +1295,7 @@ impl AppCore {
         })?;
         for s in scopes {
             // Never where another folder of the list stands in its place.
-            let there = engine.listed_scope(&s.path).await.ok().flatten();
+            let there = engine.listed_scope(&s.path).await;
             let its_own = there.is_some_and(|t| t.path == s.path);
             if s.access == Access::ReadWrite
                 && !s.commands
@@ -1372,7 +1372,11 @@ impl AppCore {
     async fn first_folder(&self, home: &Path) -> Option<String> {
         let engine = self.engine().await.ok()?;
         // Granted before, although the note of it was not saved.
-        if !engine.scopes().await.ok()?.is_empty() {
+        if !engine
+            .scopes()
+            .await
+            .is_ok_and(|granted| granted.is_empty())
+        {
             return None;
         }
         let folder = home.join("Galamay");

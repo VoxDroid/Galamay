@@ -119,6 +119,18 @@ async fn a_level_is_set_in_one_step_for_a_folder_that_is_listed_and_there() {
         assert_eq!(env.core.scopes().await.unwrap()[0].commands, commands);
     }
 
+    // A step of the engine that does not come back is said, whichever it is.
+    for steps in 0.. {
+        let other = std::io::ErrorKind::Other;
+        let fails = galamay_node::fault::arm("engine.step", env.data.path(), steps, other);
+        let set = env.core.set_folder_write(&first.path, true).await;
+        if fails.fired() == 0 {
+            assert!(set.unwrap().commands && steps > 0);
+            break;
+        }
+        assert!(set.is_err(), "step {steps}");
+    }
+
     let gone = env.path("Gone");
     std::fs::create_dir(&gone).unwrap();
     let listed = env

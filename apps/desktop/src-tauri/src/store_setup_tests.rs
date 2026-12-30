@@ -105,3 +105,18 @@ fn what_was_set_up_is_kept_until_it_is_taken_away() {
     assert!(again.save());
     assert_eq!(PrefsFile::open(d.path()).prefs.first_setup, None);
 }
+
+/// What this copy took away goes from a file another copy wrote since; what
+/// that copy set stays.
+#[test]
+fn a_change_goes_into_a_file_another_copy_wrote_since() {
+    let with = |old_bypass_on, start_in_tray| Prefs {
+        old_bypass_on,
+        start_in_tray,
+        ..Prefs::default()
+    };
+    let gone = with_changes(&with(true, false), &with(false, false), with(true, true));
+    assert_eq!((gone.old_bypass_on, gone.start_in_tray), (false, true));
+    let theirs = with_changes(&with(false, false), &with(false, false), with(true, false));
+    assert!(theirs.old_bypass_on);
+}

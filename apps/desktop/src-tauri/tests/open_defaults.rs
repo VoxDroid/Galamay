@@ -172,6 +172,32 @@ async fn a_folder_where_commands_cannot_go_on_does_not_stop_the_others() {
     old.shutdown().await;
 }
 
+/// A folder that is there and refuses is named as one that failed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_that_refuses_commands_is_named() {
+    let data = used();
+    let root = tempfile::tempdir().unwrap();
+    let core = core_at(data.path());
+    core.start().await.unwrap();
+    let (_, path) = folder(root.path(), "refuses");
+    core.add_folder(&path, Access::ReadWrite).await.unwrap();
+    let mut named = false;
+    for steps in 0..20 {
+        let other = std::io::ErrorKind::Other;
+        let fails = galamay_node::fault::arm("engine.step", data.path(), steps, other);
+        let got = core.take_open_defaults().await;
+        if fails.fired() == 0 {
+            got.unwrap();
+            break;
+        }
+        named |= got.is_err_and(|e| e.to_string().contains("refuses"));
+        drop(fails);
+        let _ = core.set_commands(&path, false).await;
+    }
+    assert!(named);
+    core.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn folders_that_cannot_be_listed_are_said_and_not_taken_for_none() {
     let data = used();

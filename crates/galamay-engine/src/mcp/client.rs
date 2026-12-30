@@ -1256,7 +1256,8 @@ impl Http {
             ),
             lost: e.lost,
         })?;
-        Ok(answered(self.send_once(msg).await?)?)
+        let again = self.send_once(msg).await;
+        again.and_then(|resp| Ok(answered(resp)?))
     }
 
     /// Starts another session in place of `old`, unless that is done.

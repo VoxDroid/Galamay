@@ -539,9 +539,10 @@ impl Node {
     /// `None` when that folder has no grant of its own, or cannot be read.
     pub fn listed_scope(&self, path: &str) -> Option<Scope> {
         let inner = self.lock().ok()?;
-        let parsed = paths::parse(path, inner.opts.home.as_deref()).ok()?;
-        let res = paths::resolve(&parsed).ok()?;
-        let ident = paths::stable_identity(&res.path).ok()?;
+        let ident = paths::parse(path, inner.opts.home.as_deref())
+            .and_then(|parsed| paths::resolve(&parsed))
+            .and_then(|res| paths::stable_identity(&res.path))
+            .ok()?;
         inner
             .scopes
             .iter()

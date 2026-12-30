@@ -479,7 +479,11 @@ async fn schedules_paused_for_want_of_bypass_stay_paused_and_say_so() {
     env.clock.set_wall_ms(1_800_000_000_000);
     let c = env.ready(1).await;
     let mut ids = Vec::new();
-    for name in ["paused by misses", "paused by the user"] {
+    for name in [
+        "paused by misses",
+        "paused by the user",
+        "the chat was closed",
+    ] {
         let draft = ScheduleDraft {
             id: None,
             name: name.into(),
@@ -495,21 +499,22 @@ async fn schedules_paused_for_want_of_bypass_stay_paused_and_say_so() {
     env.engine.take().unwrap().stop().await;
     let file = env.data.path().join(UNATTENDED_FILE);
     let mut kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    for (s, failures) in kept["schedules"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .zip([3, 1])
-    {
+    for (s, (failures, why)) in kept["schedules"].as_array_mut().unwrap().iter_mut().zip([
+        (3, WHY),
+        (1, WHY),
+        (3, "the chat is not open"),
+    ]) {
         s["paused"] = json!(true);
         s["failures"] = json!(failures);
-        s["last"] = json!({"at": 1_700_000_000_000_i64, "result": "missed", "why": WHY});
+        s["last"] = json!({"at": 1_700_000_000_000_i64, "result": "missed", "why": why});
     }
     std::fs::write(&file, serde_json::to_vec(&kept).unwrap()).unwrap();
     env.restart().await;
     let list = env.engine().unattended().await.unwrap().schedules;
     let by_id = |id: &str| list.iter().find(|s| s.id == id).unwrap();
-    for id in &ids {
+    let other = by_id(&ids[2]).last.as_ref().unwrap();
+    assert_eq!(other.why.as_deref(), Some("the chat is not open"));
+    for id in &ids[..2] {
         let s = by_id(id);
         assert!(s.paused, "nobody asked for it now");
         let why = s.last.as_ref().unwrap().why.as_deref().unwrap();

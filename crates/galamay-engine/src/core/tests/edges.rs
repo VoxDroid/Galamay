@@ -327,7 +327,7 @@ async fn a_message_to_a_tab_that_is_gone_or_a_page_that_gives_no_reason() {
 /// that nothing was sent.
 #[tokio::test]
 async fn what_cannot_be_queued_for_the_extension_is_reported_as_not_sent() {
-    for mode in [false, true] {
+    for kind in ["say", "mode", "control"] {
         let mut r = Rig::new();
         r.connect_with(1, 64);
         r.chat_ready(1, "chat1");
@@ -335,13 +335,21 @@ async fn what_cannot_be_queued_for_the_extension_is_reported_as_not_sent() {
         while r.core.session.as_ref().is_some_and(|s| s.tx.capacity() > 0) {
             r.core.push(Outbound::Text("{}".into()));
         }
-        let why = if mode {
-            refused(page_mode(&mut r).try_recv().unwrap())
-        } else {
-            refused(say(&mut r, 1).try_recv().unwrap())
+        let why = match kind {
+            "say" => refused(say(&mut r, 1).try_recv().unwrap()),
+            "mode" => refused(page_mode(&mut r).try_recv().unwrap()),
+            // A control client's message leaves no mark on the chat either.
+            _ => {
+                let (reply, mut got) = oneshot::channel();
+                let text = "Hello".into();
+                let sent = r.core.start_say(1, text, None, BY_CONTROL, false, reply);
+                assert_eq!(sent, None);
+                refused(got.try_recv().unwrap())
+            }
         };
         assert!(why.contains("could not queue"), "{why}");
         assert!(r.core.says.is_empty() && r.core.mode_asks.is_empty());
+        assert_eq!(r.core.alone(1), None);
     }
 }
 

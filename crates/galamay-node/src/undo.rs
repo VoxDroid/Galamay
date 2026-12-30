@@ -144,8 +144,8 @@ impl Inner {
         for row in targets {
             // A note records something that changed nothing, as does reading
             // a page: there is nothing to undo, and it is no failure.
-            let read_only = matches!(&row.record, OpRecord::External { tool, .. }
-                if [crate::web::FETCH_TOOL, crate::web::SEARCH_TOOL].contains(&tool.as_str()));
+            let read_only = matches!(&row.record, OpRecord::External { server, tool, .. }
+                if server == crate::web::WEB_SERVER && ["fetch", "search"].contains(&tool.as_str()));
             if read_only || matches!(row.record, OpRecord::Note { .. }) {
                 continue;
             }

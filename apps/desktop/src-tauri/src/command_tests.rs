@@ -644,6 +644,9 @@ fn folders_are_granted_changed_and_taken_back_from_the_window() {
     );
     assert_eq!(lowered["access"], "read");
     assert_eq!(lowered["commands"], false);
+    // Commands are yes, no or not named.
+    let wrong = json!({"path": path, "access": "read_write", "commands": "yes"});
+    assert!(w.call("set_folder_access", wrong).is_err());
     assert_eq!(
         w.get("folder_removal", json!({"path": path}))["changes"]
             .as_array()
