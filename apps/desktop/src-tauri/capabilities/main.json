@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "The main window may call the app's own commands and nothing else: no file system, shell, opener or dialog access from the web view.",
+  "description": "The main window may call the app's own commands and set its own zoom (the zoom keys on Linux and macOS), and nothing else: no file system, shell, opener or dialog access from the web view.",
   "windows": ["main"],
   "local": true,
   "permissions": [
@@ -42,6 +42,7 @@
     "allow-mode-would-run",
     "allow-folder-removal",
     "allow-dismiss-bypass-ended",
+    "allow-dismiss-first-setup",
     "allow-quit-app",
     "allow-set-commands",
     "allow-processes",
@@ -127,6 +128,7 @@
     "allow-capture-windows",
     "allow-choose-window",
     "allow-web-settings",
-    "allow-set-web-settings"
+    "allow-set-web-settings",
+    "core:webview:allow-set-webview-zoom"
   ]
 }

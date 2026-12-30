@@ -40,6 +40,7 @@ fn main() {
         "mode_would_run",
         "folder_removal",
         "dismiss_bypass_ended",
+        "dismiss_first_setup",
         "quit_app",
         "set_commands",
         "processes",

@@ -122,6 +122,8 @@ export interface Backend {
   takeOpenDefaults(): Promise<ApprovalMode>;
   /** No to the offer; it is not made again. */
   dismissOpenOffer(): Promise<void>;
+  /** What a new copy set up by itself was seen. */
+  dismissFirstSetup(): Promise<void>;
   /** Stops every task that is open and every program the AI started. */
   stopAll(): Promise<void>;
   /** Opens http://localhost:<port> in the default browser, for a port one of the AI's programs listens on. */
@@ -351,6 +353,7 @@ export const tauriBackend: Backend = {
   setMode: (mode) => call('set_mode', { mode }),
   takeOpenDefaults: () => call('take_open_defaults'),
   dismissOpenOffer: () => call('dismiss_open_offer'),
+  dismissFirstSetup: () => call('dismiss_first_setup'),
   stopAll: () => call('stop_all'),
   openPort: (port) => call('open_port', { port }),
   taskTodo: (task) => call('task_todo', { task }),

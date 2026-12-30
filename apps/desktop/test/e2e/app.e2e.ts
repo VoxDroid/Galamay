@@ -1017,12 +1017,18 @@ describe('Closing the window', () => {
     const f = path.join(dirs.data, 'desktop-prefs.json');
     return existsSync(f) ? readFileSync(f, 'utf8') : null;
   };
-  /** The prefs file as Galamay writes it, with the other settings at their defaults. */
+  /**
+   * The prefs file as Galamay writes it, with the other settings at their
+   * defaults, for a copy that was used before: it asks before it closes, and
+   * was told once that it goes on in the tray.
+   */
   const saved = (value: 'ask' | 'tray' | 'quit'): string =>
-    `{"close_window":"${value}","start_in_tray":false,"notify_when_hidden":true,"bypass_on":false,"look":{"style":"lively","text":"medium","theme":"system","spacing":"roomy"},"language":null,"look_for_updates":true}`;
+    `{"close_window":"${value}","start_in_tray":false,"notify_when_hidden":true,"bypass_on":false,"look":{"style":"lively","text":"medium","theme":"system","spacing":"roomy"},"language":null,"look_for_updates":true,"setup_due":false,"folder_granted":false,"tray_notice_seen":true,"first_setup":null}`;
   let app: App;
 
   beforeAll(async () => {
+    mkdirSync(dirs.data, { recursive: true });
+    writeFileSync(path.join(dirs.data, 'desktop-prefs.json'), saved('ask'));
     app = await launch(dirs.data);
   });
 
@@ -1076,7 +1082,7 @@ describe('Closing the window', () => {
     await gone(b);
     await sleep(500);
     expect(windowShown(dirs.data)).toBe(true);
-    expect(prefs()).toBeNull();
+    expect(prefs()).toBe(saved('ask'));
     expect(await listening(port)).toBe(true);
 
     // The box starts unticked the next time.
@@ -1093,7 +1099,7 @@ describe('Closing the window', () => {
     await clickTestId(b, 'close-hide');
     await until('the window to hide', () => !windowShown(dirs.data));
     expect(await listening(port)).toBe(true);
-    expect(prefs()).toBeNull();
+    expect(prefs()).toBe(saved('ask'));
     await showAgain(dirs.data);
     await ask(b);
     expect(await asked(b)).toBe(true);

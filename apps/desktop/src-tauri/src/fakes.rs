@@ -125,6 +125,7 @@ pub fn system<R: Runtime>() -> System<R> {
             Ok(())
         },
         tray: |app, ask| of(app).note(Asked::Tray(ask)),
+        tray_there: || true,
         notify: |app, body, opened| {
             let fakes = of(app);
             lock(&fakes.0.clicks).push(opened);

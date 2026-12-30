@@ -42,6 +42,7 @@ mod shell;
 pub mod sites;
 pub mod store;
 mod system;
+mod traycheck;
 mod updates;
 pub mod validate;
 

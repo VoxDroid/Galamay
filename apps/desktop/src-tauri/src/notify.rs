@@ -7,11 +7,12 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 use crate::system::Opened;
 
-use galamay_engine::ApprovalMode;
+use galamay_engine::{ApprovalMode, TaskState};
 use serde::Deserialize;
 
 use crate::error::AppError;
@@ -59,6 +60,25 @@ pub struct NativeWords {
     pub process: String,
     /// The notification about a message sent while the user is away.
     pub schedule: String,
+    // The ones below may be missing, which reads as empty: English then.
+    /// The menu entry that stops every task and program of the AI.
+    #[serde(default)]
+    pub stop_all: String,
+    /// Said once, the first time the window goes to the tray.
+    #[serde(default)]
+    pub still_here: String,
+    /// The tooltip's line while the AI works.
+    #[serde(default)]
+    pub working: String,
+    /// The notification that a long task ended.
+    #[serde(default)]
+    pub finished: String,
+    /// The notification that a long task failed.
+    #[serde(default)]
+    pub stopped_early: String,
+    /// The notification that a task paused.
+    #[serde(default)]
+    pub paused: String,
 }
 
 impl NativeWords {
@@ -66,6 +86,14 @@ impl NativeWords {
     pub fn check(&self) -> Result<(), AppError> {
         let counted = [&self.waiting, &self.tip, &self.running];
         let one = [&self.open, &self.quit, &self.process, &self.schedule];
+        let added = [
+            &self.stop_all,
+            &self.still_here,
+            &self.working,
+            &self.finished,
+            &self.stopped_early,
+            &self.paused,
+        ];
         let ok = |s: &String| {
             !s.is_empty() && s.chars().count() <= MAX_WORDS && !s.chars().any(char::is_control)
         };
@@ -73,6 +101,7 @@ impl NativeWords {
             && self.modes.len() <= 16
             && counted.into_iter().flatten().all(ok)
             && one.into_iter().chain(self.modes.values()).all(ok)
+            && added.into_iter().all(|s| s.is_empty() || ok(s))
         {
             Ok(())
         } else {
@@ -88,6 +117,90 @@ fn counted(list: &[String], n: usize) -> String {
     list.get(n.min(list.len()).saturating_sub(1))
         .cloned()
         .unwrap_or_default()
+}
+
+/// The window's word, or the English one where it gave none.
+fn or_english(word: Option<&String>, english: &str) -> String {
+    word.filter(|w| !w.is_empty())
+        .map_or_else(|| english.to_owned(), String::clone)
+}
+
+/// The tray menu's entry that stops everything.
+pub fn stop_all_text(words: Option<&NativeWords>) -> String {
+    or_english(words.map(|w| &w.stop_all), "Stop everything")
+}
+
+/// Said once, when the window first goes to the tray.
+pub fn still_here_text(words: Option<&NativeWords>) -> String {
+    or_english(
+        words.map(|w| &w.still_here),
+        "Galamay is still running here. Quit it from this icon.",
+    )
+}
+
+/// The tooltip with the line that says the AI works.
+pub fn with_working(tip: &str, words: Option<&NativeWords>) -> String {
+    let line = or_english(words.map(|w| &w.working), "The AI is working");
+    match words {
+        Some(_) => format!("{tip}\n{line}"),
+        None => format!("{tip}. {line}"),
+    }
+}
+
+/// How long a task must have taken for its end to be worth saying.
+const WORTH_SAYING: Duration = Duration::from_secs(30);
+
+/// News of a task for someone who is not looking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskNews {
+    /// A long one ended.
+    Finished,
+    /// A long one failed.
+    StoppedEarly,
+    /// It paused, and goes on only with the user.
+    Paused,
+}
+
+/// The notification about a task: no goal and no path.
+pub fn task_text(news: TaskNews, words: Option<&NativeWords>) -> String {
+    match news {
+        TaskNews::Finished => or_english(words.map(|w| &w.finished), "The AI finished a task."),
+        TaskNews::StoppedEarly => or_english(
+            words.map(|w| &w.stopped_early),
+            "A task of the AI stopped early.",
+        ),
+        TaskNews::Paused => or_english(
+            words.map(|w| &w.paused),
+            "A task of the AI is paused. Open Galamay to see why.",
+        ),
+    }
+}
+
+/// When each open task was first seen, and how it stood last.
+#[derive(Default)]
+pub struct TaskTimes(HashMap<String, (Instant, TaskState)>);
+
+impl TaskTimes {
+    /// What there is to say now that `task` is in `state`.
+    pub fn news(&mut self, task: &str, state: TaskState, now: Instant) -> Option<TaskNews> {
+        let ended = match state {
+            TaskState::Done => Some(TaskNews::Finished),
+            TaskState::Failed => Some(TaskNews::StoppedEarly),
+            // The user's own Stop is no news to the user.
+            TaskState::Stopped => None,
+            TaskState::Running | TaskState::WaitingApproval | TaskState::Paused => {
+                let seen = self
+                    .0
+                    .entry(task.to_owned())
+                    .or_insert((now, TaskState::Running));
+                let before = std::mem::replace(&mut seen.1, state);
+                return (state == TaskState::Paused && before != TaskState::Paused)
+                    .then_some(TaskNews::Paused);
+            }
+        };
+        let since = self.0.remove(task);
+        ended.filter(|_| since.is_some_and(|(at, _)| now.duration_since(at) > WORTH_SAYING))
+    }
 }
 
 /// The notification's text.
@@ -256,6 +369,10 @@ pub fn show_text(identifier: &str, body: String, opened: impl Fn() + Send + 'sta
 }
 
 #[cfg(test)]
+#[path = "notify_task_tests.rs"]
+mod task_tests;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
 
@@ -270,6 +387,12 @@ pub(crate) mod tests {
             modes: HashMap::from([("accept_edits".to_owned(), "Modus".to_owned())]),
             process: "Neues".into(),
             schedule: "Plan".into(),
+            stop_all: "Alles anhalten".into(),
+            still_here: "Noch da".into(),
+            working: "Arbeitet".into(),
+            finished: "Fertig".into(),
+            stopped_early: "Abgebrochen".into(),
+            paused: "Angehalten".into(),
         }
     }
 

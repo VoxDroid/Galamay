@@ -5,26 +5,28 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::NewWindowResponse;
 use tauri::{
-    AppHandle, Manager as _, RunEvent, Runtime, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+    AppHandle, DragDropEvent, Manager as _, RunEvent, Runtime, Url, WebviewUrl,
+    WebviewWindowBuilder, WindowEvent,
 };
 use tokio::sync::broadcast;
 
 use crate::autostart::{self, AUTOSTART_FLAG, Autostart};
 use crate::commands::{self, Hub};
-use crate::core::{AppCore, CoreOptions};
+use crate::core::{AppCore, CoreOptions, FirstRun};
 use crate::model::{EngineView, UiEvent};
-use crate::notify::{self, NativeWords, Notified};
+use crate::notify::{self, NativeWords, Notified, TaskTimes};
 use crate::portable;
 use crate::store::CloseWindow;
 use crate::system::{System, TrayAsk, WindowAsk};
 use crate::updates::{self, Updates};
+use crate::validate::MAX_PATH_CHARS;
 
 /// The main window's label.
 pub const MAIN: &str = "main";
@@ -237,6 +239,19 @@ fn hidden<R: Runtime>(app: &AppHandle<R>) -> bool {
         .is_some_and(|w| !(app.state::<System<R>>().visible)(&w).unwrap_or(true))
 }
 
+/// Hides the window into the tray. The first time ever, it is said that
+/// Galamay goes on there.
+pub fn to_tray<R: Runtime>(app: &AppHandle<R>) {
+    hide_main(app);
+    let core = app.state::<Arc<AppCore>>().inner().clone();
+    if app.get_webview_window(MAIN).is_some() && core.first_time_in_tray() {
+        let shown = app.clone();
+        let click = move || show_main(&shown);
+        let text = notify::still_here_text(core.native_words().as_ref());
+        (app.state::<System<R>>().notify)(app, text, Box::new(click));
+    }
+}
+
 /// Quits: hides the window at once, stops the engine (letting a running
 /// call finish and releasing the data folder), then exits.
 pub fn quit<R: Runtime>(app: &AppHandle<R>) {
@@ -311,7 +326,11 @@ fn build_window<R: Runtime>(
     let builder = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
         .title("Galamay")
         .inner_size(1120.0, 820.0)
-        .min_inner_size(860.0, 600.0)
+        .min_inner_size(720.0, 480.0)
+        // Never opened larger than what the screen leaves free.
+        .prevent_overflow()
+        // Ctrl with plus, minus or 0, and Ctrl with the wheel.
+        .zoom_hotkeys_enabled(true)
         // The page draws its own title bar; Windows still gives the window its
         // shadow, its edges to resize by, and its place in Win+arrow snapping.
         .decorations(false)
@@ -348,15 +367,26 @@ fn build_window<R: Runtime>(
     }))
 }
 
+/// The tray's menu; `stop` adds "Stop everything".
 fn tray_menu<R: Runtime>(
     app: &AppHandle<R>,
     words: Option<&NativeWords>,
+    stop: bool,
 ) -> tauri::Result<Menu<R>> {
     let (open, quit) = words.map_or(("Open Galamay", "Quit Galamay"), |w| (&w.open, &w.quit));
     MenuItem::with_id(app, "open", open, true, None::<&str>).and_then(|open| {
         MenuItem::with_id(app, "quit", quit, true, None::<&str>).and_then(|quit| {
             PredefinedMenuItem::separator(app)
                 .and_then(|sep| Menu::with_items(app, &[&open, &sep, &quit]))
+                .and_then(|menu| {
+                    if !stop {
+                        return Ok(menu);
+                    }
+                    let text = notify::stop_all_text(words);
+                    MenuItem::with_id(app, "stop_all", text, true, None::<&str>)
+                        .and_then(|item| menu.insert(&item, 1))
+                        .map(|()| menu)
+                })
         })
     })
 }
@@ -365,17 +395,37 @@ fn tray_menu<R: Runtime>(
 pub async fn tray_words<R: Runtime>(app: &AppHandle<R>) {
     let core = app.state::<Arc<AppCore>>().inner().clone();
     let tray = app.state::<System<R>>().tray;
-    tray(app, TrayAsk::Menu(core.native_words()));
-    tray(app, TrayAsk::Tooltip(tip_text(&core).await));
+    // At once, with what it offers now: the engine may be busy starting.
+    let words = core.native_words().map(Box::new);
+    let stop = core.tray_stop();
+    tray(app, TrayAsk::Menu { words, stop });
+    tray_state(app, &core).await;
+}
+
+/// Brings the tray up to what is open and running now.
+async fn tray_state<R: Runtime>(app: &AppHandle<R>, core: &AppCore) {
+    let tray = app.state::<System<R>>().tray;
+    let (stop, working) = core.at_work().await;
+    tray(app, TrayAsk::Tooltip(tip_text(core, working).await));
+    // The menu is made again only when its entries change.
+    if core.tray_offers_stop(stop) {
+        let words = core.native_words().map(Box::new);
+        tray(app, TrayAsk::Menu { words, stop });
+    }
 }
 
 /// What the tray icon says under the pointer now.
-async fn tip_text(core: &AppCore) -> String {
+async fn tip_text(core: &AppCore, working: bool) -> String {
     let waiting = core.waiting().await;
     let running = core.running_processes().await;
     let mode = core.mode().await.ok();
     let words = core.native_words();
-    notify::tray_tip(waiting, mode, running, words.as_ref())
+    let tip = notify::tray_tip(waiting, mode, running, words.as_ref());
+    if working {
+        notify::with_working(&tip, words.as_ref())
+    } else {
+        tip
+    }
 }
 
 /// Changes the tray icon, when there is one.
@@ -385,8 +435,8 @@ pub(crate) fn ask_tray<R: Runtime>(app: &AppHandle<R>, ask: TrayAsk) {
     };
     // A tray that refuses keeps what it had.
     let _ = match ask {
-        TrayAsk::Menu(words) => {
-            tray_menu(app, words.as_ref()).and_then(|menu| tray.set_menu(Some(menu)))
+        TrayAsk::Menu { words, stop } => {
+            tray_menu(app, words.as_deref(), stop).and_then(|menu| tray.set_menu(Some(menu)))
         }
         TrayAsk::Tooltip(text) => tray.set_tooltip(Some(text)),
         TrayAsk::Hide => tray.set_visible(false),
@@ -397,9 +447,22 @@ pub(crate) fn ask_tray<R: Runtime>(app: &AppHandle<R>, ask: TrayAsk) {
 fn on_menu<R: Runtime>(app: &AppHandle<R>, e: MenuEvent) {
     match e.id().as_ref() {
         "open" => show_main(app),
+        "stop_all" => stop_everything(app),
         "quit" => request_quit(app),
         _ => {}
     }
+}
+
+/// The tray's "Stop everything", as the window's button does it.
+fn stop_everything<R: Runtime>(app: &AppHandle<R>) {
+    let core = app.state::<Arc<AppCore>>().inner().clone();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        // What could not be stopped is there to see in the window.
+        if core.stop_all().await.is_err() {
+            show_main(&app);
+        }
+    });
 }
 
 /// Something was done with the pointer on the tray icon: a left click, once
@@ -418,7 +481,7 @@ fn on_tray<R: Runtime>(app: &AppHandle<R>, e: TrayIconEvent) {
 /// Makes the tray icon.
 pub(crate) fn build_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let picture = Image::from_bytes(include_bytes!("../icons/tray.png"));
-    tray_menu(app, None)
+    tray_menu(app, None, false)
         .and_then(|menu| picture.map(|icon| (menu, icon)))
         .and_then(|(menu, icon)| {
             TrayIconBuilder::with_id(TRAY)
@@ -460,7 +523,10 @@ fn follow(e: &UiEvent) -> Follow {
         UiEvent::EngineState {
             engine: EngineView::Running
         } | UiEvent::Engine {
-            event: E::ModeChanged { .. } | E::ProcessStarted { .. } | E::ProcessChanged { .. }
+            event: E::ModeChanged { .. }
+                | E::ProcessStarted { .. }
+                | E::ProcessChanged { .. }
+                | E::Task { .. }
         }
     );
     let failed = matches!(
@@ -491,6 +557,24 @@ fn notice(e: &UiEvent, words: Option<&NativeWords>) -> Option<(String, UiEvent)>
         )),
         _ => None,
     }
+}
+
+/// The notification a task's new state brings while the window is hidden; a
+/// click on it opens Home.
+fn task_notice(
+    e: &UiEvent,
+    tasks: &mut TaskTimes,
+    words: Option<&NativeWords>,
+) -> Option<(String, UiEvent)> {
+    let UiEvent::Engine {
+        event: galamay_engine::EngineEvent::Task { task, state, .. },
+    } = e
+    else {
+        return None;
+    };
+    tasks
+        .news(task, *state, Instant::now())
+        .map(|news| (notify::task_text(news, words), UiEvent::ShowHome))
 }
 
 #[cfg(test)]
@@ -615,6 +699,7 @@ pub(crate) async fn pump<R: Runtime>(
     core: Arc<AppCore>,
     mut rx: broadcast::Receiver<UiEvent>,
 ) {
+    let mut tasks = TaskTimes::default();
     loop {
         let e = match rx.recv().await {
             Ok(e) => e,
@@ -628,18 +713,34 @@ pub(crate) async fn pump<R: Runtime>(
             core.note_mode(*mode);
         }
         let follow = follow(&e);
-        let notice = notice(&e, core.native_words().as_ref());
+        let words = core.native_words();
+        let of_task = task_notice(&e, &mut tasks, words.as_ref());
+        let notice = notice(&e, words.as_ref()).or(of_task);
+        let paired = matches!(
+            e,
+            UiEvent::Engine {
+                event: galamay_engine::EngineEvent::Paired { .. }
+            }
+        );
+        // With events missed, anything may have started or ended.
+        let tray_due = follow.tip || matches!(e, UiEvent::Resync);
         app.state::<Hub>().send(e);
+        if paired && core.set_up_new_copy(|| autostart::turn_on(&app)).await {
+            // The window reads what was done.
+            app.state::<Hub>().send(UiEvent::Resync);
+        }
         if follow.failed {
             app.state::<StartHidden>().0.store(false, Ordering::SeqCst);
             show_main(&app);
         }
-        let system = app.state::<System<R>>();
-        if follow.tip {
-            (system.tray)(&app, TrayAsk::Tooltip(tip_text(&core).await));
+        if tray_due {
+            tray_state(&app, &core).await;
         }
+        let system = app.state::<System<R>>();
+        // Quitting ends what is open, which is no news.
         if let Some((text, open)) = notice
             && hidden(&app)
+            && !core.is_quitting()
             && core.notify_when_hidden()
         {
             let shown = app.clone();
@@ -711,24 +812,41 @@ pub(crate) fn close_main<R: Runtime>(app: &AppHandle<R>, core: &AppCore) {
             show_main(app);
             core.ask_about_close();
         }
-        OnClose::Hide => hide_main(app),
+        OnClose::Hide => to_tray(app),
     }
 }
 
 fn on_window_event<R: Runtime>(window: &tauri::Window<R>, event: &WindowEvent) {
-    let WindowEvent::CloseRequested { api, .. } = event else {
-        return;
-    };
     if window.label() != MAIN {
         return;
     }
     let app = window.app_handle();
-    let core = app.state::<Arc<AppCore>>().inner().clone();
-    if core.is_quitting() {
-        return;
+    match event {
+        WindowEvent::CloseRequested { api, .. } => {
+            let core = app.state::<Arc<AppCore>>().inner().clone();
+            if core.is_quitting() {
+                return;
+            }
+            api.prevent_close();
+            close_main(app, &core);
+        }
+        WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
+            if let Some(path) = dropped(paths) {
+                let core = app.state::<Arc<AppCore>>();
+                core.emit(UiEvent::Dropped { path });
+            }
+        }
+        _ => {}
     }
-    api.prevent_close();
-    close_main(app, &core);
+}
+
+/// The path of the first thing dropped, as text. Nothing is read of it.
+fn dropped(paths: &[PathBuf]) -> Option<String> {
+    paths
+        .first()
+        .and_then(|p| p.to_str())
+        .filter(|p| p.chars().count() <= MAX_PATH_CHARS)
+        .map(str::to_owned)
 }
 
 /// Whether a request to exit is turned down: it has no code when it only
@@ -833,22 +951,46 @@ impl<R: Runtime> Start<R> {
     }
 }
 
+/// What a new copy may set up by itself: nothing in a developer's build, nor
+/// with a data folder that was handed to it, unless that is a portable copy's
+/// own, which still does not start with the computer.
+fn first_run(
+    developer: bool,
+    given: bool,
+    portable: bool,
+    home: tauri::Result<PathBuf>,
+) -> Option<FirstRun> {
+    home.ok()
+        .filter(|_| !developer && (portable || !given))
+        .map(|home| FirstRun {
+            home,
+            at_sign_in: !portable,
+        })
+}
+
 /// The setup of a start: the engine, the window, the tray icon, and what goes
 /// on beside them.
 fn begin<R: Runtime>(
     app: &AppHandle<R>,
     given: Option<PathBuf>,
-    options: CoreOptions,
+    mut options: CoreOptions,
     at_sign_in: bool,
     webview: Option<PathBuf>,
 ) -> tauri::Result<()> {
+    let system = app.state::<System<R>>();
+    options.no_tray = !(system.tray_there)();
+    options.first_run = first_run(
+        cfg!(debug_assertions),
+        given.is_some(),
+        (system.portable)().is_some(),
+        app.path().home_dir(),
+    );
     let core = AppCore::new(data_dir(given, app.path().app_local_data_dir()), options);
     if at_sign_in && core.start_in_tray() {
         app.state::<StartHidden>().0.store(true, Ordering::SeqCst);
     }
     app.manage(core.clone());
     build_window(app, webview, UNASKED)?;
-    let system = app.state::<System<R>>();
     if !system.offscreen {
         (system.build_tray)(app)?;
     }
@@ -903,6 +1045,7 @@ pub(crate) fn handler<R: tauri::Runtime>()
         commands::mode_would_run,
         commands::folder_removal,
         commands::dismiss_bypass_ended,
+        commands::dismiss_first_setup,
         commands::quit_app,
         commands::set_commands,
         commands::processes,

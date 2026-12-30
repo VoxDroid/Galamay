@@ -17,7 +17,7 @@ use galamay_engine::{
     JournalEntry, LiveTask, McpConfig, NodeError, NodeOptions, OutputPage, PAIRING_CODE_TTL,
     PROCESS_LOG_FOLDER, PathStyle, PendingApproval, ProbeReport, ProcessInfo, ProcessSettings,
     RecoveryReport, Remember, Risk, RuleDraft, SafetySettings, ScopeRemoval, ServerStatus,
-    SignInPlan, TabId, TaskSummary, TodoList, WatchInfo,
+    SignInPlan, TabId, TaskState, TaskSummary, TodoList, WatchInfo,
 };
 use galamay_engine::{AccessLevel, ChatAccess, PendingPlan, SiteSize, ToolGroup};
 use galamay_engine::{ChatInstructions, SkillInfo, USER_FILE_MAX_CHARS, WorkStyleSettings};
@@ -30,7 +30,7 @@ use crate::model::{
     ScopeView, Snapshot, StatusView, ToolServerView, UiEvent, UndoOutcome,
 };
 use crate::notify::NativeWords;
-use crate::store::{CloseWindow, Look, PrefsFile};
+use crate::store::{CloseWindow, FirstSetup, Look, PrefsFile};
 use crate::validate;
 use crate::validate::MAX_PATH_CHARS;
 
@@ -55,6 +55,22 @@ pub struct CoreOptions {
     /// Where the extra tools reach the clipboard, the screens and the
     /// machine. `None` reaches nothing (tests); the app sets the real ones.
     pub extras: Option<ExtraBackends>,
+    /// The desktop shows no tray icon (some Linux desktops), so nothing
+    /// hides there without the user knowing how to get back.
+    pub no_tray: bool,
+    /// What a new copy may set up by itself once its first browser pairs;
+    /// `None` sets up nothing (tests, a build of a developer, a data folder
+    /// that was given).
+    pub first_run: Option<FirstRun>,
+}
+
+/// What a new copy may set up by itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FirstRun {
+    /// The user's home folder, where the folder `Galamay` is made.
+    pub home: PathBuf,
+    /// Whether it may start with the computer: not a portable copy.
+    pub at_sign_in: bool,
 }
 
 enum Slot {
@@ -225,6 +241,8 @@ pub struct AppCore {
     /// Bypass was on when Galamay last quit, and the window has not said
     /// that the notice was seen.
     bypass_ended: AtomicBool,
+    /// Whether the tray's menu has "Stop everything" now.
+    tray_stop: AtomicBool,
     events: broadcast::Sender<UiEvent>,
 }
 
@@ -241,8 +259,12 @@ impl AppCore {
     pub fn new(data_dir: impl Into<PathBuf>, opts: CoreOptions) -> Arc<Self> {
         let data_dir = data_dir.into();
         let (events, _) = broadcast::channel(1024);
+        let mut prefs = PrefsFile::open(&data_dir);
+        if opts.no_tray {
+            prefs.ask_in_a_new_copy();
+        }
         Arc::new(Self {
-            prefs: Mutex::new(PrefsFile::open(&data_dir)),
+            prefs: Mutex::new(prefs),
             shown_language: Mutex::new(None),
             data_dir,
             opts,
@@ -253,6 +275,7 @@ impl AppCore {
             unpairing: AtomicBool::new(false),
             quitting: AtomicBool::new(false),
             bypass_ended: AtomicBool::new(false),
+            tray_stop: AtomicBool::new(false),
             events,
         })
     }
@@ -267,7 +290,7 @@ impl AppCore {
         self.events.subscribe()
     }
 
-    fn emit(&self, e: UiEvent) {
+    pub(crate) fn emit(&self, e: UiEvent) {
         let _ = self.events.send(e);
     }
 
@@ -326,6 +349,8 @@ impl AppCore {
                 Err(AppError::EngineDown(message))
             }
         };
+        // A new copy's data folder is there only now.
+        lock(&self.prefs).write_if_missing();
         self.emit(UiEvent::EngineState {
             engine: slot.view(),
         });
@@ -601,6 +626,7 @@ impl AppCore {
             look: self.look(),
             look_for_updates: self.look_for_updates(),
             bypass_ended: self.bypass_ended.load(Ordering::SeqCst),
+            first_setup: self.first_setup(),
             // Filled in by the command, which can ask Windows.
             start_at_login: false,
             path_style,
@@ -696,6 +722,7 @@ impl AppCore {
         let path = validate::folder_path(path)?;
         let engine = self.engine().await?;
         let s = engine.add_scope(&path, access).await?;
+        self.note_grant();
         Ok(ScopeView {
             exists: true,
             path: s.path,
@@ -757,7 +784,11 @@ impl AppCore {
     pub async fn remove_folder(&self, path: &str) -> Result<ScopeRemoval, AppError> {
         let engine = self.engine().await?;
         self.listed(&engine, path).await?;
-        engine.remove_scope_report(path).await.map_err(Into::into)
+        engine
+            .remove_scope_report(path)
+            .await
+            .inspect(|_| self.forget_folder_made(path))
+            .map_err(Into::into)
     }
 
     // ------------------------------------------------------------------
@@ -972,6 +1003,54 @@ impl AppCore {
         Ok(engine.stop_task(task).await?)
     }
 
+    /// Stops every open task, then every program the AI runs. One that cannot
+    /// be stopped does not keep the others going; the first failure is told.
+    pub async fn stop_all(&self) -> Result<(), AppError> {
+        let engine = self.engine().await?;
+        let mut all = Ok(());
+        let tasks = engine.live_tasks().await;
+        for task in tasks.iter().flatten() {
+            all = all.and(engine.stop_task(&task.task).await);
+        }
+        let processes = engine.processes().await;
+        // Those of earlier runs never count as running.
+        for p in processes.iter().flatten().filter(|p| p.running) {
+            all = all.and(engine.stop_process(&p.id).await);
+        }
+        // What could not be listed was not stopped either.
+        all.and(tasks.map(drop))
+            .and(processes.map(drop))
+            .map_err(Into::into)
+    }
+
+    /// Whether there is something to stop (a task that is open or a program
+    /// that runs), and whether the AI works on a task now.
+    pub(crate) async fn at_work(&self) -> (bool, bool) {
+        let tasks = match self.engine().await {
+            Ok(engine) => engine.live_tasks().await.unwrap_or_default(),
+            Err(_) => Vec::new(),
+        };
+        let working = tasks.iter().any(|t| t.state == TaskState::Running);
+        let open = !tasks.is_empty() || self.running_processes().await > 0;
+        (open, working)
+    }
+
+    /// What the tray's menu offers now.
+    pub(crate) fn tray_stop(&self) -> bool {
+        self.tray_stop.load(Ordering::SeqCst)
+    }
+
+    /// Holds the engine as a start does, for a test of what has to wait.
+    #[cfg(test)]
+    pub(crate) async fn hold_engine(&self) -> impl Sized + '_ {
+        self.slot.write().await
+    }
+
+    /// Records what the tray's menu offers; says whether that is new.
+    pub(crate) fn tray_offers_stop(&self, on: bool) -> bool {
+        self.tray_stop.swap(on, Ordering::SeqCst) != on
+    }
+
     /// Continue on a paused task: it goes on as after a message in the chat,
     /// and results that could not be typed are typed again.
     pub async fn resume_task(&self, task: &str) -> Result<(), AppError> {
@@ -1087,6 +1166,123 @@ impl AppCore {
     /// The window has shown that the mode is back to Manual after Bypass.
     pub fn dismiss_bypass_ended(&self) {
         self.bypass_ended.store(false, Ordering::SeqCst);
+    }
+
+    // ------------------------------------------------------------------
+    // A new copy, and the first time in the tray
+
+    /// Once ever, when the first browser of a new copy has paired: makes and
+    /// grants the folder `Galamay` in the home folder unless a folder was
+    /// granted before, and starts with the computer, hidden in the tray,
+    /// with `start_with_computer`. What cannot be done is left out, without a
+    /// word. Returns whether anything was done.
+    pub async fn set_up_new_copy(&self, start_with_computer: impl FnOnce() -> bool + Send) -> bool {
+        let granted = {
+            let mut p = lock(&self.prefs);
+            // Not saved, it would be done again after a restart.
+            if !std::mem::take(&mut p.prefs.setup_due) || !p.save() {
+                return false;
+            }
+            p.prefs.folder_granted
+        };
+        let Some(first) = &self.opts.first_run else {
+            return false;
+        };
+        let folder = if granted {
+            None
+        } else {
+            self.first_folder(&first.home).await
+        };
+        // What the user chose with the switch stays as they left it.
+        let chosen = lock(&self.prefs).prefs.start_chosen;
+        let starts = first.at_sign_in && !self.opts.no_tray && !chosen && start_with_computer();
+        let done = FirstSetup {
+            folder,
+            starts_with_computer: starts,
+        };
+        let Some(done) = done.still() else {
+            return false;
+        };
+        let mut p = lock(&self.prefs);
+        p.prefs.start_in_tray |= starts;
+        p.prefs.first_setup = Some(done);
+        p.save();
+        true
+    }
+
+    /// Makes `<home>/Galamay` and grants it read and write, with commands on.
+    /// A folder of that name that holds anything is the user's own and is left
+    /// alone, as is a link.
+    async fn first_folder(&self, home: &Path) -> Option<String> {
+        let folder = home.join("Galamay");
+        let empty = std::fs::create_dir(&folder).is_ok()
+            || (std::fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir())
+                && std::fs::read_dir(&folder).is_ok_and(|mut held| held.next().is_none()));
+        if !empty {
+            return None;
+        }
+        let engine = self.engine().await.ok()?;
+        let granted = engine
+            .add_scope(&folder.to_string_lossy(), Access::ReadWrite)
+            .await;
+        let scope = granted.ok()?;
+        // Where commands cannot be switched on, it stays a folder for files.
+        let _ = engine.set_commands(&scope.path, true).await;
+        Some(scope.path)
+    }
+
+    /// A folder was granted by the user: a new copy makes none of its own.
+    fn note_grant(&self) {
+        let mut p = lock(&self.prefs);
+        if p.prefs.setup_due && !p.prefs.folder_granted {
+            p.prefs.folder_granted = true;
+            p.save();
+        }
+    }
+
+    /// The user used the switch for starting at sign-in: a new copy that has
+    /// yet to be set up leaves it as it is.
+    pub fn note_start_choice(&self) {
+        let mut p = lock(&self.prefs);
+        if !p.prefs.start_chosen {
+            p.prefs.start_chosen = true;
+            p.save();
+        }
+    }
+
+    /// A folder that is no longer granted is not told as set up.
+    fn forget_folder_made(&self, path: &str) {
+        let mut p = lock(&self.prefs);
+        let Some(mut done) = p.prefs.first_setup.take() else {
+            return;
+        };
+        done.folder = done.folder.filter(|made| made != path);
+        p.prefs.first_setup = done.still();
+        p.save();
+    }
+
+    /// What was set up by itself and not yet seen.
+    pub fn first_setup(&self) -> Option<FirstSetup> {
+        lock(&self.prefs).prefs.first_setup.clone()
+    }
+
+    /// The window has shown what was set up.
+    pub fn dismiss_first_setup(&self) {
+        let mut p = lock(&self.prefs);
+        p.prefs.first_setup = None;
+        p.save();
+    }
+
+    /// Whether this is the first time ever the window goes to the tray, where
+    /// there is one; from then on it is not.
+    pub(crate) fn first_time_in_tray(&self) -> bool {
+        let mut p = lock(&self.prefs);
+        if self.opts.no_tray || p.prefs.tray_notice_seen {
+            return false;
+        }
+        p.prefs.tray_notice_seen = true;
+        p.save();
+        true
     }
 
     /// Whether a Windows notification says, while the window is hidden, how

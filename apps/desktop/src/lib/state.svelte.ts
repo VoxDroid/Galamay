@@ -63,6 +63,7 @@ import type {
   WatchInfo,
   UiEvent,
   UndoReport,
+  FirstSetup,
 } from './types.ts';
 
 export type Screen =
@@ -202,6 +203,8 @@ export class AppState {
   notifyWhenHidden = $state(true);
   /** A copy set up before 0.5 still asks, and the user has not answered the offer to change that. */
   openOffer = $state(false);
+  /** What this new copy set up by itself, until the user has seen it. */
+  firstSetup = $state<FirstSetup | null>(null);
   /** A folder the user dropped on the window, until Folders has taken it. */
   droppedFolder = $state<string | null>(null);
   /** The task whose details History shows; Home sets it to lead there. */
@@ -391,6 +394,7 @@ export class AppState {
     this.lookForUpdates = s.look_for_updates;
     applyLook(s.look);
     this.openOffer = s.open_offer;
+    this.firstSetup = s.first_setup;
     this.recovery = s.recovery;
     for (const w of s.warnings) this.notice(say(w));
     if (g.status === this.gen.status) this.setStatus(s.status);
@@ -531,6 +535,9 @@ export class AppState {
         return;
       case 'show_schedules':
         if (!this.closeAsked) this.screen = 'schedules';
+        return;
+      case 'show_home':
+        if (!this.closeAsked) this.screen = 'status';
         return;
       case 'dropped':
         this.dropped(e.path);
@@ -1148,6 +1155,16 @@ export class AppState {
       await this.backend.dismissOpenOffer();
     } catch {
       // Seen here; at worst it is made once more after a restart.
+    }
+  }
+
+  /** What was set up by itself has been seen. */
+  async dismissFirstSetup(): Promise<void> {
+    this.firstSetup = null;
+    try {
+      await this.backend.dismissFirstSetup();
+    } catch {
+      // Seen here; at worst it shows once more after a restart.
     }
   }
 

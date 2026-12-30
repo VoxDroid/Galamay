@@ -156,8 +156,10 @@ on one of them, to say that a page opened before the install must be reloaded.
 The engine's data folder is `%LOCALAPPDATA%\com.galamay.desktop\engine` for
 the desktop app (or the folder given with `--data-dir=` or
 `GALAMAY_DATA_DIR`), and the folder given with `--data` for `galamayd`. A
-portable copy keeps all of it in its own folder; only the entry that starts
-it with Windows, when you turn that on, is in the registry. Your Windows profile is
+portable copy keeps all of it in its own folder; outside it are only the entry
+that starts it with Windows, when you turn that on, in the registry, and the
+`Galamay` folder a new copy makes in your home folder for the AI to work in,
+when your browser first pairs. Your Windows profile is
 closed to other accounts on the computer; a folder elsewhere may not be, and
 whoever can read it can read what is listed here, the link key included. So
 keep a portable copy where only you can open it.
@@ -171,9 +173,9 @@ keep a portable copy where only you can open it.
 | A journal of every change: paths, file hashes, what was done, and who let it run (you, or the approval mode) | `journal.db` in the data folder | Undo, recovery after a crash, and History |
 | The old content of files that were overwritten | `blobs` in the data folder | Undo of an overwrite |
 | Files and folders that Galamay deleted | `trash` in the data folder | Undo of a delete |
-| What closing the desktop app's window does (ask, keep running in the tray, or quit), whether it starts in the tray when Windows starts it, whether it notifies while the window is closed, how the window looks, its language, whether it looks for updates, and whether the approval mode is Bypass | `desktop-prefs.json` in the data folder | The desktop app's own settings, changed in its Settings; the Bypass flag lets the next start say that the mode is back to Manual |
+| What closing the desktop app's window does (ask, keep running in the tray, or quit), whether it starts in the tray when Windows starts it, whether it notifies while the window is closed, how the window looks, its language, whether it looks for updates, whether the approval mode is Bypass, and what a new copy still has to set up or has set up by itself (the path of the folder it made) | `desktop-prefs.json` in the data folder | The desktop app's own settings, changed in its Settings; the Bypass flag lets the next start say that the mode is back to Manual |
 | The approval mode (Manual, Accept edits or Auto; Bypass is never kept) | `engine-mode.json` in the data folder | So Galamay starts in the mode you chose, changed in the desktop app's Settings |
-| When you turn on "Start Galamay when you sign in to Windows": the program to start and, if one was given, its data folder | a value named `Galamay` in your Windows registry, under `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run` | So Windows starts Galamay; turning the setting off removes it |
+| When you turn on "Start Galamay when you sign in to Windows", or a new installed copy turns it on when your first browser pairs: the program to start and, if one was given, its data folder | a value named `Galamay` in your Windows registry, under `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run` | So Windows starts Galamay; turning the setting off removes it |
 | For each command the AI ran: the program, its arguments, the folder, its process id, when it started and how it ended | `journal.db` in the data folder | History, and listing after a restart the commands left running |
 | Everything each command wrote (its output), with the command line and folder at the top | `processes` in the data folder, one log per process | So you and the AI can read the output; deleted 7 days after it was last written (or kept until you clear it, as you choose in the desktop app), at most 2 GiB and 500 files in all, and "Clear now" deletes the logs of every process not running |
 | The servers you connected: each one's name, how to reach it (a program with its arguments and environment variables, or an address with headers), which of its tools are on and which run without asking. Environment variables and headers often hold tokens; they are stored as you typed them | `mcp-servers.json` in the data folder | So Galamay can connect them again after a restart; changed only in the desktop app |
@@ -206,9 +208,11 @@ never clears it and never logs what it copied. The AI can reach the clipboard
 only with the extra tool described above.
 
 While its window is closed, the desktop app can show a Windows notification
-that says how many changes wait for your answer. It names no file or folder.
-Windows keeps it in its notification centre until you dismiss it; Settings
-turns it off.
+that says how many changes wait for your answer, or that a task ended, failed
+or paused. It names no file, folder or request. Settings turns these off. The
+first time the window goes to the tray, one notification says that Galamay is
+still running; it is shown once whatever that setting is. Windows keeps a
+notification in its notification centre until you dismiss it.
 
 Version 1 never empties the trash or the store of old file content. They grow
 with every delete and overwrite until you remove them by hand.

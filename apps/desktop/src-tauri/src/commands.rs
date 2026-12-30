@@ -89,6 +89,11 @@ pub async fn snapshot(
 ) -> Result<Snapshot, AppError> {
     let mut s = core.snapshot().await;
     s.start_at_login = autostart.is_on();
+    // Told as set up only while it is still so.
+    s.first_setup = s.first_setup.and_then(|mut done| {
+        done.starts_with_computer &= s.start_at_login;
+        done.still()
+    });
     Ok(s)
 }
 
@@ -311,7 +316,7 @@ pub fn answer_close<R: Runtime>(
         });
     }
     match choice {
-        CloseChoice::Hide => shell::hide_main(&app),
+        CloseChoice::Hide => shell::to_tray(&app),
         CloseChoice::Quit => shell::request_quit(&app),
     }
 }
@@ -324,7 +329,13 @@ pub fn set_close_window(core: Core<'_>, value: CloseWindow) -> Result<(), AppErr
 
 /// Turns starting at sign-in on or off. Returns whether it is on now.
 #[tauri::command(rename_all = "snake_case")]
-pub fn set_start_at_login(autostart: State<'_, Autostart>, on: bool) -> Result<bool, AppError> {
+pub fn set_start_at_login(
+    core: Core<'_>,
+    autostart: State<'_, Autostart>,
+    on: bool,
+) -> Result<bool, AppError> {
+    // A new copy does not turn it on after the user has said.
+    core.note_start_choice();
     autostart.set(on)
 }
 
@@ -485,6 +496,12 @@ pub async fn mode_would_run(core: Core<'_>, mode: ApprovalMode) -> Result<usize,
 #[tauri::command(rename_all = "snake_case")]
 pub fn dismiss_bypass_ended(core: Core<'_>) {
     core.dismiss_bypass_ended();
+}
+
+/// The window has shown what a new copy set up by itself.
+#[tauri::command(rename_all = "snake_case")]
+pub fn dismiss_first_setup(core: Core<'_>) {
+    core.dismiss_first_setup();
 }
 
 /// Sets whether a Windows notification says, while the window is hidden,
