@@ -762,6 +762,32 @@ mod system_tests {
         assert_eq!(risk_on(false, &same, &a), crate::risk::classify("sub", &a));
     }
 
+    /// Both are dangerous by their class; only one of them always asks, and
+    /// whichever that is, the command does.
+    #[test]
+    fn a_link_to_a_program_that_always_asks_makes_the_command_ask() {
+        let d = tempfile::tempdir().unwrap();
+        let base = crate::git::plain(&d.path().canonicalize().unwrap());
+        std::fs::create_dir(base.join("diskpart")).unwrap();
+        let none = args(&[]);
+        assert!(!crate::risk::classify("shutdown", &none).critical);
+        for name in ["shutdown", "mkswap"] {
+            link_to(&base.join(name), &base.join("diskpart"));
+            let risk = risk_on(false, &base.join(name), &none);
+            assert!(risk.critical, "{name}: {risk:?}");
+        }
+    }
+
+    #[test]
+    fn a_command_that_runs_in_a_drive_s_root_runs_in_a_critical_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let (node, _) = Node::open(d.path()).unwrap();
+        let inner = node.lock().unwrap();
+        let root = if cfg!(windows) { r"C:\" } else { "/" };
+        assert!(inner.is_critical_folder(Path::new(root)));
+        assert!(!inner.is_critical_folder(d.path()));
+    }
+
     #[test]
     fn a_line_and_a_rule_name_are_written_as_the_system_has_them() {
         let a = args(&["a b"]);
