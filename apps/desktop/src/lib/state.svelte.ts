@@ -202,6 +202,9 @@ export class AppState {
   openOffer = $state(false);
   /** What this new copy set up by itself, until the user has seen it. */
   firstSetup = $state<FirstSetup | null>(null);
+  /** The folder a browser loads the extension from, and why it could not be written. */
+  extensionFolder = $state<string | null>(null);
+  extensionProblem = $state<string | null>(null);
   /** A folder the user dropped on the window, until Folders has taken it. */
   droppedFolder = $state<string | null>(null);
   /** The task whose details History shows; Home sets it to lead there. */
@@ -392,6 +395,8 @@ export class AppState {
     applyLook(s.look);
     this.openOffer = s.open_offer;
     this.firstSetup = s.first_setup;
+    this.extensionFolder = s.extension_folder;
+    this.extensionProblem = s.extension_problem;
     this.recovery = s.recovery;
     for (const w of s.warnings) this.notice(say(w));
     if (g.status === this.gen.status) this.setStatus(s.status);

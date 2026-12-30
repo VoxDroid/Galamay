@@ -982,6 +982,10 @@ export interface Snapshot {
   /** Null on a copy used before, and once seen. */
   first_setup: FirstSetup | null;
   path_style: PathStyle;
+  /** The folder a browser loads the extension from; null in a build that carries none. */
+  extension_folder: string | null;
+  /** Why that folder could not be written, when it could not. */
+  extension_problem: string | null;
   processes: ProcessInfo[];
   process_settings: ProcessSettings | null;
   attachment_settings: AttachmentSettings | null;
