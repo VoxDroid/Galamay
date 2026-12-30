@@ -550,7 +550,7 @@ export interface ProcessInfo {
   running: boolean;
   /** Its state in plain words. */
   state: string;
-  /** How it ended; absent while it runs, and for an earlier run's that was left running. */
+  /** How it ended; absent while it runs, and for an earlier run's that may still run. */
   ended?: 'ok' | 'failed' | 'stopped' | null;
   exit_code: number | null;
   /** Milliseconds since 1970. */

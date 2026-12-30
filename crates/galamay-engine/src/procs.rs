@@ -189,7 +189,7 @@ pub struct ProcessInfo {
     /// Its state in plain words.
     pub state: String,
     /// How it ended; `None` while it runs, and for one of an earlier run
-    /// that was left running.
+    /// that may still run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<ProcessEnd>,
     /// Its exit code, once it exited by itself.
@@ -887,10 +887,10 @@ impl Proc {
         }
     }
 
-    /// What a notification calls it: the first plain words of its line,
-    /// then its id. A notification shows on a locked screen too, so it
-    /// takes no word that could be a path, an option, a value or a secret;
-    /// with none left, the id alone.
+    /// What a notification calls it: the program of its line, its command
+    /// for a build tool, then its id. A notification shows on a locked
+    /// screen too, so it takes no other word, and none that is not a short
+    /// plain name; with none left, the id alone.
     fn news_name(&self) -> String {
         let line = match &self.typed {
             Some(line) => line.clone(),
@@ -906,14 +906,14 @@ impl Proc {
                     .join(" ")
             }
         };
-        let words: Vec<&str> = line
-            .lines()
-            .next()
-            .unwrap_or_default()
-            .split_whitespace()
-            .take_while(|w| plain_word(w))
-            .take(NAME_WORDS)
-            .collect();
+        // A `cd` before the command says where it runs, not what.
+        let command = line
+            .split(['\n', ';'])
+            .flat_map(|part| part.split("&&"))
+            .map(|part| part.split_whitespace().collect::<Vec<_>>())
+            .find(|words| words.first().is_some_and(|first| !changes_folder(first)))
+            .unwrap_or_default();
+        let words = name_words(&command);
         if words.is_empty() {
             self.id.clone()
         } else {
@@ -977,10 +977,45 @@ impl Proc {
     }
 }
 
-/// Most words of a line that name a process in a notification.
-const NAME_WORDS: usize = 3;
+/// Programs whose next word is a command of theirs. After any other program
+/// the next word may be anything, a password too.
+const TOOLS_WITH_COMMANDS: [&str; 19] = [
+    "bun", "cargo", "deno", "docker", "dotnet", "git", "go", "gradle", "just", "make", "mvn",
+    "node", "npm", "npx", "pnpm", "python", "python3", "uv", "yarn",
+];
 /// Longest of those words, in characters.
 const NAME_WORD_CHARS: usize = 24;
+
+/// Whether `word` starts a part of a line that only changes the folder.
+fn changes_folder(word: &str) -> bool {
+    ["cd", "pushd", "set-location"]
+        .iter()
+        .any(|c| word.eq_ignore_ascii_case(c))
+}
+
+/// The words of a command that a notification says: its program; after a
+/// build tool also the command, and after `run` what it runs.
+fn name_words<'a>(command: &[&'a str]) -> Vec<&'a str> {
+    let mut words = command.iter().copied();
+    let Some(program) = words.next().filter(|w| plain_word(w)) else {
+        return Vec::new();
+    };
+    let mut name = vec![program];
+    let lower = program.to_ascii_lowercase();
+    let tool = lower.trim_end_matches(".exe").trim_end_matches(".cmd");
+    if TOOLS_WITH_COMMANDS.contains(&tool) {
+        // A word with a digit may be a number or a password.
+        let mut more =
+            words.map_while(|w| (plain_word(w) && !w.contains(char::is_numeric)).then_some(w));
+        if let Some(command) = more.next() {
+            name.push(command);
+            if command == "run" {
+                name.extend(more.next());
+            }
+        }
+    }
+    name
+}
 
 /// Whether `word` of a command line may be said in a notification: a short
 /// name such as `npm`, `dev` or `server.js`.
@@ -2209,11 +2244,13 @@ impl Procs {
             // News only of a background program that failed: the AI has the
             // result of one it waited for, and a stop is no failure.
             let failed = p.background && p.how_ended() == Some(ProcessEnd::Failed);
-            let notice = failed.then(|| match p.stop_by {
-                Some(StopBy::TooMuch) => {
-                    format!("{} was stopped: too much output.", p.news_name())
-                }
-                _ => format!("{} {state}.", p.news_name()),
+            let notice = failed.then(|| {
+                let name = p.news_name();
+                let what = match p.stop_by {
+                    Some(StopBy::TooMuch) => format!("{name} was stopped: too much output."),
+                    _ => format!("{name} {state}."),
+                };
+                (name, what)
             });
             (
                 p.task.clone(),
@@ -2225,7 +2262,7 @@ impl Procs {
                     stopped_by: p.stop_by.map(|s| s.who().to_string()),
                     left_running: false,
                 },
-                notice.map(|w| (p.id.clone(), w)),
+                notice.map(|(name, what)| (p.id.clone(), name, what)),
             )
         };
         let card_id = self
@@ -2246,10 +2283,10 @@ impl Procs {
         std::thread::spawn(move || {
             let _ = node.run_ended(&task, step, end);
         });
-        if let Some((id, what)) = notice {
+        if let Some((id, name, what)) = notice {
             self.inner
                 .shared
-                .emit(EngineEvent::ProcessNotice { id, what });
+                .emit(EngineEvent::ProcessNotice { id, name, what });
         }
         let st = self.lock();
         st.procs.get(&n).into_iter().for_each(|p| self.changed(p));
@@ -3593,8 +3630,8 @@ impl Procs {
                 background: true,
                 running: false,
                 state: state_for_user(&o.state),
-                // One left running has not ended as far as Galamay knows.
-                ended: (!o.state.starts_with("left running")).then_some(ProcessEnd::Stopped),
+                // One that may still run has not ended as far as Galamay knows.
+                ended: (!o.may_run).then_some(ProcessEnd::Stopped),
                 exit_code: None,
                 started_at: o.started_at.saturating_mul(1000),
                 running_ms: 0,
@@ -3606,7 +3643,7 @@ impl Procs {
                 log: o.log.clone(),
                 log_problem: None,
                 pid: o.pid,
-                detached: o.state.contains("no longer stop"),
+                detached: o.may_run,
                 earlier: true,
                 ports: Vec::new(),
                 restarts: 0,

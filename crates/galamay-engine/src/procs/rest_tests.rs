@@ -366,7 +366,7 @@ fn a_process_that_has_written_too_much_is_stopped_once() {
     assert!(
         std::iter::from_fn(|| r.events.try_recv().ok()).any(|e| matches!(
             e,
-            EngineEvent::ProcessNotice { what, .. } if what == "tool one (p1) was stopped: too much output."
+            EngineEvent::ProcessNotice { what, .. } if what == "tool (p1) was stopped: too much output."
         ))
     );
 }
@@ -720,6 +720,7 @@ fn an_id_of_an_earlier_run_is_said_to_be_gone_with_the_restart() {
         cwd: "there".into(),
         pid: None,
         log: None,
+        may_run: true,
         state: "left running; Galamay can no longer stop it".into(),
         started_at: 0,
     });

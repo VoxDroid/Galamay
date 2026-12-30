@@ -886,6 +886,9 @@ pub struct OpenRun {
     pub pid: Option<u32>,
     /// Its log file, when it had one.
     pub log: Option<String>,
+    /// Whether it may still run: it was left running, or it outlives a
+    /// Galamay that stopped while it ran.
+    pub may_run: bool,
     /// In plain words, what is known of it.
     pub state: String,
     /// When it started, in seconds since 1970.

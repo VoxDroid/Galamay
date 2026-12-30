@@ -965,6 +965,7 @@ fn events_reach_the_window_in_their_order_and_missed_ones_make_it_read_again() {
     let notice = UiEvent::Engine {
         event: galamay_engine::EngineEvent::ProcessNotice {
             id: "p".into(),
+            name: "p1".into(),
             what: "ended".into(),
         },
     };

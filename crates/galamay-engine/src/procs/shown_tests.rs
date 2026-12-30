@@ -11,7 +11,10 @@ use super::*;
 fn notices(r: &mut Rig) -> Vec<(String, String)> {
     std::iter::from_fn(|| r.events.try_recv().ok())
         .filter_map(|e| match e {
-            EngineEvent::ProcessNotice { id, what } => Some((id, what)),
+            EngineEvent::ProcessNotice { id, name, what } => {
+                assert!(what.starts_with(&name), "{what}");
+                Some((id, what))
+            }
             _ => None,
         })
         .collect()
@@ -67,11 +70,18 @@ fn how_a_process_ended_is_said_plainly_to_the_window_and_the_extension() {
 }
 
 #[test]
-fn a_process_of_an_earlier_run_that_was_left_running_has_not_ended() {
+fn a_process_of_an_earlier_run_that_may_still_run_has_not_ended() {
     let r = rig();
-    for state in [
-        "ended when Galamay stopped",
-        "left running when Galamay quit; Galamay can no longer stop it",
+    for (state, may_run) in [
+        ("ended when Galamay stopped", false),
+        (
+            "left running when Galamay quit; Galamay can no longer stop it",
+            true,
+        ),
+        (
+            "Galamay stopped while it ran; it may still be running, and Galamay can no longer stop it",
+            true,
+        ),
     ] {
         r.procs.lock().earlier.push(OpenRun {
             task: "t".into(),
@@ -80,12 +90,25 @@ fn a_process_of_an_earlier_run_that_was_left_running_has_not_ended() {
             cwd: "C:/".into(),
             pid: None,
             log: None,
+            may_run,
             state: state.into(),
             started_at: 0,
         });
     }
-    let ended: Vec<Option<ProcessEnd>> = r.procs.list().iter().map(|p| p.ended).collect();
-    assert_eq!(ended, [Some(ProcessEnd::Stopped), None]);
+    let listed: Vec<(Option<ProcessEnd>, bool)> = r
+        .procs
+        .list()
+        .iter()
+        .map(|p| (p.ended, p.detached))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (Some(ProcessEnd::Stopped), false),
+            (None, true),
+            (None, true)
+        ]
+    );
 }
 
 #[test]
@@ -108,7 +131,7 @@ fn a_line_of_a_terminal_is_called_by_the_line_and_not_by_the_shells_flags() {
 }
 
 #[test]
-fn a_notification_names_a_process_by_plain_words_only() {
+fn a_notification_names_a_process_by_its_program_and_the_command_of_a_tool() {
     let name = |typed: &str| {
         Proc {
             typed: Some(typed.into()),
@@ -117,18 +140,37 @@ fn a_notification_names_a_process_by_plain_words_only() {
         .news_name()
     };
     assert_eq!(name("npm run dev"), "npm run dev (p1)");
+    assert_eq!(name("NPM.cmd run dev now"), "NPM.cmd run dev (p1)");
     assert_eq!(name("cargo test -p node"), "cargo test (p1)");
     assert_eq!(name("node server.js --port 80"), "node server.js (p1)");
-    assert_eq!(name("one two three four"), "one two three (p1)");
+    assert_eq!(name("docker compose up web"), "docker compose (p1)");
+    assert_eq!(name("npm run"), "npm run (p1)");
+    assert_eq!(name("make"), "make (p1)");
+    assert_eq!(name("cargo --version"), "cargo (p1)");
+    // A `cd` before the command does not name it.
+    for typed in [
+        "cd frontend && npm run dev",
+        "cd frontend; npm run dev",
+        "CD frontend\npushd web\r\nnpm run dev",
+        "Set-Location app && npm run dev",
+    ] {
+        assert_eq!(name(typed), "npm run dev (p1)", "{typed:?}");
+    }
+    // After any other program a word may be anything, a password too.
+    assert_eq!(name("login admin hunter2"), "login (p1)");
+    assert_eq!(name("sshpass hunter2 ssh host"), "sshpass (p1)");
     assert_eq!(name("deploy --token abc"), "deploy (p1)");
     assert_eq!(name("curl https://user:pass@host"), "curl (p1)");
+    assert_eq!(name("echo hi\nsecret"), "echo (p1)");
+    // After a tool, a word with a digit, an option and a path are left out.
+    assert_eq!(name("docker hunter2"), "docker (p1)");
+    assert_eq!(name("npm run hunter2"), "npm run (p1)");
     assert_eq!(name("python C:\\Users\\x\\a.py"), "python (p1)");
-    assert_eq!(name("echo hi\nsecret"), "echo hi (p1)");
     // A key in the shape the masking knows, and a word too long to be a name.
-    assert_eq!(name("use AKIAIOSFODNN7EXAMPLE"), "use (p1)");
-    assert_eq!(name(&format!("x {}", "y".repeat(25))), "x (p1)");
+    assert_eq!(name("node AKIAIOSFODNN7EXAMPLE"), "node (p1)");
+    assert_eq!(name(&format!("git {}", "y".repeat(25))), "git (p1)");
     // Nothing plain to say: the id alone.
-    for typed in ["API_KEY=1 node", "./run.sh", "", "$env:A"] {
+    for typed in ["API_KEY=1 node", "./run.sh", "", "$env:A", "cd frontend"] {
         assert_eq!(name(typed), "p1", "{typed:?}");
     }
     // A program is named without the folder and the ending of its file.
@@ -171,9 +213,9 @@ fn only_a_background_program_that_failed_is_news() {
         [
             (
                 "p2".to_string(),
-                "tool one (p2) exited with code 3.".to_string()
+                "tool (p2) exited with code 3.".to_string()
             ),
-            ("p3".to_string(), "tool one (p3) ended.".to_string()),
+            ("p3".to_string(), "tool (p3) ended.".to_string()),
         ]
     );
 }
