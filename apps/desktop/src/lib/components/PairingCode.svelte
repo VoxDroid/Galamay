@@ -7,6 +7,7 @@
   import { codeGroups, countdown, pairingClosedText } from '../text.ts';
   import Alert from './Alert.svelte';
   import CopyButton from './CopyButton.svelte';
+  import type { PairingView } from '../types.ts';
   import SafeText from './SafeText.svelte';
   import Tr from '../../generated/i18n/Tr.svelte';
   import { say, tr } from '../../generated/i18n/tr.ts';
@@ -24,7 +25,7 @@
 
   const pairing = $derived(app.status?.pairing ?? null);
   const lock = $derived(app.status?.pairing_lock ?? null);
-  const left = $derived((pairing?.expires_in_ms ?? 0) - (now - app.pairingAt));
+  const leftOf = (p: PairingView): number => p.expires_in_ms - (now - app.pairingAt);
   const locked = $derived(lock ? lock.remaining_secs * 1000 - (now - app.lockAt) : 0);
   const cause = $derived(app.pairingClosed?.cause ?? null);
   /** A code may come by itself: none was tried and failed. */
@@ -38,7 +39,7 @@
   });
 
   $effect(() => {
-    if (pairing && left <= 0) app.pairingExpired();
+    if (pairing && leftOf(pairing) <= 0) app.pairingExpired();
     if (lock && locked <= 0) app.pairingLockEnded();
   });
 
@@ -77,13 +78,13 @@
     </p>
     <div><button type="button" class="btn btn-outline" data-testid="code-unlock" disabled={app.busy.has('pairing')} onclick={() => void unlock()}>{tr('They were mine')}</button></div>
   </div>
-{:else if pairing && left > 0}
+{:else if pairing && leftOf(pairing) > 0}
   <div class="stack" data-testid="code-panel">
     <p class="code" data-testid="setup-code" aria-label={tr('Pairing code {code}', { code: pairing.code.split('').join(' ') })}>
       <span>{codeGroups(pairing.code)[0]}</span><span>{codeGroups(pairing.code)[1]}</span>
     </p>
     <div class="under">
-      <span class="time" aria-hidden="true"><span style:transform={`scaleX(${String(Math.max(0, Math.min(1, left / pairing.lifetime_ms)))})`}></span></span>
+      <span class="time" aria-hidden="true"><span style:transform={`scaleX(${String(Math.max(0, Math.min(1, leftOf(pairing) / pairing.lifetime_ms)))})`}></span></span>
       <CopyButton text={pairing.code} what={tr('Copy the pairing code')} testid="setup-code-copy" />
     </div>
   </div>

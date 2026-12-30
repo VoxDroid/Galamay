@@ -91,7 +91,7 @@
   }
 
   let shell = $state<HTMLElement | null>(null);
-  $effect(() => (shell ? keepFocus(shell) : undefined));
+  $effect(() => keepFocus(shell as HTMLElement));
 
   let width = $state(0);
   /** The menu shows its glyphs alone; the names stay for a screen reader and under the pointer. */
