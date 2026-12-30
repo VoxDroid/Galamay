@@ -109,15 +109,20 @@ async fn a_copy_set_up_before_is_offered_once_and_yes_turns_commands_on() {
     let old = core_at(data.path());
     old.start().await.unwrap();
     let mut paths = Vec::new();
+    // Each folder as the list names it.
+    let mut listed = Vec::new();
     for (name, access) in [
         ("write", Access::ReadWrite),
         ("read", Access::Read),
         ("gone", Access::ReadWrite),
+        ("already", Access::ReadWrite),
     ] {
         let (at, text) = folder(root.path(), name);
-        old.add_folder(&text, access).await.unwrap();
+        listed.push(old.add_folder(&text, access).await.unwrap().path);
         paths.push(at);
     }
+    // One where the user has turned commands on by hand.
+    old.set_commands(&listed[3], true).await.unwrap();
     old.shutdown().await;
     std::fs::remove_dir(&paths[2]).unwrap();
 
@@ -130,6 +135,7 @@ async fn a_copy_set_up_before_is_offered_once_and_yes_turns_commands_on() {
         ApprovalMode::Bypass
     );
     assert!(commands(&core, "write").await);
+    assert!(commands(&core, "already").await);
     assert!(!commands(&core, "read").await);
     assert!(!commands(&core, "gone").await);
     assert!(!offered(&core).await);

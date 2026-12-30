@@ -426,10 +426,15 @@ impl Core {
         }
     }
 
+    /// Whether a message to `chat` is on its way, and not yet seen there.
+    fn flying(&self, chat: &str) -> bool {
+        self.auto.flights.iter().any(|f| f.chat == chat && !f.heard)
+    }
+
     /// Nothing typed for `chat` is waited for any more, unless a message
     /// still on its way says otherwise.
     fn confirmed(&mut self, chat: &str) {
-        let out = self.auto.flights.iter().any(|f| f.chat == chat && !f.heard);
+        let out = self.flying(chat);
         if !out && self.auto.store.data.unconfirmed.remove(chat) {
             self.keep();
         }
@@ -504,9 +509,7 @@ impl Core {
         if let Some(i) = self.auto.others.iter().position(|t| echoes(t, &words)) {
             self.auto.others.remove(i);
             // It arrived as typed, so the user's next message is theirs.
-            if !self.auto.flights.iter().any(|f| f.chat == chat && !f.heard)
-                && self.auto.store.data.unconfirmed.remove(&chat)
-            {
+            if !self.flying(&chat) && self.auto.store.data.unconfirmed.remove(&chat) {
                 self.keep();
             }
             self.question_interrupted(tab, false, false);
@@ -592,7 +595,7 @@ impl Core {
         let nothing = |c: &str| BEFORE_TYPING.contains(&c) || NOT_PRESSED.contains(&c);
         let chat = self.chat_id_of(tab);
         if code.is_some_and(nothing)
-            && !self.auto.flights.iter().any(|f| f.chat == chat && !f.heard)
+            && !self.flying(&chat)
             && self.auto.store.data.unconfirmed.remove(&chat)
         {
             self.keep();
@@ -1245,7 +1248,7 @@ impl Core {
             }
         }
         let typed = heard || matches!(answer, Ok(SayOutcome::Sent));
-        let out = self.auto.flights.iter().any(|f| f.chat == chat && !f.heard);
+        let out = self.flying(&chat);
         // Nothing is waited for any more. Where it is not known whether the
         // text went in, the user's first message keeps what it set.
         if !out && (typed || not_typed && !earlier || spoke) {

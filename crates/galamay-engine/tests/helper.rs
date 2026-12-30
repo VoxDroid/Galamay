@@ -526,6 +526,24 @@ async fn stopping_the_other_task_ends_the_question() {
     env.stop().await;
 }
 
+/// The record of what Galamay typed can be lost while the chat's level is
+/// kept: the chat is still not in Bypass.
+#[tokio::test]
+async fn a_chat_lowered_for_a_question_stays_out_of_bypass_on_that_alone() {
+    let (mut env, mut c) = two_chats().await;
+    put_question(&env, &mut c, 1, "Help.").await;
+    drop(c);
+    env.engine.take().unwrap().stop().await;
+    std::fs::remove_file(env.data.path().join(galamay_engine::UNATTENDED_FILE)).unwrap();
+    env.restart().await;
+    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+    let mut c = env.ready(2).await;
+    c.calls(2, 9, delete(&env, "d1", "a.txt")).await;
+    c.approval(2).await;
+    assert!(env.path("a.txt").exists());
+    env.stop().await;
+}
+
 #[tokio::test]
 async fn a_stop_goes_with_a_chat_that_gets_a_new_name() {
     let (env, mut c) = two_chats().await;

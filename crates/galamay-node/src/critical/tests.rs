@@ -666,3 +666,37 @@ fn a_loop_over_one_of_these_places_deletes_it() {
         assert!(!sh(line).critical, "{line}");
     }
 }
+
+#[test]
+fn what_only_looks_like_one_of_these_places_is_not_one() {
+    // A brace left open, and names of dots or spaces only, which are folders.
+    for path in ["${HOME:-x", "/...", "/   "] {
+        assert_eq!(place(path), Place::Other, "{path}");
+    }
+    let args = words(&["/?", "/1", "/ab", "x"]);
+    assert_eq!(targets(&args, true, false), ["/1", "/ab", "x"]);
+    for line in [
+        "rm -rf ${}",
+        "in x; rm -rf build",
+        "for f in ~/*; do X=1; done",
+    ] {
+        assert!(!sh(line).critical, "{line}");
+    }
+    for line in [
+        "foreach ($d in (Get-ChildItem build)) { rm -r $d }",
+        "Write-Output x in C:\\; Remove-Item x -Recurse",
+    ] {
+        assert!(!ps(line).critical, "{line}");
+    }
+    assert!(!cmd("for /d %i in (C:\\*) do").critical);
+}
+
+#[test]
+fn an_option_before_the_folder_a_shell_goes_to_is_passed_over() {
+    asks(
+        &ps("Set-Location -Path C:\\; Remove-Item -Recurse -Force *"),
+        PLACE,
+        "-Path",
+    );
+    asks(&sh("cd -P / && rm -rf *"), PLACE, "-P");
+}

@@ -86,7 +86,9 @@ fn a_test_window_is_shown_without_taking_the_focus() {
     // It is moved out before it is ever shown.
     assert_eq!(fakes.asked(), [Asked::Window(WindowAsk::MoveAway)]);
     app.manage(Hub::default());
-    app.manage(AppCore::new(PathBuf::from("unused"), options()));
+    // The app records a new installation in its data folder.
+    let data = tempfile::tempdir().unwrap();
+    app.manage(AppCore::new(data.path(), options()));
     tauri::async_runtime::block_on(handle).unwrap();
     fakes.take();
     show_main(app.handle());

@@ -1506,7 +1506,7 @@ fn runs_each(name: &str) -> bool {
 /// `foreach ($x in Get-ChildItem ~)`.
 fn loop_variable(words: &[String], d: Dialect) -> Option<String> {
     let at = words.iter().position(|w| w.eq_ignore_ascii_case("in"))?;
-    let var = words.get(at.checked_sub(1)?)?.to_lowercase();
+    let var = words[..at].last()?.to_lowercase();
     let (before, over) = (&words[..at], &words[at + 1..]);
     let is_for = |w: &String| w.trim_start_matches('@').eq_ignore_ascii_case("for");
     let goes_through = match d {
