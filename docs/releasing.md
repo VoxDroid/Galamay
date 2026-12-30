@@ -136,6 +136,9 @@ cd apps/desktop
 pnpm exec tauri build --config src-tauri/tauri.release.json
 ```
 
+The release configuration builds the production extension before it packages,
+so the app carries the one of the same commit.
+
 The installers are then in `target/release/bundle`. They are not signed for
 the updater; `node scripts/release/collect.ts <folder>` (after building both
 extensions; it also makes the portable zip), `pnpm exec tauri signer sign

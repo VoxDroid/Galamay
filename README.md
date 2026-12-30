@@ -189,17 +189,22 @@ Edge.
    first time for the same reason: open System Settings, Privacy & Security,
    and choose "Open Anyway". `SHA256SUMS.txt`
    beside them lets you check the file first.
-2. Download `galamay-extension-<version>-chrome-edge.zip` and unpack it into
-   a folder that stays. Open `chrome://extensions` or `edge://extensions`,
-   turn on developer mode, choose "Load unpacked" and pick that folder.
-3. Start Galamay. Its Home page leads through pairing the extension and
-   granting the first folder.
+2. Start Galamay. Its Home page leads through the rest. For Chrome, Edge or
+   Brave it shows the folder of the extension, which came with the app: open
+   `chrome://extensions`, turn on Developer mode, choose "Load unpacked" and
+   pick that folder. Firefox takes the `.xpi` file from the release instead.
+3. Type the code the app shows into the page the extension opens.
 
 The app looks for newer versions by itself and installs one when you say so
 (Settings, About). A portable copy tells you about a new version, and you
 unpack it over the old folder after quitting Galamay. The extension is not in
-a store yet, so it does not update by itself: unpack the new one over the old
-folder and press Reload on the extensions page. Firefox has an add-on signed by Mozilla; see the
+a store yet. One loaded from the app's folder is brought up to date with the
+app: it loads itself again when nothing is going on. One loaded from a folder
+you unpacked yourself does not update by itself: change to the app's folder
+(Settings, Browser; you pair once more), or unpack the new one over the old
+one and press Reload on the extensions page. A portable copy's folder moves
+with it, so loading it from another place means pairing again.
+Firefox has an add-on signed by Mozilla; see the
 [extension's README](apps/extension/README.md#firefox).
 
 <p align="center"><img src="docs/images/divider-right.png" alt="" width="100%" /></p>

@@ -49,6 +49,16 @@ the short version.
 - **Protected paths.** Keys and credentials (`.ssh`, `.gnupg`, `.aws`,
   `.env` files, `id_rsa` and others), browser profile folders and Galamay's
   own data folder are blocked even inside a granted folder.
+- **The extension the browser runs.** The app keeps the extension in
+  `browser-extension` in its data folder, to be loaded unpacked, and writes it
+  again at each start when anything there differs. The AI's file tools cannot
+  write in that folder, like the rest of the data folder. A command, or a
+  connected server's tool, runs with your user's rights and can: whoever
+  changes those files changes what runs in your browser once the extension is
+  loaded again, and Galamay putting them back at its next start does not undo
+  what the browser already ran. The same holds for any unpacked extension on
+  your disk, and for the app's own program files where your user can write
+  them.
 - **Approval for changes.** In Manual mode, the default, writes need your
   approval unless you allowed that tool for the task; deletes and overwrites
   need it every time, and so does every change once the task has read a file's
