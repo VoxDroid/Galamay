@@ -37,7 +37,7 @@ describe('Small ways', () => {
 
   it('a list that names no task stands under the task that goes on', async () => {
     const live = row({ live: true, state: 'running', chat: chatLabel(), tab: 1 });
-    const { target } = await show('home', { scopes: [scope()], history: [live], todo_lists: [todoList({ task: null })] } as Partial<Snapshot>);
+    const { target } = await show('home', { scopes: [scope()], history: [live], todo_lists: [todoList({ task: null })] });
     expect(target.textContent).toContain('Fix the date column');
   });
 
@@ -55,7 +55,7 @@ describe('Small ways', () => {
 
   it('the Browser page shows the app\u2019s folder, paired or not', async () => {
     for (const paired of [false, true]) {
-      const { target, backend } = await show('browser', { extension_folder: '/home/u/data/browser-extension', status: paired ? status() : status({ connected: false, paired_origin: null, ext_version: null }) } as Partial<Snapshot>);
+      const { target, backend } = await show('browser', { extension_folder: '/home/u/data/browser-extension', status: paired ? status() : status({ connected: false, paired_origin: null, ext_version: null }) });
       click(byTestId(target, 'extension-folder-show'));
       await settle();
       expect(backend.openExtensionFolder).toHaveBeenCalled();

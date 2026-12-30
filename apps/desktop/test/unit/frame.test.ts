@@ -291,9 +291,11 @@ describe('The keyboard', () => {
     app.screen = 'schedules';
     await settle();
     const form = document.createElement('form');
-    form.innerHTML = '<input><button type="button" data-cancel>Cancel</button>';
+    const cancel = Object.assign(document.createElement('button'), { type: 'button' });
+    cancel.dataset['cancel'] = '';
     let closed = 0;
-    form.querySelector('button')?.addEventListener('click', () => closed++);
+    cancel.addEventListener('click', () => closed++);
+    form.append(document.createElement('input'), cancel);
     target.querySelector('main')?.append(form);
     const escape = (at: EventTarget): boolean => at.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     escape(form.querySelector('input') as Element);

@@ -157,7 +157,7 @@ describe('The project page', () => {
 describe('An extension older than the app', () => {
   const at = async (folder: string | null, browser?: string) => {
     const s = await started(
-      snapshot({ app_version: '1.2.0', extension_folder: folder, status: status({ paired: browser ? { ...details, client: { browser } } : details }) } as never),
+      snapshot({ app_version: '1.2.0', extension_folder: folder, status: status({ paired: browser ? { ...details, client: { browser } } : details }) }),
     );
     const { target } = render(PairingScreen, { app: s.app });
     await settle();

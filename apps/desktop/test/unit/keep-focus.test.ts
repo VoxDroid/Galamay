@@ -12,7 +12,11 @@ async function pass(): Promise<void> {
 
 beforeEach(() => {
   vi.useFakeTimers();
-  document.body.innerHTML = '<div id="root"><main><h1 id="h">Home</h1><button id="a">A</button><button id="b">B</button></main></div>';
+  const page = document.createElement('main');
+  for (const [tag, id] of [['h1', 'h'], ['button', 'a'], ['button', 'b']] as const) page.append(Object.assign(document.createElement(tag), { id, textContent: id }));
+  const root = Object.assign(document.createElement('div'), { id: 'root' });
+  root.append(page);
+  document.body.replaceChildren(root);
   vi.spyOn(document, 'hasFocus').mockReturnValue(true);
   stop = keepFocus(el('root'));
 });
