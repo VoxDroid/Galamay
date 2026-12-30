@@ -1006,6 +1006,7 @@ impl Conn {
             re: id,
             app_version: self.shared.app_version.clone(),
             path_style: PathStyle::native(),
+            extension_version: self.shared.extension_version.clone(),
         }) {
             return Flow::Close(KILL_SLOW);
         }

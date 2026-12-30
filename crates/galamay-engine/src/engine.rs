@@ -332,6 +332,7 @@ impl Engine {
                 events,
             )
             .with_ai_home(ai_home)
+            .with_extension_version(cfg.extension_version.clone())
             .with_workstyle(workstyle),
         );
         let web = crate::web::Web::new(web_settings, &cfg.app_version);
