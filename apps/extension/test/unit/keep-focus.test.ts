@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 // The focus never stays on the page body after a control goes away.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { KEEP_FOCUS_MS, keepFocus } from '../../src/ui/lib/keep-focus.ts';
