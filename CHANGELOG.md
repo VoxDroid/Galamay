@@ -6,6 +6,8 @@ All notable changes to Galamay. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-31
+
 Less to set up, less to read, and the AI's work in the middle.
 
 ### Changed
