@@ -13,12 +13,10 @@
   import ApprovalsScreen from './screens/ApprovalsScreen.svelte';
   import HistoryScreen from './screens/HistoryScreen.svelte';
   import SettingsScreen from './screens/SettingsScreen.svelte';
-  import LookScreen from './screens/LookScreen.svelte';
   import ProcessesScreen from './screens/ProcessesScreen.svelte';
   import ServersScreen from './screens/ServersScreen.svelte';
   import SkillsScreen from './screens/SkillsScreen.svelte';
   import SchedulesScreen from './screens/SchedulesScreen.svelte';
-  import SitesScreen from './screens/SitesScreen.svelte';
   import AboutScreen from './screens/AboutScreen.svelte';
   import HelpScreen from './screens/HelpScreen.svelte';
   import QuitNotice from './screens/QuitNotice.svelte';
@@ -91,6 +89,14 @@
 
   const waiting = $derived(app.waitingCount + app.pendingPlans.length);
   const runningCount = $derived(app.runningProcesses.length);
+
+  // Said when a request comes in, and not again as they are answered.
+  let news = $state('');
+  let heard = 0;
+  $effect(() => {
+    news = waiting > heard ? trn(waiting, 'A request needs your answer.', '{n} requests need your answer.') : '';
+    heard = waiting;
+  });
 </script>
 
 <svelte:window {onkeydown} bind:innerWidth={width} />
@@ -98,7 +104,7 @@
 <div class="window">
 <TitleBar {app} {go} />
 <!-- Always there, so a screen reader says what comes into it. -->
-<p class="visually-hidden" role="status" data-testid="told">{waiting > 0 ? trn(waiting, 'A request needs your answer.', '{n} requests need your answer.', { n: String(waiting) }) : ''}</p>
+<p class="visually-hidden" role="status" data-testid="told">{news}</p>
 {#if !app.ready && app.loadError === null}
   <div class="boot" aria-busy="true">
     <Mark size={48} />
@@ -183,14 +189,10 @@
           <SkillsScreen {app} />
         {:else if app.screen === 'schedules'}
           <SchedulesScreen {app} />
-        {:else if app.screen === 'sites'}
-          <SitesScreen {app} />
         {:else if app.screen === 'help'}
           <HelpScreen {app} {go} />
         {:else if app.screen === 'about'}
           <AboutScreen {app} />
-        {:else if app.screen === 'look'}
-          <LookScreen {app} />
         {:else}
           <SettingsScreen {app} {go} part={app.screen} />
         {/if}

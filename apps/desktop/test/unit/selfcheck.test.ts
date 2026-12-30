@@ -34,7 +34,7 @@ describe('the self-check', () => {
     expect(page.textContent).toContain('to do');
     expect(byTestId(target, 'self-check-summary').textContent).toContain('Some lines need a look.');
     click(buttonByText(page, 'See the sites'));
-    expect(places).toEqual(['sites']);
+    expect(places).toEqual(['pairing']);
     backend.selfCheck.mockRejectedValueOnce({ code: 'failed', message: 'The check could not be finished.' });
     click(byTestId(target, 'self-check-run'));
     await settle();

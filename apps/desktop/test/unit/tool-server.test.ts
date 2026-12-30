@@ -44,13 +44,13 @@ const running = snapshot({ tool_server: toolServerView({ enabled: true, url: TOO
 describe('Settings: the tool server', () => {
   it('is off, is told apart from the control server, and asks before it is turned on', async () => {
     const { app, backend } = await started();
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'developers' });
     const box = byTestId<HTMLInputElement>(target, 'tool-server');
     expect(box.checked).toBe(false);
     const block = byTestId(target, 'tool-server-settings');
     expect(block.querySelector('legend')?.textContent).toBe(TOOL_SERVER_WORDS.legend);
     expect(TOOL_SERVER_WORDS.legend).not.toBe(CONTROL_WORDS.label);
-    expect(text(byTestId(target, 'tool-server-help'))).toContain('It is not the control server below');
+    expect(text(byTestId(target, 'tool-server-help'))).toContain('under your approval mode, with History and Undo');
 
     click(box);
     await settle();
@@ -76,7 +76,7 @@ describe('Settings: the tool server', () => {
   it('asks for the token only when Show or Copy is pressed, and asks before a new one', async () => {
     const written = fakeClipboard();
     const { app, backend } = await started(running);
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'developers' });
     expect(backend.toolServerToken).not.toHaveBeenCalled();
     expect(byTestId(target, 'tool-server-token').textContent).not.toContain('b');
 
@@ -102,7 +102,7 @@ describe('Settings: the tool server', () => {
 
   it('lists the connected programs with their last use, and disconnects one', async () => {
     const { app, backend } = await started(running);
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'developers' });
     const item = byTestId(target, 'tool-server-program');
     expect(text(item)).toContain('Another program: calls itself "editor"');
     expect(text(item)).toContain('Last used');
@@ -115,7 +115,7 @@ describe('Settings: the tool server', () => {
   it('offers a new token also while the port is taken', async () => {
     const problem = 'Port 49321 on this computer cannot be used: press New token.';
     const { app, backend } = await started(snapshot({ tool_server: toolServerView({ enabled: true, problem, port_taken: true }) }));
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'developers' });
     click(byTestId(target, 'tool-server-new-token'));
     await settle();
     click(byTestId(target, 'tool-server-token-confirm-yes'));
@@ -127,7 +127,7 @@ describe('Settings: the tool server', () => {
     const problem = 'The tool server is off now, but that could not be saved, so it will be on again when Galamay next starts.';
     const { app, backend } = await started(running);
     backend.setToolServer.mockResolvedValueOnce(toolServerView({ problem }));
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'developers' });
     const box = byTestId<HTMLInputElement>(target, 'tool-server');
     click(box);
     await settle();
@@ -139,7 +139,7 @@ describe('Settings: the tool server', () => {
   it('says that the port is taken and moves only when the user asks', async () => {
     const problem = 'The tool server could not start: port 49321 is in use.';
     const { app, backend } = await started(snapshot({ tool_server: toolServerView({ enabled: true, problem, port_taken: true }) }));
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'developers' });
     expect(text(byTestId(target, 'tool-server-problem'))).toContain(problem);
     expect(target.querySelector('[data-testid="tool-server-endpoint"]')).toBeNull();
     expect(backend.newToolServerPort).not.toHaveBeenCalled();

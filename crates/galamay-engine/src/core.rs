@@ -143,6 +143,13 @@ pub struct PendingApproval {
     /// that is not a command, a dangerous command, or a program the AI
     /// could replace.
     pub offers: Vec<galamay_node::allow::Offers>,
+    /// For each of `calls`, whether it needs an answer every time, so that
+    /// it cannot be allowed for the rest of the task (section 7 item 7).
+    pub every_time: Vec<bool>,
+    /// For each of `calls`, how many later changes of its batch do not run
+    /// because it is denied (section 9, "Batch order"), decided ones and
+    /// ones the mode allowed included.
+    pub later: Vec<usize>,
     /// The other chat whose question these calls answer (section 13).
     pub asked_by: Option<String>,
 }
@@ -607,6 +614,38 @@ struct BatchCall {
     outcome: Option<Outcome>,
     /// The user stopped this call only (`stop_call`).
     call_stop: Arc<AtomicBool>,
+}
+
+/// Whether an approval of this call can only be for this once: it does not
+/// create something, moves a whole folder, or asks every time.
+fn every_time(c: &BatchCall) -> bool {
+    c.preview.as_ref().is_some_and(|p| p.risk != Risk::Write)
+        || c.plan
+            .as_ref()
+            .is_some_and(|p| p.moves_folder || p.always_asks)
+}
+
+/// How many changes after `calls[at]` do not run because it is denied. After
+/// a change that does not run, the changes after it are skipped whatever is
+/// answered, so none is counted past one that is blocked or denied already,
+/// and none at all behind one.
+fn later_changes(calls: &[BatchCall], at: usize) -> usize {
+    let changes = |c: &BatchCall| !reads_only(&c.call.tool);
+    let stops = |c: &BatchCall| {
+        changes(c) && (c.refused.is_some() || matches!(c.decision, Some((false, _))))
+    };
+    let (before, rest) = calls.split_at(at);
+    let Some((denied, after)) = rest.split_first() else {
+        return 0;
+    };
+    if !changes(denied) || before.iter().any(stops) {
+        return 0;
+    }
+    after
+        .iter()
+        .take_while(|c| !stops(c))
+        .filter(|c| changes(c))
+        .count()
 }
 
 #[derive(Debug)]
@@ -1159,6 +1198,22 @@ impl Core {
                     .filter(|c| c.offered && c.decision.is_none())
                     .filter_map(|c| c.preview.clone())
                     .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// For each of [`Self::undecided_previews`], whether it needs an answer
+    /// every time and how many later changes a denial of it holds back.
+    fn undecided_facts(task: &Task) -> (Vec<bool>, Vec<usize>) {
+        task.batch
+            .as_ref()
+            .map(|b| {
+                b.calls
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| c.offered && c.decision.is_none() && c.preview.is_some())
+                    .map(|(at, c)| (every_time(c), later_changes(&b.calls, at)))
+                    .unzip()
             })
             .unwrap_or_default()
     }
@@ -2548,12 +2603,7 @@ impl Core {
                     quoted(&d.call_id, 40)
                 )));
             }
-            let asks_every_time = offered.is_some_and(|p| p.risk != Risk::Write)
-                || open
-                    .plan
-                    .as_ref()
-                    .is_some_and(|p| p.moves_folder || p.always_asks);
-            if asks_every_time && not_creating.is_none() {
+            if every_time(open) && not_creating.is_none() {
                 not_creating = Some(d.call_id.clone());
             }
         }
@@ -5167,7 +5217,10 @@ impl Core {
                     .tasks
                     .values()
                     .filter(|t| !t.ended() && t.phase == Phase::Approving)
-                    .map(|t| PendingApproval {
+                    .map(|t| (t, Self::undecided_facts(t)))
+                    .map(|(t, (every_time, later))| PendingApproval {
+                        every_time,
+                        later,
                         task: t.id.clone(),
                         tab: t.tab,
                         calls: Self::undecided_previews(t),

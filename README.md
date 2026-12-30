@@ -139,7 +139,7 @@ English were translated by a computer and not checked by native speakers.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/app-look-dark.png" />
-  <img src="docs/images/app-look-light.png" alt="The Look page in Settings: choices for language, movement, text size and colours" width="100%" />
+  <img src="docs/images/app-look-light.png" alt="The look settings: choices for language, movement, text size and colours" width="100%" />
 </picture>
 
 <p align="center"><img src="docs/images/divider-right.png" alt="" width="100%" /></p>
@@ -152,14 +152,14 @@ English were translated by a computer and not checked by native speakers.
 | **Commands** | Run programs in folders where you allow it, show what they print, keep them running, stop them. Each one shows its exact line and its risk first. A command cannot be undone. |
 | **Git** | Status, differences, log, commits, which ask in every mode but Bypass, and a separate worktree for a task |
 | **Hooks** | A program of yours that runs before or after a tool: before, it can stop the call (other chats wait meanwhile); after, it can add a note. It can never allow anything. |
-| **Other programs** | Blender, Roblox Studio, a web browser, GitHub, Figma and more through tool servers (MCP): Settings, Tool servers has the steps for each, and takes any other server too |
-| **For other programs** | An editor, a desktop chat app or an agent in a terminal that speaks MCP can use Galamay's file and command tools, with the same folders, approvals, History and Undo. Off by default: Settings, For developers. |
+| **Other programs** | Blender, Roblox Studio, a web browser, GitHub, Figma and more through tool servers (MCP): the Tools page has the steps for each, and takes any other server too |
+| **For other programs** | An editor, a desktop chat app or an agent in a terminal that speaks MCP can use Galamay's file and command tools, with the same folders, approvals, History and Undo. Off by default: Settings, Advanced. |
 | **The web** | Web search, web pages and web requests, files attached to the chat, and "Attach a page" in the side panel for pages you have open |
 | **A second chat** | The AI in one chat can ask the AI in another open chat for part of the work and gets the answer back. Off until you allow it for both chats; you see the text before it goes, except in Bypass, and the second chat may do no more than the first. |
 | **While you are away** | Messages sent into an open chat at a set time, and word to the AI when a command it left running ends. Off until you set them, never in Bypass, with a daily limit. Chat sites count these like your own messages, and some do not allow automatic use. |
 | **Memory** | Project instruction files, skills, and notes for each folder |
 | **Control** | Four approval modes from asking for everything to asking for nothing, an access level for each chat, a plan mode in which the AI first says what it wants to do, and on most sites the chosen model, with an optional pause when it changes |
-| **Languages** | The window, the side panel and the chip on the chat page in English and fourteen other languages (Settings, Look). The AI always gets its instructions in English. |
+| **Languages** | The window, the side panel and the chip on the chat page in English and fourteen other languages (Settings, General). The AI always gets its instructions in English. |
 | **Care** | Values that look like passwords and keys are masked before they reach a chat. Keys, credentials and browser profiles are blocked even inside a granted folder. |
 
 <p align="center"><img src="docs/images/divider-left.png" alt="" width="100%" /></p>

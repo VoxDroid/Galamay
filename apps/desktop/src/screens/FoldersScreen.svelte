@@ -88,7 +88,7 @@
       ? tr('Commands are on in this folder. Each command still asks you first, except in Bypass or where one of your rules allows it.')
       : them.length > 0 && left === 0
         ? tr('Commands are off in this folder, and its processes were stopped.')
-        : tr('Commands are off in this folder. Processes already running go on; stop them under Settings, Processes.');
+        : tr('Commands are off in this folder. Processes already running go on; stop them on Running.');
   }
 
   async function askRemove(s: ScopeView): Promise<void> {

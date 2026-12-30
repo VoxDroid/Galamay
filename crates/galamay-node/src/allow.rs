@@ -603,7 +603,7 @@ pub fn draft_from(f: &RunFacts, scope: RuleScope) -> Result<RuleDraft, String> {
         return Err("The program is inside a folder you gave the AI to change, so the AI could replace it. No rule can allow it.".into());
     }
     if f.runs_code || runs_code(&f.name) {
-        return Err("This program runs code that the AI can write, so no rule is offered for it. A rule for it with exact arguments can be added in Safety settings.".into());
+        return Err("This program runs code that the AI can write, so no rule is offered for it. A rule for it with exact arguments can be added under Settings, Permissions.".into());
     }
     let o = offers(f);
     if !o.exact {

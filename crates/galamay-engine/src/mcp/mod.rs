@@ -48,7 +48,7 @@ const NEEDS_SIGN_IN: &str = "the server asks you to sign in, or refused the toke
 /// What the AI is told about a server that asks for a sign-in.
 fn sign_in_sentence(server: &str) -> String {
     format!(
-        "the server {server} asks for a sign-in. Only the user can do that: in Galamay, open Tool servers and press Sign in."
+        "the server {server} asks for a sign-in. Only the user can do that: in Galamay, open Tools and press Sign in."
     )
 }
 
@@ -1084,7 +1084,7 @@ impl Mcp {
         let known = config.servers.iter().find(|s| s.name == server);
         if known.is_some_and(|s| s.rule == ServerRule::Block) {
             return CallOutput::failed(format!(
-                "Nothing was sent: the user blocked the server {server} in Galamay's settings."
+                "Nothing was sent: the user blocked the server {server} on the Tools page of Galamay."
             ));
         }
         let secs = known.map_or(config::DEFAULT_CALL_SECS, |s| s.call_secs);

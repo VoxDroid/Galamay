@@ -1,6 +1,7 @@
 <script lang="ts">
-  // How the window looks. Every choice is applied at once, so the window
-  // itself is the preview, and it is kept for the next start.
+  // The language and how the window looks, on Settings, General. Every choice
+  // is applied at once, so the window itself is the preview, and it is kept
+  // for the next start.
   import type { AppState } from '../lib/state.svelte.ts';
   import type { Look } from '../lib/types.ts';
   import { SPACINGS, STYLES, TEXT_SIZES, THEMES } from '../lib/look.ts';
@@ -13,10 +14,10 @@
   let error = $state<string | null>(null);
 
   const GROUPS = [
-    { key: 'style', title: tr('Movement'), choices: STYLES },
-    { key: 'text', title: tr('Text size'), choices: TEXT_SIZES },
     { key: 'theme', title: tr('Colours'), choices: THEMES },
+    { key: 'text', title: tr('Text size'), choices: TEXT_SIZES },
     { key: 'spacing', title: tr('Spacing'), choices: SPACINGS },
+    { key: 'style', title: tr('Movement'), choices: STYLES },
   ] as const;
 
   async function speak(e: Event & { currentTarget: HTMLSelectElement }): Promise<void> {
@@ -33,11 +34,10 @@
   }
 </script>
 
-<section aria-labelledby="look-title" class="screen" data-testid="look">
-  <h1 id="look-title" class="display d2">{tr('Look')}</h1>
+<div class="look" data-testid="look">
   {#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} testid="look-error" />{/if}
-  <section class="language" aria-labelledby="language-title">
-    <h2 id="language-title" class="display d1">{tr('Language')}</h2>
+  <div class="line">
+    <h2 id="language-title" class="strong">{tr('Language')}</h2>
     <span class="select"
       ><select data-testid="language" aria-labelledby="language-title" disabled={app.busy.has('language')} onchange={speak}>
         <option value="" selected={app.language === null}>{tr('Same as your system')}</option>
@@ -46,15 +46,12 @@
         {/each}
       </select></span
     >
-    <p class="muted sm">
-      {tr('The window opens again in the language you pick, and the browser side panel follows. The AI always gets its instructions in English, so nothing changes in how it works.')}
-    </p>
-    <p class="muted sm">{tr('The translations were made by a computer. If something reads wrong, the English text is the one that counts.')}</p>
-  </section>
+  </div>
+  <p class="muted sm">{tr('The translations were made by a computer. If something reads wrong, the English text counts.')}</p>
   {#each GROUPS as g (g.key)}
     <fieldset>
-      <legend class="display d1">{g.title}</legend>
-      <div class="cards">
+      <legend class="strong">{g.title}</legend>
+      <div class="picks">
         {#each g.choices as c (c.value)}
           <label class="pick">
             <input
@@ -65,28 +62,33 @@
               data-testid={`look-${g.key}-${c.value}`}
               onchange={() => void pick({ [g.key]: c.value })}
             />
-            <span class="body">
-              <span class="strong">{c.label}</span>
-              <span class="muted sm">{c.detail}</span>
-            </span>
+            <span>{c.label}</span>
           </label>
         {/each}
       </div>
     </fieldset>
   {/each}
-  <p class="muted sm">{tr('When your system is set to show no animations, nothing moves here either.')}</p>
-</section>
+  <!-- Only the movement needs saying: the other choices are seen at once. -->
+  <p class="muted sm" data-testid="movement-detail">{STYLES.find((c) => c.value === app.look.style)?.detail}</p>
+</div>
 
 <style>
-  .screen {
+  .look {
     display: grid;
-    gap: var(--gm-space-6);
+    gap: var(--gm-space-3);
+    max-width: 760px;
   }
 
-  .language {
-    display: grid;
-    justify-items: start;
-    gap: var(--gm-space-3);
+  h2 {
+    margin: 0;
+    font-size: var(--gm-size-md);
+  }
+
+  .line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gm-space-4);
   }
 
   fieldset {
@@ -98,31 +100,24 @@
 
   legend {
     padding: 0;
-    margin-bottom: var(--gm-space-3);
+    margin-bottom: var(--gm-space-2);
   }
 
-  .cards {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-    gap: var(--gm-space-4);
+  .picks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--gm-space-3);
   }
 
   .pick {
     display: flex;
-    align-items: flex-start;
-    gap: var(--gm-space-4);
-    padding: var(--gm-space-4) var(--gm-space-5);
-    background: var(--gm-surface);
-    border: var(--gm-border-key) solid var(--gm-line);
-    border-radius: var(--gm-radius-md);
+    align-items: center;
+    gap: var(--gm-space-3);
+    min-height: var(--gm-hit-min);
+    padding: var(--gm-space-2) var(--gm-space-4);
+    border: var(--gm-border-hair) solid var(--gm-line-strong);
+    border-radius: var(--gm-radius-sm);
     cursor: pointer;
-    transition:
-      border-color var(--gm-dur-tap) var(--gm-ease-reach),
-      background-color var(--gm-dur-tap) var(--gm-ease-reach);
-  }
-
-  .pick:hover {
-    border-color: var(--gm-line-strong);
   }
 
   .pick:has(input:checked) {
@@ -133,11 +128,5 @@
   .pick:has(input:focus-visible) {
     outline: var(--gm-border-key) solid var(--gm-keyline);
     outline-offset: var(--gm-focus-offset);
-  }
-
-  .body {
-    display: grid;
-    gap: var(--gm-space-1);
-    min-width: 0;
   }
 </style>

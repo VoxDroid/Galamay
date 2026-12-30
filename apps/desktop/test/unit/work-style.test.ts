@@ -33,7 +33,7 @@ const use = (over: Partial<ChatInstructions> = {}): ChatInstructions => ({
 describe('Settings: instruction files', () => {
   it('is on by default, saves the switch and keeps it as it was when saving fails', async () => {
     const { app, backend } = await started();
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'developers' });
     await settle();
     const box = byTestId<HTMLInputElement>(target, 'project-instructions');
     expect(box.checked).toBe(true);
@@ -51,14 +51,14 @@ describe('Settings: instruction files', () => {
 
   it('is not offered while the engine is not running', async () => {
     const { app } = await started(snapshot({ workstyle_settings: null }));
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'developers' });
     expect(byTestId<HTMLInputElement>(target, 'project-instructions').closest('fieldset')?.disabled).toBe(true);
   });
 
   it('reads, saves and opens the user-wide instructions', async () => {
     const { app, backend } = await started();
     backend.userInstructions.mockResolvedValue('Be brief.');
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'developers' });
     await settle();
     const area = byTestId<HTMLTextAreaElement>(target, 'user-instructions-text');
     const save = byTestId<HTMLButtonElement>(target, 'user-instructions-save');
@@ -79,7 +79,7 @@ describe('Settings: instruction files', () => {
 
   it('shows the failure when the text is too long for the engine', async () => {
     const { app, backend } = await started();
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'developers' });
     await settle();
     const area = byTestId<HTMLTextAreaElement>(target, 'user-instructions-text');
     area.value = 'x';

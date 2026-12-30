@@ -63,13 +63,25 @@ export function listableHost(host: string): boolean {
   return /^[a-z0-9-]+(\.[a-z0-9-]+)+$/u.test(host) && !/^[0-9.]+$/u.test(host) && !/\.(local|localhost|internal|lan|home|corp)$/u.test(host);
 }
 
-export const REMEMBER_TEXT =
-  tr("Also allow for this task: later calls of the same tool that create a new file or folder, or copy or move a single file without replacing one, run without asking until the AI reads a file's content. Deleting, replacing a file and moving a folder still ask.");
+export const REMEMBER_TEXT = tr("Don't ask again for this kind of change in this task, until the AI reads a file");
+
+/**
+ * Whether a call's effects, with all the lines it writes, say all its summary
+ * says: then the summary is not shown a second time. A commit, a tool of a
+ * server or a question to a chat is named by its summary alone, and where not
+ * every line is shown the summary still says how much is written.
+ */
+export function effectsSayAll(c: CallPreview): boolean {
+  if (c.effects.length === 0) return false;
+  if (c.tool === 'fs.write' || c.tool === 'fs.edit') return c.content?.complete === true && c.content.lines.length > 0;
+  return c.tool === 'fs.mkdir' || c.tool === 'fs.copy' || c.tool === 'fs.move' || c.tool === 'fs.delete';
+}
 
 /**
  * "Allow for the rest of this task" is only for calls that create
  * something: deletes, overwrites and folder moves ask every time whatever
- * was remembered (protocol section 7).
+ * was remembered (protocol section 7). Some that create ask every time too,
+ * a commit for one: the engine says which (`PendingApproval.every_time`).
  */
 export function canRememberForTask(calls: readonly CallPreview[]): boolean {
   return calls.length > 0 && calls.every((c) => c.risk === 'write' && !movesFolder(c));

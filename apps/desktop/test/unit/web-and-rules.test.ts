@@ -147,7 +147,7 @@ describe('Settings: web access', () => {
     const { app, backend } = await started();
     backend.webSettings.mockResolvedValue(s);
     await app.loadWebSettings();
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'privacy' });
     await settle();
     return { app, backend, target };
   }
@@ -169,7 +169,7 @@ describe('Settings: web access', () => {
     await settle();
     expect(backend.setWebSettings).not.toHaveBeenCalled();
     expect(box.checked).toBe(false);
-    expect(byTestId(target, 'web-local-confirm').textContent).toContain('Each call still asks');
+    expect(byTestId(target, 'web-local-confirm').textContent).toContain('In Bypass nothing asks first.');
     click(buttonByText(target, 'Cancel'));
     await settle();
     expect(backend.setWebSettings).not.toHaveBeenCalled();
@@ -212,7 +212,7 @@ describe('Settings: where the AI searches', () => {
     const { app, backend } = await started();
     backend.webSettings.mockResolvedValue(s);
     await app.loadWebSettings();
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'privacy' });
     await settle();
     const duck = byTestId<HTMLInputElement>(target, 'web-search-duckduckgo');
     const searx = byTestId<HTMLInputElement>(target, 'web-search-searxng');

@@ -95,6 +95,19 @@ describe('A new question is told', () => {
     flushSync();
     expect(byTestId(target, 'told').textContent).toBe('A request needs your answer.');
   });
+
+  it('and nothing is said again as they are answered', async () => {
+    const { app, target } = await frame();
+    const now = (n: number): string => {
+      app.approvals = n === 0 ? [] : [approval('t1', Array.from({ length: n }, (_, i) => preview({ call_id: `c${String(i)}` })))];
+      flushSync();
+      return byTestId(target, 'told').textContent;
+    };
+    expect(now(2)).toBe('2 requests need your answer.');
+    expect(now(1)).toBe('');
+    expect(now(2)).toBe('2 requests need your answer.');
+    expect(now(0)).toBe('');
+  });
 });
 
 describe('Stop everything', () => {
@@ -229,6 +242,7 @@ describe('The mode in the title bar', () => {
 
   it('asks first while changes wait, since they would run at once', async () => {
     const { backend, target } = await frame({ approvals: [approval('t1', [preview()])] });
+    backend.modeWouldRun.mockResolvedValue(1);
     click(button(target));
     await settle();
     click(byTestId(target, 'mode-pick-bypass'));

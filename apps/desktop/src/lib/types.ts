@@ -614,6 +614,10 @@ export interface PendingApproval {
   calls: CallPreview[];
   /** For each of `calls`, what the approval may offer to remember in the Auto allow-list. */
   offers?: RuleOffers[];
+  /** For each of `calls`, whether it needs an answer every time, so that it cannot be allowed for the task. */
+  every_time?: boolean[];
+  /** For each of `calls`, how many later changes of the reply do not run when it is denied, unlisted ones included. */
+  later?: number[];
   /** What the user wrote last in that chat, when it is not the request that started the task. */
   asked?: string | null;
   /** The chat it came from. */

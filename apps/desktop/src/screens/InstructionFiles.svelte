@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Settings, "Instruction files": whether the AI is given the instruction
+  // Settings, Advanced: whether the AI is given the instruction
   // files of the user's folders at the start of a chat, and the user-wide
   // instructions kept in Galamay's own folder. The files are read as text and
   // never run.
@@ -9,7 +9,8 @@
   import { onMount } from 'svelte';
   import { say, tr } from '../generated/i18n/tr.ts';
 
-  let { app }: { app: AppState } = $props();
+  /** `onown`: whether the user's own instructions hold anything, once they are read or saved. */
+  let { app, onown }: { app: AppState; onown?: (has: boolean) => void } = $props();
 
   const settings = $derived(app.workstyleSettings);
   const busy = $derived(app.busy.has('workstyle'));
@@ -31,6 +32,7 @@
       text = r.text;
       saved = r.text;
       loaded = true;
+      onown?.(r.text.trim() !== '');
     } else {
       error = r.error.message;
     }
@@ -51,6 +53,7 @@
     const r = await app.saveUserInstructions(text);
     if (r.ok) {
       saved = text;
+      onown?.(text.trim() !== '');
       note = INSTRUCTION_WORDS.saved;
     } else {
       error = r.error.message;
@@ -70,7 +73,7 @@
 </script>
 
 <fieldset class="boxes" disabled={busy || settings === null} data-testid="instruction-settings">
-  <legend class="display d1">{INSTRUCTION_WORDS.legend}</legend>
+  <legend class="strong">{INSTRUCTION_WORDS.legend}</legend>
   <label class="box">
     <input type="checkbox" data-testid="project-instructions" checked={settings?.project_instructions ?? true} onchange={(e) => void change(e)} />
     <span>
@@ -96,7 +99,7 @@
 <style>
   .boxes {
     border: 0;
-    margin: var(--gm-space-4) 0 0;
+    margin: 0;
     padding: 0;
     display: grid;
     gap: var(--gm-space-3);

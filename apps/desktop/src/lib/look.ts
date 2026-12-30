@@ -8,30 +8,29 @@ export const DEFAULT_LOOK: Look = { style: 'lively', text: 'medium', theme: 'sys
 interface Choice<T> {
   value: T;
   label: string;
-  detail: string;
 }
 
-export const STYLES: Choice<Look['style']>[] = [
+export const STYLES: (Choice<Look['style']> & { detail: string })[] = [
   { value: 'lively', label: tr('Lively'), detail: tr('The arm brings you questions and takes your answers away.') },
   { value: 'still', label: tr('Still'), detail: tr('The arm is drawn, and nothing moves.') },
   { value: 'simple', label: tr('Simple'), detail: tr('No arm and no movement. Just the words and the buttons.') },
 ];
 
 export const TEXT_SIZES: Choice<Look['text']>[] = [
-  { value: 'medium', label: tr('Medium'), detail: tr('The usual size.') },
-  { value: 'large', label: tr('Large'), detail: tr('A little bigger everywhere.') },
-  { value: 'larger', label: tr('Larger'), detail: tr('The biggest.') },
+  { value: 'medium', label: tr('Medium') },
+  { value: 'large', label: tr('Large') },
+  { value: 'larger', label: tr('Larger') },
 ];
 
 export const THEMES: Choice<Look['theme']>[] = [
-  { value: 'system', label: tr('Same as your system'), detail: tr('Changes when your system does.') },
-  { value: 'light', label: tr('Light'), detail: tr('Ink on paper.') },
-  { value: 'dark', label: tr('Dark'), detail: tr('Paper on ink.') },
+  { value: 'system', label: tr('Same as your system') },
+  { value: 'light', label: tr('Light') },
+  { value: 'dark', label: tr('Dark') },
 ];
 
 export const SPACINGS: Choice<Look['spacing']>[] = [
-  { value: 'roomy', label: tr('Roomy'), detail: tr('More space between things.') },
-  { value: 'compact', label: tr('Compact'), detail: tr('More fits in the window.') },
+  { value: 'roomy', label: tr('Roomy') },
+  { value: 'compact', label: tr('Compact') },
 ];
 
 /** Puts the look on the page. The theme attribute is left off while the colours follow Windows. */

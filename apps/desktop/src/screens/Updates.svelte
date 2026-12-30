@@ -42,7 +42,7 @@
   /** What closing would stop, as a whole sentence; empty when nothing runs. */
   const stops = $derived.by(() => {
     if (tasks > 0 && running > 0) {
-      return tr('{tasks} and {programs} still running. Closing Galamay does what quitting does: the settings under Commands say what happens to programs.', {
+      return tr('{tasks} and {programs} still running. Updating quits Galamay; Settings, Advanced says what happens to programs.', {
         tasks: trn(tasks, '{n} task', '{n} tasks'),
         programs: trn(running, '{n} program', '{n} programs'),
       });
@@ -50,15 +50,15 @@
     if (tasks > 0) {
       return trn(
         tasks,
-        '{n} task still running. Closing Galamay does what quitting does: the settings under Commands say what happens to programs.',
-        '{n} tasks still running. Closing Galamay does what quitting does: the settings under Commands say what happens to programs.',
+        '{n} task still running. Updating quits Galamay; Settings, Advanced says what happens to programs.',
+        '{n} tasks still running. Updating quits Galamay; Settings, Advanced says what happens to programs.',
       );
     }
     if (running > 0) {
       return trn(
         running,
-        '{n} program still running. Closing Galamay does what quitting does: the settings under Commands say what happens to programs.',
-        '{n} programs still running. Closing Galamay does what quitting does: the settings under Commands say what happens to programs.',
+        '{n} program still running. Updating quits Galamay; Settings, Advanced says what happens to programs.',
+        '{n} programs still running. Updating quits Galamay; Settings, Advanced says what happens to programs.',
       );
     }
     return '';
@@ -134,7 +134,7 @@
       <input type="checkbox" checked={app.lookForUpdates} disabled={app.busy.has('look-for-updates')} data-testid="look-for-updates" onchange={(e) => void setAuto(e)} />
       <span>
         {tr('Look for updates by itself')}
-        <span class="muted sm">{tr('Twice a day Galamay asks GitHub whether a newer version exists. GitHub sees your internet address, as with any page you open there, and nothing about your files or chats. You always decide when to install.')}</span>
+        <span class="muted sm">{tr('Twice a day. GitHub sees your internet address, nothing of your files or chats. You decide when to install.')}</span>
       </span>
     </label>
   {/if}

@@ -19,7 +19,7 @@ function text(el: Element): string {
 describe('Folder notes: whether the notes go to the AI at the start of a new chat', () => {
   it('is on by default, keeps the masking choice as it is, and saves its own choice', async () => {
     const { app, backend } = await started();
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'developers' });
     const box = byTestId<HTMLInputElement>(target, 'notes-in-new-chats');
     expect(box.checked).toBe(true);
     expect(byTestId(target, 'notes-settings').querySelector('legend')?.textContent).toBe('Folder notes');
@@ -38,26 +38,26 @@ describe('Folder notes: whether the notes go to the AI at the start of a new cha
 
   it('keeps the box as it was and shows the error line when saving fails', async () => {
     const { app, backend } = await started();
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'developers' });
     const box = byTestId<HTMLInputElement>(target, 'notes-in-new-chats');
     backend.setSafetySettings.mockRejectedValueOnce(fail('The safety settings could not be saved.'));
     click(box);
     await settle();
     expect(box.checked).toBe(true);
     expect(app.safetySettings?.notes_in_new_chats).toBe(true);
-    expect(byTestId(target, 'safety-error').textContent).toContain('The safety settings could not be saved.');
+    expect(byTestId(target, 'notes-error').textContent).toContain('The safety settings could not be saved.');
   });
 });
 
 describe('Safety: masking values that look like secrets', () => {
   it('is on by default, says what it does in the quiet style, and asks before it is turned off', async () => {
     const { app, backend } = await started();
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'privacy' });
     const box = byTestId<HTMLInputElement>(target, 'mask-secrets');
     expect(box.checked).toBe(true);
     expect(box.closest('label')?.textContent).toContain('Mask values that look like secrets');
     expect(text(byTestId(target, 'mask-secrets-help'))).toBe(
-      'Before results are typed into a chat, Galamay replaces values that look like passwords, keys or tokens with [masked by Galamay]. The files on your computer are not changed. It works by pattern and can miss a secret of an unusual shape.',
+      'Before a result is typed into a chat, values that look like passwords, keys or tokens become [masked by Galamay]. Your files are not changed. It can miss an unusual one.',
     );
     expect(byTestId(target, 'safety-settings').querySelector('legend')?.textContent).toBe('Safety');
 
@@ -67,7 +67,7 @@ describe('Safety: masking values that look like secrets', () => {
     expect(box.checked).toBe(true);
     const q = byTestId(target, 'mask-off-confirm');
     expect(q.querySelector('p')?.textContent).toBe('Turn masking off?');
-    expect(text(q)).toContain('Results typed into a chat can then contain passwords, keys and tokens from your files and command output.');
+    expect(text(q)).toContain('Chats can then receive passwords, keys and tokens from your files and command output.');
     expect(text(q)).toContain('Cancel');
     expect(box.disabled || box.closest('fieldset')?.disabled).toBe(true);
     expect(document.activeElement?.textContent).toBe('Cancel');
@@ -90,7 +90,7 @@ describe('Safety: masking values that look like secrets', () => {
 
   it('changes nothing when the question is cancelled, and gives the focus back to the box', async () => {
     const { app, backend } = await started();
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'privacy' });
     const box = byTestId<HTMLInputElement>(target, 'mask-secrets');
     click(box);
     await settle();
@@ -105,7 +105,7 @@ describe('Safety: masking values that look like secrets', () => {
 
   it('shows the existing error line and keeps the switch as it was when saving fails', async () => {
     const { app, backend } = await started();
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'privacy' });
     const box = byTestId<HTMLInputElement>(target, 'mask-secrets');
     backend.setSafetySettings.mockRejectedValueOnce(fail('The safety settings could not be saved.'));
     click(box);
@@ -133,7 +133,7 @@ describe('Safety: masking values that look like secrets', () => {
 
   it('is not offered while the engine is not running', async () => {
     const { app } = await started(snapshot({ safety_settings: null }));
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'privacy' });
     expect(byTestId<HTMLInputElement>(target, 'mask-secrets').closest('fieldset')?.disabled).toBe(true);
   });
 });
@@ -141,25 +141,24 @@ describe('Safety: masking values that look like secrets', () => {
 describe('For developers: the control server', () => {
   const on: ControlStatus = { enabled: true, allow_send: false, allow_mode_switch: true, endpoint: ENDPOINT };
 
-  it('is the last group of Settings, off by default, with no address, and sending cannot be switched on', async () => {
+  it('is the last group of Advanced, off by default, with no address, and sending cannot be switched on', async () => {
     const { app } = await started();
-    const { target } = render(SettingsScreen, { app });
-    const section = byTestId(target, 'settings');
+    const { target } = render(SettingsScreen, { app, part: 'developers' });
     const group = byTestId(target, 'control-settings');
-    expect(section.lastElementChild).toBe(group);
+    expect([...target.querySelectorAll('details.fold')].at(-1)?.contains(group)).toBe(true);
     expect(group.querySelector('legend')?.textContent).toBe('Control server');
     const server = byTestId<HTMLInputElement>(target, 'control-server');
     const send = byTestId<HTMLInputElement>(target, 'control-send');
     expect(server.checked).toBe(false);
     expect(server.closest('label')?.textContent).toContain('Control server');
     expect(text(byTestId(target, 'control-server-help'))).toBe(
-      "Lets a program on this computer, such as a coding agent, see Galamay's chats, tasks and events, to find faults or to pass work to a chat. It cannot approve a request, grant a folder, change the mode or change any setting.",
+      "A program on this computer, such as a coding agent, can see Galamay's chats, tasks and events. It cannot approve a request, grant a folder or change a setting.",
     );
     expect(send.checked).toBe(false);
     expect(send.disabled).toBe(true);
     expect(send.closest('label')?.textContent).toContain('Allow sending messages into chats');
     expect(text(byTestId(target, 'control-send-help'))).toBe(
-      'A program can then type a message into a chat as if you had typed it, at most one every 10 seconds per chat, and 30 an hour in all chats together. Use it only with a program you trust, on chats you do not mind it writing in.',
+      'It can then write in a chat as you: once every 10 seconds per chat, 30 an hour in all. Only for a program you trust.',
     );
     expect(target.querySelector('[data-testid="control-endpoint"]')).toBeNull();
     expect(target.textContent).not.toContain(TOKEN);
@@ -167,7 +166,7 @@ describe('For developers: the control server', () => {
 
   it('asks before it turns on, then shows the address and keeps the token hidden until Show', async () => {
     const { app, backend } = await started();
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'developers' });
     const server = byTestId<HTMLInputElement>(target, 'control-server');
     click(server);
     await settle();
@@ -176,7 +175,7 @@ describe('For developers: the control server', () => {
     const q = byTestId(target, 'control-on-confirm');
     expect(q.querySelector('p')?.textContent).toBe('Turn the control server on?');
     expect(text(q)).toContain(
-      'Any program running under your user account can then read what Galamay sees: chat titles, task summaries, results and events.',
+      'Any program running under your user account can then read chat titles, task summaries, results and events.',
     );
     expect(document.activeElement?.textContent).toBe('Cancel');
 
@@ -208,7 +207,7 @@ describe('For developers: the control server', () => {
   it('copies the address and the token with the copy button, the token without showing it', async () => {
     const written = fakeClipboard();
     const { app } = await started(snapshot({ control: on }));
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'developers' });
     click(byTestId(target, 'control-address-copy'));
     await settle();
     click(byTestId(target, 'control-token-copy'));
@@ -220,7 +219,7 @@ describe('For developers: the control server', () => {
 
   it('changes nothing when the question is cancelled', async () => {
     const { app, backend } = await started();
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'developers' });
     const server = byTestId<HTMLInputElement>(target, 'control-server');
     click(server);
     await settle();
@@ -235,7 +234,7 @@ describe('For developers: the control server', () => {
 
   it('asks before sending is allowed, which needs the server on, and turns sending off at once', async () => {
     const { app, backend } = await started(snapshot({ control: on }));
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'developers' });
     const send = byTestId<HTMLInputElement>(target, 'control-send');
     expect(send.disabled).toBe(false);
     click(send);
@@ -269,7 +268,7 @@ describe('For developers: the control server', () => {
 
   it('turns off at once, turns sending off with it and says so, and drops the address', async () => {
     const { app, backend } = await started(snapshot({ control: { ...on, allow_send: true } }));
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'developers' });
     const server = byTestId<HTMLInputElement>(target, 'control-server');
     click(byTestId(target, 'control-token-toggle'));
     await settle();
@@ -290,7 +289,7 @@ describe('For developers: the control server', () => {
 
   it('says only that it is off when sending was off already, and hides a token that was shown', async () => {
     const { app } = await started(snapshot({ control: on }));
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'developers' });
     click(byTestId(target, 'control-server'));
     await settle();
     expect(byTestId(target, 'control-note').querySelector('p')?.textContent.trim()).toBe('The control server is off.');
@@ -304,7 +303,7 @@ describe('For developers: the control server', () => {
 
   it('shows the existing error line and puts each switch back when saving fails', async () => {
     const { app, backend } = await started();
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'developers' });
     const server = byTestId<HTMLInputElement>(target, 'control-server');
     backend.setControlSettings.mockRejectedValueOnce(fail('The control server could not start.'));
     click(server);
@@ -356,7 +355,7 @@ describe('For developers: the control server', () => {
   it('reads the status again on resync: a new address and token, or the server gone', async () => {
     const snap = snapshot({ control: on });
     const { app, backend } = await started(snap);
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'developers' });
     expect(byTestId(target, 'control-address').textContent).toBe('http://127.0.0.1:50321/mcp');
     backend.snapshot.mockResolvedValue({ ...snap, control: { ...on, endpoint: { url: 'http://127.0.0.1:50999/mcp', token: 'tk-new' } } });
     backend.emit({ kind: 'resync' });
@@ -548,7 +547,7 @@ describe('The check of a chat site', () => {
 describe('The chosen model', () => {
   it('pausing on a change is off by default, and the box saves the choice', async () => {
     const { app, backend } = await started();
-    const { target } = render(SettingsScreen, { app });
+    const { target } = render(SettingsScreen, { app, part: 'privacy' });
     const box = byTestId<HTMLInputElement>(target, 'pause-on-model-change');
     expect(box.checked).toBe(false);
     expect(box.closest('label')?.textContent).toContain('Pause the task when the model changes');

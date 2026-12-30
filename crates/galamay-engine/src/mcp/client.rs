@@ -821,9 +821,11 @@ fn with_token(headers: &HeaderList, token: Option<&str>) -> HeaderList {
 fn refusal(status: u16) -> &'static str {
     match status {
         401 => {
-            " (the server asks you to sign in, or refused the token; see Tool servers in Galamay's settings)"
+            " (the server asks you to sign in, or refused the token; see the Tools page of Galamay)"
         }
-        403 => " (the server refused the credentials; check the headers in Galamay's settings)",
+        403 => {
+            " (the server refused the credentials; check the headers on the Tools page of Galamay)"
+        }
         _ => "",
     }
 }

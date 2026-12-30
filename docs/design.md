@@ -241,7 +241,7 @@ The tag on the arm has room for a few words, so it names files without their fol
 
 ## Look
 
-The desktop app's Look page (Settings, Look) sets how the window looks. Each choice is applied at once and kept in the app's settings file.
+In the desktop app, Settings, General sets how the window looks. Each choice is applied at once and kept in the app's settings file.
 
 | Setting | Choices | What it does |
 | --- | --- | --- |
@@ -374,10 +374,8 @@ The same way back holds for the smaller questions in the desktop app (an inline 
 
 ### Approval mode in the desktop app
 
-- Settings lists the four modes as choices, strictest first, each with one short line, and one line under them on what holds in every mode. "The exact rules" opens the full wording of each, and the question before a raise shows it too.
-- Going down applies at once, and so does going up to Accept edits while nothing waits. Going up to Auto or Bypass, or to Accept edits while changes wait, asks first in the style of the close question, with the focus on **Cancel**, an ink button, and the raise as an outline button: nothing that asks less is the default. When changes wait, the question says how many of them will run at once.
-- The Approvals screen always shows the mode in force in one hairline-bordered line under its heading, with a **Change** text button.
-- While Bypass is on, a raised band on the `running` palette (madder: the arm works on its own) with the `running` glyph sits above the page on every screen and offers **Back to Manual**. After a restart, a band on the `paused` palette says once that the mode is back to Manual, with **Dismiss**.
+- Settings, Permissions lists the four modes as choices, strictest first, each with one short line, then what always asks and one line on what holds in every mode. "The exact rules" opens the full wording of each.
+- Going down applies at once, and so does going up while the raise would let no waiting change run. A raise that would let waiting changes run asks first in the style of the close question, with the focus on **Cancel**, an ink button, and the raise as an outline button: nothing that asks less is the default. The question says how many of them will run at once.
 
 ### Notifications
 

@@ -76,11 +76,8 @@ export type Screen =
   | 'servers'
   | 'skills'
   | 'schedules'
-  | 'sites'
   | 'settings'
-  | 'look'
   | 'general'
-  | 'commands'
   | 'privacy'
   | 'developers'
   | 'about'
@@ -186,7 +183,7 @@ export class AppState {
   mcpConfig = $state<McpConfig | null>(null);
   servers = $state<ServerStatus[] | null>(null);
   serversError = $state<string | null>(null);
-  /** The sites the extension supports and the chat tabs it reported; null until Status or Sites first loads them. */
+  /** The sites the extension supports and the chat tabs it reported; null until Home or the Browser page first loads them. */
   sites = $state<SitesView | null>(null);
   /** The user asked to quit while the AI's processes run, and the question is open. */
   quitAsked = $state(false);

@@ -12,7 +12,6 @@ import ExtraCallView from '../../src/lib/components/ExtraCallView.svelte';
 import HostName from '../../src/lib/components/HostName.svelte';
 import InstructionUseView from '../../src/lib/components/InstructionUseView.svelte';
 import LiveLine from '../../src/lib/components/LiveLine.svelte';
-import ModeLine from '../../src/lib/components/ModeLine.svelte';
 import SafeText from '../../src/lib/components/SafeText.svelte';
 import SiteCheck from '../../src/lib/components/SiteCheck.svelte';
 import ModeConfirm from '../../src/screens/ModeConfirm.svelte';
@@ -131,9 +130,10 @@ describe('Text typed into a running program', () => {
 
   it('says how many lines it is, so lines out of sight are not missed', () => {
     const one = render(CommandView, { command: { ...command, line: 'yes' }, folder: null });
-    expect([...one.target.querySelectorAll('dt')].map((d) => d.textContent)).toContain('Text');
+    expect(words(one.target)).toContain('Typed into process p1');
+    expect(words(one.target)).not.toContain('line');
     const three = render(CommandView, { command: { ...command, line: 'a\nb\nc' }, folder: null });
-    expect([...three.target.querySelectorAll('dt')].map((d) => d.textContent)).toContain('Text, 3 lines');
+    expect(words(three.target)).toContain('Text, 3 lines');
     expect(absent(three.target, 'command-folder')).toBe(true);
   });
 });
@@ -193,15 +193,6 @@ describe('A question in place', () => {
     expect(no).not.toHaveBeenCalled();
     expect([...target.querySelectorAll('button')].map((b) => b.disabled)).toEqual([true, true, true]);
     expect(target.querySelector('[data-testid]')).toBeNull();
-  });
-});
-
-describe('The mode in force', () => {
-  it('is not named while it is not known', async () => {
-    const { app } = await started();
-    app.status = null;
-    const { target } = render(ModeLine, { app });
-    expect(absent(target, 'mode-line')).toBe(true);
   });
 });
 
@@ -364,11 +355,11 @@ describe('The question before the mode is raised', () => {
   const waiting = (t: ParentNode): string => words(byTestId(t, 'mode-confirm-waiting'));
 
   it('says how many of the waiting changes would run at once', async () => {
-    expect(waiting((await ask(two, 0)).target)).toContain('None of them will run without asking');
-    expect(waiting((await ask(two, 1)).target)).toContain('1 of them will run at once');
-    expect(waiting((await ask(two, 2)).target)).toContain('All of them will run at once');
-    expect(waiting((await ask([approval(T, [preview()])], 1)).target)).toContain('It will run at once');
-    expect(waiting((await ask(two, new Error('no'))).target)).toContain('Those Bypass lets go ahead will run at once');
+    expect(waiting((await ask(two, 0)).target)).toContain('None of them runs without your answer.');
+    expect(waiting((await ask(two, 1)).target)).toContain('1 of them runs at once.');
+    expect(waiting((await ask(two, 2)).target)).toContain('All of them run at once.');
+    expect(waiting((await ask([approval(T, [preview()])], 1)).target)).toContain('It runs at once.');
+    expect(waiting((await ask(two, new Error('no'))).target)).toContain('Those Bypass lets go ahead run at once.');
   });
 
   it('changes nothing on Escape, and says why when the raise fails', async () => {
@@ -395,12 +386,12 @@ describe('The question before the mode is raised', () => {
   });
   it('counts again when another change arrives while it is open', async () => {
     const { target, backend, app } = await ask([approval(T, [preview()])], 0);
-    expect(waiting(target)).toContain('None of them will run without asking');
+    expect(waiting(target)).toContain('None of them runs without your answer.');
     backend.modeWouldRun.mockResolvedValue(1);
     app.approvals = two;
     flushSync();
     await settle();
-    expect(waiting(target)).toContain('1 of them will run at once');
+    expect(waiting(target)).toContain('1 of them runs at once.');
   });
 
   it('does not take a count that comes late for the changes that wait now', async () => {
@@ -415,7 +406,7 @@ describe('The question before the mode is raised', () => {
     await settle();
     late(0);
     await settle();
-    expect(waiting(target)).toContain('All of them will run at once');
+    expect(waiting(target)).toContain('All of them run at once.');
   });
 });
 

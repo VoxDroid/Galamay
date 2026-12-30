@@ -702,7 +702,7 @@ impl Inner {
                 Some(Kind::External),
                 rough,
                 format!(
-                    "The user blocked the server {} in Galamay's settings, so none of its tools can be called.",
+                    "The user blocked the server {} on the Tools page of Galamay, so none of its tools can be called.",
                     crate::text::quote(server, 32)
                 ),
             );
@@ -717,7 +717,7 @@ impl Inner {
                 Some(Kind::External),
                 rough,
                 format!(
-                    "The server {} asks for a sign-in. Only the user can do that: in Galamay, open Tool servers and press Sign in.",
+                    "The server {} asks for a sign-in. Only the user can do that: in Galamay, open Tools and press Sign in.",
                     crate::text::quote(server, 32)
                 ),
             );
@@ -771,7 +771,7 @@ impl Inner {
             (
                 Verdict::Allowed,
                 format!(
-                    "You let {} run without asking in Galamay's settings.",
+                    "You let {} run without asking, on the Tools page of Galamay.",
                     crate::text::quote(&t.name, 64)
                 ),
             )
@@ -779,7 +779,7 @@ impl Inner {
             (
                 Verdict::NeedsApproval,
                 format!(
-                    "You set the server {} to Allow in Galamay's settings, so Auto mode runs its tools without asking; every other mode asks. It can act outside the granted folders, and Galamay cannot undo what it does.",
+                    "You set the server {} to Allow on the Tools page of Galamay, so Auto mode runs its tools without asking; every other mode asks. It can act outside the granted folders, and Galamay cannot undo what it does.",
                     crate::text::quote(&t.server, 32)
                 ),
             )

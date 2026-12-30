@@ -2,7 +2,8 @@
   // Plans the AI sent with plan.submit while a chat is in plan mode. The
   // plan is the AI's text, shown as plain text. Approve ends plan mode and
   // the chat goes back to the level it had; Reject keeps plan mode on and
-  // can send a note back. Only the user answers here.
+  // can send a note back. Only the user answers here, and the page moves the
+  // focus on afterwards.
   import type { AppState } from '../lib/state.svelte.ts';
   import type { PendingPlan } from '../lib/types.ts';
   import { ACCESS_WORDS, PLAN_NOTE_MAX, accessLabel } from '../lib/access.ts';
@@ -13,8 +14,17 @@
   import { Stillness } from '../lib/still.svelte.ts';
   import { say, tr } from '../generated/i18n/tr.ts';
 
-  /** `list`: whether something on the screen has just moved. */
-  let { app, list }: { app: AppState; list: Stillness } = $props();
+  let {
+    app,
+    list,
+    answering,
+  }: {
+    app: AppState;
+    /** Whether something on the screen has just moved. */
+    list: Stillness;
+    /** Called as an answer is sent; what it returns, once the answer was taken. */
+    answering: (plan: HTMLElement) => () => void;
+  } = $props();
 
   /** What was typed, by plan: a note for one plan says nothing about the next. */
   const notes = $state<Record<string, string | undefined>>({});
@@ -30,13 +40,16 @@
     return accessLabel(row?.access ?? app.defaultAccess);
   }
 
-  async function answer(p: PendingPlan, approve: boolean): Promise<void> {
+  async function answer(e: Event, p: PendingPlan, approve: boolean): Promise<void> {
     if (still.moved || !list.holds()) return;
     const id = p.chat.chat;
     const note = approve ? null : (notes[keyOf(p)]?.trim() ?? '') || null;
+    const answered = answering((e.currentTarget as HTMLElement).closest('[data-testid="plan"]') as HTMLElement);
     const r = await app.answerPlan(id, p.seq, approve, note);
     errors[id] = r.ok ? undefined : r.error.message;
-    if (r.ok) notes[keyOf(p)] = undefined;
+    if (!r.ok) return;
+    notes[keyOf(p)] = undefined;
+    answered();
   }
 </script>
 
@@ -45,7 +58,7 @@
   {#each app.pendingPlans as p (keyOf(p))}
     {@const id = p.chat.chat}
     {@const busy = still.moved || list.moved || app.busy.has(`plan:${id}`)}
-    <section class="plan" data-testid="plan" aria-label={tr('A plan waiting for your answer')}>
+    <section class="plan" tabindex="-1" data-testid="plan" aria-label={tr('A plan waiting for your answer')}>
       <p class="sm from">
         <span class="muted">{tr('From the chat')}</span>
         <ChatName chat={p.chat} />
@@ -66,10 +79,10 @@
         <Alert kind="failed" text={say(failed)} ondismiss={() => (errors[id] = undefined)} testid="plan-error" />
       {/if}
       <div class="buttons">
-        <button type="button" class="btn btn-accent" data-testid="plan-approve" disabled={busy} onclick={() => void answer(p, true)}
+        <button type="button" class="btn btn-accent" data-testid="plan-approve" disabled={busy} onclick={(e) => void answer(e, p, true)}
           ><Glyph name="approve" size={16} /> {tr('Approve the plan')}</button
         >
-        <button type="button" class="btn btn-outline" data-testid="plan-reject" disabled={busy} onclick={() => void answer(p, false)}
+        <button type="button" class="btn btn-outline" data-testid="plan-reject" disabled={busy} onclick={(e) => void answer(e, p, false)}
           ><Glyph name="deny" size={16} /> {tr('Reject')}</button
         >
       </div>
@@ -90,6 +103,12 @@
 
   .from {
     min-width: 0;
+  }
+
+  /* An answered plan hands the focus to the next one. */
+  .plan:focus-visible {
+    outline: var(--gm-border-key) solid var(--gm-keyline);
+    outline-offset: var(--gm-focus-offset);
   }
 
   .text {

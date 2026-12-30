@@ -30,7 +30,7 @@ provider's own privacy terms apply to it. It is:
   offset (a setting in the desktop app can leave it out), and short news of
   the AI's processes in that chat.
 
-**Values that look like secrets.** Before results go out, Galamay masks values that look like secrets in them: private key blocks, well-known token shapes (cloud, GitHub, Slack and similar), values assigned to names such as `PASSWORD`, `TOKEN` or `API_KEY`, and passwords inside URLs. It does this by pattern, as best it can, so it will miss secrets that have another shape and may mask text that is not secret. It does not change your files, and what Galamay keeps on your computer is not masked. You can turn it off under Settings, Privacy and web; then the text goes out as it is.
+**Values that look like secrets.** Before results go out, Galamay masks values that look like secrets in them: private key blocks, well-known token shapes (cloud, GitHub, Slack and similar), values assigned to names such as `PASSWORD`, `TOKEN` or `API_KEY`, and passwords inside URLs. It does this by pattern, as best it can, so it will miss secrets that have another shape and may mask text that is not secret. It does not change your files, and what Galamay keeps on your computer is not masked. You can turn it off under Settings, Permissions; then the text goes out as it is.
 
 In this text your home folder is written as `~`: `C:\Users\you\Documents`
 goes out as `~/Documents`, so the provider is not told your account name
@@ -58,14 +58,14 @@ web request. You see the whole address, and what is sent, before it goes out,
 and nothing goes out without your answer, except to hosts you put on the list
 in Settings (in Auto mode) and in Bypass mode. The site it reaches sees your
 internet address and what the request holds; what it answers goes to the
-provider in the results. Turn it off under Settings, Privacy and web.
+provider in the results. Turn it off under Settings, Permissions.
 
 **Web searches of the AI.** A search sends the search words, and your internet
 address, to the search service: DuckDuckGo, unless you name your own SearXNG
 instance in the same settings, which passes the words on to the search
 services it uses. It asks as above, and the results go to the provider.
 
-**Extra tools, off until you turn them on.** Under Settings, For developers you can let the AI
+**Extra tools, off until you turn them on.** On the Tools page you can let the AI
 read system information (the system's name and version, processor, memory,
 disks and the versions of a few developer tools; never your user name,
 computer name or network addresses), query SQLite files in your granted
@@ -76,8 +76,8 @@ first; what you allow goes to the provider.
 **Instructions and skills in your folders.** A `GALAMAY.md`, `AGENTS.md` or
 `.galamay/instructions.md` file in a granted folder goes to the provider with
 the instruction block at the start of a chat, and the skills found are named
-there. Instruction files are switched off under Settings, Privacy and web, and each
-skill under Settings, Skills.
+there. Instruction files are switched off under Settings, Advanced, and each
+skill on the Tools page.
 
 **Files attached to the chat.** When a server you connected returns an image
 or another file from a call, the extension attaches it to the results

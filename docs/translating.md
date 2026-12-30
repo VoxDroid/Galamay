@@ -2,7 +2,7 @@
 
 Galamay's window, its tray entry and notifications, the browser side panel and
 the chip on chat pages can be shown in the languages listed in
-`i18n/src/languages.ts`. The setting is in the app under Settings, Look; the
+`i18n/src/languages.ts`. The setting is in the app under Settings, General; the
 extension follows the app.
 
 The translations are made by a computer and checked by scripts and a second

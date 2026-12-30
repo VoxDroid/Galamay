@@ -12,6 +12,7 @@
   import Alert from '../lib/components/Alert.svelte';
   import Chip from '../lib/components/Chip.svelte';
   import Confirm from '../lib/components/Confirm.svelte';
+  import FirstSetupNote from '../lib/components/FirstSetupNote.svelte';
   import CopyButton from '../lib/components/CopyButton.svelte';
   import ProgramLine from '../lib/components/ProgramLine.svelte';
   import SafeText from '../lib/components/SafeText.svelte';
@@ -151,6 +152,8 @@
 
     {#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} testid="home-error" />{/if}
 
+    <FirstSetupNote {app} {go} />
+
     {#if app.openOffer && app.mode !== null && app.mode !== 'bypass'}
       <div class="offer raised" data-testid="open-offer">
         <p class="lg strong">{tr('Galamay can now work without asking.')}</p>
@@ -214,7 +217,7 @@
               </div>
               {#if undoing === h.task}
                 <Confirm
-                  question={trn(Math.max(h.undoable ?? 0, 1), 'Undo the change this task made?', 'Undo all {n} changes this task made?')}
+                  question={h.undoable === 1 ? tr('Undo the change this task made?') : trn(h.undoable ?? 0, 'Undo all {n} changes this task made?', 'Undo all {n} changes this task made?')}
                   confirmLabel={tr('Undo')}
                   cancelLabel={tr('Keep the changes')}
                   changesFiles

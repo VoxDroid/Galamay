@@ -147,7 +147,7 @@ describe('Help', () => {
     const { target } = render(HelpScreen, { app, go });
     await settle();
     for (const button of target.querySelectorAll<HTMLButtonElement>('button.btn')) click(button);
-    expect(go.mock.calls.map(([s]) => s)).toEqual(['pairing', 'folders', 'sites', 'history', 'servers', 'schedules']);
+    expect(go.mock.calls.map(([s]) => s)).toEqual(['pairing', 'folders', 'pairing', 'history', 'servers', 'schedules']);
   });
 
   it('copies each thing to ask as it is written', async () => {
@@ -270,7 +270,7 @@ describe('The window', () => {
     const { app } = await ready();
     const { target } = render(App, { app });
     await settle();
-    for (const screen of ['schedules', 'skills', 'sites', 'help', 'about', 'look', 'processes', 'servers'] as const) {
+    for (const screen of ['schedules', 'skills', 'help', 'about', 'processes', 'servers'] as const) {
       app.screen = screen;
       await settle();
       expect(target.querySelector('main h1')).not.toBeNull();
@@ -322,13 +322,13 @@ describe('Less usual states', () => {
     await seenAndClosed(target, 'skills-error');
   });
 
-  it('the questions on closing and quitting speak for Windows there, and give the focus to nothing that left', async () => {
+  it('the questions on closing and quitting give the focus to nothing that left', async () => {
     const gone = document.createElement('button');
     document.body.appendChild(gone);
     gone.focus();
     const { app } = await ready({ path_style: 'windows', processes: [proc()] });
     const closing = render(CloseNotice, { app });
-    expect(words(closing.target)).toContain('at the bottom right of the screen');
+    expect(words(closing.target)).toContain('Quit it from the tray icon.');
     closing.destroy();
     gone.focus();
     app.quitAsked = true;

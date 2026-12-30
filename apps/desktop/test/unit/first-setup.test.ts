@@ -1,10 +1,11 @@
 // The shell's side of the window: what a new copy set up by itself, the click
 // on a notification about a task, and the words for them.
 import { flushSync } from 'svelte';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { nativeWords } from '../../src/lib/language.ts';
 import { AppState } from '../../src/lib/state.svelte.ts';
-import { fakeBackend, snapshot } from './helpers.ts';
+import StatusScreen from '../../src/screens/StatusScreen.svelte';
+import { byTestId, click, fakeBackend, render, scope, settle, snapshot } from './helpers.ts';
 
 const DONE = { folder: '/home/me/Galamay', starts_with_computer: true };
 
@@ -63,5 +64,54 @@ describe('the words about tasks for the notifications', () => {
       'A task of the AI stopped early.',
       'A task of the AI is paused. Open Galamay to see why.',
     ]);
+  });
+});
+
+describe('Home says what was set up by itself', () => {
+  async function home(over = {}) {
+    const { app, backend } = await started(snapshot({ first_setup: DONE, start_at_login: true, scopes: [scope({ path: DONE.folder })], ...over }));
+    const go = vi.fn();
+    const { target } = render(StatusScreen, { app, go });
+    await settle();
+    return { app, backend, target, go, note: (): Element | null => target.querySelector('[data-testid="first-setup"]') };
+  }
+
+  it('names the folder and leads to the others', async () => {
+    const { target, go, note } = await home();
+    expect(note()?.textContent).toContain('Galamay');
+    click(byTestId(target, 'first-folder'));
+    expect(go).toHaveBeenCalledWith('folders');
+  });
+
+  it('turns the start with the computer off from there, and that line goes', async () => {
+    const { app, backend, target, note } = await home();
+    backend.setStartAtLogin.mockRejectedValueOnce({ code: 'failed', message: 'It could not be changed.' });
+    click(byTestId(target, 'first-start-off'));
+    await settle();
+    expect(byTestId(target, 'first-setup-error').textContent).toContain('It could not be changed.');
+    click(byTestId(target, 'first-setup-error').querySelector('button') as HTMLElement);
+    flushSync();
+    expect(target.querySelector('[data-testid="first-setup-error"]')).toBeNull();
+    backend.setStartAtLogin.mockResolvedValueOnce(false);
+    click(byTestId(target, 'first-start-off'));
+    await settle();
+    expect(app.startAtLogin).toBe(false);
+    expect(target.querySelector('[data-testid="first-start-off"]')).toBeNull();
+    expect(note()).not.toBeNull();
+  });
+
+  it('goes once it was seen', async () => {
+    const { backend, target, note } = await home();
+    click(byTestId(target, 'first-seen'));
+    await settle();
+    expect(note()).toBeNull();
+    expect(backend.dismissFirstSetup).toHaveBeenCalledOnce();
+  });
+
+  it('is not there where all of it was changed since, or only the folder was', async () => {
+    expect((await home({ start_at_login: false, scopes: [scope()] })).note()).toBeNull();
+    const rest = await home({ scopes: [scope()] });
+    expect(rest.target.querySelector('[data-testid="first-folder"]')).toBeNull();
+    expect(rest.target.querySelector('[data-testid="first-start-off"]')).not.toBeNull();
   });
 });

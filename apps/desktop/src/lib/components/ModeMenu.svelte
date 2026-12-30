@@ -4,7 +4,7 @@
   // would run at once.
   import type { AppState } from '../state.svelte.ts';
   import type { ApprovalMode } from '../types.ts';
-  import { MODES, asksFirst, modeInfo } from '../modes.ts';
+  import { MODES, modeInfo, raiseAsks } from '../modes.ts';
   import { refocus } from '../focus.ts';
   import ModeConfirm from '../../screens/ModeConfirm.svelte';
   import Glyph from './Glyph.svelte';
@@ -36,7 +36,7 @@
       hide();
       return;
     }
-    if (asksFirst(from, to, app.waitingCount)) {
+    if (await raiseAsks(app, from, to)) {
       hide(false);
       raising = to;
       return;

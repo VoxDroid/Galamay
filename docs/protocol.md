@@ -749,7 +749,7 @@ When a chat starts, the engine puts the user's instruction files into the instru
 - Once per chat. The block is made when the chat starts and kept for that chat; a change to a file reaches chats that start later and `project.instructions`. Adding or removing a granted folder makes new blocks.
 - The switch. The setting `project_instructions` in `workstyle-settings.json` in the data folder (`{ "project_instructions": true, "disabled_skills": [] }`, on by default) is read and changed only through the engine's API (`Engine::workstyle_settings`, `Engine::set_workstyle_settings`), that is by the user in the desktop app; no message of the link and no tool can change it. While it is off, no file text is given, the user-wide file too, and `project.instructions` says so.
 - The tool. `project.instructions` (`path` optional) reads the files again. It is a `read` tool the engine answers itself and it taints the task, as any content does.
-- The desktop app shows which files went into each chat, on Home and in the task's detail, and edits the user-wide file in Settings.
+- The desktop app shows which files went into each chat, on Home and in the task's detail, and edits the user-wide file under Settings, Advanced.
 
 ### Skills
 
@@ -785,7 +785,7 @@ The user keeps commands in the desktop app, each a name, a line on what it does,
 
 ### Hooks
 
-A hook is a program of the user's that Galamay runs by itself before or after a tool call. Hooks are made, changed and switched on in the desktop app only (Settings, Skills; `Engine::set_hooks`; `hooks.json`, at most 20): no call of the AI, no message of the link, no tool server, no tool of the control server and no file in a granted folder can do it.
+A hook is a program of the user's that Galamay runs by itself before or after a tool call. Hooks are made, changed and switched on in the desktop app only (the Tools page; `Engine::set_hooks`; `hooks.json`, at most 20): no call of the AI, no message of the link, no tool server, no tool of the control server and no file in a granted folder can do it.
 
 - **What one is.** A name (1 to 32 of `a-z 0-9 - _`), `before` or `after`, the tools it is for (exact names or a prefix with a star, `fs.*`, `*`), optionally a folder, the full path of a program, a fixed list of arguments, and a time limit of 1 to 60 seconds (10 when not set). A folder limit goes by the paths a call names; what a command reaches by itself is not covered.
 - **How it runs.** Without a shell, in the program's own folder, never in the folder of the call. Nothing of the call is put into the arguments: the hook gets one JSON document on its standard input, with the event, the hook's name, the tool, the arguments whole and not masked, the site and the folder, and for a command the program, arguments and folder it will run with. An `after` hook also gets the status and the result, masked and cut at 8,000 characters.
@@ -906,7 +906,7 @@ A `dangerous` command always asks, in every approval mode except `bypass`, whate
 
 #### Auto allow-list
 
-In `auto` mode a command that is not `dangerous` runs without asking when it matches a rule of the Auto allow-list. Only the user makes, changes or removes a rule, in the desktop app (Settings, Safety, or the two "Always allow" choices of a command's approval). Nothing the AI sends, and nothing the control server sends, can add, change or remove a rule, grant one, or change a mode; the node also refuses an approval that names a rule for a command that is `dangerous` or is not a command. Rules are used in `auto` mode only: in `manual` and `accept_edits` they change nothing, and `bypass` needs none.
+In `auto` mode a command that is not `dangerous` runs without asking when it matches a rule of the Auto allow-list. Only the user makes, changes or removes a rule, in the desktop app (Settings, Permissions, or the two "Always allow" choices of a command's approval). Nothing the AI sends, and nothing the control server sends, can add, change or remove a rule, grant one, or change a mode; the node also refuses an approval that names a rule for a command that is `dangerous` or is not a command. Rules are used in `auto` mode only: in `manual` and `accept_edits` they change nothing, and `bypass` needs none.
 
 A rule is `{ "id": "r3", "program": "git", "scope": "prefix", "args": ["status"], "added_at": 1767225600 }`:
 
@@ -920,7 +920,7 @@ The rules are kept by the engine in `command-rules.json` in the data folder (wri
 
 A call allowed by a rule is decided as the mode decides it (`allowed_by_mode: "auto"` on its card). Its journal row records `allowed_by` `{"by":"rule","rule":"r3","text":"git status and anything after"}`; the database keeps it as `rule:<id>:<text>` in the same column as the other values, and a Galamay that does not know it shows no one.
 
-The engine's `PendingApproval` (not part of the wire) carries, for each waiting call, what may be offered: `{ "exact": true, "any": false }`. `Engine::allow_command_always(task, call, any_args)` makes a rule from the command that waits, named by its preview token as for a decision; it refuses a call that is not waiting, a token that is not the waiting one, a command that is `dangerous` and a program that may not have the rule asked for. The rule is made from what Galamay resolved, not from what the AI wrote: a name rule for a bare name, a path rule otherwise. It does not allow the call; the user answers the call as usual.
+The engine's `PendingApproval` (not part of the wire) carries, for each waiting call, what may be offered: `{ "exact": true, "any": false }`. It also carries, for each, whether it needs an answer every time (so the app offers no "for this task" box) and how many later changes of the reply a denial holds back, calls the mode allowed and calls already answered included. `Engine::allow_command_always(task, call, any_args)` makes a rule from the command that waits, named by its preview token as for a decision; it refuses a call that is not waiting, a token that is not the waiting one, a command that is `dangerous` and a program that may not have the rule asked for. The rule is made from what Galamay resolved, not from what the AI wrote: a name rule for a bare name, a path rule otherwise. It does not allow the call; the user answers the call as usual.
 
 ### Connected servers
 
@@ -1115,7 +1115,7 @@ A group only takes away. A call of a tool whose group is off is `blocked` when p
 
 ### Roles
 
-A role is an access level, the groups of tools that are off and up to 1,500 characters of the user's words for the AI, under one name, so a chat is set up for one kind of work in one step. The user makes roles in the desktop app (Settings, Skills; `Engine::roles()`, `Engine::set_roles()`; `roles.json`, at most 30, three to start from) and gives one to a chat on Home, under Chats (`Engine::set_chat_role(chat, name)`). Only the desktop app can do either: no call of the AI, no message of the extension and no tool of the control server.
+A role is an access level, the groups of tools that are off and up to 1,500 characters of the user's words for the AI, under one name, so a chat is set up for one kind of work in one step. The user makes roles in the desktop app (the Tools page; `Engine::roles()`, `Engine::set_roles()`; `roles.json`, at most 30, three to start from) and gives one to a chat on Home, under Chats (`Engine::set_chat_role(chat, name)`). Only the desktop app can do either: no call of the AI, no message of the extension and no tool of the control server.
 
 Giving a role sets the chat's level and groups as if the user had set each by hand, and everything above holds for them: the stricter of level and approval mode, and calls that wait and are not allowed any more are refused at once. Plan mode stays as it is. The chat keeps a copy, as `role` in `chat-access.json`: a later change of the role, or deleting it, changes no chat. The user can still change the level or a group by hand afterwards; the chat then still lists the role, whose words still hold. Taking the role away puts the chat back at the level of new chats with every group on. A role that lets the chat do more than before is refused when it cannot be saved.
 
