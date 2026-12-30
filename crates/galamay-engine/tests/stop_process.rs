@@ -62,7 +62,7 @@ async fn the_side_panel_stops_only_a_running_process_of_the_tabs_own_chat() {
     refused(&mut c, 9, "p1", "unknown_tab").await;
     refused(&mut c, -1, "p1", "unknown_tab").await;
     refused(&mut c, 1, "p9", "not_waiting").await;
-    assert_eq!(env.engine().processes().await.unwrap()[0].running, true);
+    assert!(env.engine().processes().await.unwrap()[0].running);
 
     c.send(json!({"type": "stop_process", "tab": 1, "process": "p1"}))
         .await;
