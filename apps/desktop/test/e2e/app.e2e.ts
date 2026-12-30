@@ -209,11 +209,11 @@ describe('Galamay, from first start to undo', () => {
     await shots(b, '12-approvals-two-calls');
 
     // A ticked box shows the drawn check at 16 px; unticked again before answering.
-    const box = g.$('[data-call="c2"] [data-testid="remember-task"]');
+    const box = g.$('[data-testid="remember-all"]');
     await box.click();
     expect(await box.isSelected()).toBe(true);
     const tick = await b.execute(() => {
-      const el = document.querySelector('[data-call="c2"] [data-testid="remember-task"]');
+      const el = document.querySelector('[data-testid="remember-all"]');
       if (!el) return null;
       const s = getComputedStyle(el, '::before');
       return { width: s.width, height: s.height, mask: s.maskImage.endsWith('/glyphs/approve-16.svg")') };
@@ -333,22 +333,13 @@ describe('Galamay, from first start to undo', () => {
     const g = await groupFor(b, 'Remove the two look-alike files');
     const one = g.$('[data-call="c1"]');
     const two = g.$('[data-call="c2"]');
-    await one.$('[data-testid="approval-summary"]').waitForExist({ timeout: WAIT });
-    const s1 = await one.$('[data-testid="approval-summary"]').getText();
-    const s2 = await two.$('[data-testid="approval-summary"]').getText();
+    await one.$('[data-testid="effects"]').waitForExist({ timeout: WAIT });
+    const s1 = await one.$('[data-testid="effects"]').getText();
+    const s2 = await two.$('[data-testid="effects"]').getText();
     expect(s1).toContain(`spelled\\${literal}`);
     expect(s2).toContain(`spelled\\${real}`);
-    expect(s1).not.toBe(s2);
     expect(await one.$('[data-testid="effects"] .esc').getText()).toBe('\\u{5C}');
     expect(await two.$('[data-testid="effects"] .esc').getText()).toBe('\\u{202E}');
-    // The summary lines mark the same escapes as the path boxes.
-    const inSummary: string[][] = [];
-    for (const c of [one, two]) {
-      const marks: string[] = [];
-      for (const m of await c.$$('[data-testid="approval-summary"] .esc')) marks.push(await m.getText());
-      inSummary.push(marks);
-    }
-    expect(inSummary).toEqual([['\\u{5C}'], ['\\u{202E}']]);
     await one.scrollIntoView({ block: 'start' });
     await shots(b, '17e-approvals-escape-in-summary');
     for (const id of ['c1', 'c2']) await (await armed(g, id, 'deny')).click();
@@ -663,13 +654,12 @@ describe('Galamay, from first start to undo', () => {
     ext.calls(16, 1, [{ id: 'm1', tool: 'fs.write', args: { path: at('plan.txt'), content: 'plan' } }]);
     await tab(b, 'approvals');
     await groupFor(b, 'Write a plan');
-    expect(await textOf(b, 'mode-line')).toContain('Approval mode: Manual.');
 
     // Auto asks first, says what waits, and starts on Cancel; Escape changes nothing.
-    await tab(b, 'settings');
+    await tab(b, 'privacy');
     await clickTestId(b, 'mode-auto');
     await byTestId(b, 'mode-confirm');
-    await untilText(b, 'mode-confirm-waiting', '1 change waits for your answer now. It will run at once, without asking.');
+    await untilText(b, 'mode-confirm-waiting', '1 change waits for your answer now. It runs at once.');
     expect(await b.execute(() => document.activeElement?.getAttribute('data-testid'))).toBe('mode-confirm-cancel');
     await shots(b, '28-mode-raise-question');
     await b.keys('Escape');
@@ -680,15 +670,13 @@ describe('Galamay, from first start to undo', () => {
 
     // With a change waiting, Accept edits asks too; confirmed, the waiting new file runs.
     await clickTestId(b, 'mode-accept_edits');
-    await untilText(b, 'mode-confirm-waiting', '1 change waits for your answer now. It will run at once, without asking.');
+    await untilText(b, 'mode-confirm-waiting', '1 change waits for your answer now. It runs at once.');
     expect(await b.execute(() => document.activeElement?.getAttribute('data-testid'))).toBe('mode-confirm-cancel');
     await clickTestId(b, 'mode-confirm-yes');
     expect(await ext.deliverNext(16)).toContain('status=ok');
     await until('the file', () => existsSync(path.join(dirs.root, 'plan.txt')));
     ext.send({ type: 'assistant_done', tab: 16, chat: 'chat16', turn: 2, text: 'Done.', complete: true });
-    await tab(b, 'approvals');
-    expect(await textOf(b, 'mode-line')).toContain('Approval mode: Accept edits.');
-    await shots(b, '28b-approvals-mode-line');
+    expect(await (await byTestId(b, 'mode-accept_edits')).isSelected()).toBe(true);
 
     // History says the mode let it run.
     await tab(b, 'history');
@@ -699,17 +687,17 @@ describe('Galamay, from first start to undo', () => {
       return (await w.isExisting()) && (await w.getText()) === '. Allowed without asking: Accept edits.';
     });
 
-    await tab(b, 'approvals');
+    await tab(b, 'privacy');
 
     // The side panel lowers it; the window follows at once.
     ext.send({ type: 'set_mode', mode: 'manual' });
-    await until('the window to show Manual', async () => (await textOf(b, 'mode-line')).includes('Approval mode: Manual.'));
-    expect(await textOf(b, 'mode-note')).toBe('The browser extension changed the approval mode to Manual.');
+    await until('the window to show Manual', async () => (await byTestId(b, 'mode-manual')).isSelected());
+    expect(await textOf(b, 'settings-mode-note')).toBe('The browser extension changed the approval mode to Manual.');
     // And it cannot raise it.
     const id = ext.send({ type: 'set_mode', mode: 'bypass' });
     const refused = await ext.expect('mode_refused', (m) => m['re'] === id);
     expect(refused['code']).toBe('mode_refused');
-    expect(await textOf(b, 'mode-line')).toContain('Approval mode: Manual.');
+    expect(await (await byTestId(b, 'mode-manual')).isSelected()).toBe(true);
   });
 
   it('keeps the arm on Home under the bar that says Bypass is on', async () => {
@@ -1289,11 +1277,12 @@ describe('Copying, keys and settings', () => {
 
   it('copies the data folder and turns the settings on and off', async () => {
     const b = app.browser;
-    await tab(b, 'general');
+    await tab(b, 'about');
     await recordCopies(b);
-    await clickTestId(b, 'data-dir-copy');
-    await untilText(b, 'data-dir-copy-said', 'Copied');
+    await clickTestId(b, 'about-data-dir-copy');
+    await untilText(b, 'about-data-dir-copy-said', 'Copied');
     expect(fwd((await copied(b)).at(-1) ?? '').toLowerCase()).toBe(fwd(dirs.data).toLowerCase());
+    await tab(b, 'general');
 
     expect(runValue(dirs.data)).toBeNull();
     await clickTestId(b, 'start-at-login');
@@ -1567,7 +1556,8 @@ describe('Commands, processes, About and Help', () => {
   });
 
   it('keeps the settings for commands with the engine', async () => {
-    await tab(b, 'commands');
+    await tab(b, 'developers');
+    await clickTestId(b, 'fold-programs');
     await clickTestId(b, 'on-quit-leave');
     await until('the setting to be kept', () => {
       const f = path.join(dirs.data, 'process-settings.json');
@@ -1760,7 +1750,8 @@ describe('Tool servers and attachments', () => {
   });
 
   it('keeps the attachment settings with the engine', async () => {
-    await tab(b, 'privacy');
+    await tab(b, 'developers');
+    await clickTestId(b, 'fold-results');
     expect(await (await byTestId(b, 'long-results-as-file')).isSelected()).toBe(false);
     expect(await (await byTestId(b, 'ai-attachments')).isSelected()).toBe(true);
     await clickTestId(b, 'long-results-as-file');
@@ -2198,6 +2189,7 @@ describe('Safety and the control server', () => {
 
   it('keeps the control server off until it is turned on after a question, then shows the address with the token hidden', async () => {
     await tab(b, 'developers');
+    await clickTestId(b, 'fold-control');
     const group = await byTestId(b, 'control-settings');
     await group.scrollIntoView({ block: 'end' });
     expect(await (await byTestId(b, 'control-server')).isSelected()).toBe(false);
