@@ -173,7 +173,7 @@ describe('a message filled in late', () => {
     vi.advanceTimersByTime(1000);
     body(early).textContent = RESULTS;
     f.run();
-    expect(chip(early)?.word).toBe('Galamay: 1 result, List a folder: done');
+    expect(chip(early)?.word).toBe('List a folder: done');
     vi.advanceTimersByTime(5000);
     body(late).textContent = RESULTS;
     f.run();
@@ -230,12 +230,12 @@ describe('words for every state of a result', () => {
   const results = (...statuses: string[]): string => statuses.map((s, i) => `[result id=c${i} tool=- status=${s}]`).join('\n');
 
   it('says each state of a short list', () => {
-    expect(resultsLabel(results('denied', 'blocked'))).toBe('Galamay: 2 results, denied, blocked');
+    expect(resultsLabel(results('denied', 'blocked'))).toBe('denied, blocked');
   });
 
   it('counts them when the list is long', () => {
-    const all = results('ok', 'error', 'denied', 'denied', 'blocked', 'skipped', 'running');
-    expect(resultsLabel(all)).toBe('Galamay: 7 results, 1 done, 1 failed, 2 denied, 1 blocked, 1 skipped, 1 running');
+    const all = results('ok', 'ok', 'error', 'denied', 'denied', 'blocked', 'skipped', 'running', 'running');
+    expect(resultsLabel(all)).toBe('2 done, 1 failed, 2 denied, 1 blocked, 1 skipped, 2 running');
   });
 
   it('takes no list of calls with something else than a call in it', () => {

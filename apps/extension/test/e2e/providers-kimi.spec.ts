@@ -16,8 +16,8 @@ test.describe('Kimi', () => {
     await pair(context, extensionId, engine);
     const { page, tab } = await open(context, engine, `${ORIGIN}/`);
     const panel = await openPanel(context, extensionId, tab);
-    await expect(panel.getByTestId('chat-state')).toHaveAttribute('data-state', 'ready');
-    await expect(panel.getByTestId('chat-state')).toContainText('Kimi');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-chat', 'ready');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-site', 'kimi');
     await page.goto(`${ORIGIN}/settings`);
     await expect(panel.getByTestId('page-problem')).toHaveText('Not a chat page of this site. Open a chat to use Galamay here.');
   });
@@ -51,7 +51,7 @@ test.describe('Kimi', () => {
       });
     }, ID);
     const panel = await openPanel(context, extensionId, tab);
-    await expect(panel.getByTestId('chat-state')).toHaveAttribute('data-state', 'ready');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-chat', 'ready');
 
     await page.locator('.chat-input-editor[data-lexical-editor="true"]').click();
     await page.keyboard.insertText('List my downloads');

@@ -14,6 +14,7 @@ test.describe('about and help', () => {
       if (!r.url().startsWith('chrome-extension://')) asked.push(r.url());
     });
 
+    await panel.getByTestId('open-settings').click();
     await panel.getByTestId('open-about').click();
     const about = panel.getByTestId('info-about');
     await expect(about).toContainText('About Galamay');

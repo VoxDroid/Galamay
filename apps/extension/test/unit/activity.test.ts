@@ -2,7 +2,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   NOT_SENT_WORDS,
-  STILL_WORKING,
   activityText,
   deriveActivity,
   elapsedText,
@@ -88,7 +87,7 @@ describe('activity', () => {
     const secret = 'C:/Users/me/Documents/taxes-2026.pdf';
     const page = pageActivity({ kind: 'running', text: `Reading ${secret}`, call: `Read ${secret}`, tool: 'fs.read', progress: secret, count: '3 of 10', since: 5 });
     expect(page).toEqual({ kind: 'running', call: 'fs.read', progress: '3 of 10', since: 5 });
-    expect(activityText(page ?? { kind: 'ai' }, 42_005)).toBe('Running: fs.read, 3 of 10, 42 s');
+    expect(activityText(page ?? { kind: 'ai' }, 42_005)).toBe('Read a file, 3 of 10, 42 s');
     expect(pageActivity({ kind: 'paused', reason: `Could not read ${secret}` })).toEqual({ kind: 'paused', reason: PAUSED_PAGE_WORDS });
     expect(pageActivity({ kind: 'paused', reason: NOT_SENT_WORDS, sendNow: true })).toEqual({ kind: 'paused', reason: NOT_SENT_WORDS });
     expect(pageActivity({ kind: 'typing', text: secret })).toEqual({ kind: 'typing' });
@@ -97,7 +96,7 @@ describe('activity', () => {
 
   it('says it in the agreed words', () => {
     expect(activityText({ kind: 'approval' }, 0)).toBe('Waiting for your answer');
-    expect(activityText({ kind: 'running', call: 'fs.list', since: 0 }, 42_400)).toBe('Running: fs.list, 42 s');
+    expect(activityText({ kind: 'running', call: 'fs.list', since: 0 }, 42_400)).toBe('List a folder, 42 s');
     expect(activityText({ kind: 'typing' }, 0)).toBe('Typing the results');
     expect(activityText({ kind: 'ai' }, 0)).toBe('Waiting for the AI');
     expect(activityText({ kind: 'held' }, 0)).toBe('Waiting for the chat to be free');
@@ -134,7 +133,7 @@ describe('the chip live line', () => {
     return roots;
   }
 
-  it('ticks while a call runs, shows the slim line then, and sits only in its closed shadow root', () => {
+  it('ticks while a call runs, and sits only in its closed shadow root', () => {
     vi.useFakeTimers();
     vi.setSystemTime(100_000);
     const roots = captureRoots();
@@ -143,18 +142,14 @@ describe('the chip live line', () => {
     chip.activity({ kind: 'running', call: 'fs.list', since: 100_000 });
     const root = roots[0];
     const live = root?.querySelector<HTMLElement>('.live');
-    const note = root?.querySelector<HTMLElement>('.note');
-    expect(live?.textContent).toBe('Running: fs.list, 0 s');
-    expect(note?.hidden).toBe(false);
-    expect(note?.textContent).toBe(STILL_WORKING);
+    expect(live?.textContent).toBe('List a folder, 0 s');
     vi.advanceTimersByTime(42_000);
-    expect(live?.textContent).toBe('Running: fs.list, 42 s');
+    expect(live?.textContent).toBe('List a folder, 42 s');
     // Nothing in the page's own nodes: only the host at the end of <html>.
     expect(document.body.childElementCount).toBe(0);
     expect(document.documentElement.textContent).not.toContain('Running');
     chip.activity({ kind: 'ai' });
     expect(live?.textContent).toBe('Waiting for the AI');
-    expect(note?.hidden).toBe(true);
     chip.activity(null);
     expect(live?.hidden).toBe(true);
     chip.dispose();

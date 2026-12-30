@@ -18,6 +18,7 @@ function fake(over: Partial<BrowserApi> = {}): { api: BrowserApi; changed: Array
     kind: () => 'firefox',
     ownOrigin: () => 'moz-extension://x',
     openPanelFromToolbar: () => undefined,
+    openPanel: () => undefined,
     enablePanelFor: () => undefined,
     hostOrigins: () => SITES,
     missingHostOrigins: () => Promise.resolve(SITES),

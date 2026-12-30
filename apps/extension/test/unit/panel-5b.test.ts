@@ -169,10 +169,10 @@ describe('undo of a task', () => {
     }
   });
 
-  it('the panel promise is true: here while listed, and in the app History', () => {
+  it('an approval says nothing of undo where it can be undone, and says so where it cannot', () => {
     const src = readFileSync('src/ui/components/ApprovalView.svelte', 'utf8');
-    expect(src).not.toContain('Can be undone from this panel');
-    expect(src).toContain('Can be undone: here while this panel lists the task, and from History in the Galamay app');
+    expect(src).not.toContain('Can be undone');
+    expect(src).toContain('Cannot be undone');
   });
 
   it('the confirmation uses the same words as the desktop app', () => {
@@ -294,7 +294,7 @@ describe("Send Galamay's instructions again", () => {
   const settings = (mode: Settings['mode'], offSites: string[] = []): Settings => ({ mode, offSites, collapse: true, skipCard: true, pacing: {} });
   const show = (s: Settings, chat: { inUse: boolean } | null): string =>
     render(Switches, {
-      props: { settings: s, site: { id: 'grok', name: 'Grok' }, chat, task: null, onmode: noop, onswitch: noop, onuse: noop, oncollapse: noop, onagain: noop },
+      props: { settings: s, site: { id: 'grok', name: 'Grok' }, chat, onmode: noop, onswitch: noop, onuse: noop, oncollapse: noop, onagain: noop },
     }).body;
 
   it('is offered only where Galamay works in the chat shown', () => {
@@ -323,11 +323,12 @@ describe('checking is said in words, not shown by fading', () => {
 });
 
 describe('the Pairing link', () => {
-  it('is in the panel header, except while the status line offers "Pair with the app": one Pairing control at a time', () => {
+  it('is in the status line while pairing is needed, else in the settings: the header holds one button only', () => {
     const src = readFileSync('src/ui/sidepanel/App.svelte', 'utf8');
     const header = src.slice(src.indexOf('<header class="top">'), src.indexOf('</header>'));
-    expect(header).toContain('data-testid="open-pairing"');
-    expect(header).toContain('{#if snapshot === null || !linkNeedsPairing(snapshot.link)}');
+    expect(header.match(/<button/g)).toHaveLength(1);
+    expect(header).toContain('data-testid="open-settings"');
+    expect(readFileSync('src/ui/components/SettingsView.svelte', 'utf8')).toContain('data-testid="open-pairing"');
     const kinds: Array<[LinkStatus, boolean]> = [
       [{ kind: 'connected', port: 47615, appVersion: '1', pathStyle: 'posix' }, false],
       [{ kind: 'not_paired' }, true],

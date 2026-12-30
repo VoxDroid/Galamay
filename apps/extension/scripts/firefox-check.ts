@@ -276,8 +276,8 @@ try {
     const code = engine.openPairing();
     const page = await Tab.open(bidi, `${ORIGIN}/pair/index.html`);
     await page.click('[data-testid="pair-code"]');
+    // The sixth digit sends the code.
     await page.type(code);
-    await page.click('[data-testid="pair-submit"]');
     await until('paired', async () => (await page.attribute('pair-result', 'data-ok')) === 'true');
     await engine.waitSession();
     const info = await engine.waitFor('client_info');
@@ -285,9 +285,10 @@ try {
   });
   await step('may use the chat site, and says so', async () => {
     panel = await Tab.open(bidi, `${ORIGIN}/sidepanel/index.html`);
-    await until('the panel is connected', async () => (await panel.attribute('link-status', 'data-kind')) === 'connected');
+    await until('the panel is connected', async () => (await panel.attribute('sidepanel', 'data-link')) === 'connected');
     const missing = await panel.eval<boolean>(`chrome.permissions.contains({ origins: chrome.runtime.getManifest().host_permissions }).then((x) => !x)`);
     if (missing) throw new Error('the sites were not allowed at install');
+    await panel.click('[data-testid="open-settings"]');
     await panel.click('[data-testid="mode-every"]');
     await until('every chat', async () => (await panel.attribute('switches', 'data-mode')) === 'every');
   });

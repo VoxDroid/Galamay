@@ -324,7 +324,7 @@ test.describe('the full loop', () => {
     for (const state of ['signed_out', 'captcha', 'message_cap', 'needs_user', 'error'] as const) {
       await page.evaluate((s) => (window as unknown as Mock).mockChat.setBanner(s), state);
       await engine.waitFor('chat_ready', (m) => m.tab === tab && m.state === state);
-      await expect(panel.getByTestId('chat-state')).toHaveAttribute('data-state', state);
+      await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-chat', state);
     }
     const since = engine.mark();
     await page.evaluate(() => (window as unknown as Mock).mockChat.setBanner(null));

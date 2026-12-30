@@ -15,8 +15,8 @@ test.describe('Mistral Le Chat', () => {
     await pair(context, extensionId, engine);
     const { page, tab } = await open(context, engine, `${ORIGIN}/work`);
     const panel = await openPanel(context, extensionId, tab);
-    await expect(panel.getByTestId('chat-state')).toHaveAttribute('data-state', 'ready');
-    await expect(panel.getByTestId('chat-state')).toContainText('Mistral Le Chat');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-chat', 'ready');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-site', 'mistral');
     await page.goto(`${ORIGIN}/knowledge`);
     await expect(panel.getByTestId('page-problem')).toHaveText('Not a chat page of this site. Open a chat to use Galamay here.');
   });
@@ -53,7 +53,7 @@ test.describe('Mistral Le Chat', () => {
       });
     }, UUID);
     const panel = await openPanel(context, extensionId, tab);
-    await expect(panel.getByTestId('chat-state')).toHaveAttribute('data-state', 'ready');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-chat', 'ready');
 
     await page.locator('[data-composer-editor] .ProseMirror[contenteditable="true"]').click();
     await page.keyboard.insertText('List my downloads');

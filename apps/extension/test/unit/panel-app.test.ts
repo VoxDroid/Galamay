@@ -8,7 +8,7 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../../src/ui/sidepanel/App.svelte';
-import { PANEL_PORT, type Snapshot } from '../../src/shared/internal.ts';
+import { PANEL_PORT, defaultSettings, type Snapshot } from '../../src/shared/internal.ts';
 import type { LinkStatus } from '../../src/background/link.ts';
 import { setPathStyle } from '../../src/ui/lib/visible.ts';
 import { ATTACH_LOST, PAGE_WORDS } from '../../src/ui/lib/attach-page.ts';
@@ -69,6 +69,9 @@ async function press(id: string, index = 0): Promise<void> {
   await settle();
 }
 
+/** Opens the settings view, where what is set once is. */
+const settings = (): Promise<void> => press('open-settings');
+
 describe('before the background has answered', () => {
   it('says it is loading, on the port of the panel, and already leads to pairing and help', async () => {
     const b = await open();
@@ -76,6 +79,8 @@ describe('before the background has answered', () => {
     expect(b.ports).toHaveLength(1);
     expect(b.last().name).toBe(PANEL_PORT);
     expect(b.last().posted).toEqual([{ k: 'subscribe' }]);
+    expect(one('switches')).toBeNull();
+    await settings();
     expect(one('switches')).toBeNull();
     click('open-pairing');
     expect(b.openOptionsPage).toHaveBeenCalledTimes(1);
@@ -89,18 +94,46 @@ describe('before the background has answered', () => {
     expect(page()).toContain('Loading.');
   });
 
-  it('shows Help and About in place of everything else, and Back returns', async () => {
-    const b = await panel();
+  it('shows Help and About in place of everything else; Back returns to the settings, then to the panel', async () => {
+    const b = await panel({ link: { kind: 'connecting' }, session: null });
+    await settings();
+    expect(one('settings')).not.toBeNull();
+    expect(one('open-settings')?.getAttribute('aria-expanded')).toBe('true');
+    // The focus is not lost with the button that opened the view.
+    expect(document.activeElement).toBe(one('settings-back'));
     click('open-help');
     expect(one('info-help')).not.toBeNull();
     expect(one('link-status')).toBeNull();
-    click('info-back');
+    expect(document.activeElement).toBe(one('info-back'));
+    await press('info-back');
     expect(one('info-help')).toBeNull();
     click('open-about');
     expect(words('about-version')).toBe('9.8.7');
-    click('info-back');
+    await press('info-back');
+    await press('settings-back');
     expect(one('link-status')).not.toBeNull();
+    expect(document.activeElement).toBe(one('open-settings'));
     expect(b.sent()).toEqual([]);
+  });
+
+  it('closes the settings with Escape, one view at a time, and with the button that opened them', async () => {
+    await panel();
+    await settings();
+    click('open-help');
+    send(one('info-back') as Element, key('keydown', 'Escape'));
+    await settle();
+    expect(one('settings')).not.toBeNull();
+    send(one('settings') as Element, key('keydown', 'a'));
+    await settle();
+    send(one('settings') as Element, key('keydown', 'Escape'));
+    await settle();
+    expect(one('settings')).toBeNull();
+    // With nothing open, Escape does nothing.
+    send(one('sidepanel') as Element, key('keydown', 'Escape'));
+    await settle();
+    await settings();
+    await settings();
+    expect(one('settings')).toBeNull();
   });
 });
 
@@ -111,20 +144,25 @@ describe('the link to the app, in every state', () => {
     [{ kind: 'pairing' }, 'Pairing', 'none'],
     [{ kind: 'pairing_failed', reason: 'bad_code', message: 'The code has six digits.' }, 'Pairing failed:', 'pair'],
     [{ kind: 'connecting' }, 'Connecting to the Galamay app', 'none'],
-    [{ kind: 'connected', port: 47615, appVersion: '1.2.3', pathStyle: 'posix' }, 'Connected to the Galamay app (version 1.2.3).', 'none'],
-    [{ kind: 'app_not_found', retryInMs: 3000, found: 'nothing' }, 'The paired Galamay app was not found.', 'retry'],
-    [{ kind: 'disconnected', retryInMs: 3000, found: 'nothing' }, 'Lost the connection to the Galamay app.', 'retry'],
+    [{ kind: 'app_not_found', retryInMs: 3000, found: 'nothing' }, 'Open the Galamay app.', 'retry'],
+    [{ kind: 'disconnected', retryInMs: 3000, found: 'needs_update' }, 'Galamay needs an update', 'retry'],
   ];
 
   it.each(states)('%o', async (link, said, offers) => {
-    const b = await panel({ link, session: link.kind === 'connected' ? 'S' : null });
+    const b = await panel({ link, session: null });
     expect(one('link-status')?.dataset['kind']).toBe(link.kind);
+    expect(one('sidepanel')?.dataset['link']).toBe(link.kind);
     expect(words('link-status-text')).toContain(said);
-    // One Pairing control at a time.
-    expect(all('open-pairing')).toHaveLength(1);
-    expect(words('open-pairing')).toBe(offers === 'pair' ? 'Pair with the app' : 'Pairing');
-    await press('open-pairing');
-    expect(b.openOptionsPage).toHaveBeenCalledTimes(1);
+    // One thing to do, and no other Pairing control.
+    expect(all('open-pairing')).toHaveLength(offers === 'pair' ? 1 : 0);
+    // Unpaired, there is nothing else in the panel: the header, the line and the button.
+    expect(one('footer') === null).toBe(offers === 'pair');
+    if (offers === 'pair') {
+      expect(words('open-pairing')).toBe('Pair with the app');
+      expect(one('no-task')).toBeNull();
+      await press('open-pairing');
+      expect(b.openOptionsPage).toHaveBeenCalledTimes(1);
+    }
     if (offers === 'retry') {
       await press('retry');
       expect(b.sent()).toEqual([{ k: 'reconnect' }]);
@@ -132,6 +170,14 @@ describe('the link to the app, in every state', () => {
       expect(one('retry')).toBeNull();
       expect(b.sent()).toEqual([]);
     }
+    // Only when nothing answered at all may it be another browser.
+    expect(one('still-not') !== null).toBe(link.kind === 'app_not_found');
+  });
+
+  it('says nothing of the link while the app is there', async () => {
+    await panel();
+    expect(one('link-status')).toBeNull();
+    expect(one('sidepanel')?.dataset['link']).toBe('connected');
   });
 
   it('counts the messages that wait for the app, only while it is away', async () => {
@@ -154,7 +200,7 @@ describe('the link to the app, in every state', () => {
 });
 
 describe('which tab the panel is about', () => {
-  const two = [tab(), tab({ tab: 2, providerName: 'Other chat' })];
+  const two = [tab({ state: 'busy' }), tab({ tab: 2, providerName: 'Other chat', state: 'busy' })];
 
   it.each(['activated', 'focused'] as const)('follows the tab in front (%s)', async (how) => {
     const b = await panel({ tabs: two });
@@ -165,10 +211,18 @@ describe('which tab the panel is about', () => {
     expect(words('chat-state')).toContain('Other chat');
   });
 
-  it('says which pages are supported on a tab that is none of them, and where no tab is found', async () => {
-    const b = await panel({ providers: [{ id: 'mock', name: 'Mock chat' }, { id: 'o', name: 'Other chat' }] });
+  it('offers a new chat on a tab that is no chat page, and where no tab is found', async () => {
+    const sites = ['a', 'b', 'c', 'd', 'e', 'f'].map((id) => ({ id, name: `Site ${id}`, url: `https://${id}.example/new` }));
+    const b = await panel({ providers: [{ id: 'mock', name: 'Mock chat' }, ...sites] });
     await b.front(9);
-    expect(words('not-a-chat')).toContain('Supported: Mock chat, Other chat.');
+    expect(words('not-a-chat')).toContain('Open a chat page to use Galamay here.');
+    // Four at once; a site with no address for a new chat is not offered; the rest are behind "All sites".
+    const buttons = all('open-site');
+    expect(buttons.map((e) => e.dataset['site'])).toEqual(['a', 'b', 'c', 'd', 'e', 'f']);
+    expect(buttons.filter((e) => e.closest('details') === null)).toHaveLength(4);
+    expect(words('all-sites')).toContain('All sites');
+    await press('open-site', 4);
+    expect(b.create).toHaveBeenCalledWith({ url: 'https://e.example/new' });
     expect(one('chat-state')).toBeNull();
     expect(one('attach-page')).toBeNull();
     await b.front(null);
@@ -216,13 +270,17 @@ describe('what is shown of the chat', () => {
     expect(one('no-task')).toBeNull();
   });
 
-  it('names the site, its state and the model', async () => {
+  it('names the site and its state while the chat is not ready, and the model in the settings', async () => {
     const b = await panel({ tabs: [tab({ model: 'Large' })] });
-    expect(words('chat-state')).toBe('Mock chat Ready Model: Large');
-    expect(one('chat-state')?.dataset['state']).toBe('ready');
+    expect(one('chat-state')).toBeNull();
+    expect(one('sidepanel')?.dataset['chat']).toBe('ready');
+    await settings();
+    expect(words('chat-model')).toBe('Mock chat. Model: Large');
     show(b, { tabs: [tab({ state: 'busy' })] });
-    expect(words('chat-state')).toBe('Mock chat The AI is answering');
     expect(one('chat-model')).toBeNull();
+    await press('settings-back');
+    expect(words('chat-state')).toBe('Mock chat The AI is answering');
+    expect(one('chat-state')?.dataset['state']).toBe('busy');
   });
 
   it('a page that is closed or reloading has no notes, no problems and no button to use it', async () => {
@@ -263,10 +321,11 @@ describe('what is shown of the chat', () => {
     expect(one('page-file')).toBeNull();
   });
 
-  it('says what the attachment settings of the app mean on this site, under More settings', async () => {
+  it('says what the attachment settings of the app mean on this site, in the settings', async () => {
     await panel({ appSettings: { longResultsAsFile: true, aiAttachments: true }, providers: [{ id: 'mock', name: 'Mock chat', attach: 'verified' }] });
+    expect(one('files-note')).toBeNull();
+    await settings();
     expect(words('files-note')).toContain('attached to Galamay');
-    expect(one('files-note')?.closest('details')).toBe(one('more-settings'));
   });
 
   it('shows what the chat may do and the commands it started', async () => {
@@ -281,9 +340,13 @@ describe('what is shown of the chat', () => {
     expect(words('process-time')).toBe('7 s');
   });
 
-  it('puts a saved prompt into the message box of the tab shown, once per press', async () => {
+  it('puts a saved prompt into the message box of the tab shown, once per press, and says there when it could not', async () => {
     const b = await panel({ prompts: [{ name: 'tidy', line: 'Tidy the folder' }, { name: 'sum', line: 'Sum it up' }] });
+    // In the view where its notices are, not behind the settings button.
     await press('prompt-insert', 1);
+    show(b, { prompts: [{ name: 'sum', line: 'Sum it up' }], notices: [{ id: 1, at: 0, tab: 1, kind: 'not_sent', text: 'The prompt could not be put into the message box.' }] });
+    expect(words('tab-notice')).toContain('could not be put into the message box');
+    expect(one('prompts')).not.toBeNull();
     expect(b.sent()).toEqual([{ k: 'insert', tab: 1, name: 'sum' }]);
     show(b, { prompts: [] });
     expect(one('prompts')).toBeNull();
@@ -297,18 +360,19 @@ describe('what is shown of the chat', () => {
 });
 
 describe('the approval mode of the app', () => {
-  it('can only be stepped down, with one message per press', async () => {
-    const b = await panel({ approvalMode: 'auto' });
-    expect(words('approval-mode-name')).toBe('Auto');
-    const lower = [...document.querySelectorAll<HTMLButtonElement>('[data-testid^="mode-lower-"]')];
-    expect(lower.map((l) => l.dataset['testid'])).toContain('mode-lower-manual');
-    expect(one('mode-lower-bypass')).toBeNull();
+  it('is one word in the footer, with one button to be asked first and where to turn it back on', async () => {
+    const b = await panel({ approvalMode: 'bypass' });
+    expect(words('approval-mode-name')).toBe('Bypass');
+    expect(one('mode-raise-note')).toBeNull();
     await press('mode-lower-manual');
     expect(b.sent()).toEqual([{ k: 'set_mode', mode: 'manual' }]);
+    show(b, { approvalMode: 'manual' });
+    expect(words('approval-mode-name')).toBe('Manual');
+    expect(one('mode-lower-manual')).toBeNull();
+    expect(words('mode-raise-note')).toBe('Turn it back on in the Galamay app.');
   });
 
   it.each([
-    ['the app is away', { link: { kind: 'connecting' } as const, session: null }],
     ['no session is confirmed', { session: null }],
     ['an answer is pending', { modePending: true }],
   ])('cannot be changed while %s', async (_why, more) => {
@@ -317,33 +381,59 @@ describe('the approval mode of the app', () => {
     await press('mode-lower-manual');
     expect(b.sent()).toEqual([]);
   });
+
+  it('is not shown before the app has named it, and says why a change was not made', async () => {
+    const b = await panel({ approvalMode: null });
+    expect(one('approval-mode')).toBeNull();
+    show(b, { approvalMode: 'auto', modePending: true });
+    expect(words('mode-pending')).toContain('Asking the Galamay app');
+    show(b, { approvalMode: 'auto', modeNote: 'The app did not take it.' });
+    expect(words('mode-note')).toBe('The app did not take it.');
+  });
 });
 
 describe('how Galamay works', () => {
   it('each way of working is sent as chosen', async () => {
     const b = await panel();
-    for (const mode of ['every', 'off'] as const) {
+    await settings();
+    for (const mode of ['ask', 'off'] as const) {
       input(`mode-${mode}`).click();
       flushSync();
     }
     expect(b.sent()).toEqual([
-      { k: 'mode', mode: 'every' },
+      { k: 'mode', mode: 'ask' },
       { k: 'mode', mode: 'off' },
     ]);
   });
 
   it('uses Galamay in the chat shown, or stops, once per press', async () => {
-    const b = await panel({ tabs: [tab({ inUse: false })] });
+    const b = await panel({ tabs: [tab({ inUse: false })], settings: { ...defaultSettings(), mode: 'ask' } });
     await press('use-chat');
     expect(b.sent()).toEqual([{ k: 'use', tab: 1, on: true }]);
-    show(b);
+    show(b, { settings: { ...defaultSettings(), mode: 'ask' } });
+    expect(one('use-chat')).toBeNull();
+    await settings();
     await press('stop-chat');
     expect(b.sent().at(-1)).toEqual({ k: 'use', tab: 1, on: false });
     expect(b.sent()).toHaveLength(2);
   });
 
+  it('says where Galamay works in the footer, which opens the settings', async () => {
+    const b = await panel();
+    expect(words('works-in')).toBe('Every chat');
+    show(b, { settings: { ...defaultSettings(), mode: 'ask' } });
+    expect(words('works-in')).toBe('Only when I ask');
+    show(b, { settings: { ...defaultSettings(), mode: 'off' } });
+    expect(words('works-in')).toBe('Galamay is off');
+    show(b, { settings: { ...defaultSettings(), offSites: ['mock'] } });
+    expect(words('works-in')).toBe('Off on Mock chat');
+    await press('works-in');
+    expect(one('switches')).not.toBeNull();
+  });
+
   it('switches the site, the collapsing and the Skip press, and sets the pace', async () => {
     const b = await panel();
+    await settings();
     input('switch-site').click();
     input('switch-collapse').click();
     input('switch-skip-card').click();
@@ -364,6 +454,7 @@ describe('how Galamay works', () => {
   it('a note about the instructions of one tab is not shown for another', async () => {
     const two = { tabs: [tab(), tab({ tab: 2 })] };
     const b = await panel(two);
+    await settings();
     await press('instructions-again');
     await b.front(2);
     expect(one('instructions-again-note')).toBeNull();
@@ -451,10 +542,10 @@ describe('what Galamay is doing for the chat', () => {
     ]);
   });
 
-  it('goes on with nothing where the panel holds no task', async () => {
-    const b = await panel({ tabs: [tab({ activity: { kind: 'paused', canContinue: true } })] });
-    await press('continue');
-    expect(b.sent()).toEqual([]);
+  it('offers nothing to go on with where the panel holds no task', async () => {
+    await panel({ tabs: [tab({ activity: { kind: 'paused', canContinue: true } })] });
+    expect(one('continue')).toBeNull();
+    expect(one('no-task')).not.toBeNull();
   });
 });
 

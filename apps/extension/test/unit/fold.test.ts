@@ -339,7 +339,8 @@ describe.each(SITES)('$name', (site) => {
     const chip = chipOf(msg, site.spec);
     expect(chip).not.toBeNull();
     expect(body.getAttribute(FOLD_ATTR)).toBe('closed');
-    expect(chip?.word.startsWith('Galamay')).toBe(true);
+    // Where the site loses the line breaks (AI Studio) the results cannot be told apart.
+    expect(chip?.word).toMatch(/: done|^Galamay results$/);
     expect(chip?.button.textContent).toBe('Show');
     expect(chip?.button.getAttribute('aria-expanded')).toBe('false');
     expect(chip?.button.type).toBe('button');
@@ -547,7 +548,7 @@ describe('what a message is', () => {
       '[/galamay results]',
     ].join('\n');
     expect(classify(msg)).toBe('results');
-    expect(resultsLabel(msg)).toBe('Galamay: 2 results, 1 skipped, 1 running');
+    expect(resultsLabel(msg)).toBe('Run a command: running, Read a file: skipped');
   });
 
   it('the lines that hold the block end exactly at its last line, with the blank lines after it', () => {
@@ -567,15 +568,15 @@ describe('what a message is', () => {
 
 describe('the chip words for results', () => {
   it('count the results and name the tool and status of each when short', () => {
-    expect(resultsLabel(RESULTS)).toBe('Galamay: 2 results, List a folder: done, Read a file: denied');
-    expect(resultsLabel('[galamay results]\n[result id=c1 tool=fs.read status=ok]\nx\n[/result]\n[/galamay results]')).toBe('Galamay: 1 result, Read a file: done');
+    expect(resultsLabel(RESULTS)).toBe('List a folder: done, Read a file: denied');
+    expect(resultsLabel('[galamay results]\n[result id=c1 tool=fs.read status=ok]\nx\n[/result]\n[/galamay results]')).toBe('Read a file: done');
     // A format error names no tool.
-    expect(resultsLabel('[galamay results]\n[result id=- tool=- status=error]\nNothing was run.\n[/result]\n[/galamay results]')).toBe('Galamay: 1 result, failed');
+    expect(resultsLabel('[galamay results]\n[result id=- tool=- status=error]\nNothing was run.\n[/result]\n[/galamay results]')).toBe('failed');
   });
 
   it('count by status when the list is long', () => {
     const many = ['[galamay results]', ...Array.from({ length: 6 }, (_, i) => `[result id=c${i} tool=fs.stat status=${i === 5 ? 'error' : 'ok'}]\n[/result]`), '[/galamay results]'].join('\n');
-    expect(resultsLabel(many)).toBe('Galamay: 6 results, 5 done, 1 failed');
+    expect(resultsLabel(many)).toBe('5 done, 1 failed');
   });
 
   it('never count a header inside a result body (escaped) or in a text without its line breaks', () => {
@@ -594,8 +595,8 @@ describe('the chip words for results', () => {
     expect(chipOf(msg, claudeAiProvider)?.word).toBe('Galamay results');
     fold.note(msg, RESULTS);
     const chip = chipOf(msg, claudeAiProvider);
-    expect(chip?.word).toBe('Galamay: 2 results, List a folder: done, Read a file: denied');
-    expect(chip?.button.getAttribute('aria-label')).toBe('Show Galamay: 2 results, List a folder: done, Read a file: denied');
+    expect(chip?.word).toBe('List a folder: done, Read a file: denied');
+    expect(chip?.button.getAttribute('aria-label')).toBe('Show List a folder: done, Read a file: denied');
     fold.dispose();
   });
 });

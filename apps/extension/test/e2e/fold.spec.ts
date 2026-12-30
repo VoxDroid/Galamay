@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { BrowserContext, CDPSession, Page } from '@playwright/test';
-import { test, expect, pair, openChat, openPanel, setMode, userSends, galamayBlock, INSTRUCTIONS, MOCK_URL } from './fixtures.ts';
+import { test, expect, pair, openChat, openPanel, openSettings, setMode, userSends, galamayBlock, INSTRUCTIONS, MOCK_URL } from './fixtures.ts';
 import type { FakeEngine } from './fake-engine.ts';
 
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'providers');
@@ -189,7 +189,7 @@ ${galamayBlock(calls)}`;
     const results = page.locator('.msg[data-role="user"]').nth(1).locator('.msg-text');
     await expect(results).toHaveAttribute('data-galamay-fold', 'closed');
     await expect(results).toBeHidden();
-    await expect.poll(async () => (await chips(page)).map((c) => c.word)).toEqual(['Galamay instructions', 'Galamay: 1 result, List a folder: done']);
+    await expect.poll(async () => (await chips(page)).map((c) => c.word)).toEqual(['Galamay instructions', 'List a folder: done']);
 
     // Show with the mouse reveals exactly what the page drew; Hide with the keyboard collapses it again.
     await clickChip(page, 1);
@@ -203,7 +203,7 @@ ${galamayBlock(calls)}`;
     // The page draws everything again after a reload: collapsed again, the words from the drawn text.
     await page.reload();
     await expect(page.locator('.msg[data-role="user"]').nth(1).locator('.msg-text')).toHaveAttribute('data-galamay-fold', 'closed');
-    await expect.poll(async () => (await chips(page)).map((c) => c.word)).toEqual(['Galamay instructions', 'Galamay: 1 result, List a folder: done']);
+    await expect.poll(async () => (await chips(page)).map((c) => c.word)).toEqual(['Galamay instructions', 'List a folder: done']);
   });
 
   test('one text per message: a results message is collapsed; a first message is hidden whole and the words of the user are shown after the chip', async ({ context, extensionId, engine }) => {
@@ -218,7 +218,7 @@ ${galamayBlock(calls)}`;
     await expect(msgs.nth(0)).toHaveAttribute('data-galamay-fold', 'closed');
     await expect.poll(async () => (await chips(page)).map((c) => [c.word, c.rest ?? null])).toEqual([
       ['Galamay instructions', 'List my downloads'],
-      ['Galamay: 1 result, List a folder: done', null],
+      ['List a folder: done', null],
     ]);
   });
 
@@ -229,7 +229,7 @@ ${galamayBlock(calls)}`;
     const results = page.locator('.msg[data-role="user"] .msg-text').first();
     await expect(results).toHaveAttribute('data-galamay-fold', 'closed');
     const panel = await openPanel(context, extensionId, tab);
-    await panel.getByTestId('more-settings').locator('> summary').click();
+    await openSettings(panel);
     const collapse = panel.getByTestId('switch-collapse');
     await expect(collapse).toBeChecked();
     await collapse.click();
@@ -290,7 +290,7 @@ test.describe('recorded sites (unconfirmed live)', () => {
         return (b.previousElementSibling as HTMLElement).getBoundingClientRect().width;
       });
     expect(await words()).toBeGreaterThan(120);
-    await expect.poll(async () => (await chips(page)).map((c) => c.word)).toEqual(['Galamay: 1 result, List a folder: done']);
+    await expect.poll(async () => (await chips(page)).map((c) => c.word)).toEqual(['List a folder: done']);
     await clickChip(page, 0);
     await expect(bubble).toBeVisible();
   });

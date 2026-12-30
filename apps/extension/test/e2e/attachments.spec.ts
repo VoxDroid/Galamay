@@ -5,7 +5,7 @@
  * that fails, the approval of a server's tool, and a change across files.
  */
 import type { Page } from '@playwright/test';
-import { test, expect, pair, openChat, openPanel, readChanges } from './fixtures.ts';
+import { test, expect, pair, openChat, openPanel, openSettings, readChanges } from './fixtures.ts';
 import { ATTACH_WORDS } from '../../src/background/attachments.ts';
 
 type MockChat = {
@@ -109,6 +109,7 @@ test.describe('attachments', () => {
     await pair(context, extensionId, engine);
     const { tab } = await openChat(context, engine);
     const panel = await openPanel(context, extensionId, tab);
+    await openSettings(panel);
     await expect(panel.getByTestId('files-note')).toHaveText(
       "Files a connected server returns are attached to Galamay's messages on Mock chat (test build only). They may count against the site's upload limits. Attaching files on Mock chat (test build only) has not been confirmed yet.",
     );

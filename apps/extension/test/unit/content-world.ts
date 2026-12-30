@@ -54,6 +54,12 @@ export const world = {
   files: [] as File[],
   /** The texts the site sent as the user's messages. */
   taken: [] as string[],
+  /** What the script sent with `runtime.sendMessage`. */
+  messages: [] as unknown[],
+  /** The extension's address is Firefox's. */
+  firefox: false,
+  /** `runtime.sendMessage` fails: it throws, or its promise is refused. */
+  sendFails: false as false | 'throws' | 'refused',
 };
 
 const byUser = new WeakSet<Event>();
@@ -95,6 +101,7 @@ const runtime: {
   lastError: { message: string } | undefined;
   getURL: (path: string) => string;
   connect: (o: { name: string }) => FakePort;
+  sendMessage: (m: unknown) => Promise<unknown>;
 } = {
   get id(): string | undefined {
     if (world.gone === 'throws') throw new Error('Extension context invalidated.');
@@ -102,7 +109,12 @@ const runtime: {
   },
   /** Set while a port is told it is closed, as the browser does with the reason. */
   lastError: undefined,
-  getURL: (path) => `chrome-extension://galamay-test/${path}`,
+  getURL: (path) => `${world.firefox ? 'moz-extension' : 'chrome-extension'}://galamay-test/${path}`,
+  sendMessage: (m) => {
+    if (world.sendFails === 'throws') throw new Error('Extension context invalidated.');
+    world.messages.push(m);
+    return world.sendFails === 'refused' ? Promise.reject(new Error('no receiving end')) : Promise.resolve();
+  },
   connect: ({ name }) => {
     world.tries.push(Date.now());
     if (world.refuses || world.gone !== false) throw new Error('Could not establish connection.');
@@ -154,6 +166,8 @@ export async function startContent(o: Start = {}): Promise<void> {
   world.roots = [];
   world.files = [];
   world.taken = [];
+  world.messages = [];
+  world.sendFails = false;
 
   jsdom.reconfigure({ url: `${ORIGIN}/c/chat1` });
   document.title = '';
@@ -197,6 +211,15 @@ export async function startContent(o: Start = {}): Promise<void> {
     }
     return { ...real, ChatAdapter: Trusting };
   });
+  vi.doMock('../../src/content/chip.ts', async (importOriginal) => {
+    const real = await importOriginal<typeof import('../../src/content/chip.ts')>();
+    class Trusting extends real.StatusChip {
+      constructor(win: ConstructorParameters<typeof real.StatusChip>[0], opts: ConstructorParameters<typeof real.StatusChip>[1]) {
+        super(win, { ...opts, isTrusted: (e) => e.isTrusted || byUser.has(e) });
+      }
+    }
+    return { ...real, StatusChip: Trusting };
+  });
   const mock = await import('../../src/providers/mock.ts');
   Object.assign(mock.mockProvider, o.spec);
   await import('../../src/content/main.ts');
@@ -211,6 +234,7 @@ export function stopContent(): void {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.doUnmock('../../src/content/adapter.ts');
+  vi.doUnmock('../../src/content/chip.ts');
   document.documentElement.replaceChildren(document.createElement('head'), document.createElement('body'));
   expect(invalid).toEqual([]);
 }
@@ -272,3 +296,10 @@ const chipRoot = (): ShadowRoot | undefined => world.roots.find((r) => r.querySe
 export const chipWord = (): string | null => chipRoot()?.querySelector('.word')?.textContent ?? null;
 export const chipLine = (): string | null => chipRoot()?.querySelector('.live:not([hidden])')?.textContent ?? null;
 export const chipShown = (): boolean => chipRoot()?.host.isConnected === true;
+
+/** The user clicks the part `selector` of the chip. */
+export function userClick(selector: '.open' | '.stop'): void {
+  const e = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
+  byUser.add(e);
+  chipRoot()?.querySelector(selector)?.dispatchEvent(e);
+}

@@ -4,7 +4,7 @@
  * DevTools protocol, which sees closed shadow roots.
  */
 import type { CDPSession, Page } from '@playwright/test';
-import { test, expect, pair, openChat, openPanel, setMode } from './fixtures.ts';
+import { test, expect, pair, openChat, openPanel, openSettings, setMode } from './fixtures.ts';
 
 interface CdpNode {
   nodeId: number;
@@ -22,9 +22,8 @@ interface Chip {
   text: string;
   /** Every piece of text inside the closed shadow root. */
   all: string;
-  /** The live line after the word, and the slim line under the chip. */
+  /** The live line after the word. */
   live: string;
-  note: string;
   hostId: number;
   labelId: number;
 }
@@ -49,7 +48,7 @@ function findChip(node: CdpNode): Chip | null {
     walk(root, '');
     const found = label as CdpNode | null;
     if (found) {
-      return { text: byClass['word'] ?? '', all: texts.join(''), live: byClass['live'] ?? '', note: byClass['note'] ?? '', hostId: node.nodeId, labelId: found.nodeId };
+      return { text: byClass['word'] ?? '', all: texts.join(''), live: byClass['live'] ?? '', hostId: node.nodeId, labelId: found.nodeId };
     }
   }
   for (const c of node.children ?? []) {
@@ -87,7 +86,7 @@ test.describe('status chip', () => {
       ['waiting_approval', 'needs approval'],
       ['paused', 'paused'],
       ['running', 'working'],
-      ['done', 'idle'],
+      ['done', 'done'],
     ];
     for (const [state, word] of steps) {
       engine.send({ type: 'task_state', tab, task: 'k1', state });
@@ -116,14 +115,12 @@ test.describe('status chip', () => {
       cards: [{ id: 'a1:1:c1', call_id: 'c1', tool: 'fs.read', summary: `Read ${SECRET}`, status: 'running', reversible: false, started_at: Date.now() - 5000, progress: { done: 3, total: 10 } }],
     });
     // The page: the tool and the counts, ticking; the panel: the whole summary.
-    await expect.poll(live).toMatch(/^Running: fs\.read, 3 of 10, \d+ s$/);
+    await expect.poll(live).toMatch(/^Read a file, 3 of 10, \d+ s$/);
     const first = await live();
     await expect.poll(live, { timeout: 3000 }).not.toBe(first);
-    expect((await readChip(page))?.note).toBe('Galamay is still working on this. You can wait, or send a message: the results will follow it.');
     expect((await readChip(page))?.all).not.toContain('taxes');
-    await expect(panel.getByTestId('activity-text')).toContainText(`Running: Read ${SECRET}`);
-    await expect(panel.getByTestId('activity-note')).toBeVisible();
-    // Typing into the chat is never in its way: the chip and the line let clicks through.
+    await expect(panel.getByTestId('activity-text')).toContainText(`Read ${SECRET}`);
+    // Typing into the chat is never in its way: the chip sits at the top, away from the message box.
     await page.locator('#composer').click();
     await page.keyboard.type('my own words');
     await expect(page.locator('#composer')).toHaveValue('my own words');
@@ -140,7 +137,7 @@ test.describe('status chip', () => {
     await expect(panel.getByTestId('continue')).toHaveCount(0);
     // A pause the app explains: its words in the panel, a fixed line on the page, and Continue sends `resume`.
     engine.send({ type: 'task_state', tab, task: 'a1', state: 'paused', reason: `Could not read ${SECRET}.`, activity: { kind: 'paused', text: `Could not read ${SECRET}. Press Continue.` } });
-    await expect(panel.getByTestId('activity-text')).toHaveText(`Paused: Could not read ${SECRET}. Press Continue.`);
+    await expect(panel.getByTestId('activity-text')).toHaveText(`Could not read ${SECRET}. Press Continue.`);
     await expect.poll(live).toBe('Paused: the Galamay side panel says why.');
     await panel.getByTestId('continue').click();
     await engine.waitFor('resume', (m) => m.task === 'a1');
@@ -176,6 +173,7 @@ test.describe('status chip', () => {
     const panel = await openPanel(context, extensionId, tab);
     await panel.getByTestId('use-chat').click();
     await expect.poll(() => chipText(page)).toBe('working');
+    await openSettings(panel);
     await panel.getByTestId('stop-chat').click();
     await expect.poll(() => chipText(page)).toBe('not in use');
   });

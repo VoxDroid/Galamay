@@ -144,9 +144,12 @@ been read, the rest when the list closes. So that they are given back even if th
 panel or the browser is closed in between, the extension notes what it asked
 for, the sites included, until it has.
 
-On the chat page the extension shows a small chip with the state, and short
-lines in place of its own long messages that name the tools used. It never puts
-file names or file content into the page other than as the typed text above.
+On the chat page the extension shows a small chip with the state and how far
+the AI's to-do list is, and short lines in place of its own long messages that
+name the tools used. It never puts file names or file content into the page
+other than as the typed text above. The extension's host access covers the
+supported chat sites only; with it the side panel can read the address of a tab
+on one of them, to say that a page opened before the install must be reloaded.
 
 ## What stays on your computer
 

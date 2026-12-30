@@ -7,7 +7,7 @@
  * restart and applies at once to every open chat page.
  */
 import type { Page } from '@playwright/test';
-import { test, expect, pair, openChat, openPanel, setMode, userSends, stopServiceWorker, INSTRUCTIONS, MOCK_URL } from './fixtures.ts';
+import { test, expect, pair, openChat, openPanel, openSettings, closeSettings, setMode, userSends, stopServiceWorker, INSTRUCTIONS, MOCK_URL } from './fixtures.ts';
 import type { FakeEngine } from './fake-engine.ts';
 
 type Mock = {
@@ -40,6 +40,7 @@ test.describe('Galamay on or off', () => {
     await pair(context, extensionId, engine);
     const { page, tab } = await openChat(context, engine);
     const panel = await openPanel(context, extensionId, tab);
+    await openSettings(panel);
     await expect(panel.getByTestId('mode-every')).toBeChecked();
 
     await switchAll(panel, false);
@@ -112,6 +113,7 @@ test.describe('Galamay on or off', () => {
     expect(engine.received.slice(before).filter((m) => m.type === 'user_message')).toEqual([]);
 
     const again = await openPanel(context, extensionId, second.tab);
+    await openSettings(again);
     await expect(again.getByTestId('mode-off')).toBeChecked();
     await switchAll(again, true);
     await userSends(second.page, 'on again');
@@ -124,6 +126,7 @@ test.describe('Galamay on or off', () => {
     await pair(context, extensionId, engine);
     const { page, tab } = await openChat(context, engine);
     const panel = await openPanel(context, extensionId, tab);
+    await openSettings(panel);
     const site = panel.getByTestId('switch-site');
     await expect(site).toBeChecked();
     await site.click();
@@ -142,12 +145,14 @@ test.describe('Galamay on or off', () => {
     expect((await sent(page)).at(-1)).toBe(`${INSTRUCTIONS}\n\nsite on`);
   });
 
-  test('a new install works only when asked: a chat is left alone until "Use Galamay in this chat", then gets the block once', async ({ context, extensionId, engine }) => {
+  test('"Only when I ask": a chat is left alone until "Use Galamay in this chat", then gets the block once', async ({ context, extensionId, engine }) => {
     engine.autoInstructions = INSTRUCTIONS;
     await pair(context, extensionId, engine, 'ask');
     const { page, tab } = await openChat(context, engine);
     const panel = await openPanel(context, extensionId, tab);
+    await openSettings(panel);
     await expect(panel.getByTestId('mode-ask')).toBeChecked();
+    await closeSettings(panel);
     const before = engine.mark();
     await userSends(page, 'not chosen');
     await expect.poll(() => replies(page)).toBe(1);
@@ -161,6 +166,8 @@ test.describe('Galamay on or off', () => {
     await use.focus();
     await expect(use).toBeFocused();
     await panel.keyboard.press('Enter');
+    await expect(use).toHaveCount(0);
+    await openSettings(panel);
     await expect(panel.getByTestId('in-use')).toBeVisible();
     await userSends(page, 'now chosen');
     await engine.waitFor('user_message', (m) => m.tab === tab && m.text === 'now chosen', 10_000, before);
@@ -171,6 +178,7 @@ test.describe('Galamay on or off', () => {
 
     // Stop: the chat is the site's own again, and the app is refused in plain words.
     await panel.getByTestId('stop-chat').click();
+    await closeSettings(panel);
     await expect(panel.getByTestId('not-in-use')).toBeVisible();
     expect(await deliver(engine, { tab, task: 'a1', seq: 1, text: '[galamay results]\nafter stop' })).toMatchObject({ ok: false, error: NOT_IN_USE });
   });
@@ -182,6 +190,7 @@ test.describe('Galamay on or off', () => {
     const { page, tab } = await openChat(context, engine, `${MOCK_URL}c/chosen-one`);
     const panel = await openPanel(context, extensionId, tab);
     await panel.getByTestId('use-chat').click();
+    await openSettings(panel);
     await expect(panel.getByTestId('in-use')).toBeVisible();
     const before = engine.mark();
     await page.reload();
@@ -197,9 +206,11 @@ test.describe('Galamay on or off', () => {
     expect(engine.received.slice(before).filter((m) => m.type === 'chat_ready' || m.type === 'chat_closed')).toEqual([]);
     // Read again from a panel opened after the reload, so the panel's earlier state cannot pass for it.
     const after = await openPanel(context, extensionId, tab);
+    await openSettings(after);
     await expect(after.getByTestId('in-use')).toBeVisible();
     const second = await openChat(context, engine, page.url());
     const panel2 = await openPanel(context, extensionId, second.tab);
+    await openSettings(panel2);
     await expect(panel2.getByTestId('in-use')).toBeVisible();
     // A new chat, without an id, is not chosen.
     const fresh = await openChat(context, engine, MOCK_URL);
@@ -213,10 +224,11 @@ test.describe('Galamay on or off', () => {
     await engine.waitSession(restart);
     await engine.waitFor('chat_ready', (m) => m.tab === second.tab, 15_000, restart);
     const panel4 = await openPanel(context, extensionId, second.tab);
-    await expect(panel4.getByTestId('chat-state')).toContainText('Ready');
+    await expect(panel4.getByTestId('sidepanel')).toHaveAttribute('data-chat', 'ready');
+    await openSettings(panel4);
     await expect(panel4.getByTestId('in-use')).toBeVisible();
     const panel5 = await openPanel(context, extensionId, fresh.tab);
-    await expect(panel5.getByTestId('chat-state')).toContainText('Ready');
+    await expect(panel5.getByTestId('sidepanel')).toHaveAttribute('data-chat', 'ready');
     await expect(panel5.getByTestId('use-chat')).toBeVisible();
     await expect(panel5.getByTestId('in-use')).toHaveCount(0);
     // And Galamay works there: the next message reaches the app.
@@ -227,7 +239,9 @@ test.describe('Galamay on or off', () => {
   test('no chat button where the tab is not a supported chat page', async ({ context, extensionId, engine }) => {
     await pair(context, extensionId, engine, 'ask');
     const panel = await openPanel(context, extensionId, 999_999);
+    await openSettings(panel);
     await expect(panel.getByTestId('mode-ask')).toBeChecked();
+    await closeSettings(panel);
     await expect(panel.getByTestId('use-chat')).toHaveCount(0);
   });
 });

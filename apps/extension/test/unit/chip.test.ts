@@ -48,10 +48,10 @@ describe('status chip', () => {
     chip.dispose();
   });
 
-  it('knows exactly nine words', () => {
-    expect([...CHIP_WORDS]).toEqual(['idle', 'working', 'needs approval', 'paused', 'not sent', 'off', 'not in use', 'not connected', 'needs you', 'file waiting']);
+  it('knows exactly eleven words', () => {
+    expect([...CHIP_WORDS]).toEqual(['idle', 'working', 'needs approval', 'paused', 'not sent', 'off', 'not in use', 'not connected', 'needs you', 'file waiting', 'done', 'failed']);
     for (const w of CHIP_WORDS) expect(isChipWord(w)).toBe(true);
-    for (const w of ['', 'Idle', 'done', 'C:/Users/me/secret.txt', 42, null, undefined, { toString: () => 'idle' }]) {
+    for (const w of ['', 'Idle', 'finished', 'C:/Users/me/secret.txt', 42, null, undefined, { toString: () => 'idle' }]) {
       expect(isChipWord(w)).toBe(false);
     }
   });
@@ -73,7 +73,7 @@ describe('status chip', () => {
     expect(host.textContent).toBe('');
     expect(roots).toHaveLength(1);
     expect(roots[0]?.mode).toBe('closed');
-    expect(roots[0]?.querySelector('.chip')?.textContent).toBe('needs approval');
+    expect(roots[0]?.querySelector('.word')?.textContent).toBe('needs approval');
     chip.dispose();
   });
 
@@ -81,14 +81,14 @@ describe('status chip', () => {
     const roots = captureRoots();
     const chip = new StatusChip(window, { markUrls: { x1: 'chrome-extension://x/icons/galamay-16.png', x2: 'chrome-extension://x/icons/galamay-32.png' } });
     chip.show('idle');
-    const mark = roots[0]?.querySelector('.chip')?.firstElementChild;
+    const mark = roots[0]?.querySelector('.open')?.firstElementChild;
     expect(mark?.tagName).toBe('IMG');
     expect(mark?.getAttribute('alt')).toBe('');
     expect(mark?.getAttribute('aria-hidden')).toBe('true');
     expect([mark?.getAttribute('width'), mark?.getAttribute('height')]).toEqual(['16', '16']);
     expect(mark?.getAttribute('src')).toBe('chrome-extension://x/icons/galamay-16.png');
     expect(mark?.getAttribute('srcset')).toBe('chrome-extension://x/icons/galamay-16.png 1x, chrome-extension://x/icons/galamay-32.png 2x');
-    expect(roots[0]?.querySelector('.chip')?.textContent).toBe('idle');
+    expect(roots[0]?.querySelector('.word')?.textContent).toBe('idle');
     expect(document.querySelectorAll('img')).toHaveLength(0);
     chip.dispose();
   });
@@ -183,7 +183,7 @@ describe('status chip', () => {
     for (const bad of ['C:/Users/me/Documents/taxes.pdf', '<img src=x onerror=alert(1)>', 'needs approval ', 'paused\nsecret']) {
       expect(chip.show(bad)).toBe(false);
     }
-    expect(roots[0]?.querySelector('.chip')?.textContent).toBe('working');
+    expect(roots[0]?.querySelector('.word')?.textContent).toBe('working');
     expect(document.documentElement.textContent).not.toContain('taxes');
     chip.dispose();
   });
@@ -212,12 +212,14 @@ describe('status chip', () => {
     expect(css).toContain(`'${CHIP_FONT_FAMILY}'`);
   });
 
-  it('lets every click through: each rule that resets with `all: initial` turns pointer events off again', () => {
-    const rules = chipStyles().replace(/\/\*[\s\S]*?\*\//g, '').match(/[^{}]+\{[^{}]*all: initial[^{}]*\}/g) ?? [];
-    expect(rules.map((r) => r.trim().split(/\s*\{/)[0])).toEqual([':host', '.chip', '.mark', '.glyph', '.word', '.live', '.note']);
-    for (const rule of rules) expect(rule).toMatch(/pointer-events: none/);
-    // The glyph and the word take the status colour back after the reset.
-    for (const part of ['.glyph', '.word']) expect(rules.find((r) => r.trim().startsWith(`${part} {`))).toMatch(/color: inherit/);
+  it('takes the pointer on the chip alone: the host lets every click through', () => {
+    const css = chipStyles().replace(/\/\*[\s\S]*?\*\//g, '');
+    expect(/:host \{[^}]*\}/.exec(css)?.[0]).toContain('pointer-events: none !important;');
+    expect(/\n\.chip \{[^}]*all: initial[^}]*\}/.exec(css)?.[0]).toContain('pointer-events: auto;');
+    // Only the chip turns it on again.
+    expect(css.match(/pointer-events: auto/g)).toHaveLength(1);
+    // Every part that resets with `all: initial` takes the status colour back.
+    for (const part of ['.glyph', '.word', '.count', '.live']) expect(css).toMatch(new RegExp(`\\${part} \\{[^}]*color: inherit`));
   });
 
   it('draws the glyph and the word of each state, with its palette', () => {
@@ -231,10 +233,10 @@ describe('status chip', () => {
       expect(el?.getAttribute('data-palette')).toBe(CHIP_LOOK[w].palette);
       expect(d).toBe(CHIP_GLYPHS[CHIP_LOOK[w].glyph]);
       expect(el?.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
-      expect(el?.textContent).toBe(w);
+      expect(el?.querySelector('.word')?.textContent).toBe(w);
       seen.add(d);
     }
-    expect(seen.size).toBe(5);
+    expect(seen.size).toBe(6);
     chip.dispose();
   });
 

@@ -37,7 +37,7 @@ test.describe('the site probe', () => {
       chat_id: 0,
     });
     const panel = await openPanel(context, extensionId, tab);
-    await expect(panel.getByTestId('chat-state')).toBeVisible();
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-chat', 'ready');
     await expect(panel.getByTestId('probe-problem')).toHaveCount(0);
   });
 

@@ -4,13 +4,14 @@
  * translated words.
  */
 import type { Found, LinkStatus } from '../../background/link.ts';
-import type { AdapterState, CallPreview, Card, CardStatus, ChatLimits, EffectOp, Risk, TaskState, ToolGroup } from '../../shared/protocol.ts';
+import type { AdapterState, CallPreview, Card, CardStatus, ChatLimits, EffectOp, ProcessEnd, ProcessEntry, TaskState, ToolGroup } from '../../shared/protocol.ts';
 import type { GlyphName } from '../../generated/glyphs.ts';
 import { NEEDS_YOU_WORDS } from '../../shared/activity.ts';
 import { pairFailureWords, type PairFailure } from '../../shared/pairing-words.ts';
 import { toolWords } from '../../shared/tool-words.ts';
 import type { AppSettings, ApprovalView, NoticeKind, PageNote, PageProblem, SentAnswer, Withdrawn } from '../../shared/internal.ts';
 import { proseParts } from './visible.ts';
+import { linkNeedsPairing } from '../../shared/link-need.ts';
 import { language, num, say, tr, trKey, trn } from '../../generated/i18n/tr.ts';
 
 /**
@@ -75,20 +76,16 @@ export function noticeAlertKind(kind: NoticeKind): AlertKind {
   }
 }
 
-const retry = (ms: number): string => tr('Trying again in {seconds} s.', { seconds: Math.ceil(ms / 1000) });
-
-/** What else the last search found, when the paired app was not among it. */
 /**
  * An app that is paired with another browser refuses the connection before
- * any message, which looks the same from here as no app at all.
+ * any message, which looks the same from here as no app at all. Said under
+ * "Still not connecting?".
  */
-const OTHER_BROWSER = tr('If it is, it may be paired with another browser since: its Home screen says so. Then unpair there and pair this browser again.');
+export const OTHER_BROWSER = tr('If it is running, it may be paired with another browser since: its Home screen says so. Then unpair there and pair this browser again.');
 
-/** Whole sentences, to stand after another one; empty when nothing more was found. */
-function foundText(found: Found): string {
+/** What else the last search found: a whole sentence, to stand after another one. */
+function foundText(found: Exclude<Found, 'nothing'>): string {
   switch (found) {
-    case 'nothing':
-      return '';
     case 'other_app':
       return tr('A Galamay app answered, but not the one this browser is paired with. If you removed the pairing in the app, pair again.');
     case 'needs_update':
@@ -105,15 +102,7 @@ const sentences = (...parts: string[]): string => parts.filter((p) => p !== '').
  */
 export const NOT_CONFIRMED = tr('Pairing not confirmed yet.');
 
-/** The link can only work once this browser is paired (again): the status line offers "Pair with the app". */
-export function linkNeedsPairing(s: LinkStatus): boolean {
-  return (
-    s.kind === 'not_paired' ||
-    s.kind === 'old_pairing' ||
-    s.kind === 'pairing_failed' ||
-    ((s.kind === 'app_not_found' || s.kind === 'disconnected') && s.found === 'other_app')
-  );
-}
+export { linkNeedsPairing };
 
 export function linkStatusText(s: LinkStatus): string {
   switch (s.kind) {
@@ -127,12 +116,10 @@ export function linkStatusText(s: LinkStatus): string {
       return tr('Pairing…');
     case 'connected':
       return s.appVersion ? tr('Connected to the Galamay app (version {version}).', { version: s.appVersion }) : tr('Connected to the Galamay app.');
+    // One line and one thing to do; the next try comes by itself.
     case 'app_not_found':
-      return s.unconfirmed
-        ? sentences(NOT_CONFIRMED, tr('The Galamay app was not found. Is it running?'), foundText(s.found), retry(s.retryInMs))
-        : sentences(tr('The paired Galamay app was not found. Is it running?'), s.found === 'nothing' ? OTHER_BROWSER : foundText(s.found), retry(s.retryInMs));
     case 'disconnected':
-      return sentences(s.unconfirmed ? NOT_CONFIRMED : '', tr('Lost the connection to the Galamay app.'), foundText(s.found), retry(s.retryInMs));
+      return sentences(s.unconfirmed ? NOT_CONFIRMED : '', s.found === 'nothing' ? tr('Open the Galamay app.') : foundText(s.found));
     case 'pairing_failed':
       return tr('Pairing failed: {why}', { why: pairFailureText(s.reason, s.message, s.cause) });
   }
@@ -421,14 +408,17 @@ export const OP_WORDS: Record<EffectOp, string> = {
   call: tr('Use a tool of a connected server:'),
 };
 
-/** What a call risks, in words. */
-export const RISK_WORDS: Record<Risk, string> = {
-  write: tr('Creates or moves files'),
-  overwrite: tr("Replaces a file's content"),
-  delete: tr("Deletes (moves to Galamay's trash)"),
-  run: tr('Runs a command (Galamay cannot undo it)'),
-  external: tr('Uses a tool of a connected server (Galamay cannot undo it)'),
-};
+/**
+ * Whether a call's summary says more than the rest of its request. It does
+ * not for a folder made, or a file copied, moved or deleted (the list of
+ * what will change names it all) or a command (its line is shown). Every other
+ * summary stays: for a commit, a tool of a server and more it is the only
+ * place that names what the call does.
+ */
+export function saysMore(call: CallPreview): boolean {
+  if (call.command !== undefined && (call.tool === 'proc.run' || call.tool === 'proc.shell')) return false;
+  return !(/^fs\.(mkdir|copy|move|delete)$/.test(call.tool) && call.effects.length > 0);
+}
 
 /**
  * Calls that show the user what only the Galamay app may show (the text on the
@@ -621,4 +611,16 @@ export function limitsWords(l: ChatLimits): { name: string; line: string; off: s
     case 'full':
       return { name: tr('Full access'), line: tr('Everything your folders, commands and approval mode allow. You change this in the Galamay app.'), off };
   }
+}
+
+/**
+ * How an ended process ended. An older app sends no `ended`: its words are
+ * read then, and only what clearly failed is a failure.
+ */
+export function processEnd(p: Pick<ProcessEntry, 'state' | 'ended'>): ProcessEnd {
+  if (p.ended !== undefined) return p.ended;
+  if (p.state.startsWith('could not start')) return 'failed';
+  const code = /^exited with code (-?\d+)$/.exec(p.state)?.[1];
+  if (code !== undefined) return code === '0' ? 'ok' : 'failed';
+  return 'stopped';
 }

@@ -90,6 +90,9 @@ describe('a result for the chat', () => {
     await pass();
     p.say(hello(1));
     await pass();
+    const settings = await openPanel();
+    settings.say({ k: 'mode', mode: 'ask' });
+    await pass(200);
     const notUsed = send(1);
     await pass(50);
     expect(answerTo(notUsed)).toMatchObject({ ok: false, error: NOT_IN_USE });

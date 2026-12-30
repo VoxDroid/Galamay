@@ -16,8 +16,8 @@ test.describe('OpenRouter', () => {
     await pair(context, extensionId, engine);
     const { page, tab } = await open(context, engine, `${ORIGIN}/chat`);
     const panel = await openPanel(context, extensionId, tab);
-    await expect(panel.getByTestId('chat-state')).toHaveAttribute('data-state', 'ready');
-    await expect(panel.getByTestId('chat-state')).toContainText('OpenRouter');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-chat', 'ready');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-site', 'openrouter');
     await page.goto(`${ORIGIN}/models`);
     await expect(panel.getByTestId('page-problem')).toHaveText('Not a chat page of this site. Open a chat to use Galamay here.');
   });
@@ -62,7 +62,7 @@ test.describe('OpenRouter', () => {
       });
     }, ROOM);
     const panel = await openPanel(context, extensionId, tab);
-    await expect(panel.getByTestId('chat-state')).toHaveAttribute('data-state', 'ready');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-chat', 'ready');
 
     await page.locator('textarea[data-testid="composer-input"]').fill('List my downloads');
     await page.keyboard.press('Enter');

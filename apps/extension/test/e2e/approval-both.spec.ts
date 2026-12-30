@@ -111,7 +111,7 @@ test.describe('an approval shown in the app and in the side panel', () => {
     const again = engine.mark();
     await engine.start();
     await engine.waitSession(again);
-    await expect(panel.getByTestId('link-status')).toHaveAttribute('data-kind', 'connected');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-link', 'connected');
     await panel.waitForTimeout(500);
     await expect(panel.getByTestId('task-error')).toHaveCount(0);
     await expect(panel.getByTestId('notice')).toHaveCount(0);

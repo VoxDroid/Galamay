@@ -5,7 +5,7 @@
  * Galamay's instructions again".
  */
 import type { Page } from '@playwright/test';
-import { test, expect, pair, openChat, openPanel, userSends, INSTRUCTIONS } from './fixtures.ts';
+import { test, expect, pair, openChat, openPanel, openSettings, closeSettings, userSends, INSTRUCTIONS } from './fixtures.ts';
 
 interface Mock {
   mockChat: { sent(): string[] };
@@ -89,11 +89,12 @@ test.describe('the side panel, second round', () => {
     await expect.poll(badge).toBe('');
   });
 
-  test('the Pairing link is always in the header and opens the pairing page', async ({ context, extensionId, engine }) => {
+  test('the Pairing link is in the settings and opens the pairing page', async ({ context, extensionId, engine }) => {
     await pair(context, extensionId, engine);
     const { tab } = await openChat(context, engine);
     const panel = await openPanel(context, extensionId, tab);
     const opened = context.waitForEvent('page');
+    await openSettings(panel);
     await panel.getByTestId('open-pairing').click();
     const page = await opened;
     await expect(page).toHaveURL(new RegExp(`chrome-extension://${extensionId}/.*pair`));
@@ -108,7 +109,7 @@ test.describe('the side panel, second round', () => {
     await engine.waitFor('assistant_done', (m) => m.turn === 1);
     await userSends(page, 'two');
     await engine.waitFor('assistant_done', (m) => m.turn === 2);
-    await panel.getByTestId('more-settings').locator('> summary').click();
+    await openSettings(panel);
     await panel.getByTestId('instructions-again').click();
     await expect(panel.getByTestId('instructions-again-note')).toBeVisible();
     await page.waitForTimeout(200);
@@ -129,8 +130,11 @@ test.describe('the side panel, second round', () => {
     const { tab } = await openChat(context, engine);
     const panel = await openPanel(context, extensionId, tab);
     await expect(panel.getByTestId('not-in-use')).toBeVisible();
+    await openSettings(panel);
     await expect(panel.getByTestId('instructions-again')).toHaveCount(0);
+    await closeSettings(panel);
     await panel.getByTestId('use-chat').click();
+    await openSettings(panel);
     await expect(panel.getByTestId('instructions-again')).toHaveCount(1);
   });
 });

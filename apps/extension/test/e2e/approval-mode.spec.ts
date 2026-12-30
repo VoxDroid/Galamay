@@ -26,29 +26,28 @@ test.describe('what a chat may do', () => {
 });
 
 test.describe('the approval mode', () => {
-  test('shows the mode the app names; Bypass carries a warning; the panel can only step it down', async ({ context, extensionId, engine }) => {
+  test('shows the mode the app names, with one button to Manual and none up', async ({ context, extensionId, engine }) => {
     engine.approvalMode = 'bypass';
     await pair(context, extensionId, engine);
     const { tab } = await openChat(context, engine);
     const panel = await openPanel(context, extensionId, tab);
     const row = panel.getByTestId('approval-mode');
     await expect(row).toHaveAttribute('data-mode', 'bypass');
-    await expect(panel.getByTestId('mode-warning')).toHaveAttribute('data-level', 'bypass');
+    await expect(panel.getByTestId('approval-mode-name')).toHaveText('Bypass');
     await expect(panel.getByTestId('mode-lower-manual')).toBeEnabled();
 
     const before = engine.mark();
-    await panel.getByTestId('mode-lower-accept_edits').click();
+    await panel.getByTestId('mode-lower-manual').click();
     const asked = await engine.waitFor('set_mode', () => true, 10_000, before);
-    expect(asked.mode).toBe('accept_edits');
-    await expect(row).toHaveAttribute('data-mode', 'accept_edits');
-    await expect(panel.getByTestId('mode-warning')).toHaveCount(0);
-    await expect(panel.getByTestId('mode-lower-auto')).toHaveCount(0);
-    await expect(panel.getByTestId('mode-raise-note')).toContainText('change the approval mode in the Galamay app');
+    expect(asked.mode).toBe('manual');
+    await expect(row).toHaveAttribute('data-mode', 'manual');
+    await expect(panel.getByTestId('mode-lower-manual')).toHaveCount(0);
+    await expect(panel.getByTestId('mode-raise-note')).toHaveText('Turn it back on in the Galamay app.');
 
     // Raised in the app: the panel follows.
     engine.setModeInApp('auto');
     await expect(row).toHaveAttribute('data-mode', 'auto');
-    await expect(panel.getByTestId('mode-warning')).toHaveAttribute('data-level', 'auto');
+    await expect(panel.getByTestId('mode-raise-note')).toHaveCount(0);
   });
 
   test('a request the mode decides while it waits leaves the panel with no stale buttons and no false label', async ({ context, extensionId, engine }) => {
@@ -104,13 +103,13 @@ test.describe('the approval mode', () => {
     await expect(panel.getByTestId('approval-call')).toHaveCount(1);
 
     const before = engine.mark();
-    await panel.getByTestId('mode-lower-accept_edits').click();
+    await panel.getByTestId('mode-lower-manual').click();
     await engine.waitFor('set_mode', () => true, 10_000, before);
-    // mode, then cards, then the request with the call taken back.
-    await expect(panel.getByTestId('approval-mode')).toHaveAttribute('data-mode', 'accept_edits');
-    await expect(panel.getByTestId('approval-call')).toHaveCount(2);
+    // mode, then cards, then the request with the calls taken back.
+    await expect(panel.getByTestId('approval-mode')).toHaveAttribute('data-mode', 'manual');
+    await expect(panel.getByTestId('approval-call')).toHaveCount(3);
     await expect(panel.locator('[data-testid="approval-call"][data-call-id="c2"]')).toHaveCount(1);
-    await expect(panel.locator('[data-card-id="m2:1:c1"]').getByTestId('card-by-mode')).toHaveText('Allowed without asking: the approval mode is Accept edits.');
+    await expect(panel.locator('[data-card-id="m2:1:c1"]').getByTestId('card-by-mode')).toHaveCount(0);
     await expect(panel.locator('[data-card-id="m2:1:c2"]').getByTestId('card-by-mode')).toHaveCount(0);
   });
 
