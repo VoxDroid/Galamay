@@ -971,17 +971,17 @@ impl AppCore {
     /// nothing is started.
     pub async fn detect_programs(&self) -> Result<HashMap<String, bool>, AppError> {
         let engine = self.engine().await?;
-        let mut on_path = Vec::new();
+        let mut looked = Vec::new();
         for name in detect::PROGRAMS {
-            if engine.find_program(name).await?.is_some() {
-                on_path.push(name);
-            }
+            // Only a hint: a look-up that fails reads as not there.
+            let there = matches!(engine.find_program(name).await, Ok(Some(_)));
+            looked.push((name, there));
         }
         Ok(detect::Look {
             os: detect::Os::this(),
             var: &|name| std::env::var_os(name),
             root: Path::new("/"),
-            on_path: &|name| on_path.contains(&name),
+            on_path: &|name| looked.contains(&(name, true)),
         }
         .programs())
     }
