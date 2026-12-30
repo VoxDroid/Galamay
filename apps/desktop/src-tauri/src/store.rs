@@ -262,6 +262,8 @@ impl PrefsFile {
             } else {
                 p.prefs.open_offered = true;
             }
+            // The engine makes the data folder only after this.
+            let _ = fs::create_dir_all(dir);
             p.save();
             // Nothing the user set.
             p.unsaved = false;
@@ -388,6 +390,19 @@ mod tests {
         PrefsFile::open(d.path());
         fs::write(d.path().join("journal.db"), b"").unwrap();
         assert_eq!(PrefsFile::open(d.path()).prefs.language, None);
+    }
+
+    #[test]
+    fn a_new_installation_is_recorded_before_its_data_folder_is_made() {
+        let d = tempfile::tempdir().unwrap();
+        let data = d.path().join("app").join("engine");
+        assert!(PrefsFile::open(&data).prefs.open_offered);
+        // The engine makes its journal there, and the next start reads the
+        // same installation.
+        fs::write(data.join("journal.db"), b"").unwrap();
+        let p = PrefsFile::open(&data);
+        assert!(p.prefs.open_offered);
+        assert_eq!(p.prefs.language, None);
     }
 
     #[test]
