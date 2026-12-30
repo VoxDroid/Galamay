@@ -30,7 +30,7 @@ provider's own privacy terms apply to it. It is:
   offset (a setting in the desktop app can leave it out), and short news of
   the AI's processes in that chat.
 
-**Values that look like secrets.** Before results go out, Galamay masks values that look like secrets in them: private key blocks, well-known token shapes (cloud, GitHub, Slack and similar), values assigned to names such as `PASSWORD`, `TOKEN` or `API_KEY`, and passwords inside URLs. It does this by pattern, as best it can, so it will miss secrets that have another shape and may mask text that is not secret. It does not change your files, and what Galamay keeps on your computer is not masked. You can turn it off under Settings, Privacy and web; then the text goes out as it is.
+**Values that look like secrets.** Before results go out, Galamay masks values that look like secrets in them: private key blocks, well-known token shapes (cloud, GitHub, Slack and similar), values assigned to names such as `PASSWORD`, `TOKEN` or `API_KEY`, and passwords inside URLs. It does this by pattern, as best it can, so it will miss secrets that have another shape and may mask text that is not secret. It does not change your files, and what Galamay keeps on your computer is not masked. You can turn it off under Settings, Permissions; then the text goes out as it is.
 
 In this text your home folder is written as `~`: `C:\Users\you\Documents`
 goes out as `~/Documents`, so the provider is not told your account name

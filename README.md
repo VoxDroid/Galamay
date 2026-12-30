@@ -151,7 +151,7 @@ English were translated by a computer and not checked by native speakers.
 | **Git** | Status, differences, log, commits, which ask in every mode but Bypass, and a separate worktree for a task |
 | **Hooks** | A program of yours that runs before or after a tool: before, it can stop the call (other chats wait meanwhile); after, it can add a note. It can never allow anything. |
 | **Other programs** | Blender, Roblox Studio, a web browser, GitHub, Figma and more through tool servers (MCP): the Tools page has the steps for each, and takes any other server too |
-| **For other programs** | An editor, a desktop chat app or an agent in a terminal that speaks MCP can use Galamay's file and command tools, with the same folders, approvals, History and Undo. Off by default: Settings, For developers. |
+| **For other programs** | An editor, a desktop chat app or an agent in a terminal that speaks MCP can use Galamay's file and command tools, with the same folders, approvals, History and Undo. Off by default: Settings, Advanced. |
 | **The web** | Web search, web pages and web requests, files attached to the chat, and "Attach a page" in the side panel for pages you have open |
 | **A second chat** | The AI in one chat can ask the AI in another open chat for part of the work and gets the answer back. Off until you allow it for both chats; you see the text before it goes, except in Bypass, and the second chat may do no more than the first. |
 | **While you are away** | Messages sent into an open chat at a set time, and word to the AI when a command it left running ends. Off until you set them, never in Bypass, with a daily limit. Chat sites count these like your own messages, and some do not allow automatic use. |
