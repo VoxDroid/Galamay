@@ -317,6 +317,8 @@
   {"key": "Galamay is already at it."},
   {"key": "Galamay is quitting."},
   {"key": "Galamay may not be allowed to record the screen: allow it in System Settings, under Privacy and Security, Screen Recording, then quit Galamay and start it again", "note": "System Settings etc. are macOS names"},
+  {"key": "Galamay no longer asks, but commands could not be turned on in {folders}. You can switch them on in Folders."},
+  {"key": "Galamay no longer asks, but commands could not be turned on. You can switch them on in Folders."},
   {"key": "Galamay no longer holds that file, or the offset is not the start of a part."},
   {"key": "Galamay runs with administrator rights, so it runs no commands. Start Galamay normally."},
   {"key": "Galamay runs with administrator rights, so it runs no commands: every command would get those rights too. Start Galamay normally."},

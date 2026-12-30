@@ -1091,8 +1091,13 @@ impl AppCore {
         let now = engine.set_mode(ApprovalMode::Bypass).await?;
         self.dismiss_open_offer();
         let mut failed = Vec::new();
-        // An engine that just took the mode has its list of folders.
-        for s in engine.scopes().await.unwrap_or_default() {
+        let scopes = engine.scopes().await.map_err(|_| {
+            AppError::Failed(
+                "Galamay no longer asks, but commands could not be turned on. You can switch them on in Folders."
+                    .into(),
+            )
+        })?;
+        for s in scopes {
             if s.access == Access::ReadWrite
                 && !s.commands
                 && Path::new(&s.path).is_dir()

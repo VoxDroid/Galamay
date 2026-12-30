@@ -87,6 +87,21 @@ async fn a_new_copy_does_not_ask_and_is_never_offered_it() {
     again.shutdown().await;
 }
 
+/// The program gives a folder that no first start has made yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_copy_whose_data_folder_is_not_there_yet_stays_new() {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("app").join("engine");
+    for _ in 0..2 {
+        let core = product(&data).await;
+        assert_eq!(mode(&core).await, ApprovalMode::Bypass);
+        let snap = core.snapshot().await;
+        assert!(!snap.open_offer);
+        assert_eq!(core.language(), None);
+        core.shutdown().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_copy_set_up_before_is_offered_once_and_yes_turns_commands_on() {
     let data = used();
@@ -149,6 +164,30 @@ async fn a_folder_where_commands_cannot_go_on_does_not_stop_the_others() {
     assert!(commands(&old, "kept").await);
     assert!(!offered(&old).await);
     old.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn folders_that_cannot_be_listed_are_said_and_not_taken_for_none() {
+    let data = used();
+    let core = product(data.path()).await;
+    let under = std::fs::canonicalize(data.path()).unwrap();
+    let refused = galamay_node::fault::arm(
+        "node.scopes",
+        &under,
+        0,
+        std::io::ErrorKind::PermissionDenied,
+    );
+    let failed = core.take_open_defaults().await.unwrap_err();
+    assert_eq!(refused.fired(), 1);
+    let AppError::Failed(why) = &failed else {
+        panic!("{failed:?}")
+    };
+    assert!(why.ends_with("You can switch them on in Folders."), "{why}");
+    // The mode was taken, and the offer is answered.
+    assert_eq!(mode(&core).await, ApprovalMode::Bypass);
+    drop(refused);
+    assert!(!offered(&core).await);
+    core.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

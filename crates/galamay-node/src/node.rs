@@ -535,6 +535,8 @@ impl Node {
     pub fn scopes(&self) -> Result<Vec<Scope>, NodeError> {
         let mut inner = self.lock()?;
         inner.apply_scope_renames()?;
+        crate::fault::at("node.scopes", &inner.data_dir)
+            .map_err(|e| data_err(&inner.data_dir, &e))?;
         let mut v: Vec<Scope> = inner
             .scopes
             .iter()
