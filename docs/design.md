@@ -198,7 +198,7 @@ Weights: `--gm-weight-regular` 400, `--gm-weight-strong` 600, `--gm-weight-displ
 
 `--gm-spine-color` defaults to `var(--gm-status-waiting-mark)` in `tokens.css`. A card sets it to the `-mark` token of its current status, as in the last line.
 
-**Elevation.** Prints don't float, so nothing has a blurred shadow. There are two levels. **Flat** (the default): separate things by surface tone (`--gm-bg`, `--gm-surface`, `--gm-sunk`) and hairlines. **Raised** is only for the approval prompt, the desktop app's approval band, confirmations, notices and the folder-grant panel: `box-shadow: var(--gm-elev-raised)`, a hard plate offset 3 px down, like a second print pass. Its value is `0 3px 0 0 rgba(28, 18, 20, 0.18)` in light and `0 3px 0 0 rgba(0, 0, 0, 0.55)` in dark.
+**Elevation.** Prints don't float, so nothing has a blurred shadow. There are two levels. **Flat** (the default): separate things by surface tone (`--gm-bg`, `--gm-surface`, `--gm-sunk`) and hairlines. **Raised** is only for the approval prompt, the desktop app's approval band, confirmations, notices and the line that asks about a dropped folder: `box-shadow: var(--gm-elev-raised)`, a hard plate offset 3 px down, like a second print pass. Its value is `0 3px 0 0 rgba(28, 18, 20, 0.18)` in light and `0 3px 0 0 rgba(0, 0, 0, 0.55)` in dark.
 
 ## Motion
 
@@ -364,7 +364,7 @@ A question that stops the user, such as what closing the window should do, is a 
 - Keeping the answer is a separate choice that is never pre-selected: an unticked box ("Remember my choice and stop asking"), which says where the choice can be changed later.
 - Every answer kept across restarts has a control in Settings, the last place of the menu, so nothing the user chose once is out of reach.
 
-The same way back holds for the smaller questions in the desktop app (an inline confirmation, the folder grant panel): Escape, while the focus is in the question, is the same as its Cancel, and the focus then goes back to the button that asked. A question that opens takes the focus on its safe choice, or on its first choice when nothing is chosen yet.
+The same way back holds for the smaller questions in the desktop app (an inline confirmation, the line that asks about a dropped folder): Escape, while the focus is in the question, is the same as its Cancel, and the focus then goes back to the button that asked. A question that opens takes the focus on its safe choice, or on its first choice when nothing is chosen yet.
 
 ### Copy
 

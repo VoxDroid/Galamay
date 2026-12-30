@@ -19,7 +19,7 @@ import ContentView from '../../src/lib/components/ContentView.svelte';
 import { ARM_DELAY_MS } from '../../src/lib/approval.ts';
 import { AppFailure } from '../../src/lib/backend.ts';
 import type { CallPreview, ServerStatus, SignInPlan } from '../../src/lib/types.ts';
-import { PATH_SHOWN_WHOLE, portsText } from '../../src/lib/text.ts';
+import { PATH_SHOWN_WHOLE } from '../../src/lib/text.ts';
 import type { AppState } from '../../src/lib/state.svelte.ts';
 import type { AllowedBy, CommandPreview, PendingApproval } from '../../src/lib/types.ts';
 import { observed, showAll } from './setup.ts';
@@ -495,44 +495,6 @@ describe('Approvals', () => {
 });
 
 describe('Folders', () => {
-  it('asks for the access with nothing chosen, then grants exactly that', async () => {
-    const { app, backend } = await started();
-    const { target } = render(FoldersScreen, { app });
-    expect(byTestId(target, 'no-folders')).toBeTruthy();
-    const input = byTestId<HTMLInputElement>(target, 'typed-path');
-    input.value = '  C:/Users/me/Projects  ';
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    click(byTestId(target, 'typed-next'));
-    const panel = byTestId(target, 'grant-panel');
-    const radios = [...panel.querySelectorAll<HTMLInputElement>('input[type=radio]')];
-    expect(radios.map((r) => r.checked)).toEqual([false, false]);
-    const grant = byTestId(target, 'grant');
-    expect(isDisabled(grant)).toBe(true);
-    expect(grant.textContent).toBe('Choose the access first');
-    radios[0]?.click();
-    flushSync();
-    expect(byTestId(target, 'grant').textContent).toBe('Grant read only');
-    click(byTestId(target, 'grant'));
-    await settle();
-    expect(backend.addFolder).toHaveBeenCalledWith('C:/Users/me/Projects', 'read');
-  });
-
-  it('puts the focus on the first choice, and Escape closes the panel back to the button', async () => {
-    const { app, backend } = await started();
-    const { target } = render(FoldersScreen, { app });
-    const input = byTestId<HTMLInputElement>(target, 'typed-path');
-    input.value = 'C:/Users/me/Projects';
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    click(byTestId(target, 'typed-next'));
-    const first = byTestId(target, 'grant-panel').querySelector('input[type=radio]');
-    expect(document.activeElement).toBe(first);
-    first?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    await settle();
-    expect(target.querySelector('[data-testid="grant-panel"]')).toBeNull();
-    expect(document.activeElement).toBe(byTestId(target, 'pick-folder'));
-    expect(backend.addFolder).not.toHaveBeenCalled();
-  });
-
   it('copies a granted folder path', async () => {
     const written = fakeClipboard();
     const { app } = await started(snapshot({ scopes: [scope({ path: '/home/me/Projects' })] }));
@@ -540,78 +502,6 @@ describe('Folders', () => {
     click(byTestId(target, 'folder-copy'));
     await settle();
     expect(written).toEqual(['/home/me/Projects']);
-  });
-
-  it('gives the focus back to Allow changes when that question is cancelled', async () => {
-    const { app } = await started(snapshot({ scopes: [scope({ path: '/home/me/Projects', access: 'read' })] }));
-    const { target } = render(FoldersScreen, { app });
-    click(byTestId(target, 'allow-changes'));
-    click(buttonByText(target, 'Cancel'));
-    await settle();
-    expect(document.activeElement).toBe(byTestId(target, 'allow-changes'));
-  });
-
-  it('explains an empty location instead of sending it', async () => {
-    const { app, backend } = await started();
-    const { target } = render(FoldersScreen, { app });
-    click(byTestId(target, 'typed-next'));
-    expect(byTestId(target, 'folders-error').textContent).toContain('Type the location of a folder first');
-    expect(backend.addFolder).not.toHaveBeenCalled();
-  });
-
-  it('shows the engine refusing a sensitive folder in plain words', async () => {
-    const { app, backend } = await started();
-    backend.addFolder.mockRejectedValue({ code: 'refused', message: 'That folder holds keys or passwords, so it cannot be granted.' });
-    const { target } = render(FoldersScreen, { app });
-    const input = byTestId<HTMLInputElement>(target, 'typed-path');
-    input.value = 'C:/Users/me/.ssh';
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    click(byTestId(target, 'typed-next'));
-    byTestId(target, 'grant-panel').querySelector<HTMLInputElement>('input[value=read]')?.click();
-    flushSync();
-    click(byTestId(target, 'grant'));
-    await settle();
-    expect(byTestId(target, 'folders-error').textContent).toContain('cannot be granted');
-  });
-
-  it('lists folders, marks missing ones, and asks before allowing changes', async () => {
-    const { app, backend } = await started(
-      snapshot({ scopes: [scope({ path: 'C:/Users/me/Gone', exists: false }), scope({ path: 'C:/Users/me/Docs' })] }),
-    );
-    const { target } = render(FoldersScreen, { app });
-    const rows = allByTestId(target, 'folder-row');
-    expect(rows).toHaveLength(2);
-    expect(byTestId(rows[0] as HTMLElement, 'folder-missing').textContent).toContain('Missing.');
-    expect(rows[0]?.textContent).not.toContain('Allow changes');
-    click(buttonByText(rows[1] as HTMLElement, 'Allow changes'));
-    expect(backend.setFolderAccess).not.toHaveBeenCalled();
-    click(buttonByText(target, 'Change to read and write'));
-    await settle();
-    expect(backend.setFolderAccess).toHaveBeenCalledWith('C:/Users/me/Docs', 'read_write');
-  });
-
-  it('removes a folder after asking, with what the engine says it changes, before and after', async () => {
-    const { app, backend } = await started(snapshot({ scopes: [scope()] }));
-    backend.folderRemoval
-      .mockResolvedValueOnce({ changes: [{}], message: String.raw`C:\Users\me\Downloads becomes writable through C:\Users\me.` })
-      .mockResolvedValueOnce({ changes: [{}], message: 'Before.' });
-    backend.removeFolder.mockResolvedValueOnce({ changes: [{}], message: String.raw`Galamay can still read and change it through C:\Users\me.` });
-    const { target } = render(FoldersScreen, { app });
-    click(byTestId(target, 'remove-folder'));
-    await settle();
-    expect(backend.folderRemoval).toHaveBeenCalledWith('C:/Users/me/Downloads');
-    expect(backend.removeFolder).not.toHaveBeenCalled();
-    expect(byTestId(target, 'remove-preview').textContent).toContain('becomes writable through');
-    click(buttonByText(target, 'Cancel'));
-    await settle();
-    expect(document.activeElement).toBe(byTestId(target, 'remove-folder'));
-    expect(backend.removeFolder).not.toHaveBeenCalled();
-    click(byTestId(target, 'remove-folder'));
-    await settle();
-    click(byTestId(target, 'remove-confirm-yes'));
-    await settle();
-    expect(backend.removeFolder).toHaveBeenCalledWith('C:/Users/me/Downloads');
-    expect(target.textContent).toContain('Galamay can still read and change it through');
   });
 
   it('shows a hostile granted path as text', async () => {
@@ -955,9 +845,6 @@ describe('History', () => {
     expect(rows[0]?.textContent).toContain('stopped');
     expect(rows[1]?.querySelector('[data-testid="history-reason"]')).toBeNull();
     expect(rows[2]?.textContent).toContain('No request was recorded');
-    click(rows[0]?.querySelector('.row-btn') as HTMLElement);
-    await settle();
-    expect(target.textContent).toContain('This task was stopped.');
   });
 
   it('says when there is nothing yet', async () => {
@@ -1260,28 +1147,6 @@ describe('Paths on Windows', () => {
     expect(backend.removeFolder).toHaveBeenCalledWith('C:/Users/me/Downloads');
   });
 
-  it('suggests a folder as this system writes them', async () => {
-    const { app } = await started(snapshot({ path_style: 'posix' }));
-    const { target } = render(FoldersScreen, { app });
-    expect(byTestId<HTMLInputElement>(target, 'typed-path').placeholder).toBe('/home/you/Documents');
-  });
-
-  it('grants a typed path as typed, and shows it with backslashes', async () => {
-    const { app, backend } = await started(snapshot({ path_style: 'windows' }));
-    const { target } = render(FoldersScreen, { app });
-    expect(byTestId<HTMLInputElement>(target, 'typed-path').placeholder).toBe(win('C:/Users/you/Documents'));
-    const input = byTestId<HTMLInputElement>(target, 'typed-path');
-    input.value = 'D:/Work/Projects';
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    click(byTestId(target, 'typed-next'));
-    expect(byTestId(target, 'grant-panel').textContent).toContain(win('D:/Work/Projects'));
-    byTestId(target, 'grant-panel').querySelector<HTMLInputElement>('input[value=read]')?.click();
-    flushSync();
-    click(byTestId(target, 'grant'));
-    await settle();
-    expect(backend.addFolder).toHaveBeenCalledWith('D:/Work/Projects', 'read');
-  });
-
   it('shows the steps of a task and their summaries with backslashes', async () => {
     vi.useRealTimers();
     const { app, backend } = await started(snapshot({ path_style: 'windows', history: [row({ task: T1 })] }));
@@ -1319,18 +1184,6 @@ describe('Paths on Windows', () => {
     const summary = byTestId(target, 'step').querySelector('.summary')?.textContent ?? '';
     expect(summary).toContain(`Delete ${win('C:/Users/me/')}`);
     expect(summary).not.toContain('C:/');
-  });
-
-  it('shows a folder the user typed escaped and marked as the engine would show it', async () => {
-    const { app } = await started(snapshot({ path_style: 'windows' }));
-    const { target } = render(FoldersScreen, { app });
-    const input = byTestId<HTMLInputElement>(target, 'typed-path');
-    input.value = `D:/Work/a${String.fromCharCode(0xd800)}b\u{202E}c`;
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    click(byTestId(target, 'typed-next'));
-    const path = byTestId(byTestId(target, 'grant-panel'), 'path');
-    expect(path.textContent).toBe(`${win('D:/Work/a')}\\u{D800}b\\u{202E}c`);
-    expect(Array.from(path.querySelectorAll('.esc'), (e) => e.textContent)).toEqual(['\\u{D800}', '\\u{202E}']);
   });
 });
 
@@ -1618,55 +1471,6 @@ describe('Commands', () => {
     expect(plain.querySelector('[data-testid="step-class"]')).toBeNull();
   });
 
-  it('asks before turning commands on, and turns them on only when confirmed', async () => {
-    const { app, backend } = await started(snapshot({ scopes: [scope({ access: 'read_write' })] }));
-    const { target } = render(FoldersScreen, { app });
-    const box = byTestId<HTMLInputElement>(target, 'commands-switch');
-    expect(box.checked).toBe(false);
-    expect(box.closest('label')?.textContent).toContain(
-      'Let the AI run commands in this folder. Commands are not limited to your granted folders, can use the network, and cannot be undone by Galamay.',
-    );
-    click(box);
-    await settle();
-    expect(box.checked).toBe(false);
-    expect(byTestId(target, 'commands-on-confirm')).toBeTruthy();
-    expect(backend.setCommands).not.toHaveBeenCalled();
-    click(byTestId(target, 'commands-on-confirm-yes'));
-    await settle();
-    expect(backend.setCommands).toHaveBeenCalledWith('C:/Users/me/Downloads', true);
-    expect(byTestId<HTMLInputElement>(target, 'commands-switch').checked).toBe(true);
-  });
-
-  it('a read-only folder has no switch', async () => {
-    const { app } = await started(snapshot({ scopes: [scope()] }));
-    const { target } = render(FoldersScreen, { app });
-    expect(target.querySelector('[data-testid="commands-switch"]')).toBeNull();
-  });
-
-  it('asks whether to stop the processes when turning commands off while they run', async () => {
-    const folder = scope({ access: 'read_write', commands: true, path: 'C:/Users/me/Projects/site' });
-    const { app, backend } = await started(snapshot({ scopes: [folder], processes: [proc()] }));
-    const { target } = render(FoldersScreen, { app });
-    click(byTestId(target, 'commands-switch'));
-    await settle();
-    expect(byTestId(target, 'commands-off-running').textContent).toBe('1 process the AI started in this folder still runs.');
-    click(byTestId(target, 'commands-off-confirm-yes'));
-    await settle();
-    expect(backend.setCommands).toHaveBeenCalledWith('C:/Users/me/Projects/site', false);
-    expect(backend.stopProcess).toHaveBeenCalledWith('p1');
-  });
-
-  it('turns commands off at once when nothing runs there, and keeps processes elsewhere', async () => {
-    const folder = scope({ access: 'read_write', commands: true, path: 'C:/Users/me/Projects/site' });
-    const { app, backend } = await started(snapshot({ scopes: [folder], processes: [proc({ cwd: 'C:/Users/me/Other' })] }));
-    const { target } = render(FoldersScreen, { app });
-    click(byTestId(target, 'commands-switch'));
-    await settle();
-    expect(target.querySelector('[data-testid="commands-off-confirm"]')).toBeNull();
-    expect(backend.setCommands).toHaveBeenCalledWith('C:/Users/me/Projects/site', false);
-    expect(backend.stopProcess).not.toHaveBeenCalled();
-  });
-
   it('a Git commit cannot be undone and says so, though it names the repository', () => {
     const { target } = render(StepCard, {
       entry: entry({ tool: 'git.commit', summary: 'Commit 2 files', paths: ['C:/Users/me/Projects/site'] }),
@@ -1809,10 +1613,10 @@ describe('Processes', () => {
   it('says when there are none', async () => {
     const { app } = await started();
     const { target } = render(ProcessesScreen, { app });
-    expect(byTestId(target, 'processes-empty').textContent).toContain('No processes yet.');
+    expect(byTestId(target, 'processes-empty').textContent).toBe('Nothing is running.');
   });
 
-  it('lists running and earlier ones, ticks the time, and stops one only after asking', async () => {
+  it('lists running and earlier ones, ticks the time, and stops one with one press', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'Date'] });
     try {
       const earlier = proc({ id: '', task: 't0', step: 4, running: false, earlier: true, state: 'left running when Galamay quit; Galamay can no longer stop it', pid: 777 });
@@ -1831,9 +1635,6 @@ describe('Processes', () => {
       expect(byTestId(target, 'process-pid').textContent).toBe('4242');
       click(byTestId(target, 'process-stop'));
       await settle();
-      expect(backend.stopProcess).not.toHaveBeenCalled();
-      click(byTestId(target, 'process-stop-confirm-yes'));
-      await settle();
       expect(backend.stopProcess).toHaveBeenCalledWith('p1');
     } finally {
       vi.useRealTimers();
@@ -1846,12 +1647,10 @@ describe('Processes', () => {
     const rows = [...target.querySelectorAll('.row-btn')];
     click(rows[0] as Element);
     await settle();
-    click(byTestId(target, 'process-tell'));
-    await settle();
     const box = byTestId<HTMLTextAreaElement>(target, 'process-tell-note');
-    expect(document.activeElement).toBe(box);
     box.value = 'Use port 5000';
     box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
     vi.mocked(backend.tellAboutProcess).mockRejectedValueOnce({ code: 'refused', message: 'The chat is busy.' });
     click(byTestId(target, 'process-tell-send'));
     await settle();
@@ -1861,38 +1660,33 @@ describe('Processes', () => {
     await settle();
     expect(backend.tellAboutProcess).toHaveBeenLastCalledWith('p1', 'Use port 5000');
     expect(byTestId(target, 'process-note').textContent).toContain('Sent to the chat.');
-    expect(target.querySelector('[data-testid="process-tell-form"]')).toBeNull();
+    expect(box.value).toBe('');
     // Not for one of an earlier run: its chat is not known.
     click(rows[1] as Element);
     await settle();
-    expect(target.querySelector('[data-testid="process-tell"]')).toBeNull();
+    expect(target.querySelector('[data-testid="process-tell-form"]')).toBeNull();
+    expect(target.querySelector('[data-testid="process-ask"]')).toBeNull();
   });
 
-  it('restarts a background process only after asking, and not one that ran in the foreground or an earlier run', async () => {
+  it('restarts a background process, and not one that ran in the foreground or an earlier run', async () => {
     const { app, backend } = await started(
-      snapshot({ processes: [proc({ restarts: 2 }), proc({ id: 'p2', task: 't2', background: false, can_restart: false, running: false }), proc({ id: '', task: 't0', step: 4, running: false, earlier: true, can_restart: false })] }),
+      snapshot({ processes: [proc(), proc({ id: 'p2', task: 't2', background: false, can_restart: false, running: false }), proc({ id: '', task: 't0', step: 4, running: false, earlier: true, can_restart: false })] }),
     );
     const { target } = render(ProcessesScreen, { app });
     const rows = [...target.querySelectorAll('.row-btn')];
     click(rows[0] as Element);
     await settle();
-    expect(byTestId(target, 'process-restarts').textContent).toBe('2 times');
     click(byTestId(target, 'process-restart'));
-    await settle();
-    expect(backend.restartProcess).not.toHaveBeenCalled();
-    expect(byTestId(target, 'process-restart-confirm').textContent).toContain('the same program starts again');
-    click(byTestId(target, 'process-restart-confirm-yes'));
     await settle();
     expect(backend.restartProcess).toHaveBeenCalledWith('p1');
     for (const r of rows.slice(1)) {
-      click(rows[0] as Element);
       click(r);
       await settle();
       expect(target.querySelector('[data-testid="process-restart"]')).toBeNull();
     }
   });
 
-  it('shows the ports a process listens on in its row and in its detail, and reads the list again while one runs', async () => {
+  it('shows the ports a process listens on in its row and in its details, and reads the list again while one runs', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'Date'] });
     try {
       const ports = [
@@ -1903,9 +1697,8 @@ describe('Processes', () => {
       const { app, backend } = await started(snapshot({ processes: [proc({ ports }), proc({ id: 'p2', task: 't2', running: false })] }));
       const { target } = render(ProcessesScreen, { app });
       const rows = target.querySelectorAll('[data-testid="process-row"]');
-      expect(rows[0]?.querySelector('[data-testid="process-ports"]')?.textContent).toBe('ports 5173, 24678');
-      expect(portsText(ports.slice(0, 2))).toBe('port 5173');
-      expect(rows[1]?.querySelector('[data-testid="process-ports"]')).toBeNull();
+      expect(Array.from(rows[0]?.querySelectorAll('[data-testid="process-port"]') ?? [], (b) => b.textContent)).toEqual(['localhost:5173', 'localhost:24678']);
+      expect(rows[1]?.querySelector('[data-testid="process-port"]')).toBeNull();
       click(rows[0]?.querySelector('.row-btn') as Element);
       await settle();
       const detail = byTestId(target, 'process-ports-detail').textContent;
@@ -2005,7 +1798,7 @@ describe('Quitting while processes run', () => {
     backend.emit({ kind: 'quit_requested' });
     expect(app.quitAsked).toBe(true);
     const { target } = render(QuitNotice, { app });
-    expect(byTestId(target, 'quit-running').textContent.trim()).toBe('2 processes started by the AI are still running. Quitting Galamay stops them.');
+    expect(byTestId(target, 'quit-running').textContent.trim()).toBe('Quitting stops 2 programs the AI started.');
     expect(document.activeElement).toBe(byTestId(target, 'quit-cancel'));
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     expect(app.quitAsked).toBe(false);
@@ -2020,8 +1813,7 @@ describe('Quitting while processes run', () => {
     const { app } = await started(snapshot({ processes: [proc({ detached: true })] }));
     app.quitAsked = true;
     const { target } = render(QuitNotice, { app });
-    expect(byTestId(target, 'quit-running').textContent).toContain('1 background process is left running');
-    expect(byTestId(target, 'quit-running').textContent).toContain('can no longer stop or watch them');
+    expect(byTestId(target, 'quit-running').textContent).toContain('1 program keeps running, and Galamay can no longer stop it.');
   });
 });
 

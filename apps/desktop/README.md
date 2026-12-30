@@ -297,14 +297,15 @@ without scrolling.
 ## Keyboard
 
 - Ctrl+1 to Ctrl+6 open Home, Pairing, Folders, Approvals, History and
-  Settings, Ctrl+7 Processes, Ctrl+8 Help and Ctrl+9 About; the focus goes
+  Settings, Ctrl+7 Running, Ctrl+8 Help and Ctrl+9 About; the focus goes
   to the section's heading. Not while the close or quit question is open.
 - Escape is Cancel in every open question: the close question, a
-  confirmation (Unpair, Undo, Allow changes, Remove) while the focus is
-  in it, and the folder grant panel while the focus is in it. The focus then
-  goes back to the button that asked the question (for the close question,
-  to where it was before).
-- The grant panel puts the focus on its first choice when it opens.
+  confirmation (Unpair, Undo, Remove, a lower folder level) while the focus
+  is in it, and the line about a dropped folder, where it is **Not now**.
+  The focus then goes back to the button that asked the question (for the
+  close question, to where it was before).
+- A folder just added, or found in the list again, takes the focus on its
+  level.
 - A delete or a replacement is allowed by holding Enter or Space.
 
 Settings lists these under "Keyboard".
@@ -318,16 +319,25 @@ a word ("Added", "Removed") for screen readers, on the design's diff colours;
 lines left out show as a gap with the engine's text; "Not all of it is
 shown." when the engine cut it. Plain text only.
 
-## Commands
+## Folders
 
-On the Folders screen each read and write folder has the switch "Let the AI
-run commands in this folder.", on for a folder granted by the app since
-version 0.5, followed by the sentence
-"Commands are not limited to your granted folders, can use the network, and
-cannot be undone by Galamay." Turning it on asks first (Cancel and Escape
-keep it off). Turning it off at once when none of the AI's processes run in
-that folder; otherwise it asks: **Turn off and stop them**, **Turn off, keep
-them running**, or Cancel.
+The Folders page lists the folders the AI works in, under one sentence: "The
+AI works in these folders. Commands can reach the whole computer." **Add a
+folder** opens the system's folder picker (**Type a path** takes a location),
+and the folder is granted at once, read and write; the engine turns commands
+on in a new grant. Each row has one choice of three: **Everything** (read,
+change and run commands), **Files only** and **Look only**. A folder that has
+a grant already keeps what was chosen for it when it is picked or dropped
+again, however its path is spelled: the row says "Already here." One that was
+moved is listed where it is now; a new folder under a listed path is refused
+until the old entry is removed. The arrow and letter keys open a row's list,
+so a level is in force only once it is chosen. A folder dropped on the window
+is asked about first (**Add**, **Not now**). Going down to Files only or Look
+only while programs the AI started run in the folder asks: **Change and stop
+them**, **Change, keep them running**, or Cancel. A folder that is not there
+any more says "Missing." and can be removed, or added again where it is now.
+The places that stay blocked are
+behind **What stays blocked**.
 
 An approval for a command (`risk` `run`) says "Run a command.", the same
 sentence, the program, every argument as a numbered list, the exact command
@@ -338,37 +348,40 @@ command step shows its line, folder and how it ended (exit code and run
 time, from the journal's note) and "Cannot be undone", with no Undo; the
 undo report lists commands it could not reverse with the engine's reason.
 
-## Processes
+## Running
 
-The Processes page, behind Settings (Ctrl+7), lists the AI's processes: running ones
-first, then ended ones, then those of earlier runs of Galamay under "From
-earlier runs" (for example "left running when Galamay quit; Galamay can no
-longer stop it", with its process id). Each row shows the command,
-its state in the engine's words, the exit code, when it started and how
-long it has run, ticking each second from what the engine last said. A row
-opens to its folder, chat, ids, who allowed it (from the journal), time
-limit, and its output: up to 2,000 recent lines, fetched as the engine says
-new lines came (at most four times a second), with "Follow the end", copy,
-and lines written to standard error marked "err". **Open log** opens the
-log file in the program the system uses for text; only a file inside the
-engine's log folder is opened, found by the task and step, never a path
-from the window. **Stop** asks first and always works; a command in the
-foreground also has **5 more minutes** and **To background**; a time limit
-in minutes can be set or cleared. Settings shows how many run, the tray
-tooltip names that count, and a notice from the engine (failed, stopped at
-its limit, too much output) shows on Home and, while the window is
-hidden and notifications are on, as a notification naming only the
-process id.
+The Running page (Ctrl+7) shows each program the AI started on one line:
+running ones first, then ended ones, then those of earlier runs of Galamay.
+A line has the command in few words (for a line of a shell, the line), the
+folder's name, how long it runs or how it ended, a `localhost:` button for
+each port it listens on, and **Stop**, which works with one press. Only a
+program that failed (it ended by itself and not with 0, or could not start)
+is marked as failed. The chat is named only when several chats have programs.
+
+A row opens to its output: up to 2,000 recent lines, fetched as the engine
+says new lines came (at most four times a second), following the end while
+scrolled to it, with lines written to standard error marked "err". Under it:
+**Restart**, **Ask the AI to look**, **Open log**, **Copy**, and for a command
+still waited for **5 more minutes** and **To background**. A closed
+**Details** has the whole command, the program, the folder, the ids, the
+ports with their addresses, who allowed it (from the journal), the time limit
+(which can be set or cleared) and a box to tell the AI something else. **Open
+log** opens the log file in the program the system uses for text; only a file
+inside the engine's log folder is opened, found by the task and step, never a
+path from the window. Below the programs are the watched files and the
+scheduled messages. A notice from the engine (failed, stopped at its limit,
+too much output) shows on Home and, while the window is hidden and
+notifications are on, as a notification naming only the process id.
 
 ## Quitting while processes run
 
 Quitting from the tray, from the close question, or by closing the window
-when Settings says to quit, asks first while any of the AI's processes run:
-"N processes started by the AI are still running. Quitting Galamay stops
-them." When background processes were started with "Leave background
-processes running", it says how many are left running and that Galamay can
-then no longer stop or watch them. The focus starts on **Cancel**; Escape
-keeps Galamay running. Without a window to ask in, Galamay quits.
+when Settings says to quit, asks first while any of the AI's programs run:
+"Quitting stops N programs the AI started." When background processes were
+started with "Leave background processes running", it says how many keep
+running and that Galamay can then no longer stop them. The focus starts on
+**Cancel**; Escape keeps Galamay running. Without a window to ask in, Galamay
+quits.
 
 ## Settings for commands
 

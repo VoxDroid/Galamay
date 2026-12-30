@@ -90,11 +90,9 @@ it('takes the pictures', async () => {
   await byTestId(b, 'paired');
 
   await tab(b, 'folders');
+  await clickTestId(b, 'type-path');
   await (await byTestId(b, 'typed-path')).setValue(fwd(TRIP));
-  await clickTestId(b, 'typed-next');
-  await byTestId(b, 'grant-panel');
-  await b.$('input[value="read_write"]').click();
-  await clickTestId(b, 'grant');
+  await clickTestId(b, 'typed-add');
   await byTestId(b, 'folder-row');
 
   const done = (n: number, turn: number): void => {

@@ -31,7 +31,6 @@
  "Light": "colour scheme",
  "List": "kind of call: lists something",
  "Lively": "choice under Movement: things move",
- "Log": "the file with a program's output",
  "Look again": "button: searches for the program once more",
  "Look at": "kind of call: only looks at a file's details",
  "Made by": "followed by the maker's name",
@@ -68,7 +67,6 @@
  "Token": "access token, a secret text for signing in",
  "Unpair": "button: ends that connection",
  "Up": "button: moves the entry up in the list",
- "background": "mark: runs in the background",
  "caution": "rating of a command: be careful",
  "characters": "after a number field",
  "dangerous": "rating of a command",
@@ -88,6 +86,5 @@
  "undone": "state: the change was reversed",
  "working": "state on the chip",
  "works": "check result: the site works with Galamay",
- "{n} undone": "steps that were reversed",
  "{s} s": "{s} = seconds"
 }

@@ -206,7 +206,7 @@ describe('each chat, on Home: word of ended processes', () => {
     await settle();
     expect(fake.setAwayUpdates).toHaveBeenCalledWith(id, true);
     expect(box.checked).toBe(true);
-    expect(byTestId(target, 'chat-away-note').textContent).toContain('At most 5');
+    expect(byTestId(target, 'chat-away-note').textContent).toContain('at most 5');
     fake.unattended.mockResolvedValue(state({ away: [{ chat: id, resting: true }] }));
     fake.emit({ kind: 'engine', event: { event: 'unattended_changed' } });
     await settle();

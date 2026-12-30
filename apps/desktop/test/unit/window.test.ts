@@ -35,7 +35,8 @@ describe('The menu', () => {
   it('gives each page of Settings the title its row has', async () => {
     const { app } = await started();
     const { target } = render(App, { app });
-    for (const p of SETTINGS_PLACES.filter((x) => x.id !== 'about')) {
+    // Running is a page of its own in the menu, under its own name.
+    for (const p of SETTINGS_PLACES.filter((x) => x.id !== 'about' && x.id !== 'processes')) {
       app.screen = p.id;
       await settle();
       expect(target.querySelector('main h1')?.textContent).toBe(p.label);

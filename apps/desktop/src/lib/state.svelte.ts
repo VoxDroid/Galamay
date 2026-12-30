@@ -891,18 +891,19 @@ export class AppState {
     );
   }
 
-  addFolder(path: string, access: Access): Promise<Result> {
+  /** Grants a folder; `report` is the grant as the app has it. A folder that had one keeps what was chosen for it. */
+  addFolder(path: string, access: Access, report: (granted: ScopeView) => void = () => undefined): Promise<Result> {
     return this.guarded('folders', async () => {
-      await this.backend.addFolder(path, access);
+      report(await this.backend.addFolder(path, access));
       this.invalidate('scopes');
       await this.flush();
     });
   }
 
-  setFolderAccess(path: string, access: Access): Promise<Result> {
+  setFolderAccess(path: string, access: Access, commands?: boolean): Promise<Result> {
     return this.guarded('folders', async () => {
       try {
-        await this.backend.setFolderAccess(path, access);
+        await this.backend.setFolderAccess(path, access, commands);
       } finally {
         this.invalidate('scopes');
         await this.flush();

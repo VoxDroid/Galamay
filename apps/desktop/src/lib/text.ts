@@ -609,12 +609,6 @@ export function countdown(ms: number): string {
   return `${String(Math.floor(s / 60))}:${String(s % 60).padStart(2, '0')}`;
 }
 
-/** The ports a process listens on, each once: `port 8765` or `ports 5173, 24678`. */
-export function portsText(ports: readonly { port: number }[]): string {
-  const each = [...new Set(ports.map((p) => p.port))];
-  return trn(each.length, 'port {list}', 'ports {list}', { list: each.join(', ') });
-}
-
 /** A length of time in words: "9 min 57 s", "2 h 5 min", "12 s". */
 export function duration(ms: number): string {
   const s = Math.floor(Math.max(0, ms) / 1000);
@@ -961,17 +955,6 @@ export const COMMAND_CLASS_LOOK: Record<CommandClass, StatusLook> = {
 export function commandClassLook(c: string | null | undefined): StatusLook | null {
   return c === 'safe' || c === 'caution' || c === 'dangerous' ? COMMAND_CLASS_LOOK[c] : null;
 }
-
-/** A sentence that explains a history state. */
-export const TASK_STATE_SENTENCE: Record<HistoryState, string> = {
-  running: tr('This task is still running.'),
-  waiting_approval: tr('This task is waiting for your answer.'),
-  paused: tr('This task is paused. Write in the chat to carry on.'),
-  done: tr('This task finished.'),
-  stopped: tr('This task was stopped.'),
-  failed: tr('This task failed.'),
-  unknown: tr('This task ended before Galamay could record how.'),
-};
 
 /** What Settings says about masking values that look like secrets. */
 export const SAFETY_WORDS = {
@@ -1331,13 +1314,15 @@ export const UPDATE_EXTENSION = tr('Update the Galamay extension: this version c
 
 export const SCHEDULE_WORDS = {
   title: tr('Scheduled messages'),
+  /** The section's name on the Running page. */
+  section: tr('Scheduled'),
   explain: tr('Galamay types a message into an open chat at a set time and sends it as yours, saying you may be away.'),
   limits:
     tr('A busy or closed chat is waited for 15 minutes, then the message counts as missed; three in a row pause it. At most one a minute and 24 a day in one chat, 60 in all. Until you write in that chat again, Bypass counts as Auto there, and Auto asks before a delete.'),
   sites: tr('The chat site counts these messages like your own. Some sites do not allow automatic use.'),
   none: tr('No scheduled messages yet.'),
   noChat: tr('Open a chat on one of the sites first.'),
-  add: tr('Add a message'),
+  add: tr('Schedule a message'),
   name: tr('Name'),
   chat: tr('Chat'),
   source: tr('Message'),

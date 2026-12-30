@@ -56,8 +56,11 @@ describe('A copy button', () => {
     await press(byTestId(target, 'output-copy'));
     expect(copied).toEqual(['two\nthree']);
     expect(byTestId(target, 'output-gap').textContent).toBe('The first line is gone.');
-    // Not followed: what comes is added without moving the list.
-    await press(byTestId(target, 'output-follow'));
+    // Scrolled up, so not followed: what comes is added without moving the list.
+    const box = byTestId(target, 'output-lines');
+    Object.defineProperties(box, { scrollHeight: { value: 500 }, clientHeight: { value: 100 } });
+    box.dispatchEvent(new Event('scroll'));
+    await settle();
     const scrolled = vi.spyOn(Element.prototype, 'scrollTo');
     s.app.outputLines = { [p.id]: 4 };
     await settle();
@@ -76,13 +79,12 @@ describe('A process that has ended', () => {
     return { ...s, target, p };
   }
 
-  it('has no process id or log to show when there is none, and asks before it is started again', async () => {
+  it('has no process id or log to show when there is none, and can be started again', async () => {
     const { target, backend } = await opened({ running: false, state: 'ended', exit_code: 0, pid: null, log: null, can_restart: true });
     expect(absent(target, 'process-pid')).toBe(true);
     expect(absent(target, 'process-open-log')).toBe(true);
     await press(byTestId(target, 'process-restart'));
-    expect(byTestId(target, 'process-restart-confirm').textContent).not.toContain('are stopped');
-    expect(backend.restartProcess).not.toHaveBeenCalled();
+    expect(backend.restartProcess).toHaveBeenCalledWith('p1');
   });
 
   it('is not opened again by a restart that answers after its row was closed', async () => {
@@ -90,7 +92,6 @@ describe('A process that has ended', () => {
     let done: () => void = () => undefined;
     backend.restartProcess.mockImplementationOnce(() => new Promise((yes) => (done = () => yes(undefined))));
     await press(byTestId(target, 'process-restart'));
-    await press(byTestId(target, 'process-restart-confirm-yes'));
     await press(target.querySelector('.row-btn') as Element);
     done();
     await settle();

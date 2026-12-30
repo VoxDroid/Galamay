@@ -146,6 +146,15 @@ pub(crate) fn instructions_for(
     )
 }
 
+/// Why a grant, or a wider one, was taken back.
+fn too_many_folders() -> EngineError {
+    EngineError::Refused(format!(
+        "Galamay cannot grant more folders: the list of granted folders it gives the AI \
+         would be longer than {MAX_INSTRUCTIONS_CHARS} characters. Remove a folder you no \
+         longer need, or grant a folder that holds several of them."
+    ))
+}
+
 /// Whether commands are on for some granted read and write folder.
 fn commands_on(scopes: &[Scope]) -> bool {
     scopes
@@ -741,41 +750,46 @@ impl Engine {
     }
 
     pub async fn add_scope(&self, path: &str, access: Access) -> Result<Scope, EngineError> {
-        let before = self.scopes().await?;
+        // By the folder and not by its path: one that was moved keeps its
+        // grant when the change is taken back.
+        let earlier = self.listed_scope(path).await?.map(|s| s.access);
         let n = self.node.clone();
         let p = path.to_owned();
         let scope = step(&self.dir, move || n.add_scope(&p, access)).await?;
-        let after = self.scopes().await?;
-        if instructions_for(
-            &after,
-            self.shared.ai_home.as_deref(),
-            &self.mcp.catalogue(),
-            self.web.settings().enabled,
-            &self.extra_tools(),
-        )
-        .chars()
-        .count()
-            > MAX_INSTRUCTIONS_CHARS
-        {
+        if !self.instructions_fit().await? {
             // Put the grants back as they were.
             let n = self.node.clone();
-            let earlier = before
-                .iter()
-                .find(|s| s.path == scope.path)
-                .map(|s| s.access);
             let p = scope.path.clone();
             step(&self.dir, move || match earlier {
                 Some(old) => n.add_scope(&p, old).map(|_| ()),
                 None => n.remove_scope(&p).map(|_| ()),
             })
             .await?;
-            return Err(EngineError::Refused(format!(
-                "Galamay cannot grant more folders: the list of granted folders it gives the AI \
-                 would be longer than {MAX_INSTRUCTIONS_CHARS} characters. Remove a folder you no \
-                 longer need, or grant a folder that holds several of them."
-            )));
+            return Err(too_many_folders());
         }
         self.scopes_changed().await.map(|()| scope)
+    }
+
+    /// Whether the instruction block with the grants as they are now is within
+    /// its limit.
+    async fn instructions_fit(&self) -> Result<bool, EngineError> {
+        let scopes = self.scopes().await?;
+        let block = instructions_for(
+            &scopes,
+            self.shared.ai_home.as_deref(),
+            &self.mcp.catalogue(),
+            self.web.settings().enabled,
+            &self.extra_tools(),
+        );
+        Ok(block.chars().count() <= MAX_INSTRUCTIONS_CHARS)
+    }
+
+    /// The grant the folder at `path` has of its own, however the path is
+    /// spelled; changes nothing.
+    pub async fn listed_scope(&self, path: &str) -> Result<Option<Scope>, EngineError> {
+        let n = self.node.clone();
+        let p = path.to_owned();
+        blocking(&self.dir, move || n.listed_scope(&p)).await
     }
 
     /// Switches commands on or off for a granted read and write folder
@@ -786,6 +800,30 @@ impl Engine {
         let n = self.node.clone();
         let p = path.to_owned();
         let scope = step(&self.dir, move || n.set_commands(&p, on)).await?;
+        self.scopes_changed().await.map(|()| scope)
+    }
+
+    /// Makes a granted folder read and write with commands on or off, in one
+    /// step (section 6, "Commands"), and sends the instruction block again.
+    /// As with [`Engine::add_scope`], a change that would make the block
+    /// longer than its limit is taken back.
+    pub async fn set_scope_write(&self, path: &str, commands: bool) -> Result<Scope, EngineError> {
+        let earlier = self.listed_scope(path).await?;
+        let n = self.node.clone();
+        let p = path.to_owned();
+        let scope = step(&self.dir, move || n.set_scope_write(&p, commands)).await?;
+        if !self.instructions_fit().await? {
+            let n = self.node.clone();
+            let p = scope.path.clone();
+            step(&self.dir, move || match earlier {
+                Some(s) if s.access == Access::ReadWrite => {
+                    n.set_scope_write(&p, s.commands).map(|_| ())
+                }
+                _ => n.add_scope(&p, Access::Read).map(|_| ()),
+            })
+            .await?;
+            return Err(too_many_folders());
+        }
         self.scopes_changed().await.map(|()| scope)
     }
 

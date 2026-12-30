@@ -746,6 +746,11 @@ impl AppCore {
     pub async fn add_folder(&self, path: &str, access: Access) -> Result<ScopeView, AppError> {
         let path = validate::folder_path(path)?;
         let engine = self.engine().await?;
+        // A folder that has a grant keeps what was chosen for it, so picking or
+        // dropping it again changes neither its access nor its commands; one
+        // that was moved is listed where it is now.
+        let listed = engine.listed_scope(&path).await?;
+        let access = listed.map_or(access, |s| s.access);
         let s = engine.add_scope(&path, access).await?;
         self.note_grant();
         Ok(ScopeView {
@@ -777,13 +782,7 @@ impl AppCore {
         path: &str,
         access: Access,
     ) -> Result<ScopeView, AppError> {
-        let engine = self.engine().await?;
-        self.listed(&engine, path).await?;
-        if !Path::new(path).is_dir() {
-            return Err(AppError::Refused(
-                "This folder is no longer there, so its access cannot be changed. Remove it from the list, or put the folder back and try again.".into(),
-            ));
-        }
+        let engine = self.listed_there(path).await?;
         let added = engine.add_scope(path, access).await;
         added
             .map(|s| ScopeView {
@@ -794,6 +793,36 @@ impl AppCore {
                 commands: s.commands,
             })
             .map_err(Into::into)
+    }
+
+    /// Makes a granted folder read and write with commands on or off, in one
+    /// step: nothing else is ever in force in between.
+    pub async fn set_folder_write(
+        &self,
+        path: &str,
+        commands: bool,
+    ) -> Result<ScopeView, AppError> {
+        let engine = self.listed_there(path).await?;
+        let s = engine.set_scope_write(path, commands).await?;
+        Ok(ScopeView {
+            exists: true,
+            path: s.path,
+            access: s.access,
+            added_at: s.added_at,
+            commands: s.commands,
+        })
+    }
+
+    /// The engine, once `path` is a folder of the list that is still there.
+    async fn listed_there(&self, path: &str) -> Result<RwLockReadGuard<'_, Engine>, AppError> {
+        let engine = self.engine().await?;
+        self.listed(&engine, path).await?;
+        if !Path::new(path).is_dir() {
+            return Err(AppError::Refused(
+                "This folder is no longer there, so its access cannot be changed. Remove it from the list, or put the folder back and try again.".into(),
+            ));
+        }
+        Ok(engine)
     }
 
     /// What removing a granted folder would change, in plain words, for the

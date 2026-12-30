@@ -1,8 +1,9 @@
 <script lang="ts">
-  // A task opened in the history: its request, state, steps from the journal,
-  // undo of the whole task or one step, and the report of the last undo. It
-  // names the chat the task came from and shows the task list the AI keeps
-  // for that chat.
+  // A task opened in the history. It starts with what can be done and what
+  // changed: undo of the whole task or one step, the report of the last undo
+  // and the steps from the journal. Then the task list the AI kept for it,
+  // why it stopped and the chat it came from. What the row above says already
+  // is not said again.
   import type { AppState } from '../lib/state.svelte.ts';
   import type { HistoryRow } from '../lib/types.ts';
   import Glyph from '../lib/components/Glyph.svelte';
@@ -15,11 +16,11 @@
   import InstructionUseView from '../lib/components/InstructionUseView.svelte';
   import LiveLine from '../lib/components/LiveLine.svelte';
   import SiteCheck from '../lib/components/SiteCheck.svelte';
-  import { instructionUseFor, todoListFor } from '../lib/chat.ts';
+  import { instructionUseFor } from '../lib/chat.ts';
   import { refocus } from '../lib/focus.ts';
   import StepCard from './StepCard.svelte';
   import UndoReportView from './UndoReportView.svelte';
-  import { FROM_PROGRAM, TASK_STATE_SENTENCE, reversibleStep, visibleProse, when } from '../lib/text.ts';
+  import { FROM_PROGRAM, reversibleStep, visibleProse } from '../lib/text.ts';
   import Tr from '../generated/i18n/Tr.svelte';
   import { say, tr, trn } from '../generated/i18n/tr.ts';
 
@@ -28,11 +29,16 @@
   const journal = $derived(app.journals[row.task]);
   const loadError = $derived(app.journalErrors[row.task]);
   const report = $derived(app.undoReports[row.task]);
-  const undoable = $derived(journal ? journal.filter((j) => j.status === 'done' && reversibleStep(j)).length : row.done);
+  const undoable = $derived(journal ? journal.filter((j) => j.status === 'done' && reversibleStep(j)).length : (row.undoable ?? row.done));
   const undoBusy = $derived(app.busy.has(`undo:${row.task}`));
   // A task from before the task record kept its chat still has it on its steps.
   const chat = $derived(row.chat ?? journal?.find((j) => j.chat?.chat)?.chat ?? null);
-  const todo = $derived(todoListFor(app.todoLists, chat));
+  const todo = $derived(app.taskTodos[row.task]);
+  /** The row cuts a long request; only then is the whole of it shown here. */
+  const longGoal = $derived.by(() => {
+    const g = row.goal;
+    return g !== null && (g.length > 180 || g.includes('\n')) ? g : null;
+  });
   const uses = $derived(instructionUseFor(app.instructionUses, chat));
   // While a task is paused, the live line gives the reason with what to do about it.
   const reasonInLiveLine = $derived(row.live && row.activity?.kind === 'paused');
@@ -45,6 +51,12 @@
     const task = row.task;
     void app.openTask(task);
     return () => app.closeTask(task);
+  });
+
+  // The list is read again when the task, or a chat's list, moves on.
+  const listOf = $derived([row, app.todoLists] as const);
+  $effect(() => {
+    void app.loadTaskTodo(listOf[0].task);
   });
 
   async function undo(step: number | null): Promise<void> {
@@ -60,33 +72,7 @@
 </script>
 
 <div class="detail" data-testid="task-detail">
-  {#if row.goal}
-    <div class="goal well"><SafeText value={row.goal} max={2000} /></div>
-  {/if}
-  <p class="sm">{TASK_STATE_SENTENCE[row.state]}</p>
   {#if row.live}<LiveLine {app} {row} />{/if}
-  {#if row.reason && !reasonInLiveLine}
-    <p class="sm muted">
-      <SafeText value={say(row.reason)} max={600} />
-      <CopyButton text={visibleProse(say(row.reason))} what={tr('Copy the reason')} testid="reason-copy" />
-    </p>
-  {/if}
-  {#if row.tainted}
-    <p class="sm tainted"><Glyph name="tainted" size={16} /> <span><Tr text="<b>Tainted.</b> File content was shown to the AI in this task, or it answered a message Galamay sent by itself, so every change after that asked for your answer.">{#snippet b(words)}<span class="strong">{words}</span>{/snippet}</Tr></span></p>
-  {/if}
-  {#if chat || row.tab != null}
-    {#if chat?.site === 'program'}
-      <p class="sm" data-testid="task-chat"><ChatName {chat} tab={row.tab ?? null} max={120} /></p>
-      <p class="sm muted" data-testid="task-from-program">{FROM_PROGRAM}</p>
-    {:else}
-      <p class="sm" data-testid="task-chat"><span class="muted">{tr('From the chat')}</span> <ChatName {chat} tab={row.tab ?? null} max={120} />{#if chat?.model}<span class="muted" data-testid="task-model">{tr(', model {model}', { model: chat.model })}</span>{/if}</p>
-    {/if}
-  {/if}
-  <SiteCheck {app} tab={row.tab ?? null} place="detail" />
-  <p class="faint xs">{tr('Started {time}', { time: when(row.started_at) })} <span class="mono task-id">{row.task}</span></p>
-  {#if todo}<TodoListView list={todo} />{/if}
-  {#if uses}<InstructionUseView use={uses} />{/if}
-
   {#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} testid="undo-error" />{/if}
   {#if report}<UndoReportView {report} />{/if}
 
@@ -122,7 +108,7 @@
     </Confirm>
   {/if}
 
-  <h3 class="strong steps-title">{tr('Steps')}</h3>
+  <h3 class="strong steps-title">{tr('What changed')}</h3>
   {#if loadError}
     <Alert kind="failed" text={say(loadError)} />
   {:else if !journal}
@@ -135,8 +121,30 @@
         <StepCard {entry} cardPaths={app.stepPaths(row.task, entry.step, entry.call_id)} busy={undoBusy} onundo={(s: number) => void undo(s)} />
       {/each}
     </ol>
-    <p class="faint xs">{tr('{steps}, {undone}.', { steps: trn(journal.length, '{n} step', '{n} steps'), undone: trn(journal.filter((j) => j.status === 'undone').length, '{n} undone', '{n} undone') })}</p>
   {/if}
+
+  {#if todo && todo.items.length > 0}<TodoListView list={todo} />{/if}
+  {#if row.reason && !reasonInLiveLine}
+    <p class="sm muted">
+      <SafeText value={say(row.reason)} max={600} />
+      <CopyButton text={visibleProse(say(row.reason))} what={tr('Copy the reason')} testid="reason-copy" />
+    </p>
+  {/if}
+  {#if row.state === 'unknown'}<p class="sm muted">{tr('This task ended before Galamay could record how.')}</p>{/if}
+  {#if row.tainted}
+    <p class="sm tainted"><Glyph name="tainted" size={16} /> <span><Tr text="<b>Tainted.</b> File content was shown to the AI in this task, or it answered a message Galamay sent by itself, so every change after that asked for your answer.">{#snippet b(words)}<span class="strong">{words}</span>{/snippet}</Tr></span></p>
+  {/if}
+  {#if longGoal !== null}<div class="goal well" data-testid="task-goal"><SafeText value={longGoal} max={2000} /></div>{/if}
+  {#if chat || row.tab != null}
+    {#if chat?.site === 'program'}
+      <p class="sm" data-testid="task-chat"><ChatName {chat} tab={row.tab ?? null} max={120} /></p>
+      <p class="sm muted" data-testid="task-from-program">{FROM_PROGRAM}</p>
+    {:else}
+      <p class="sm" data-testid="task-chat"><span class="muted">{tr('From the chat')}</span> <ChatName {chat} tab={row.tab ?? null} max={120} />{#if chat?.model}<span class="muted" data-testid="task-model">{tr(', model {model}', { model: chat.model })}</span>{/if}</p>
+    {/if}
+  {/if}
+  <SiteCheck {app} tab={row.tab ?? null} place="detail" />
+  {#if uses}<InstructionUseView use={uses} />{/if}
 </div>
 
 <style>
@@ -161,11 +169,6 @@
   .tainted :global(svg) {
     color: var(--gm-status-approval-fg);
     margin-top: 1px;
-  }
-
-  .task-id {
-    margin-left: var(--gm-space-3);
-    font-size: var(--gm-size-xs);
   }
 
   .actions {
