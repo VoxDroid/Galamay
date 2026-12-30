@@ -72,6 +72,18 @@ before the first connection they use the browser's.
 
 The development build also has the mock chat the tests use.
 
+## Loading it from the app
+
+The desktop app carries the production Chrome build and keeps it in
+`browser-extension` in its data folder; its Home page and Settings, Browser
+show that folder. Loaded unpacked from there, the extension loads itself again
+after an update of the app (`src/background/app-copy.ts`;
+`docs/protocol.md`, "The app's copy of the extension"): never while a task is
+open or an approval waits, and once per version. An extension loaded from
+another folder is told once to change; its id belongs to the folder, so it
+pairs again. A reload leaves the content script of an open chat page without
+its extension: the chip there says "Reload this page", as after any reload.
+
 ## Scripts
 
 | Command | What it does |

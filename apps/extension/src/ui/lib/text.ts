@@ -3,6 +3,7 @@
  * easy to test. This loads after the language is set, so constants may hold
  * translated words.
  */
+import type { UpdateNote } from '../../background/app-copy.ts';
 import type { Found, LinkStatus } from '../../background/link.ts';
 import type { AdapterState, CallPreview, Card, CardStatus, ChatLimits, EffectOp, ProcessEnd, ProcessEntry, TaskState, ToolGroup } from '../../shared/protocol.ts';
 import type { GlyphName } from '../../generated/glyphs.ts';
@@ -73,6 +74,16 @@ export function noticeAlertKind(kind: NoticeKind): AlertKind {
       return 'not_done';
     case 'model':
       return 'note';
+  }
+}
+
+/** What the side panel says about a newer extension in the app (src/background/app-copy.ts). */
+export function updateNoteText(note: UpdateNote): string {
+  switch (note) {
+    case 'press_reload':
+      return tr('Galamay needs an update. Press the reload button of Galamay on the extensions page of the browser.');
+    case 'load_app_folder':
+      return tr('Galamay needs an update. Load it from the folder the app shows under Settings, Browser. Remove this one first and pair again, because the extension gets a new id. After that, updates come by themselves.');
   }
 }
 

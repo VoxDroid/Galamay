@@ -213,6 +213,11 @@ pub struct Snapshot {
     /// A copy set up before 0.5 still asks: offer once to let it work without
     /// asking (`take_open_defaults`, `dismiss_open_offer`).
     pub open_offer: bool,
+    /// The folder a browser loads the extension from, kept up to date by the
+    /// app; null in a build that carries no extension.
+    pub extension_folder: Option<String>,
+    /// Why that folder could not be written, when it could not.
+    pub extension_problem: Option<String>,
     /// The AI's processes, while the engine runs.
     pub processes: Vec<galamay_engine::ProcessInfo>,
     /// The process settings, while the engine runs.

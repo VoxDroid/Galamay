@@ -9,6 +9,7 @@
 import { ATTACH_WORDS, AttachError, fetchAll, type AskPart, type Part } from './attachments.ts';
 import { PACING_SPREAD, Pacer, pacingFor, pacingMs } from './pacing.ts';
 import { PROVIDERS, BUILD_KIND } from '#providers';
+import { AppCopy } from './app-copy.ts';
 import { keepNewest } from '../shared/keep-newest.ts';
 import { siteList } from '../shared/sites.ts';
 import { linkNeedsPairing } from '../shared/link-need.ts';
@@ -512,6 +513,8 @@ function updateBadge(): void {
 function changed(): void {
   save();
   broadcast();
+  // What kept the newer extension from being loaded may have ended.
+  void appCopy.look();
 }
 
 /** Looks for the app at once instead of at the next try, when it is away; not more than once in `LOOK_GAP_MS`, however many chat pages open together. */
@@ -606,6 +609,7 @@ function snapshot(): Snapshot {
     prompts: (prompts ?? []).map((p) => ({ name: p.name, line: promptLine(p.text) })),
     modePending: modeAsked !== null,
     modeNote,
+    ...(appCopy.note === null ? {} : { update: appCopy.note }),
     dropped,
     pathStyle: state.pathStyle,
     waiting: link.pending.length,
@@ -654,6 +658,27 @@ function createSocket(url: string): SocketLike {
  */
 const pairingStore: PairingStore = storagePairing(chrome.storage.local);
 
+/** The app's copy of the extension, and loading it again when it is newer. */
+const appCopy = new AppCopy({
+  version: chrome.runtime.getManifest().version,
+  versionName: chrome.runtime.getManifest().version_name,
+  firefox: browserApi.kind() === 'firefox',
+  installType: async () => (await chrome.management.getSelf()).installType,
+  storage: {
+    get: (key) => chrome.storage.local.get(key),
+    set: (values) => chrome.storage.local.set(values),
+  },
+  busy: () =>
+    confirmed() === null ||
+    waitingAnswers(state, confirmed()) > 0 ||
+    Object.values(state.tasks).some(taskActive) ||
+    Object.values(state.sendLog).some((r) => r.status === 'pending') ||
+    says.size > 0,
+  reload: () => chrome.runtime.reload(),
+  changed: () => changed(),
+  log: (line) => log(line),
+});
+
 const link = new LinkClient(
   {
     createSocket,
@@ -680,6 +705,7 @@ const link = new LinkClient(
     welcome: (w) => {
       state.pathStyle = w.pathStyle;
       startSession();
+      appCopy.welcome(w.extensionVersion);
       // A new session: the engine knows nothing about our tabs yet.
       announcer.clear();
       for (const t of Object.values(state.tabs)) if (t.live) announcer.announce(t);
@@ -762,6 +788,8 @@ function onSynced(named: number): void {
     // Nothing more goes out for a task the app no longer has; an ended task can still be undone.
     return t !== undefined && t.gone !== true;
   });
+  // Only now is it known what is still going on.
+  void appCopy.look();
 }
 
 function announce(t: TabRecord): void {
@@ -1747,6 +1775,9 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
       return;
     case 'reconnect':
       void link.reconnectNow();
+      return;
+    case 'update_note_seen':
+      void appCopy.dismiss();
       return;
     case 'set_mode': {
       // Only lower, only toward manual, and only once the app's word is trusted (section 7, "Approval modes").

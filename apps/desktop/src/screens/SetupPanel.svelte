@@ -6,6 +6,7 @@
   import { AppFailure } from '../lib/backend.ts';
   import { hasArm } from '../lib/look.ts';
   import Alert from '../lib/components/Alert.svelte';
+  import ExtensionFolder from '../lib/components/ExtensionFolder.svelte';
   import Glyph from '../lib/components/Glyph.svelte';
   import PairingCode from '../lib/components/PairingCode.svelte';
   import PathText from '../lib/components/PathText.svelte';
@@ -56,7 +57,17 @@
     <span class="n display">{#if paired}<Glyph name="done" size={24} />{:else}1{/if}</span>
     <div class="what">
       <h2 class="strong lg">{tr('Add the extension to your browser')}</h2>
-      {#if !paired}
+      {#if !paired && app.extensionProblem !== null}<p class="sm" data-testid="extension-problem">{say(app.extensionProblem)}</p>{/if}
+      {#if !paired && app.extensionFolder !== null}
+        <ExtensionFolder {app} folder={app.extensionFolder} />
+        <details class="sm">
+          <summary data-testid="setup-firefox">{tr('Using Firefox?')}</summary>
+          <p class="muted">{tr('Firefox: open the .xpi file with Firefox and press Add.')}</p>
+          <div class="row">
+            <button type="button" class="btn btn-outline" data-testid="setup-get" onclick={() => void getIt()}>{tr('Get the extension')}</button>
+          </div>
+        </details>
+      {:else if !paired}
         <div class="row">
           <button type="button" class="btn btn-ink" data-testid="setup-get" onclick={() => void getIt()}>{tr('Get the extension')}</button>
         </div>

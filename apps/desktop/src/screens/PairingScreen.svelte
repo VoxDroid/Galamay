@@ -8,6 +8,7 @@
   import Glyph from '../lib/components/Glyph.svelte';
   import Confirm from '../lib/components/Confirm.svelte';
   import Alert from '../lib/components/Alert.svelte';
+  import ExtensionFolder from '../lib/components/ExtensionFolder.svelte';
   import SafeText from '../lib/components/SafeText.svelte';
   import CopyButton from '../lib/components/CopyButton.svelte';
   import PathText from '../lib/components/PathText.svelte';
@@ -173,6 +174,8 @@
     </div>
   {/if}
 
+  {#if app.extensionProblem !== null}<p class="sm" data-testid="extension-problem">{say(app.extensionProblem)}</p>{/if}
+
   {#if !s}
     <p class="muted">{tr('Galamay is starting.')}</p>
   {:else if pairing && left !== null && left > 0}
@@ -296,12 +299,17 @@
           <Glyph name="disconnected" size={20} />
           {app.pairingClosed ? tr('No browser is paired. Start pairing again to get a new code.') : tr('No browser is paired.')}
         </p>
-        <ol class="how">
+        {#if app.extensionFolder !== null}
+          <ExtensionFolder {app} folder={app.extensionFolder} />
+        {/if}
+        <ol class="how" start={app.extensionFolder === null ? 1 : 4}>
+          {#if app.extensionFolder === null}
           <li>
             <Tr text="Install the Galamay extension in Chrome or Edge: download the file for Chrome and Edge from Releases on the <link>project page</link>, unpack it into a folder that stays, then on the browser's extensions page turn on developer mode, choose Load unpacked and pick that folder.">
               {#snippet link(words)}<button type="button" class="text-btn inline" data-testid="pairing-project-page" onclick={() => void openPage()}>{words}</button>{/snippet}
             </Tr>
           </li>
+          {/if}
           <li>{tr('Press Start pairing. A six-digit code appears here.')}</li>
           <li>{tr('In the browser, open the Galamay side panel, choose Pair with the app and type the code.')}</li>
         </ol>
@@ -313,6 +321,14 @@
         >
       </div>
     {/if}
+  {/if}
+
+  {#if paired && app.extensionFolder !== null}
+    <details class="more" data-testid="extension-load">
+      <summary class="strong">{tr('Load the extension from the app’s folder')}</summary>
+      <p class="sm muted">{tr('For an extension loaded from a downloaded folder: remove it first. The new one has another id, so pair again.')}</p>
+      <ExtensionFolder {app} folder={app.extensionFolder} />
+    </details>
   {/if}
 
   {#if s}

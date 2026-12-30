@@ -106,6 +106,9 @@ pub struct EngineConfig {
     pub node_options: NodeOptions,
     /// The version reported in `welcome`.
     pub app_version: String,
+    /// The version of the browser extension in the folder the app keeps for
+    /// loading it unpacked, reported in `welcome`; `None` when there is none.
+    pub extension_version: Option<String>,
     /// Write the user's home folder as `~` in text for the AI: the
     /// instruction block and result bodies (PRIVACY.md). Approvals, History
     /// and every local record keep full paths. On by default; the home
@@ -140,6 +143,7 @@ impl EngineConfig {
             limits: Limits::default(),
             node_options: NodeOptions::default(),
             app_version: env!("CARGO_PKG_VERSION").to_owned(),
+            extension_version: None,
             home_as_tilde: true,
             elevated: None,
             extras: ExtraBackends::unavailable(),

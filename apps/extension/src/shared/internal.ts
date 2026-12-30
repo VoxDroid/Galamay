@@ -42,6 +42,7 @@ import {
   type SavedPrompt,
 } from './protocol.ts';
 import { trMark } from '../generated/i18n/tr.ts';
+import type { UpdateNote } from '../background/app-copy.ts';
 import type { Catalog } from '../generated/i18n/tr.ts';
 import { isB64Value } from './auth.ts';
 import { PAGES_FILE_CHARS_MAX } from './attach-page.ts';
@@ -379,6 +380,8 @@ export type PanelToBg =
   | { k: 'pair'; code: string; req: number }
   | { k: 'unpair' }
   | { k: 'reconnect' }
+  /** The user closed the note about a newer extension. */
+  | { k: 'update_note_seen' }
   | { k: 'dismiss'; id: number }
   /** Sets how Galamay works in this browser: in every chat, only in the chats the user picks, or not at all. */
   | { k: 'mode'; mode: Mode }
@@ -698,6 +701,8 @@ export interface Snapshot {
   modePending: boolean;
   /** What came of the last change of mode asked here, when it was not done. */
   modeNote: string | null;
+  /** The app has a newer extension than this one and this one did not become it by itself (src/background/app-copy.ts). */
+  update?: UpdateNote;
 }
 
 export type BgToPanel =
@@ -918,6 +923,7 @@ export function parsePanelMessage(x: unknown): PanelToBg | null {
     case 'subscribe':
     case 'unpair':
     case 'reconnect':
+    case 'update_note_seen':
       return { k: x['k'] };
     case 'decision': {
       const raw = x['calls'];

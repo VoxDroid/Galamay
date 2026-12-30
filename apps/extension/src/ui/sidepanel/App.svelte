@@ -8,7 +8,7 @@
   import type { ApprovalMode, CallPreview, PathStyle, Remember } from '../../shared/protocol.ts';
   import { EARLIER_TASKS_SHOWN, newerFirst, taskActive, type BgToPanel, type Mode, type Snapshot } from '../../shared/internal.ts';
   import { connectBackground, type BackgroundLink } from '../lib/background.ts';
-  import { adapterStateText, filesNoteText, linkNeedsPairing, noticeAlertKind, pageNoteText, pageProblemText, PROBE_PROBLEM_TEXT, taskStateText } from '../lib/text.ts';
+  import { adapterStateText, filesNoteText, linkNeedsPairing, noticeAlertKind, pageNoteText, pageProblemText, PROBE_PROBLEM_TEXT, taskStateText, updateNoteText } from '../lib/text.ts';
   import { setPathStyle } from '../lib/visible.ts';
   import { keepUnchanged } from '../lib/snapshot.ts';
   import Alert from '../components/Alert.svelte';
@@ -315,6 +315,12 @@
   {:else}
     {#if !connected}
       <LinkStatusLine status={snapshot.link} onPair={openPairing} onRetry={() => bg?.post({ k: 'reconnect' })} />
+    {/if}
+    {#if snapshot.update !== undefined}
+      <div class="tab-notice" data-testid="update-note" data-kind={snapshot.update}>
+        <Alert kind="note" text={updateNoteText(snapshot.update)} />
+        <button type="button" class="text-btn sm" data-testid="dismiss-update-note" onclick={() => bg?.post({ k: 'update_note_seen' })}>{tr('Dismiss')}</button>
+      </div>
     {/if}
     {#if !unpaired}
       {#if notice}

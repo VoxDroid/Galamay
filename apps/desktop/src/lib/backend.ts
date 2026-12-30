@@ -151,6 +151,8 @@ export interface Backend {
   /** Opens the project's page in the default browser. */
   openProjectPage(): Promise<void>;
   openNewestRelease(): Promise<void>;
+  /** Shows the folder a browser loads the extension from. */
+  openExtensionFolder(): Promise<void>;
   mcpConfig(): Promise<McpConfig>;
   setMcpConfig(config: McpConfig): Promise<void>;
   mcpServers(): Promise<ServerStatus[]>;
@@ -373,6 +375,7 @@ export const tauriBackend: Backend = {
   openProcessLog: (task, step) => call('open_process_log', { task, step }),
   openProjectPage: () => call('open_project_page'),
   openNewestRelease: () => call('open_newest_release'),
+  openExtensionFolder: () => call('open_extension_folder'),
   mcpConfig: () => call('mcp_config'),
   setMcpConfig: (config) => call('set_mcp_config', { config }),
   mcpServers: () => call('mcp_servers'),

@@ -944,6 +944,16 @@ fn open_folder<R: Runtime>(app: &AppHandle<R>, folder: &std::path::Path) -> Resu
     system::start_program(app, cmd, "the folder")
 }
 
+/// Opens the folder a browser loads the extension from. The path is the
+/// app's own: the window passes none.
+#[tauri::command(rename_all = "snake_case")]
+pub fn open_extension_folder<R: Runtime>(
+    app: AppHandle<R>,
+    core: Core<'_>,
+) -> Result<(), AppError> {
+    open_folder(&app, &core.extension_folder()?)
+}
+
 /// The user-wide instructions as written.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn user_instructions(core: Core<'_>) -> Result<String, AppError> {

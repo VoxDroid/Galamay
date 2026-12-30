@@ -31,6 +31,7 @@ mod commands;
 mod common;
 pub mod core;
 pub mod error;
+mod extension_copy;
 #[cfg(test)]
 mod fakes;
 pub mod model;

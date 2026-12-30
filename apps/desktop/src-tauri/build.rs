@@ -57,6 +57,7 @@ fn main() {
         "open_process_log",
         "open_project_page",
         "open_newest_release",
+        "open_extension_folder",
         "mcp_config",
         "set_mcp_config",
         "mcp_servers",

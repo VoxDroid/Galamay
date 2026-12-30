@@ -1336,3 +1336,33 @@ fn closing_from_the_window_is_carried_out_on_the_window() {
         ]
     );
 }
+
+/// The extension's folder is shown by the system; the window names no path.
+#[test]
+fn the_extension_folder_of_the_app_is_opened_by_the_system() {
+    let source = tempfile::tempdir().unwrap();
+    std::fs::write(
+        source.path().join("manifest.json"),
+        r#"{"version":"1.0.0"}"#,
+    )
+    .unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let core = AppCore::new(
+        data.path(),
+        CoreOptions {
+            extension_source: Some(source.path().to_owned()),
+            ..fakes::options()
+        },
+    );
+    let w = Window::around(core, data);
+    assert!(w.call("open_extension_folder", json!({})).is_err());
+    assert!(w.fakes.asked().is_empty());
+    tauri::async_runtime::block_on(w.core.start()).unwrap();
+    w.get("open_extension_folder", json!({"path": "elsewhere"}));
+    let (folder, name) = opened(&w);
+    assert_eq!(name, "the folder");
+    assert_eq!(
+        std::path::PathBuf::from(folder),
+        w.core.data_dir().join("browser-extension")
+    );
+}

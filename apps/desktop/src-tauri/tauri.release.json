@@ -1,5 +1,8 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "build": {
+    "beforeBuildCommand": "pnpm build:web && pnpm -C ../extension build"
+  },
   "bundle": {
     "active": true,
     "targets": ["nsis", "msi", "deb", "rpm", "appimage", "app", "dmg"],
@@ -9,7 +12,10 @@
     "homepage": "https://github.com/VoxDroid/Galamay",
     "shortDescription": "Turns web AI chats into agents on your computer",
     "longDescription": "Galamay turns web AI chats like ChatGPT and Gemini into agents on your computer. They can edit files in the folders you grant, run commands where you allow them, and use programs such as Blender through MCP. Galamay can undo file changes.",
-    "resources": { "../../../target/release-files/LICENSES.txt": "LICENSES.txt" },
+    "resources": {
+      "../../../target/release-files/LICENSES.txt": "LICENSES.txt",
+      "../../extension/dist/production/": "extension/"
+    },
     "license": "MIT OR Apache-2.0",
     "linux": {
       "deb": { "section": "utils" },

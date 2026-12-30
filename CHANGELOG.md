@@ -45,6 +45,9 @@ Less to set up, less to read, and the AI's work in the middle.
 
 ### Added
 
+- The app brings the browser extension with it: load it once from the folder the app
+  shows, and it then stays up to date with the app (Chrome, Edge and Brave). An
+  extension loaded from a downloaded folder says once how to change over; you pair again.
 - The AI is asked to keep a to-do list for work of three steps or more. Each task keeps
   its own, and History shows how far it got.
 - A folder dropped on the window can be added.

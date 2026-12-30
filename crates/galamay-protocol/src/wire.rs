@@ -2340,6 +2340,11 @@ pub enum EngineMessage {
         app_version: String,
         /// How the engine's system writes paths, for display only.
         path_style: PathStyle,
+        /// The version of the browser extension in the app's own folder, when
+        /// it has one, so that a copy loaded from there can tell that loading
+        /// itself again brings it up to date.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        extension_version: Option<String>,
     },
     /// Ends what the engine sends right after `welcome` (section 3, "After
     /// welcome"): a `task_state` for every task it mentions, with the cards
@@ -3436,6 +3441,7 @@ mod tests {
                     re: MessageId::new("p1").unwrap(),
                     app_version: "1".into(),
                     path_style: style,
+                    extension_version: None,
                 }
             );
             assert_eq!(style.as_str(), name);

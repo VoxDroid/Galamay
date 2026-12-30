@@ -279,6 +279,8 @@ pub(crate) struct Shared {
     pub limits: Limits,
     pub port: u16,
     pub app_version: String,
+    /// The extension in the app's own folder, as `welcome` names it.
+    pub extension_version: Option<String>,
     /// The pairing record, in the engine's data folder: it names this engine
     /// where random bytes are drawn.
     pub home: PathBuf,
@@ -326,6 +328,7 @@ impl Shared {
             limits,
             port,
             app_version,
+            extension_version: None,
             events,
             home: pairing.path().to_path_buf(),
             pairing: Mutex::new(pairing),
@@ -341,6 +344,12 @@ impl Shared {
             workstyle: crate::workstyle::WorkStyle::default(),
             web: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Names the extension in the app's own folder in every `welcome`.
+    pub(crate) fn with_extension_version(mut self, version: Option<String>) -> Self {
+        self.extension_version = version;
+        self
     }
 
     /// Keeps the sites the extension listed; empty when it has no session.
