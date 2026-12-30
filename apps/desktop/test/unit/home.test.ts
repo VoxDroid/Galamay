@@ -335,3 +335,28 @@ describe('News on Home', () => {
     expect(go).toHaveBeenCalledWith('approvals');
   });
 });
+
+describe('An extension older than the app', () => {
+  it('is said on Home, with the way to change it, and in no other case', async () => {
+    const old = await home({ app_version: '1.2.0' });
+    expect(byTestId(old.target, 'extension-old').textContent).toContain('older Galamay extension');
+    click(byTestId(old.target, 'extension-old-go'));
+    expect(old.go).toHaveBeenCalledWith('pairing');
+    open?.destroy();
+    for (const snap of [{ app_version: '1.0.0' }, { app_version: '1.2.0', status: status({ ext_version: null }) }, { app_version: '1.2.0', status: status({ connected: false }) }]) {
+      const { target } = await home(snap);
+      expect(target.querySelector('[data-testid="extension-old"]')).toBeNull();
+      open?.destroy();
+    }
+  });
+});
+
+describe('The first example', () => {
+  it('makes something where the AI may, and only looks where it may not', async () => {
+    const may = await home({ history: [], scopes: [scope({ access: 'read_write' })] });
+    expect(byTestId(may.target, 'try-it').textContent).toContain('shopping.md');
+    open?.destroy();
+    const look = await home({ history: [], scopes: [scope({ access: 'read', commands: false })] });
+    expect(byTestId(look.target, 'try-it').textContent).toContain('List what is in my folder');
+  });
+});

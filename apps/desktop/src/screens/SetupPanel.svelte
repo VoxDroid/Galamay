@@ -5,6 +5,7 @@
   import type { AppState } from '../lib/state.svelte.ts';
   import { AppFailure } from '../lib/backend.ts';
   import { hasArm } from '../lib/look.ts';
+  import { modeInfo } from '../lib/modes.ts';
   import Alert from '../lib/components/Alert.svelte';
   import ExtensionFolder from '../lib/components/ExtensionFolder.svelte';
   import Glyph from '../lib/components/Glyph.svelte';
@@ -114,7 +115,7 @@
       <span>{tr('The AI then works without asking you first. File changes can be undone. Commands cannot, and they reach the whole computer.')}</span>
       <button type="button" class="text-btn sm" data-testid="setup-ask" disabled={app.busy.has('mode')} onclick={() => void setMode('manual')}>{tr('Ask me first')}</button>
     {:else}
-      <span>{tr('The AI asks you before it changes something.')}</span>
+      <span>{modeInfo(app.mode).short}</span>
       <button type="button" class="text-btn sm" data-testid="setup-open" disabled={app.busy.has('mode')} onclick={() => void setMode('bypass')}>{tr('Let it work without asking')}</button>
     {/if}
   </p>

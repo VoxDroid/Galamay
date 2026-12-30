@@ -248,8 +248,8 @@ pub fn tray_tip(
     }
     match running {
         0 => {}
-        1 => tip.push_str(". 1 process running"),
-        n => tip.push_str(&format!(". {n} processes running")),
+        1 => tip.push_str(". 1 program running"),
+        n => tip.push_str(&format!(". {n} programs running")),
     }
     tip
 }

@@ -89,8 +89,8 @@ conversation is folded away there, and "Show" opens it.
 
 **Any MCP server.** Programs that offer tools to AI apps through MCP, the
 common way to connect them, work with a chat in your browser too. Blender,
-Roblox Studio, GitHub, Figma and a web browser have their steps ready in
-Settings. A server at an address that asks for a sign-in gets a "Sign in"
+Roblox Studio, GitHub, Figma and a web browser have their steps ready on
+the Tools page. A server at an address that asks for a sign-in gets a "Sign in"
 button there (OAuth, in your browser).
 
 **One AI passes work to another.** Galamay is an MCP server itself. A coding
@@ -239,7 +239,7 @@ boxes are read.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/how-dark.png" />
-  <img src="docs/images/how-light.png" alt="In your browser, the extension reads the AI's reply and types the results back; it decides nothing. On your computer, the app checks every call against the folders you granted, asks you, does it, and writes down how to undo it; it decides everything. The arm carries the calls between them." width="100%" />
+  <img src="docs/images/how-light.png" alt="In your browser, the extension reads the AI's reply and types the results back; it decides nothing. On your computer, the app checks every call against the folders you granted, does it, and writes down how to undo it; it decides everything. The arm carries the calls between them." width="100%" />
 </picture>
 
 1. You ask the AI for something. Galamay has told it which tools there are.

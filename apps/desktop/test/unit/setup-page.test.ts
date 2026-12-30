@@ -1,4 +1,5 @@
 // The setup: one page, the code already there, and what Galamay does without asking said once.
+import { modeInfo } from '../../src/lib/modes.ts';
 import { flushSync } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import SetupPanel from '../../src/screens/SetupPanel.svelte';
@@ -184,7 +185,11 @@ describe('What happens without asking', () => {
     click(byTestId(target, 'setup-ask'));
     await settle();
     expect(app.mode).toBe('manual');
-    expect(byTestId(target, 'setup-mode').textContent).toContain('asks you before it changes something');
+    expect(byTestId(target, 'setup-mode').textContent).toContain(modeInfo('manual').short);
+    // What Auto lets go ahead is not said to ask.
+    if (app.status) app.status = { ...app.status, mode: 'auto' };
+    await settle();
+    expect(byTestId(target, 'setup-mode').textContent).toContain(modeInfo('auto').short);
     backend.setMode.mockRejectedValueOnce(refused);
     click(byTestId(target, 'setup-open'));
     await settle();

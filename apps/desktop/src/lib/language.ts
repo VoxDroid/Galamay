@@ -28,7 +28,7 @@ export function nativeWords(): NativeWords {
     quit: tr('Quit Galamay'),
     waiting: each((n, v) => trn(n, '{n} request waits for your answer.', '{n} requests wait for your answer.', v)),
     tip: each((n, v) => trn(n, 'Galamay: {n} request needs your answer', 'Galamay: {n} requests need your answer', v)),
-    running: each((n, v) => trn(n, '{n} process running', '{n} processes running', v)),
+    running: each((n, v) => trn(n, '{n} program running', '{n} programs running', v)),
     modes: {
       manual: tr('Approval mode: Manual'),
       accept_edits: tr('Approval mode: Accept edits'),

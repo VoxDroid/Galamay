@@ -83,7 +83,7 @@ export function updateNoteText(note: UpdateNote): string {
     case 'press_reload':
       return tr('Galamay needs an update. Press the reload button of Galamay on the extensions page of the browser.');
     case 'load_app_folder':
-      return tr('Galamay needs an update. Load it from the folder the app shows under Settings, Browser. Remove this one first and pair again, because the extension gets a new id. After that, updates come by themselves.');
+      return tr('Galamay needs an update. Load it from the folder the app shows under Settings, Browser. Remove this one first and pair again, because the extension gets a new id. It starts in every chat: set Only when I ask, or switched-off sites, again. After that, updates come by themselves.');
   }
 }
 

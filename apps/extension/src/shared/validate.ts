@@ -544,6 +544,7 @@ function undoFailure(v: unknown, path: string): UndoFailure {
     step: int(o, 'step', path, 0),
     path: chars(o, 'path', path, 0, UNDO_PATH_CHARS),
     reason: chars(o, 'reason', path, 0, UNDO_REASON_CHARS),
+    ...(own(o, 'kept') === true ? { kept: true } : {}),
   };
 }
 

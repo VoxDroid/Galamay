@@ -12,9 +12,10 @@ Less to set up, less to read, and the AI's work in the middle.
 
 - **A new copy works at once.** It starts in Bypass, a folder you add has commands on,
   and when your browser pairs, Galamay makes a `Galamay` folder in your home folder
-  and starts with your computer, hidden in the tray. Home says so once, with a way
+  and, unless it is a portable copy, starts with your computer, hidden in the tray. Home says so once, with a way
   to change each. A copy you use already keeps its mode and its folders, and is offered this
-  once ("Let it work" or "Keep it as it is").
+  once ("Let it work" or "Keep it as it is"); one that was in Bypass when it last quit
+  goes on in Bypass.
 - **Bypass is kept** when Galamay closes. What Galamay sends by itself (scheduled
   messages, news of a program, messages through the control server) leads to work with the
   rules of Auto until you write in that chat.
@@ -29,7 +30,7 @@ Less to set up, less to read, and the AI's work in the middle.
   Studio, Figma, a browser and others) and one box to paste any other into:
   its command, its address or the block from its README.
 - **Settings has six rows**, and what is rarely needed is folded. A closed group says
-  what in it you changed. Approvals leaves the menu while nothing can ask.
+  what in it you changed. Approvals leaves the menu while the mode is Bypass.
 - The approval mode and "Stop everything" are in the title bar. "Stop everything" is in
   the tray too.
 - A request for your approval shows what happens and where, then the buttons. Why it
@@ -48,22 +49,26 @@ Less to set up, less to read, and the AI's work in the middle.
 - The app brings the browser extension with it: load it once from the folder the app
   shows, and it then stays up to date with the app (Chrome, Edge and Brave). An
   extension loaded from a downloaded folder says once how to change over; you pair again.
+  One of 0.4.2 or older cannot say so: Home does, with a button to Settings, Browser.
 - The AI is asked to keep a to-do list for work of three steps or more. Each task keeps
   its own, and History shows how far it got.
 - A folder dropped on the window can be added.
 - A notice when a long task ends or pauses while the window is closed.
 - A program can be stopped from the side panel.
-- The window can be as small as 720 by 480, and Ctrl with plus, minus and 0 changes its size.
+- The window can be as small as 720 by 480, and Ctrl with plus, minus and 0 zooms what is in it.
 - The extension lists the chat sites as host permissions in Chrome and Edge, so
   that it can tell which open tabs need a reload.
 
 ### Fixed
 
+- An undo no longer counts commands, calls of other programs and pages that were read
+  as changes it failed to undo. It says that what they did stays.
 - A tool server that failed is tried again by itself, a refused token asks for a new
   one, and one that stopped answering is no longer shown as connected.
 - A `uv` or Node.js installed just now is found without restarting Galamay (Windows).
 - To-do lists written the way other tools write them were refused.
-- Scheduled messages did nothing in Bypass, and were paused for it.
+- Scheduled messages did nothing in Bypass, and were paused for it. Those stay paused
+  and say that they can go on.
 - A program you stopped was shown as failed.
 - "Allow all" with "Don't ask again" could leave a delete allowed while the window
   said that nothing was decided.

@@ -768,22 +768,39 @@ impl Engine {
     pub async fn add_scope(&self, path: &str, access: Access) -> Result<Scope, EngineError> {
         // By the folder and not by its path: one that was moved keeps its
         // grant when the change is taken back.
-        let earlier = self.listed_scope(path).await?.map(|s| s.access);
+        let earlier = self.listed_scope(path).await?;
         let n = self.node.clone();
         let p = path.to_owned();
         let scope = step(&self.dir, move || n.add_scope(&p, access)).await?;
-        if !self.instructions_fit().await? {
-            // Put the grants back as they were.
-            let n = self.node.clone();
-            let p = scope.path.clone();
-            step(&self.dir, move || match earlier {
-                Some(old) => n.add_scope(&p, old).map(|_| ()),
-                None => n.remove_scope(&p).map(|_| ()),
-            })
-            .await?;
-            return Err(too_many_folders());
+        self.keep_or_take_back(scope, earlier).await
+    }
+
+    /// Keeps the changed grant `now` when the instruction block is within its
+    /// limit, and else puts it back as it was, commands and all. A change
+    /// that only takes something away is always kept.
+    async fn keep_or_take_back(
+        &self,
+        now: Scope,
+        earlier: Option<Scope>,
+    ) -> Result<Scope, EngineError> {
+        let narrower = earlier.as_ref().is_some_and(|was| {
+            (now.access == Access::Read || was.access == Access::ReadWrite)
+                && (was.commands || !now.commands)
+                && now.path.len() <= was.path.len()
+        });
+        if narrower || self.instructions_fit().await? {
+            return self.scopes_changed().await.map(|()| now);
         }
-        self.scopes_changed().await.map(|()| scope)
+        let n = self.node.clone();
+        step(&self.dir, move || match earlier {
+            None => n.remove_scope(&now.path).map(drop),
+            Some(was) if was.access == Access::Read => {
+                n.add_scope(&now.path, Access::Read).map(drop)
+            }
+            Some(was) => n.set_scope_write(&now.path, was.commands).map(drop),
+        })
+        .await?;
+        Err(too_many_folders())
     }
 
     /// Whether the instruction block with the grants as they are now is within
@@ -824,23 +841,10 @@ impl Engine {
     /// As with [`Engine::add_scope`], a change that would make the block
     /// longer than its limit is taken back.
     pub async fn set_scope_write(&self, path: &str, commands: bool) -> Result<Scope, EngineError> {
-        let earlier = self.listed_scope(path).await?;
         let n = self.node.clone();
         let p = path.to_owned();
-        let scope = step(&self.dir, move || n.set_scope_write(&p, commands)).await?;
-        if !self.instructions_fit().await? {
-            let n = self.node.clone();
-            let p = scope.path.clone();
-            step(&self.dir, move || match earlier {
-                Some(s) if s.access == Access::ReadWrite => {
-                    n.set_scope_write(&p, s.commands).map(|_| ())
-                }
-                _ => n.add_scope(&p, Access::Read).map(|_| ()),
-            })
-            .await?;
-            return Err(too_many_folders());
-        }
-        self.scopes_changed().await.map(|()| scope)
+        let (earlier, scope) = step(&self.dir, move || n.set_scope_write(&p, commands)).await?;
+        self.keep_or_take_back(scope, Some(earlier)).await
     }
 
     /// The AI's processes: this run's, running first, then the commands

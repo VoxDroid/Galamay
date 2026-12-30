@@ -1649,6 +1649,9 @@ pub struct UndoFailure {
     pub path: String,
     /// Why, in plain language.
     pub reason: String,
+    /// What a command or another program did: it stays, and is no failure.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept: bool,
 }
 
 /// Largest length of a `chat` value, in characters (section 3, `chat_ready`).

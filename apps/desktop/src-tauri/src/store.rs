@@ -283,7 +283,10 @@ fn with_changes(before: &Prefs, now: &Prefs, file: Prefs) -> Prefs {
             .unwrap_or_default()
     };
     let (before, mut out) = (fields(before), fields(&file));
-    for (name, value) in fields(now) {
+    let now = fields(now);
+    // What is written no more was taken away.
+    out.retain(|name, _| now.contains_key(name) || !before.contains_key(name));
+    for (name, value) in now {
         if before.get(&name) != Some(&value) {
             out.insert(name, value);
         }

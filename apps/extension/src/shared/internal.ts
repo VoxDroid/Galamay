@@ -51,6 +51,9 @@ import { cleanTrace } from './probe.ts';
 import { isAttachFailure } from '../background/attachments.ts';
 import type { LinkStatus, PairResult } from '../background/link.ts';
 
+/** The end of the `version_name` the app gives the manifest of its copy of the extension. */
+export const FROM_APP = ' (from the Galamay app)';
+
 export const CONTENT_PORT = 'galamay-content';
 export const PANEL_PORT = 'galamay-panel';
 

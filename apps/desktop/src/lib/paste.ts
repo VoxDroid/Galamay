@@ -169,7 +169,7 @@ export function nameFrom(how: Pasted['how']): string {
 const OTHER_PROGRAMS = /^(?:claude|codex|gemini)\s+mcp\s+add\b|^code\s+--add-mcp\b/u;
 
 function commandLine(text: string): Read {
-  const joined = text.replace(/[ \t]+[\\^`][ \t]*\r?\n/gu, ' ');
+  const joined = text.replace(/(?<![ \t])[ \t]+[\\^`][ \t]*\r?\n/gu, ' ');
   const lines = joined.split(/\r?\n/u).map((l) => l.trim()).filter((l) => l !== '' && !l.startsWith('```') && !l.startsWith('#'));
   const [first, more] = lines;
   if (first === undefined) return { error: tr('There is nothing to read.') };
@@ -271,12 +271,13 @@ function block(text: string): Read {
 /** Reads a pasted text, or says what is wrong with it. */
 export function readPaste(text: string): Read {
   if (text.length > MAX_PASTE) return { error: tr('That is too much text for a tool server.') };
-  const start = text.trim().replace(/^```[a-z]*\s*|\s*```$/giu, '');
+  const inside = text.trim().replace(/^```[a-z]*/iu, '');
+  const start = (inside.endsWith('```') ? inside.slice(0, -3) : inside).trim();
   return /^[{"]/u.test(start) ? block(start) : commandLine(text);
 }
 
 /** Texts that stand for something of the person's own. */
-const PLACEHOLDER = /<[^<>\r\n]{1,80}>|\$\{[^}\r\n]{1,80}\}|(?:[A-Za-z]:)?(?:[^\s"'=]*[\\/])?path[\\/]to[\\/][^\s"']*|[\w-]*x{6,}[\w-]*|\b(?:YOUR|your)[_-][\w-]*[A-Za-z0-9]/gu;
+const PLACEHOLDER = /<[^<>\r\n]{1,80}>|\$\{[^}\r\n]{1,80}\}|(?:[A-Za-z]:)?(?:[^\s"'=]{0,200}[\\/])?path[\\/]to[\\/][^\s"']*|[\w-]{0,200}x{6,}[\w-]*|\b(?:YOUR|your)[_-][\w-]*[A-Za-z0-9]/gu;
 
 /** Every text of a server that may hold a placeholder, with the name of its entry. */
 function texts(how: Pasted['how']): { entry: string; text: string }[] {

@@ -4,7 +4,7 @@
  */
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { APP_COPY_KEY, FROM_APP } from '../../src/background/app-copy.ts';
-import { app, endWorker, openChat, openPanel, pass, resetWorld, running, snapshot, startWorker, until, world } from './worker-world.ts';
+import { app, endWorker, openChat, openPanel, pass, resetWorld, running, snapshot, startWorker, told, until, world } from './worker-world.ts';
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -65,6 +65,21 @@ describe('the app has a newer extension in its folder', () => {
     expect(world.reloads).toBe(0);
     const sent = chat.of('send_text')[0];
     chat.say({ k: 'delivery', rid: sent?.['rid'], key: sent?.['key'], ok: true });
+    await pass(200);
+    expect(world.reloads).toBe(1);
+  });
+
+  it('waits for the answer to an undo', async () => {
+    world.restated = [running(1, 'task1')];
+    await startWorker();
+    const side = await openPanel();
+    await openChat(1);
+    app({ type: 'task_state', tab: 1, task: 'task1', state: 'done' });
+    side.say({ k: 'undo', task: 'task1' });
+    await pass(200);
+    expect(told('undo')).toHaveLength(1);
+    expect(world.reloads).toBe(0);
+    app({ type: 'undo_report', re: told('undo')[0]?.['id'], task: 'task1', restored: 1, failed: [] });
     await pass(200);
     expect(world.reloads).toBe(1);
   });

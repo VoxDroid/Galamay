@@ -54,7 +54,7 @@ fn a_preview_that_would_not_fit_is_left_as_it_was() {
     // One whose summary is past its limit is no preview at all.
     let (mut p, mut pv) = (plan("It asks."), preview("It asks."));
     pv.summary = "x".repeat(MAX_SUMMARY_CHARS + 1);
-    assert!(!say_why_capped("k", &mut p, &mut pv));
+    assert!(!say_why_capped(CAPPED_WHY, "k", &mut p, &mut pv));
     assert_eq!(
         (p.reason.as_str(), pv.reason.as_str()),
         ("It asks.", "It asks.")
@@ -62,7 +62,7 @@ fn a_preview_that_would_not_fit_is_left_as_it_was() {
     // Nor is it said twice.
     let said = format!("It asks. {CAPPED_WHY}");
     let (mut p, mut pv) = (plan(&said), preview(&said));
-    assert!(!say_why_capped("k", &mut p, &mut pv));
+    assert!(!say_why_capped(CAPPED_WHY, "k", &mut p, &mut pv));
     assert_eq!(p.reason, said);
 }
 
@@ -78,7 +78,7 @@ fn a_long_reason_makes_room_for_the_sentence() {
         })
         .unwrap(),
     );
-    assert!(say_why_capped("k", &mut p, &mut pv));
+    assert!(say_why_capped(CAPPED_WHY, "k", &mut p, &mut pv));
     assert!(p.reason.ends_with(CAPPED_WHY), "{}", p.reason);
     assert_eq!(p.reason.chars().count(), MAX_SUMMARY_CHARS);
     assert_eq!(pv.reason, p.reason);
@@ -90,7 +90,7 @@ fn the_sentence_is_taken_back_and_the_preview_signed_again() {
     let (mut p, mut pv) = (plan("It asks."), preview("It asks."));
     pv.preview = preview_token("k", &pv).unwrap();
     let before = pv.clone();
-    assert!(say_why_capped("k", &mut p, &mut pv));
+    assert!(say_why_capped(CAPPED_WHY, "k", &mut p, &mut pv));
     assert!(unsay_why_capped("k", &mut p, &mut pv));
     assert_eq!(p.reason, "It asks.");
     assert_eq!(pv, before);

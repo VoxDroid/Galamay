@@ -13,7 +13,7 @@ import TodoListView from '../../src/lib/components/TodoListView.svelte';
 import { CHAT_TITLE_SHOWN, NO_SITE, chatKey, chatWords, groupByChat, siteKey, sitesIn, todoListFor } from '../../src/lib/chat.ts';
 import { ANY_SITE, filterHistory } from '../../src/lib/history.ts';
 import { REFRESH_DELAY_MS } from '../../src/lib/state.svelte.ts';
-import { browserText, todoLook, whenMs } from '../../src/lib/text.ts';
+import { browserText, whenMs } from '../../src/lib/text.ts';
 import {
   HOSTILE,
   allByTestId,
@@ -120,13 +120,6 @@ describe('The words for a chat', () => {
     expect(todoListFor(lists, { chat: '' })).toBeNull();
     expect(todoListFor(lists, null)).toBeNull();
     expect(todoListFor([todoList({ items: [] })], chatLabel())).toBeNull();
-  });
-
-  it('gives each status of a task list item a word and the glyph of that state', () => {
-    expect(todoLook('todo')).toEqual({ palette: 'waiting', glyph: 'waiting', word: 'to do' });
-    expect(todoLook('doing')).toEqual({ palette: 'running', glyph: 'running', word: 'in progress' });
-    expect(todoLook('done')).toEqual({ palette: 'done', glyph: 'done', word: 'done' });
-    expect(todoLook('later-status').word).toBe('to do');
   });
 
   it('says which browser is paired from what the extension reported', () => {

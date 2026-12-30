@@ -388,7 +388,7 @@ Notices about the AI's processes follow the same rule: the engine's sentence, on
 ### Commands and processes in the desktop app
 
 - A command's approval leads with "Run a command." and the sentence that commands are not limited to granted folders, can use the network and cannot be undone. Program, each argument and the exact line are shown whole, in mono; nothing is cut.
-- Turning commands on for a folder, stopping a process and clearing logs each ask in the inline confirmation style, safe choice first. Quitting while processes run asks in the close-question style, focus on Cancel.
+- Lowering a folder while its programs run and clearing logs each ask in the inline confirmation style, safe choice first; stopping a program does not ask. Quitting while processes run asks in the close-question style, focus on Cancel.
 - Output is mono on `--gm-line`-bordered paper, 320 px high, newest at the bottom; error-stream lines carry a faint "err" and a screen-reader word, not only a colour.
 - Elapsed time ticks once a second in plain units ("running for 1 min 5 s").
 
@@ -403,7 +403,7 @@ Notices about the AI's processes follow the same rule: the engine's sentence, on
 
 ### Keyboard in the desktop app
 
-Ctrl+1 opens Home, Ctrl+2 Pairing, Ctrl+3 Folders, Ctrl+4 Approvals, Ctrl+5 History, Ctrl+6 Settings, Ctrl+7 Processes, Ctrl+8 How to use Galamay and Ctrl+9 About, with the focus on the page's heading (no focus ring on a heading). Settings lists the keys under "Keyboard".
+Ctrl+1 opens Home, Ctrl+2 Running, Ctrl+3 History, Ctrl+4 Folders, Ctrl+5 Tools, Ctrl+6 Settings, Ctrl+7 Approvals, Ctrl+8 Help and Ctrl+9 About, with the focus on the page's heading (no focus ring on a heading). Help lists the keys.
 
 ### Fields and drop-down lists
 

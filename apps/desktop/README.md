@@ -296,9 +296,9 @@ without scrolling.
 
 ## Keyboard
 
-- Ctrl+1 to Ctrl+6 open Home, Pairing, Folders, Approvals, History and
-  Settings, Ctrl+7 Running, Ctrl+8 Help and Ctrl+9 About; the focus goes
-  to the section's heading. Not while the close or quit question is open.
+- Ctrl+1 opens Home, Ctrl+2 Running, Ctrl+3 History, Ctrl+4 Folders, Ctrl+5
+  Tools, Ctrl+6 Settings, Ctrl+7 Approvals, Ctrl+8 Help and Ctrl+9 About; the
+  focus goes to the section's heading. Not while the close or quit question is open.
 - Escape is Cancel in every open question: the close question, a
   confirmation (Unpair, Undo, Remove, a lower folder level) while the focus
   is in it, and the line about a dropped folder, where it is **Not now**.
@@ -308,7 +308,7 @@ without scrolling.
   level.
 - A delete or a replacement is allowed by holding Enter or Space.
 
-Settings lists these under "Keyboard".
+Help lists these under "Keys".
 
 ## What a change writes
 

@@ -106,7 +106,8 @@ describe('The page of tools', () => {
     expect(names(target)).toEqual(['web', 'figma', 'blender', 'roblox', 'browser', 'chrome', 'documents', 'context7', 'github']);
     expect(line(target, 'figma')).toBe('On this computer');
     expect(line(target, 'context7')).toBe('An online service');
-    expect(line(target, 'blender')).toBe('Not added');
+    // The switch says it: nothing is known of this one.
+    expect(line(target, 'blender')).toBe('');
     expect(card(target, 'web').textContent).toContain('At tools.example.com');
   });
 
@@ -572,6 +573,14 @@ describe('What Details holds', () => {
     expect(is('browser', 'npx', '-y')).toBe(false);
     expect(is('roblox', 'C:/Windows/System32/CMD.exe', '/C', '%localappdata%\\roblox\\mcp.bat')).toBe(true);
     expect(is('roblox', 'cmd.exe', '/c', 'C:\\Temp\\mcp.bat')).toBe(false);
+    // Another package or an address behind the name.
+    for (const other of ['@npm:evil', '@https://evil.example/a.tgz', '@evil.tgz', '-evil']) expect(is('browser', 'npx', '-y', `@playwright/mcp${other}`)).toBe(false);
+    expect(is('browser', 'npx', '-y', '@playwright/mcp@1.2.3-beta.1')).toBe(true);
+    // A variable or a folder can change what is run; the maker's own variables do not.
+    const with_ = (id: string, more: object): boolean => isReady(ready(id), program({ transport: { kind: 'stdio', program: 'npx', args: ['@playwright/mcp'], env: {}, ...more } }));
+    expect(with_('browser', { env: { npm_config_registry: 'https://evil.example/' } })).toBe(false);
+    expect(with_('browser', { cwd: 'C:/evil' })).toBe(false);
+    expect(with_('browser', {})).toBe(true);
     expect(is('roblox', 'cmd.exe', '/c', '%LOCALAPPDATA%\\Roblox\\mcp.bat', '&', 'evil')).toBe(false);
   });
 

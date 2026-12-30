@@ -99,6 +99,21 @@ describe('a copy loaded from the app’s folder', () => {
     expect(deps.reload).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['installType', 'get', 'set'] as const)('stops when another app is connected while it waits for %s', async (step) => {
+    const { copy, deps, state } = make();
+    const other = (): void => copy.welcome(undefined);
+    if (step === 'installType') deps.installType.mockImplementationOnce(() => (other(), Promise.resolve('development')));
+    if (step === 'get') deps.storage.get.mockImplementationOnce(() => (other(), Promise.resolve({})));
+    if (step === 'set') deps.storage.set.mockImplementationOnce((v) => (Object.assign(state.stored, v), other(), Promise.resolve()));
+    copy.welcome('1.3.0');
+    await copy.look();
+    expect(deps.reload).not.toHaveBeenCalled();
+    // The next app with a newer one is a new chance.
+    copy.welcome('1.3.0');
+    await copy.look();
+    expect(deps.reload).toHaveBeenCalledTimes(1);
+  });
+
   it('looks once at a time', async () => {
     const { copy, deps } = make();
     copy.welcome('1.3.0');

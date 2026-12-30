@@ -820,7 +820,10 @@ impl AppCore {
     async fn listed_there(&self, path: &str) -> Result<RwLockReadGuard<'_, Engine>, AppError> {
         let engine = self.engine().await?;
         self.listed(&engine, path).await?;
-        if !Path::new(path).is_dir() {
+        // The folder that stands there now has to be the listed one, and not
+        // a link to another folder of the list.
+        let there = engine.listed_scope(path).await?;
+        if there.is_none_or(|s| s.path != path) {
             return Err(AppError::Refused(
                 "This folder is no longer there, so its access cannot be changed. Remove it from the list, or put the folder back and try again.".into(),
             ));
@@ -1258,8 +1261,14 @@ impl AppCore {
         let cleared = {
             let mut p = lock(&self.prefs);
             std::mem::take(&mut p.prefs.old_bypass_on) && {
-                p.prefs.open_offered = true;
-                p.save()
+                let offered = std::mem::replace(&mut p.prefs.open_offered, true);
+                let saved = p.save();
+                if !saved {
+                    // So that nothing is lost: it is done at the next start.
+                    p.prefs.old_bypass_on = true;
+                    p.prefs.open_offered = offered;
+                }
+                saved
             }
         };
         if cleared {
@@ -1285,10 +1294,13 @@ impl AppCore {
             )
         })?;
         for s in scopes {
+            // Never where another folder of the list stands in its place.
+            let there = engine.listed_scope(&s.path).await.ok().flatten();
+            let its_own = there.is_some_and(|t| t.path == s.path);
             if s.access == Access::ReadWrite
                 && !s.commands
                 && Path::new(&s.path).is_dir()
-                && engine.set_commands(&s.path, true).await.is_err()
+                && !(its_own && engine.set_commands(&s.path, true).await.is_ok())
             {
                 failed.push(s.path);
             }
@@ -1358,6 +1370,11 @@ impl AppCore {
     /// A folder of that name that holds anything is the user's own and is left
     /// alone, as is a link.
     async fn first_folder(&self, home: &Path) -> Option<String> {
+        let engine = self.engine().await.ok()?;
+        // Granted before, although the note of it was not saved.
+        if !engine.scopes().await.ok()?.is_empty() {
+            return None;
+        }
         let folder = home.join("Galamay");
         let empty = std::fs::create_dir(&folder).is_ok()
             || (std::fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir())
@@ -1365,7 +1382,6 @@ impl AppCore {
         if !empty {
             return None;
         }
-        let engine = self.engine().await.ok()?;
         let granted = engine
             .add_scope(&folder.to_string_lossy(), Access::ReadWrite)
             .await;

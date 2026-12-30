@@ -40,6 +40,14 @@
     showMode(app.mode);
   }
 
+  /** An arrow key moves to the next choice and takes it only with Space: one key press must not let everything go ahead. */
+  function moveMode(e: KeyboardEvent, at: number): void {
+    const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
+    if (step === undefined) return;
+    e.preventDefault();
+    modeRadios[(MODES[(at + step + MODES.length) % MODES.length] as (typeof MODES)[number]).value]?.focus();
+  }
+
   /** The radios show this mode. They are gone when the answer came after the page was left. */
   function showMode(mode: ApprovalMode | null): void {
     for (const m of MODES) {
@@ -190,7 +198,7 @@
 
 <fieldset class="choices" disabled={modeBusy || app.mode === null} data-testid="mode-choices">
   <legend class="display d1">{tr('Approval mode')}</legend>
-  {#each MODES as m (m.value)}
+  {#each MODES as m, i (m.value)}
     <label class="choice">
       <input
         type="radio"
@@ -200,6 +208,7 @@
         data-testid={`mode-${m.value}`}
         bind:this={modeRadios[m.value]}
         onchange={(e) => void pickMode(e, m.value)}
+        onkeydown={(e) => moveMode(e, i)}
       />
       <span><span class="strong">{m.label}</span> <span class="muted">{m.short}</span></span>
     </label>

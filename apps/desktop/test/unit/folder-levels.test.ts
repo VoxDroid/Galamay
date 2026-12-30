@@ -74,7 +74,7 @@ afterEach(() => {
 describe('Folders', () => {
   it('says one thing on top, keeps what stays blocked closed, and says when there is none', async () => {
     const { target } = await screen();
-    expect(text(target.querySelector('.explain'))).toBe('The AI works in these folders. Commands can reach the whole computer.');
+    expect(text(target.querySelector('.explain'))).toBe('Until you add one, the AI can see and change nothing here.');
     expect(byTestId<HTMLDetailsElement>(target, 'what-stays-blocked').open).toBe(false);
     expect(text(byTestId(target, 'what-stays-blocked'))).toContain('A command is not held back by this.');
     expect(text(byTestId(target, 'no-folders'))).toBe('No folder yet.');
@@ -85,6 +85,7 @@ describe('Folders', () => {
     backend.pickFolder.mockResolvedValueOnce(DIR);
     await press(byTestId(target, 'pick-folder'));
     expect(backend.addFolder).toHaveBeenCalledWith(DIR, 'read_write');
+    expect(text(target.querySelector('.explain'))).toBe('The AI works in these folders. Commands can reach the whole computer.');
     expect(text(byTestId(target, 'folder-name'))).toBe('Projects');
     expect(level(target).value).toBe('everything');
     expect([...level(target).options].map((o) => o.value)).toEqual(['everything', 'files', 'look']);

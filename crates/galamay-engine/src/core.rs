@@ -862,6 +862,8 @@ struct PendingSay {
     tab: TabId,
     /// Who sent it, for the log.
     who: &'static str,
+    /// What a control client's message left in the record.
+    typed: Option<automatic::Typed>,
     sent: Duration,
     reply: oneshot::Sender<Result<SayOutcome, EngineError>>,
 }
@@ -998,7 +1000,7 @@ impl Core {
     }
 
     pub(crate) async fn run(mut self) {
-        self.resume_missed_in_bypass();
+        self.explain_missed_in_bypass();
         let mut interval = tokio::time::interval(self.tick.max(Duration::from_millis(1)));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let done = loop {
@@ -1571,8 +1573,8 @@ impl Core {
     fn on_delivery(&mut self, re: &MessageId, ok: bool, error: Option<String>) {
         if let Some(say) = self.says.remove(re.as_str()) {
             self.page_answered(re.as_str(), ok, error.as_deref());
-            if say.who == BY_CONTROL {
-                self.answered_for_another(say.tab, error.as_deref());
+            if let Some(typed) = &say.typed {
+                self.answered_for_another(typed, error.as_deref());
             }
             self.say_answered(say, ok, error);
             return;
@@ -2244,11 +2246,7 @@ impl Core {
             .get(task_id)
             .map_or(self.mode, |t| self.mode_for(t.tab));
         // A call that asks here says why although the mode is Bypass.
-        let capped = self.mode == ApprovalMode::Bypass
-            && self
-                .tasks
-                .get(task_id)
-                .is_some_and(|t| self.alone(t.tab).is_some());
+        let capped = self.tasks.get(task_id).and_then(|t| self.why_capped(t.tab));
         let ceiling = self
             .tasks
             .get(task_id)
@@ -2416,9 +2414,11 @@ impl Core {
                                 };
                                 by_mode = by_mode || rule.is_some();
                                 // Said only where Bypass would have run it.
-                                if capped && !by_mode && mode_allows(ApprovalMode::Bypass, &pv, &p)
+                                if let Some(why) = capped
+                                    && !by_mode
+                                    && mode_allows(ApprovalMode::Bypass, &pv, &p)
                                 {
-                                    mapping::say_why_capped(&c.card_id, &mut p, &mut pv);
+                                    mapping::say_why_capped(why, &c.card_id, &mut p, &mut pv);
                                 }
                                 c.preview = Some(pv);
                                 c.offered = true;
@@ -2978,20 +2978,34 @@ impl Core {
     fn explain_capped(&mut self) {
         let rules = self.rules.clone();
         for (task_id, tab) in self.approving_tasks() {
-            if self.alone(tab).is_none() {
+            let Some(why) = self.why_capped(tab) else {
                 continue;
-            }
+            };
             let mode = self.mode_for(tab);
             let ids = self
                 .tasks
                 .get_mut(&task_id)
-                .map(|task| explain_waiting(task, mode, &rules))
+                .map(|task| explain_waiting(task, mode, why, &rules))
                 .unwrap_or_default();
             if !ids.is_empty() {
                 self.send_cards(&task_id, &ids);
                 self.send_approval(&task_id);
             }
         }
+    }
+
+    /// Why a task of `tab` asks as in Auto although the mode is Bypass, if it
+    /// does.
+    fn why_capped(&self, tab: TabId) -> Option<&'static str> {
+        if self.mode != ApprovalMode::Bypass || self.mode_for(tab) == ApprovalMode::Bypass {
+            return None;
+        }
+        // A connected program has no page tab.
+        Some(if tab < 0 {
+            mapping::PROGRAM_WHY
+        } else {
+            mapping::CAPPED_WHY
+        })
     }
 
     /// The tasks with an approval open, in id order.
@@ -4859,11 +4873,15 @@ impl Core {
             )));
             return None;
         }
-        if who == BY_CONTROL && !self.typed_for_another(tab, &text) {
-            let _ = reply.send(Err(EngineError::Refused(
-                "Galamay could not save its record of the message, so nothing was sent.".into(),
-            )));
-            return None;
+        let mut typed = None;
+        if who == BY_CONTROL {
+            typed = self.typed_for_another(tab, &text);
+            if typed.is_none() {
+                let _ = reply.send(Err(EngineError::Refused(
+                    "Galamay could not save its record of the message, so nothing was sent.".into(),
+                )));
+                return None;
+            }
         }
         let chars = text.chars().count();
         let sent = self.now();
@@ -4885,6 +4903,7 @@ impl Core {
                     PendingSay {
                         tab,
                         who,
+                        typed,
                         sent,
                         reply,
                     },
@@ -4892,6 +4911,9 @@ impl Core {
                 Some(id)
             }
             None => {
+                if let Some(typed) = typed {
+                    self.not_typed_for_another(&typed);
+                }
                 let _ = reply.send(Err(EngineError::Refused(
                     "Galamay could not queue the message for the extension, so nothing was sent."
                         .into(),
@@ -5707,6 +5729,7 @@ fn allow_waiting(
 fn explain_waiting(
     task: &mut Task,
     mode: ApprovalMode,
+    why: &str,
     rules: &crate::rules::CommandRules,
 ) -> Vec<String> {
     let mut changed = Vec::new();
@@ -5716,7 +5739,7 @@ fn explain_waiting(
         if let (true, Some(pv), Some(p)) = (waits, &mut c.preview, &mut c.plan)
             && mode_allows(ApprovalMode::Bypass, pv, p)
         {
-            mapping::say_why_capped(&c.card_id, p, pv);
+            mapping::say_why_capped(why, &c.card_id, p, pv);
             changed.push((c.card_id.clone(), p.clone()));
         }
     }
@@ -6342,10 +6365,11 @@ fn run_batch(
                 .as_deref()
                 .filter(|_| req.tool == TODO_WRITE && outcome.status == Status::Ok)
             {
-                outcome.body.push_str(&format!(
-                    "\nCall {} still runs: mark its step done only once it has ended.",
-                    quoted(id, 32)
-                ));
+                outcome.body = format!(
+                    "Call {} still runs: mark its step done only once it has ended.\n{}",
+                    quoted(id, 32),
+                    outcome.body
+                );
             }
             if outcome.status != Status::Ok && !reads_only(&outcome.tool) {
                 failed.get_or_insert_with(|| outcome.call_id.clone());
@@ -7403,8 +7427,7 @@ fn run_proc_call(
         ProcCall::TodoWrite { items, note } => {
             let mut body = ctx.todos.write(&ctx.chat, task, &ctx.label, items);
             if let Some(note) = note {
-                body.push('\n');
-                body.push_str(&note);
+                body = format!("{note}\n{body}");
             }
             // An engine that is stopping hears nothing more.
             let _ = ctx.tx.send(JobMsg::TodoWritten {

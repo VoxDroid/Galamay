@@ -750,7 +750,7 @@ describe('History', () => {
       entry({ step: 2, tool: 'fs.move', summary: 'Move a.txt', paths: ['C:/a.txt', 'C:/b.txt'] }),
     ]);
     backend.undo.mockResolvedValue({
-      report: { task: T1, restored: 1, failed: [{ step: 2, path: HOSTILE.rtl, reason: 'It was changed after Galamay moved it.' }] },
+      report: { task: T1, restored: 1, failed: [{ step: 2, path: HOSTILE.rtl, reason: 'It was changed after Galamay moved it.' }, { step: 3, path: 'C:/site', reason: 'A command cannot be undone.', kept: true }] },
       journal: [entry({ step: 1, status: 'undone' }), entry({ step: 2, tool: 'fs.move', status: 'failed' })],
     });
     const { target } = render(HistoryScreen, { app });
@@ -765,6 +765,8 @@ describe('History', () => {
     expect(byTestId(target, 'undo-restored').textContent).toContain('Restored 1 change.');
     expect(byTestId(target, 'undo-failed').textContent).toContain('\\u{202E}');
     expect(byTestId(target, 'undo-failed').textContent).toContain('changed after');
+    expect(byTestId(target, 'undo-failed').textContent).not.toContain('command');
+    expect(byTestId(target, 'undo-kept').textContent).toContain('A command cannot be undone.');
   });
 
   it('undoes one step after a confirmation', async () => {

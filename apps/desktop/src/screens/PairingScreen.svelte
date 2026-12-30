@@ -8,6 +8,7 @@
   import Glyph from '../lib/components/Glyph.svelte';
   import Confirm from '../lib/components/Confirm.svelte';
   import Alert from '../lib/components/Alert.svelte';
+  import { older } from '../lib/version.ts';
   import ExtensionFolder from '../lib/components/ExtensionFolder.svelte';
   import SafeText from '../lib/components/SafeText.svelte';
   import CopyButton from '../lib/components/CopyButton.svelte';
@@ -28,6 +29,8 @@
   const pairingName = $derived(details?.name ?? null);
   const browser = $derived(browserText(details?.client));
   const extVersion = $derived(details?.ext_version ?? s?.ext_version ?? null);
+  const extOld = $derived(paired !== null && older(extVersion ?? '', app.appVersion));
+  const firefox = $derived(details?.client?.browser === 'firefox');
   /** The paired browser's name alone, for a sentence. */
   const browserName = $derived(browserText(details?.client ? { browser: details.client.browser } : null));
   const other = $derived(s?.other_browser ?? null);
@@ -323,10 +326,15 @@
     {/if}
   {/if}
 
-  {#if paired && app.extensionFolder !== null}
-    <details class="more" data-testid="extension-load">
+  {#if extOld && (firefox || app.extensionFolder === null)}
+    <div data-testid="extension-get">
+      {#if firefox}<p class="sm">{tr('Firefox: open the .xpi file with Firefox and press Add.')}</p>{/if}
+      <button type="button" class="btn btn-outline" onclick={() => void openPage()}>{tr('Get the extension')}</button>
+    </div>
+  {:else if paired && app.extensionFolder !== null}
+    <details class="more" data-testid="extension-load" open={extOld}>
       <summary class="strong">{tr('Load the extension from the app’s folder')}</summary>
-      <p class="sm muted">{tr('For an extension loaded from a downloaded folder: remove it first. The new one has another id, so pair again.')}</p>
+      <p class="sm muted">{tr('For an extension loaded from a downloaded folder: remove it first. The new one has another id, so pair again. It starts in every chat: set Only when I ask, or switched-off sites, again.')}</p>
       <ExtensionFolder {app} folder={app.extensionFolder} />
     </details>
   {/if}

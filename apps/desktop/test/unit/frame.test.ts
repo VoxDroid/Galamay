@@ -284,3 +284,50 @@ describe('Ways into a page', () => {
     expect('t2' in app.taskTodos).toBe(false);
   });
 });
+
+describe('The keyboard', () => {
+  it('Escape closes the form the focus is in, and nothing elsewhere', async () => {
+    const { app, target } = await frame();
+    app.screen = 'schedules';
+    await settle();
+    const form = document.createElement('form');
+    form.innerHTML = '<input><button type="button" data-cancel>Cancel</button>';
+    let closed = 0;
+    form.querySelector('button')?.addEventListener('click', () => closed++);
+    target.querySelector('main')?.append(form);
+    const escape = (at: EventTarget): boolean => at.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    escape(form.querySelector('input') as Element);
+    expect(closed).toBe(1);
+    escape(target.querySelector('main') as Element);
+    escape(window);
+    expect(closed).toBe(1);
+  });
+
+  it('changes no page behind a question', async () => {
+    const { app } = await frame();
+    const asked = document.createElement('div');
+    asked.setAttribute('aria-modal', 'true');
+    document.body.append(asked);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '3', ctrlKey: true }));
+    expect(app.screen).toBe('status');
+    asked.remove();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '3', ctrlKey: true }));
+    expect(app.screen).toBe('history');
+  });
+
+  it('an arrow key only moves along the approval modes; it never sets one', async () => {
+    const { app, backend, target } = await frame();
+    app.screen = 'privacy';
+    await settle();
+    const radio = (m: string): HTMLInputElement => byTestId<HTMLInputElement>(target, `mode-${m}`);
+    const press = (m: string, k: string): boolean => radio(m).dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+    const order = ['manual', 'accept_edits', 'auto', 'bypass'];
+    radio('manual').focus();
+    for (const [from, k, to] of [['manual', 'ArrowDown', 1], ['accept_edits', 'ArrowRight', 2], ['auto', 'ArrowUp', 1], ['manual', 'ArrowLeft', 3]] as const) {
+      expect(press(from, k)).toBe(false);
+      expect(document.activeElement).toBe(radio(order[to] as string));
+    }
+    expect(press('manual', 'Tab')).toBe(true);
+    expect(backend.setMode).not.toHaveBeenCalled();
+  });
+});

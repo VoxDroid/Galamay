@@ -1,7 +1,7 @@
 <script lang="ts">
   // The report of an undo: how many changes were restored, and each one that
   // was not, with the path and the reason.
-  import type { UndoReport } from '../lib/types.ts';
+  import type { UndoFailure, UndoReport } from '../lib/types.ts';
   import Chip from '../lib/components/Chip.svelte';
   import PathText from '../lib/components/PathText.svelte';
   import SafeText from '../lib/components/SafeText.svelte';
@@ -10,7 +10,9 @@
 
   let { report }: { report: UndoReport } = $props();
 
-  const clean = $derived(report.failed.length === 0);
+  const failed = $derived(report.failed.filter((f) => f.kept !== true));
+  const kept = $derived(report.failed.filter((f) => f.kept === true));
+  const clean = $derived(failed.length === 0);
 </script>
 
 <div class="report reach" data-testid="undo-report" role="status">
@@ -31,22 +33,30 @@
   {#if !clean}
     <p class="sm">
       {trn(
-        report.failed.length,
+        failed.length,
         '{n} change was not undone. Galamay never overwrites or deletes something that changed after it made its change, so these were left as they are:',
         '{n} changes were not undone. Galamay never overwrites or deletes something that changed after it made its change, so these were left as they are:',
       )}
     </p>
-    <ul class="failed" data-testid="undo-failed">
-      {#each report.failed as f, i (i)}
-        <li>
-          <span class="faint xs">{tr('step {step}', { step: String(f.step) })}</span>
-          <PathText value={f.path} />
-          <span class="sm"><SafeText value={nativePathsIn(say(f.reason), [f.path])} max={400} /></span>
-        </li>
-      {/each}
-    </ul>
+    {@render steps(failed, 'undo-failed')}
+  {/if}
+  {#if kept.length > 0}
+    <p class="sm">{tr('What commands and other programs did stays:')}</p>
+    {@render steps(kept, 'undo-kept')}
   {/if}
 </div>
+
+{#snippet steps(list: UndoFailure[], testid: string)}
+  <ul class="failed" data-testid={testid}>
+    {#each list as f, i (i)}
+      <li>
+        <span class="faint xs">{tr('step {step}', { step: String(f.step) })}</span>
+        <PathText value={f.path} />
+        <span class="sm"><SafeText value={nativePathsIn(say(f.reason), [f.path])} max={400} /></span>
+      </li>
+    {/each}
+  </ul>
+{/snippet}
 
 <style>
   .report {

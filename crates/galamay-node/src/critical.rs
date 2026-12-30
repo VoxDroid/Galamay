@@ -414,8 +414,9 @@ pub(crate) fn disk(name: &str, args: &[String], lc: &[String]) -> Option<&'stati
     boot.then_some(BOOT)
 }
 
-/// Why `robocopy` or `rsync` would empty a critical place.
-pub(crate) fn mirrors_onto(name: &str, args: &[String], lc: &[String]) -> bool {
+/// Whether `robocopy` or `rsync` would empty a critical place. `here`: the
+/// command runs in one.
+pub(crate) fn mirrors_onto(name: &str, args: &[String], lc: &[String], here: bool) -> bool {
     let target = match name {
         "robocopy" if lc.iter().any(|a| a == "/mir" || a == "/purge") => {
             args.iter().filter(|a| !is_switch(a)).nth(1)
@@ -425,7 +426,11 @@ pub(crate) fn mirrors_onto(name: &str, args: &[String], lc: &[String]) -> bool {
         }
         _ => None,
     };
-    target.is_some_and(|t| place(t) == Place::Critical)
+    target.is_some_and(|t| match place(t) {
+        Place::Critical => true,
+        Place::Here => here,
+        Place::Other => false,
+    })
 }
 
 #[cfg(test)]

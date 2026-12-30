@@ -4,6 +4,7 @@
   // (from the manifest), who develops it, its licence and where its privacy
   // text is. Help says in short plain sections how Galamay is used. Nothing
   // here makes a network request; links open only when the user follows one.
+  import { FROM_APP } from '../../shared/internal.ts';
   import { APPROVAL_MODES } from '../../shared/protocol.ts';
   import { EVERY_MODE_WORDS, MODE_WORDS } from '../../shared/approval-modes.ts';
   import { tr, trKey } from '../../generated/i18n/tr.ts';
@@ -17,13 +18,16 @@
   }
 
   const REPO = 'https://github.com/VoxDroid/Galamay';
-  const version = ((): string => {
+  const manifest = ((): chrome.runtime.Manifest | null => {
     try {
-      return chrome.runtime.getManifest().version;
+      return chrome.runtime.getManifest();
     } catch {
-      return tr('unknown');
+      return null;
     }
   })();
+  const version = manifest?.version ?? tr('unknown');
+  /** Loaded from the folder the app keeps up to date (src/background/app-copy.ts). */
+  const fromApp = manifest?.version_name?.endsWith(FROM_APP) === true;
 
   const CHIPS: ReadonlyArray<[string, string]> = [
     [tr('idle'), tr('Only the Galamay mark: Galamay is on in this chat and nothing is going on.')],
@@ -35,7 +39,6 @@
     [tr('file waiting'), tr('A file you attached may be in the message box: Galamay sends nothing until you send your message.')],
     [tr('paused'), tr('The task is paused; the side panel says why.')],
     [tr('not sent'), tr('Galamay could not put a message in the chat; the side panel says why.')],
-    [tr('off'), tr('Galamay is switched off for this site or everywhere.')],
     [tr('not connected'), tr('The Galamay app is not running or not paired, so the AI cannot use it: start the app before you send.')],
     [tr('not in use'), tr('Galamay works only in chats you choose, and this one is not chosen.')],
   ];
@@ -67,9 +70,11 @@
       </div>
     </dl>
     <p class="sm muted" data-testid="about-updates">
+      {#if fromApp}{tr('The extension checks for nothing online. It stays up to date with the Galamay app.')}{:else}
       <Tr text="The extension checks for nothing online and does not update by itself. New versions are under <a>Releases</a>: unpack the new one over the old folder and press Reload on the browser's extensions page.">
         {#snippet a(words)}<a href={`${REPO}/releases/latest`} target="_blank" rel="noopener noreferrer" data-testid="about-releases">{words}</a>{/snippet}
       </Tr>
+      {/if}
     </p>
   {:else}
     <h2 id="info-title" class="display d3">{tr('Help')}</h2>

@@ -84,7 +84,8 @@
     const width = on.layer.clientWidth;
     if (screen === 'status') {
       const hero = document.querySelector('[data-hero]');
-      if (!hero) return { kind: 'none' };
+      // In a narrow window the page has no room set aside for it (StatusScreen, `.hero.arm`).
+      if (!hero || window.innerWidth <= 900) return { kind: 'none' };
       const top = rectOf(on, hero).y + (hero.closest('main')?.scrollTop ?? 0);
       const right = Math.max(...[...hero.querySelectorAll('[data-clear]')].map((el) => wordsRight(on, el)), 0);
       // No room beside the words: the arm stays out of the window.

@@ -3,6 +3,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
+#[path = "../../../../crates/galamay-node/tests/common/link.rs"]
+mod link;
 
 use common::{Env, fwd};
 use galamay_node::Access;
@@ -138,11 +140,26 @@ async fn a_level_is_set_in_one_step_for_a_folder_that_is_listed_and_there() {
     std::fs::rename(&gone, env.path("Aside")).unwrap();
     std::fs::create_dir(&gone).unwrap();
     let other = env.core.set_folder_write(&listed.path, true).await;
-    assert!(
-        other
-            .unwrap_err()
-            .to_string()
-            .contains("is not a granted folder")
-    );
+    assert!(other.unwrap_err().to_string().contains("no longer there"));
+
+    // Nor is another folder of the list, reached by a link in its place.
+    std::fs::remove_dir(&gone).unwrap();
+    link::dir_link(&gone, Path::new(&first.path));
+    env.core
+        .set_folder_access(&first.path, Access::Read)
+        .await
+        .unwrap();
+    for refused in [
+        env.core.set_folder_write(&listed.path, true).await,
+        env.core
+            .set_folder_access(&listed.path, Access::ReadWrite)
+            .await,
+    ] {
+        let why = refused.unwrap_err().to_string();
+        assert!(why.contains("no longer there"), "{why}");
+    }
+    let mut scopes = env.core.scopes().await.unwrap().into_iter();
+    let kept = scopes.find(|s| s.path == first.path).unwrap();
+    assert_eq!((kept.access, kept.commands), (Access::Read, false));
     env.stop().await;
 }

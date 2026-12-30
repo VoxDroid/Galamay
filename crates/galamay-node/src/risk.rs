@@ -13,7 +13,7 @@
 //! A very few dangerous commands are also marked critical
 //! ([`crate::critical`]): those ask in every approval mode, Bypass included.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use crate::critical::{self, Place};
 
@@ -55,15 +55,49 @@ thread_local! {
     /// The same for the folder the command being read runs in, which a `cd`
     /// earlier in its line may have changed.
     static HERE: Cell<bool> = const { Cell::new(false) };
+    /// The two folders themselves, for a path that leads out of them (`..`);
+    /// empty when not known.
+    static START_AT: RefCell<String> = const { RefCell::new(String::new()) };
+    static AT: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
-/// Runs `read`, which classifies commands that run in a folder that is, or
+/// Runs `read`, which classifies commands that run in `folder`, which is, or
 /// is not, a critical place: there `rm -rf *` and `rm -rf .` delete it.
-pub(crate) fn from_place<T>(critical: bool, read: impl FnOnce() -> T) -> T {
-    let before = START.replace(critical);
+pub(crate) fn from_place<T>(folder: &str, critical: bool, read: impl FnOnce() -> T) -> T {
+    let before = (START.replace(critical), START_AT.replace(folder.to_owned()));
     let out = read();
-    START.set(before);
+    START.set(before.0);
+    START_AT.set(before.1);
     out
+}
+
+/// The place `word` names for a command that runs in the folder being read.
+fn place_here(word: &str) -> Place {
+    let place = critical::place(word);
+    let out = word.trim_matches(['"', '\'']).starts_with("..");
+    let at = AT.with_borrow(Clone::clone);
+    if place == Place::Other && out && !at.is_empty() {
+        return critical::place(&format!("{at}/{}", word.trim_matches(['"', '\''])));
+    }
+    place
+}
+
+/// The folder a `cd` with `target` goes to from the one being read; empty
+/// when that is not plain from the words.
+fn goes_to(target: &str) -> String {
+    let t = target.trim_matches(['"', '\'']).replace('\\', "/");
+    if t.contains(['$', '%', '`', '*', '?']) {
+        return String::new();
+    }
+    if t.starts_with(['/', '~']) || t.chars().nth(1) == Some(':') {
+        return t;
+    }
+    let at = AT.with_borrow(Clone::clone);
+    if at.is_empty() {
+        at
+    } else {
+        format!("{at}/{t}")
+    }
 }
 
 /// Counts one command. False when the line holds more than is read.
@@ -80,6 +114,7 @@ fn may_go_on() -> bool {
 pub fn classify(program: &str, args: &[String]) -> Risk {
     WORK.with(|w| w.set(MAX_WORK));
     HERE.set(START.get());
+    AT.set(START_AT.with_borrow(Clone::clone));
     let mut words = Vec::with_capacity(args.len() + 1);
     words.push(program.to_string());
     words.extend(args.iter().cloned());
@@ -1268,7 +1303,7 @@ fn script(text: &str, d: Dialect, depth: u8) -> Acc {
     };
     let sc = scan(text, d);
     let mut acc = Acc::safe();
-    let here = HERE.get();
+    let here = (HERE.get(), AT.with_borrow(Clone::clone));
     // What this pipeline lists is a critical place.
     let mut listed = false;
     // What a loop or a block that goes through such a place calls each thing.
@@ -1426,7 +1461,9 @@ fn script(text: &str, d: Dialect, depth: u8) -> Acc {
             "cd" | "chdir" | "pushd" | "sl" | "set-location"
         ) {
             in_secret_place = sensitive(&Args::new(&cmd.words[1..]));
-            HERE.set(goes_to_critical(&cmd.words[1..], d));
+            let (critical, at) = goes_to_critical(&cmd.words[1..], d);
+            HERE.set(critical);
+            AT.set(at);
         }
         // `curl ... | while read l; do eval "$l"; done`
         if downloaded && any_program(&cmd.words, evaluates) {
@@ -1442,22 +1479,22 @@ fn script(text: &str, d: Dialect, depth: u8) -> Acc {
             }
         }
     }
-    HERE.set(here);
+    HERE.set(here.0);
+    AT.set(here.1);
     acc
 }
 
-/// Whether the folder `cd` with these words goes to is a critical place.
-fn goes_to_critical(args: &[String], d: Dialect) -> bool {
+/// Whether the folder `cd` with these words goes to is a critical place, and
+/// that folder.
+fn goes_to_critical(args: &[String], d: Dialect) -> (bool, String) {
     let target = args
         .iter()
         .find(|a| !a.starts_with('-') && !(d == Dialect::Cmd && a.eq_ignore_ascii_case("/d")));
-    match target.map(|t| critical::place(t)) {
+    let Some(target) = target else {
         // Alone it goes home, but not in cmd or PowerShell.
-        None => d == Dialect::Posix,
-        Some(Place::Critical) => true,
-        Some(Place::Here) => HERE.get(),
-        Some(Place::Other) => false,
-    }
+        return (d == Dialect::Posix, String::new());
+    };
+    (is_critical_target(target), goes_to(target))
 }
 
 /// Whether a command deletes every file it is given, and these words give it
@@ -1486,7 +1523,7 @@ fn lists_critical(words: &[String]) -> bool {
 
 /// Whether deleting `word` deletes a critical place.
 fn is_critical_target(word: &str) -> bool {
-    match critical::place(word) {
+    match place_here(word) {
         Place::Critical => true,
         Place::Here => HERE.get(),
         Place::Other => false,
@@ -1641,7 +1678,7 @@ fn critical_why(name: &str, args: &[String], a: &Args, d: Dialect, depth: u8) ->
     } else if name == "find" {
         critical::find_deletes(args, HERE.get())
     } else {
-        critical::mirrors_onto(name, args, &a.lc)
+        critical::mirrors_onto(name, args, &a.lc, HERE.get())
     };
     if place {
         return Some(Acc::critical(critical::PLACE));

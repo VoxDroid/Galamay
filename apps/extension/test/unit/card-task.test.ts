@@ -287,6 +287,11 @@ describe('a task', () => {
     expect(words('undo-failed')).toContain('Step 2');
     expect(words('undo-failed')).toContain('Changed since');
     expect(one('undo-more-failed')).toBeNull();
+    expect(one('undo-kept')).toBeNull();
+    p.props.task = task({ state: 'done', undo: { pending: false, restored: 1, failed: [{ step: 3, path: 'a', reason: 'r', kept: true }] } });
+    flushSync();
+    expect(words('undo-kept')).toBe('What commands and other programs did stays.');
+    expect(one('undo-failed')).toBeNull();
     p.props.task = task({ state: 'done', undo: { pending: false, restored: 0, failed: [{ step: 2, path: 'a', reason: 'r' }], moreFailed: 4 } });
     flushSync();
     expect(page()).toContain('Could not undo 5 changes:');

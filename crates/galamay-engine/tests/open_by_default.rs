@@ -473,7 +473,7 @@ async fn a_command_on_the_list_asks_in_bypass() {
 /// A message before 0.5 could not be sent in Bypass, and three misses paused
 /// its schedule.
 #[tokio::test]
-async fn schedules_paused_for_want_of_bypass_go_on_again() {
+async fn schedules_paused_for_want_of_bypass_stay_paused_and_say_so() {
     const WHY: &str = "the approval mode is Bypass, and Galamay sends nothing by itself in it";
     let mut env = Env::new().await;
     env.clock.set_wall_ms(1_800_000_000_000);
@@ -509,11 +509,11 @@ async fn schedules_paused_for_want_of_bypass_go_on_again() {
     env.restart().await;
     let list = env.engine().unattended().await.unwrap().schedules;
     let by_id = |id: &str| list.iter().find(|s| s.id == id).unwrap();
-    assert!(!by_id(&ids[0]).paused);
-    assert_eq!(
-        by_id(&ids[0]).next,
-        Some(env.clock.wall_ms() + 24 * 3_600_000)
-    );
-    assert!(by_id(&ids[1]).paused);
+    for id in &ids {
+        let s = by_id(id);
+        assert!(s.paused, "nobody asked for it now");
+        let why = s.last.as_ref().unwrap().why.as_deref().unwrap();
+        assert!(why.contains("press Resume to go on"), "{why}");
+    }
     env.stop().await;
 }

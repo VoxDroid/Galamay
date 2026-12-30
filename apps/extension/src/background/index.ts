@@ -245,7 +245,7 @@ const waiting = new Map<string, Array<{ engineId: string; gen: number }>>();
 /** tab -> the chip message last sent to it, as JSON. */
 const chips = new Map<number, string>();
 /** `stop_process` sent and not refused yet, by its id: which tab asked and for which program. */
-const processStops = new Map<string, { tab: number; process: string }>();
+const processStops = new Map<string, { tab: number; chat: string; process: string }>();
 /** tab -> the activity last sent to it, as JSON. */
 const activities = new Map<number, string>();
 /** tab -> send keys being typed there now. */
@@ -569,8 +569,8 @@ function updateChips(): void {
 const newChatUrls = new Map(siteList(PROVIDERS).map((s) => [s.id, s.new_chat_url]));
 
 /** The programs of a tab a `stop_process` is out for. */
-function stoppingIn(tab: number): string[] {
-  return [...processStops.values()].filter((s) => s.tab === tab).map((s) => s.process);
+function stoppingIn(tab: number, chat: string): string[] {
+  return [...processStops.values()].filter((s) => s.tab === tab && s.chat === chat).map((s) => s.process);
 }
 
 function snapshot(): Snapshot {
@@ -598,8 +598,8 @@ function snapshot(): Snapshot {
       inUse: t.live && t.inUse === true,
       // Only the processes of the chat the tab shows now.
       processes: t.live && t.processes !== undefined && t.processes.chat === t.chat ? { list: t.processes.list, at: t.processes.at } : null,
-      ...(t.live && t.processNote !== undefined ? { processNote: t.processNote } : {}),
-      ...(t.live && processStops.size > 0 ? { stopping: stoppingIn(t.tab) } : {}),
+      ...(t.live && t.processNote !== undefined && t.processNote.chat === t.chat ? { processNote: { process: t.processNote.process, text: t.processNote.text } } : {}),
+      ...(t.live && processStops.size > 0 ? { stopping: stoppingIn(t.tab, t.chat) } : {}),
       limits: t.live && confirmed() !== null && t.limits !== undefined && t.limits.chat === t.chat ? { access: t.limits.access, plan: t.limits.plan, off: t.limits.off } : null,
     })),
     tasks: panelTasks(state.tasks),
@@ -673,7 +673,12 @@ const appCopy = new AppCopy({
     waitingAnswers(state, confirmed()) > 0 ||
     Object.values(state.tasks).some(taskActive) ||
     Object.values(state.sendLog).some((r) => r.status === 'pending') ||
-    says.size > 0,
+    says.size > 0 ||
+    // Something was asked of the app, and its answer is still to come.
+    link.pending.length > 0 ||
+    Object.values(state.tasks).some((t) => t.undo?.pending === true) ||
+    processStops.size > 0 ||
+    modeAsked !== null,
   reload: () => chrome.runtime.reload(),
   changed: () => changed(),
   log: (line) => log(line),
@@ -1023,7 +1028,7 @@ function onEngine(m: SessionMessage): void {
         // What was not stopped has ended since: nothing is left to say about it.
         if (t.processNote !== undefined && !m.list.some((p) => p.id === t.processNote?.process && p.running)) delete t.processNote;
         // A program that no longer runs was answered: a Stop for it is not out any more.
-        for (const [id, s] of processStops) if (s.tab === m.tab && !m.list.some((p) => p.id === s.process && p.running)) processStops.delete(id);
+        for (const [id, s] of processStops) if (s.tab === m.tab && s.chat === m.chat && !m.list.some((p) => p.id === s.process && p.running)) processStops.delete(id);
       }
       break;
     }
@@ -1053,7 +1058,7 @@ function onEngine(m: SessionMessage): void {
         log(`app error ${m.code}: ${m.message}`);
         const t = state.tabs[String(stop.tab)];
         // Only of a program the app still names as running: one that has ended by now was not left running.
-        if (t?.processes?.list.some((p) => p.id === stop.process && p.running)) t.processNote = { process: stop.process, text: m.code === 'unknown_type' ? PROCESS_STOP_OLD : PROCESS_STOP_FAILED };
+        if (t?.processes?.chat === stop.chat && t.processes.list.some((p) => p.id === stop.process && p.running)) t.processNote = { chat: stop.chat, process: stop.process, text: m.code === 'unknown_type' ? PROCESS_STOP_OLD : PROCESS_STOP_FAILED };
         break;
       }
       const req = m.re !== undefined ? requests.get(m.re) : undefined;
@@ -1742,11 +1747,11 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
       const listed = t?.processes !== undefined && t.processes.chat === t.chat ? t.processes.list : [];
       if (t === undefined || !listed.some((p) => p.id === m.process && p.running)) return;
       // One Stop at a time for a program: a second press would be answered as not running.
-      if (stoppingIn(m.tab).includes(m.process)) return;
+      if (stoppingIn(m.tab, t.chat).includes(m.process)) return;
       delete t.processNote;
       const id = link.send({ type: 'stop_process', tab: m.tab, process: m.process });
       if (id === null) return refuse('stop_process', en(trMark('The Galamay app is not connected. The program was not stopped.')));
-      processStops.set(id, { tab: m.tab, process: m.process });
+      processStops.set(id, { tab: m.tab, chat: t.chat, process: m.process });
       keepNewest(processStops, 100);
       changed();
       return;
