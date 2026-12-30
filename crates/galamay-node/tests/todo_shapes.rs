@@ -87,3 +87,21 @@ fn what_does_not_fit_is_cut_and_said_not_refused() {
     assert_eq!(items[0].0, "x".repeat(300));
     assert_eq!(note, None);
 }
+
+#[test]
+fn the_list_may_be_named_todos_as_other_tools_name_it() {
+    let call = json!({"todos": [{"content": "a", "status": "completed", "activeForm": "doing a"}]});
+    match parse_proc_call("todo.write", &call).unwrap() {
+        ProcCall::TodoWrite { items, note } => {
+            assert_eq!(items, pairs(&[("a", "done")]));
+            assert_eq!(note, None);
+        }
+        other => panic!("{other:?}"),
+    }
+    // Where both are given, `items` is the list.
+    let both = json!({"items": ["mine"], "todos": ["theirs"]});
+    match parse_proc_call("todo.write", &both).unwrap() {
+        ProcCall::TodoWrite { items, .. } => assert_eq!(items, pairs(&[("mine", "todo")])),
+        other => panic!("{other:?}"),
+    }
+}

@@ -5974,6 +5974,10 @@ fn run_batch(
     // The first change of the batch that did not succeed: the changes after
     // it are skipped; reads still run (section 9).
     let mut failed: Option<String> = None;
+    // The first change that did not happen, as one that only still runs
+    // may yet. The task list is not written after it: it would mark done
+    // what was not.
+    let mut not_done: Option<String> = None;
     let finish = |index: usize, outcome: Outcome| {
         let _ = tx.send(JobMsg::CallFinished {
             task: task.to_owned(),
@@ -5991,6 +5995,9 @@ fn run_batch(
         };
         if let Some(why) = blocked {
             let change = !reads_only(&first.tool);
+            if change {
+                not_done.get_or_insert_with(|| first.id.clone());
+            }
             match (&failed, change) {
                 (Some(id), true) => finish(group.start, skipped_outcome(first, id)),
                 _ => {
@@ -6025,6 +6032,9 @@ fn run_batch(
             }
             late.push(i);
             let change = !reads_only(&req.tool);
+            if change {
+                not_done.get_or_insert_with(|| req.id.clone());
+            }
             if change && failed.is_some() {
                 finish(
                     i,
@@ -6047,22 +6057,29 @@ fn run_batch(
                 },
             );
         }
-        // After a failed change, only the reads of a group run. The task
-        // list is not one of them: it would mark done what did not happen.
+        // After a failed change, only the reads of a group run, and the
+        // task list while no change before it is known not to have happened.
         let runs: Vec<usize> = group
             .clone()
             .filter(|i| !late.contains(i))
             .filter(|&i| {
-                failed.is_none()
-                    || items
-                        .get(i)
-                        .is_some_and(|(r, _)| reads_only(&r.tool) && r.tool != TODO_WRITE)
+                items.get(i).is_some_and(|(r, _)| {
+                    if r.tool == TODO_WRITE {
+                        not_done.is_none()
+                    } else {
+                        failed.is_none() || reads_only(&r.tool)
+                    }
+                })
             })
             .collect();
-        let requests: Vec<Request> = runs
+        // The node takes the calls of a group in one go and has no way to
+        // run the task list: among other calls, the engine runs it below.
+        let own = |r: &Request| group.len() > 1 && r.tool.starts_with("todo.");
+        let (to_node, requests): (Vec<usize>, Vec<Request>) = runs
             .iter()
-            .filter_map(|&i| items.get(i).map(|(r, _)| r.clone()))
-            .collect();
+            .filter_map(|&i| items.get(i).map(|(r, _)| (i, r.clone())))
+            .filter(|(_, r)| !own(r))
+            .unzip();
         for &index in &runs {
             let _ = tx.send(JobMsg::CallStarted {
                 task: task.to_owned(),
@@ -6105,27 +6122,27 @@ fn run_batch(
             && server_call.is_none()
             && proc_call.is_none()
             && extra_call.is_none();
-        let single = |o: Outcome| vec![(runs[0], o)];
+        let single = |o: Outcome| vec![(to_node[0], o)];
         let outcomes: Vec<(usize, Outcome)> = if requests.is_empty() {
             Vec::new()
         } else if let Some(r) = chat_call {
             single(run_chat_call(
-                node, gate, ctx, task, runs[0], r, approvals, stop,
+                node, gate, ctx, task, to_node[0], r, approvals, stop,
             ))
         } else if let Some(r) = extra_call {
             single(run_extra_call(
-                node, gate, ctx, task, runs[0], r, approvals, stop,
+                node, gate, ctx, task, to_node[0], r, approvals, stop,
             ))
         } else if let Some(r) = server_call {
             single(run_server_call(
-                node, gate, ctx, task, runs[0], r, approvals, stop,
+                node, gate, ctx, task, to_node[0], r, approvals, stop,
             ))
         } else if let Some(r) = proc_call {
             single(run_proc_call(
-                node, gate, ctx, task, runs[0], r, approvals, stop,
+                node, gate, ctx, task, to_node[0], r, approvals, stop,
             ))
         } else {
-            run_group(node, gate, ctx, task, &runs, &requests, approvals, stop)
+            run_group(node, gate, ctx, task, &to_node, &requests, approvals, stop)
         };
         let mut ran = outcomes.into_iter().peekable();
         for index in group.clone() {
@@ -6135,7 +6152,7 @@ fn run_batch(
             let Some((req, _)) = items.get(index) else {
                 continue;
             };
-            let outcome = match ran.next_if(|(i, _)| *i == index) {
+            let mut outcome = match ran.next_if(|(i, _)| *i == index) {
                 // The call ran: the user's hooks for after it look at what
                 // came of it. Their words are added; the status is not
                 // touched.
@@ -6144,12 +6161,38 @@ fn run_batch(
                         .after(node, task, attach_node_files(node, ctx, task, index, o))
                 }
                 Some((_, o)) => ctx.hooks.after(node, task, o),
+                // The task list of a group, unless a change of the group
+                // turned out not to have happened.
+                None if own(req) && (req.tool != TODO_WRITE || not_done.is_none()) => {
+                    let o = run_proc_call(node, gate, ctx, task, index, req, approvals, stop);
+                    ctx.hooks.after(node, task, o)
+                }
                 // A call of the group with no outcome of its own was left
-                // out because of a change before it that failed.
-                None => left_out_outcome(req, failed.as_deref().unwrap_or_default()),
+                // out because of a change before it.
+                None => {
+                    let cause = if req.tool == TODO_WRITE {
+                        &not_done
+                    } else {
+                        &failed
+                    };
+                    left_out_outcome(req, cause.as_deref().unwrap_or_default())
+                }
             };
-            if outcome.status != Status::Ok && !reads_only(&outcome.tool) && failed.is_none() {
-                failed = Some(outcome.call_id.clone());
+            // A list written after a call that has not ended yet says so.
+            if let Some(id) = failed
+                .as_deref()
+                .filter(|_| req.tool == TODO_WRITE && outcome.status == Status::Ok)
+            {
+                outcome.body.push_str(&format!(
+                    "\nCall {} still runs: mark its step done only once it has ended.",
+                    quoted(id, 32)
+                ));
+            }
+            if outcome.status != Status::Ok && !reads_only(&outcome.tool) {
+                failed.get_or_insert_with(|| outcome.call_id.clone());
+                if outcome.status != Status::Running {
+                    not_done.get_or_insert_with(|| outcome.call_id.clone());
+                }
             }
             finish(index, outcome);
         }

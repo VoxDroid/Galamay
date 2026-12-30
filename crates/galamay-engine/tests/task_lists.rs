@@ -258,3 +258,170 @@ async fn the_list_is_told_again_after_welcome_with_secrets_masked() {
     }
     env.stop().await;
 }
+
+fn over(env: &Env, id: &str, name: &str) -> Value {
+    json!({"id": id, "tool": "fs.write", "args": {"path": env.at(name), "content": "y", "overwrite": true}})
+}
+
+#[tokio::test]
+async fn a_list_between_two_writes_of_one_file_is_written() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+    std::fs::write(env.path("a.txt"), "old").unwrap();
+    let mut c = env.ready(1).await;
+    let st = c
+        .step(
+            1,
+            1,
+            json!([
+                over(&env, "w", "a.txt"),
+                list("t", &[("Write twice", "doing")]),
+                {"id": "r", "tool": "todo.read", "args": {}},
+                over(&env, "again", "a.txt"),
+            ]),
+        )
+        .await;
+    let text = st["text"].as_str().unwrap();
+    for id in ["w", "t", "r", "again"] {
+        assert_eq!(status_of(text, id), "ok", "{text}");
+    }
+    assert!(result_of(text, "r").contains("Write twice"), "{text}");
+    let task = st["task"].as_str().unwrap();
+    assert_eq!(
+        texts(&env.engine().task_todo(task).unwrap()),
+        [("Write twice", "doing")]
+    );
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_list_between_two_writes_of_one_file_is_left_out_when_the_first_fails() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    env.engine().set_mode(ApprovalMode::Manual).await.unwrap();
+    std::fs::write(env.path("a.txt"), "old").unwrap();
+    let mut c = env.ready(1).await;
+    c.calls(
+        1,
+        1,
+        json!([
+            over(&env, "w", "a.txt"),
+            list("t", &[("Write twice", "done")]),
+            {"id": "r", "tool": "todo.read", "args": {}},
+            over(&env, "again", "a.txt"),
+        ]),
+    )
+    .await;
+    let task = c.approval(1).await["task"].as_str().unwrap().to_owned();
+    // The file is not the one that was shown any more.
+    std::fs::write(env.path("a.txt"), "changed meanwhile").unwrap();
+    c.decide(&task, &["w", "again"], true, "once").await;
+    let st = c.send_text(1).await;
+    let text = st["text"].as_str().unwrap();
+    assert_ne!(status_of(text, "w"), "ok", "{text}");
+    assert_eq!(status_of(text, "t"), "skipped", "{text}");
+    assert!(
+        result_of(text, "t").contains("call w did not succeed"),
+        "{text}"
+    );
+    assert_eq!(status_of(text, "r"), "ok", "{text}");
+    assert_eq!(env.engine().task_todo(&task), None);
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_list_among_writes_left_out_by_an_earlier_failure_is_left_out_too() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+    std::fs::write(env.path("a.txt"), "old").unwrap();
+    let mut c = env.ready(1).await;
+    let st = c
+        .step(
+            1,
+            1,
+            json!([
+                {"id": "no", "tool": "fs.edit", "args": {"path": env.at("a.txt"), "edits": [{"old": "not there", "new": "x"}]}},
+                over(&env, "w", "a.txt"),
+                list("t", &[("Write twice", "done")]),
+                {"id": "r", "tool": "todo.read", "args": {}},
+                over(&env, "again", "a.txt"),
+            ]),
+        )
+        .await;
+    let text = st["text"].as_str().unwrap();
+    assert_ne!(status_of(text, "no"), "ok", "{text}");
+    for id in ["w", "t", "again"] {
+        assert_eq!(status_of(text, id), "skipped", "{text}");
+    }
+    assert!(
+        result_of(text, "t").contains("call no did not succeed"),
+        "{text}"
+    );
+    assert_eq!(status_of(text, "r"), "ok", "{text}");
+    assert_eq!(env.engine().task_todo(st["task"].as_str().unwrap()), None);
+    env.stop().await;
+}
+
+/// A command that runs for longer than the call waits for it.
+fn slow(env: &Env, id: &str) -> Value {
+    let (program, args) = if cfg!(windows) {
+        ("ping", json!(["-n", "30", "127.0.0.1"]))
+    } else {
+        ("sleep", json!(["30"]))
+    };
+    json!({"id": id, "tool": "proc.run", "args": {
+        "program": program, "args": args, "cwd": env.dir(), "wait_secs": 1
+    }})
+}
+
+#[tokio::test]
+async fn a_list_after_a_command_that_still_runs_is_written_and_says_so() {
+    let mut env = Env::new().await;
+    env.grant(Access::ReadWrite).await;
+    env.engine().set_commands(&env.dir(), true).await.unwrap();
+    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+    let mut c = env.ready(1).await;
+    let st = c
+        .step(
+            1,
+            1,
+            json!([slow(&env, "p"), list("t", &[("Install", "doing")])]),
+        )
+        .await;
+    let text = st["text"].as_str().unwrap();
+    assert_eq!(status_of(text, "p"), "running", "{text}");
+    assert_eq!(status_of(text, "t"), "ok", "{text}");
+    assert!(
+        result_of(text, "t")
+            .contains("Call p still runs: mark its step done only once it has ended."),
+        "{text}"
+    );
+    let task = st["task"].as_str().unwrap().to_owned();
+    assert_eq!(
+        texts(&env.engine().task_todo(&task).unwrap()),
+        [("Install", "doing")]
+    );
+    // A change left out because of it did not happen, so the list waits.
+    let st = c
+        .step(
+            1,
+            2,
+            json!([
+                slow(&env, "q"),
+                write(&env, "w", "a.txt"),
+                list("t", &[("Install", "done")]),
+            ]),
+        )
+        .await;
+    let text = st["text"].as_str().unwrap();
+    assert_eq!(status_of(text, "w"), "skipped", "{text}");
+    assert_eq!(status_of(text, "t"), "skipped", "{text}");
+    assert!(
+        result_of(text, "t").contains("call w did not succeed"),
+        "{text}"
+    );
+    env.engine().stop_task(&task).await.unwrap();
+    env.stop().await;
+}

@@ -660,7 +660,7 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
         "notebook.edit" => &["path", "edits"],
         "fs.watch" => &["path", "recursive"],
         "fs.watch.read" | "fs.watch.stop" => &["id"],
-        "todo.write" => &["items"],
+        "todo.write" => &["items", "todos"],
         "todo.read" => &[],
         "plan.enter" => &[],
         "plan.submit" => &["text"],
@@ -996,7 +996,7 @@ pub(crate) fn parse_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
         "proc.read" | "proc.stop" | "proc.list" | "proc.restart" | "proc.ports" | "proc.shell"
         | "proc.write" => ToolCall::Proc(proc_args(tool, &a)?),
         "todo.write" => {
-            let (items, note) = parse_todos(a.get("items"))?;
+            let (items, note) = parse_todos(a.get("items").or_else(|| a.get("todos")))?;
             ToolCall::Proc(ProcCall::TodoWrite { items, note })
         }
         "todo.read" => ToolCall::Proc(ProcCall::TodoRead),
