@@ -86,6 +86,12 @@ message, so it goes to the provider too. You can switch this off in the
 desktop app ("Let the AI attach files to the chat"); the results then only
 name the file. Attachments may count against the site's upload limits.
 
+**What the Tools page looks at.** To put first what you can use, Galamay checks
+whether the files of a few programs (Blender, Roblox Studio, Chrome, Figma,
+uv, Node.js) are on this computer, and on Windows reads the machine's and your
+`Path` from the registry so that a tool you just installed is found. Nothing is
+started for this and nothing about it is sent anywhere.
+
 **Servers you connect.** When you connect an MCP server in the desktop app,
 Galamay sends it the arguments of each call of its tools that you approve (or
 that you let run without asking), and what the server returns goes to the

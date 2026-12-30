@@ -12,7 +12,6 @@ import HooksBlock from '../../src/screens/HooksBlock.svelte';
 import ProcessesScreen from '../../src/screens/ProcessesScreen.svelte';
 import QuitNotice from '../../src/screens/QuitNotice.svelte';
 import SchedulesScreen from '../../src/screens/SchedulesScreen.svelte';
-import ServersScreen from '../../src/screens/ServersScreen.svelte';
 import SettingsScreen from '../../src/screens/SettingsScreen.svelte';
 import SiteCheck from '../../src/lib/components/SiteCheck.svelte';
 import { accessLabel } from '../../src/lib/access.ts';
@@ -287,21 +286,6 @@ describe('A hook switched off while it was deleted elsewhere', () => {
     await settle();
     expect(box.checked).toBe(false);
     expect(absent(target, 'hook-row')).toBe(true);
-  });
-});
-
-describe('A form that was closed', () => {
-  it('saves nothing when its own submit still arrives', async () => {
-    const { app, backend } = await started();
-    const { target } = render(ServersScreen, { app });
-    await settle();
-    await press(byTestId(target, 'server-add'));
-    const form = byTestId<HTMLFormElement>(target, 'server-form');
-    await press(byTestId(target, 'server-cancel'));
-    expect(absent(target, 'server-form')).toBe(true);
-    form.dispatchEvent(new SubmitEvent('submit', { cancelable: true }));
-    await settle();
-    expect(backend.setMcpConfig).not.toHaveBeenCalled();
   });
 });
 

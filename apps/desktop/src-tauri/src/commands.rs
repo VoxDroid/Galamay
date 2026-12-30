@@ -2,6 +2,7 @@
 //! `build.rs` and granted in `capabilities/main.json`; the window can call
 //! nothing else. Arguments keep their snake_case names on the JavaScript side.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -287,6 +288,13 @@ pub async fn task_todo(core: Core<'_>, task: String) -> Result<Option<TodoList>,
 #[tauri::command(rename_all = "snake_case")]
 pub async fn find_program(core: Core<'_>, name: String) -> Result<Option<String>, AppError> {
     core.find_program(&name).await
+}
+
+/// Which of the ready-made connections' programs are on this computer, for
+/// the Tools page to sort by.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn detect_programs(core: Core<'_>) -> Result<HashMap<String, bool>, AppError> {
+    core.detect_programs().await
 }
 
 /// Continue on a paused task.

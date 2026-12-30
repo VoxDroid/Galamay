@@ -183,6 +183,8 @@ export class AppState {
   mcpConfig = $state<McpConfig | null>(null);
   servers = $state<ServerStatus[] | null>(null);
   serversError = $state<string | null>(null);
+  /** Which ready-made connections' programs are on this computer, by id: a hint to sort by, never a promise. */
+  programsFound = $state<Record<string, boolean>>({});
   /** The sites the extension supports and the chat tabs it reported; null until Home or the Browser page first loads them. */
   sites = $state<SitesView | null>(null);
   /** The user asked to quit while the AI's processes run, and the question is open. */
@@ -1359,6 +1361,15 @@ export class AppState {
   chatOf(tab: number | null | undefined): ChatView | null {
     if (tab === null || tab === undefined) return null;
     return this.sites?.chats.find((c) => c.tab === tab && c.present) ?? null;
+  }
+
+  /** Looks which of the ready-made connections' programs are on this computer. */
+  async detectPrograms(): Promise<void> {
+    try {
+      this.programsFound = await this.backend.detectPrograms();
+    } catch {
+      // The page is then in its own order, with no program marked.
+    }
   }
 
   /** Saves the whole set of tool servers; the engine checks it first. */

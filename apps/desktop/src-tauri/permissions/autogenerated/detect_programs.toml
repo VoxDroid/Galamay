@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-detect-programs"
+description = "Enables the detect_programs command without any pre-configured scope."
+commands.allow = ["detect_programs"]
+
+[[permission]]
+identifier = "deny-detect-programs"
+description = "Denies the detect_programs command without any pre-configured scope."
+commands.deny = ["detect_programs"]

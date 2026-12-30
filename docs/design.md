@@ -394,9 +394,11 @@ Notices about the AI's processes follow the same rule: the engine's sentence, on
 
 ### Tool servers in the desktop app
 
-- Ready-made connections come first: a grid of programs, each with its steps in order, the commands to copy, and one example to ask a chat once it is connected. They use the same question before anything starts as a server typed by hand. The list is `apps/desktop/src/lib/ready-servers.ts`; a program goes in only with the command its own maker gives, and with its usage reports off where the maker offers that.
-- What a server says (its own name, its tools' descriptions, whether a tool only reads or may destroy) is always introduced as the server's words ("The server says: ..."), in plain text, never as Galamay's.
-- Adding a program asks in the inline confirmation style with "Galamay will start this program with your rights each time it runs."; "Allow without asking" for a tool asks the same way and names what it gives up.
+- One page, Tools: one grid with one card for each connection, added or not. A card has the name, what it is for in a few words, one switch, and one line of how it is doing in plain words with the one button that fixes it. Everything else is behind one closed "Details". What is added comes first, then the programs found on this computer; the order holds while the page is open, so a card never moves from under the hand that switches it.
+- The ready-made list is `apps/desktop/src/lib/ready-servers.ts`; a program goes in only with the command its own maker gives, and with its usage reports off where the maker offers that.
+- What a server says (its own name, its tools' descriptions, whether a tool only reads or may destroy) is always introduced as the server's words ("The server says: ..."), in plain text, never as Galamay's. Nothing is said for a server that said nothing.
+- Switching a program on the first time asks in the inline confirmation style, with the whole command line and "Galamay will start this program with your rights each time it runs."; "Allow without asking" for a tool asks the same way and names what it gives up.
+- Pasted text can come from anywhere: before it is saved, every command line, argument, folder, address, entry and header is shown. Only secret values wait to be asked for; a value typed for one server goes to no other.
 - A server tool's approval shows the arguments whole in mono on `--gm-sunk`, under the sentence that Galamay does not control the tool.
 
 ### Keyboard in the desktop app

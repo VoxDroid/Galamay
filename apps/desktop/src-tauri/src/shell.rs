@@ -1121,6 +1121,7 @@ pub(crate) fn handler<R: tauri::Runtime>()
         commands::resume_task,
         commands::stop_call,
         commands::find_program,
+        commands::detect_programs,
         commands::command_rules,
         commands::add_command_rule,
         commands::remove_command_rule,

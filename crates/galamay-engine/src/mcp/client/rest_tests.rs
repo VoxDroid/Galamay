@@ -176,7 +176,7 @@ async fn answers_that_are_not_what_was_asked_for_say_why() {
     assert!(why.unwrap_err().contains("without a result"));
     let why = ping(|_| http("403 Forbidden", "", "")).await.unwrap_err();
     assert!(
-        why.contains("HTTP 403") && why.contains("check the headers"),
+        why.contains("HTTP 403") && why.contains("check its token on the Tools page"),
         "{why}"
     );
     let why = ping(|_| http("500 Broken", "", "")).await.unwrap_err();

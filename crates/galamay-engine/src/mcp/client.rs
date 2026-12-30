@@ -129,6 +129,8 @@ struct Http {
     renewing: tokio::sync::Mutex<()>,
     /// The HTTP status of the last answer that was not a success.
     refused: std::sync::atomic::AtomicU16,
+    /// The last request got no answer at all: the server is not there.
+    lost: std::sync::atomic::AtomicBool,
     /// Where messages go on the older HTTP transport, as the server's event
     /// stream named it; the answers come on that stream.
     endpoint: Mutex<Option<hyper::Uri>>,
@@ -462,7 +464,12 @@ impl Client {
                         // The answer comes on the event stream.
                         Ok(()) if lock(&h.endpoint).is_some() => return,
                         Ok(()) => "the server ended its answer without a result".to_string(),
-                        Err(e) => e,
+                        Err(e) => {
+                            if h.lost.load(Ordering::Relaxed) {
+                                let _ = notes.send(Note::Closed(e.clone()));
+                            }
+                            e
+                        }
                     };
                     if let Some(tx) = lock(&waiting).open.remove(&id) {
                         let _ = tx.send(Err(why));
@@ -821,10 +828,10 @@ fn with_token(headers: &HeaderList, token: Option<&str>) -> HeaderList {
 fn refusal(status: u16) -> &'static str {
     match status {
         401 => {
-            " (the server asks you to sign in, or refused the token; see the Tools page of Galamay)"
+            " (the server asks you to sign in, or refused the token; see the Tools page in Galamay)"
         }
         403 => {
-            " (the server refused the credentials; check the headers on the Tools page of Galamay)"
+            " (the server refused the credentials; check its token on the Tools page in Galamay, or remove it and add it again)"
         }
         _ => "",
     }
@@ -1157,6 +1164,7 @@ impl Http {
             hello: Mutex::new(None),
             renewing: tokio::sync::Mutex::new(()),
             refused: std::sync::atomic::AtomicU16::new(0),
+            lost: std::sync::atomic::AtomicBool::new(false),
             endpoint: Mutex::new(None),
         })
     }
@@ -1207,6 +1215,7 @@ impl Http {
                 resp = send(request(Some(&new))).await;
             }
         }
+        self.lost.store(resp.is_err(), Ordering::Relaxed);
         let resp = resp?;
         if resp.status() == hyper::StatusCode::UNAUTHORIZED {
             self.auth.note_refused(resp.headers());

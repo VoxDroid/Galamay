@@ -1576,30 +1576,32 @@ describe('Tool servers and attachments', () => {
     dirs.cleanup();
   });
 
-  /** Opens an empty form for a new server, whatever an earlier test left open. */
-  async function openServerForm(): Promise<void> {
-    const cancel = await b.$('[data-testid="server-cancel"]');
-    if (await cancel.isExisting()) await cancel.click();
-    await clickTestId(b, 'server-add');
+  /** The card of a saved server. */
+  const card = (name: string) => b.$(`[data-testid="server-row"][data-name="${name}"]`);
+
+  async function stateOf(name: string): Promise<string | null> {
+    const r = await card(name);
+    return (await r.isExisting()) ? r.getAttribute('data-state') : null;
   }
 
-  it('adds a program as a tool server only after saying it starts with your rights, then connects', async () => {
+  /** Pastes a text into the box for adding another and asks for it to be read. */
+  async function paste(text: string): Promise<void> {
+    await fill('paste-text', text);
+    await clickTestId(b, 'paste-add');
+  }
+
+  it('adds a pasted program only after showing its whole command line, then connects', async () => {
     await tab(b, 'servers');
-    await byTestId(b, 'servers-empty');
-    await clickTestId(b, 'server-add');
-    await fill('server-name', 'echo');
-    await fill('server-program', NODE);
-    await fill('server-args', fwd(script));
-    await clickTestId(b, 'server-save');
-    expect(await textOf(b, 'server-start-sentence')).toBe('Galamay will start this program with your rights each time it runs.');
+    await paste(JSON.stringify({ mcpServers: { echo: { command: NODE, args: [fwd(script)] } } }));
+    const question = await textOf(b, 'paste-confirm');
+    expect(question).toContain('echo-server.cjs');
+    expect(await textOf(b, 'paste-rights')).toContain('Galamay will start this program with your rights each time it runs.');
     await shots(b, '37-servers-start-question');
-    await clickTestId(b, 'server-start-confirm-yes');
-    await until('it to connect', async () => {
-      const r = await b.$('[data-testid="server-row"]');
-      return (await r.isExisting()) && (await r.getAttribute('data-state')) === 'ready';
-    });
-    expect(await textOf(b, 'server-tool-count')).toBe('1 tool');
-    await clickTestId(b, 'server-tools-toggle');
+    await clickTestId(b, 'paste-confirm-yes');
+    await until('it to connect', async () => (await stateOf('echo')) === 'ready');
+    const echo = await card('echo');
+    expect(await (await echo.$('[data-testid="server-state"]')).getText()).toBe('Connected, 1 tool.');
+    await (await echo.$('[data-testid="server-details"]')).click();
     expect(await textOf(b, 'server-tool')).toContain('The server says: Says the text back. <b>not bold</b>');
     await shots(b, '38-servers-list');
   });
@@ -1631,55 +1633,35 @@ describe('Tool servers and attachments', () => {
     expect(await ext.deliverNext(1)).toContain('echo: hello there');
   });
 
-  it('finds a program typed by name alone, shows where it is and fills it in only when accepted', async () => {
+  it('looks up a program pasted by name alone, and says when there is none', async () => {
     await tab(b, 'servers');
-    await openServerForm();
-    await fill('server-name', 'found');
-    // Not a name of any program: said plainly, and the field stays as typed.
-    await fill('server-program', 'galamay-no-such-program-here');
-    await clickTestId(b, 'server-find-it');
-    expect(await textOf(b, 'server-not-found')).toBe(
-      'No program named galamay-no-such-program-here was found in the folders of PATH. Type its full path.',
-    );
-    expect(await (await byTestId(b, 'server-program')).getValue()).toBe('galamay-no-such-program-here');
+    await paste('galamay-no-such-program-here');
+    expect(await textOf(b, 'paste-error')).toContain('No program named galamay-no-such-program-here was found on this computer.');
     // The command prompt is part of Windows, so where it is says nothing about who runs the test.
-    await fill('server-program', 'cmd');
-    await clickTestId(b, 'server-find-it');
-    const found = (await textOf(b, 'server-found')).replace(/\s+/gu, ' ');
-    expect(found).toMatch(/^cmd was found here: [A-Z]:.*cmd\.exe$/iu);
-    expect(await (await byTestId(b, 'server-program')).getValue()).toBe('cmd');
-    expect(await b.$('[data-testid="server-start-sentence"]').isExisting()).toBe(false);
-    await (await byTestId(b, 'server-program')).scrollIntoView({ block: 'center' });
+    await paste('cmd /c ver');
+    const question = (await textOf(b, 'paste-server')).replace(/\s+/gu, ' ');
+    expect(question).toMatch(/[A-Z]:.*cmd\.exe/iu);
     await shots(b, '39b-servers-program-found');
-    await clickTestId(b, 'server-found-use');
-    const filled = await (await byTestId(b, 'server-program')).getValue();
-    // The whole path is in the field; on screen a long path may be shown shortened.
-    expect(filled).toMatch(/^[A-Z]:.*cmd\.exe$/iu);
-    expect(filled).not.toBe('cmd');
-    expect(await b.$('[data-testid="server-find"]').isExisting()).toBe(false);
+    await b.keys('Escape');
+    await until('the question to close', async () => !(await b.$('[data-testid="paste-confirm"]').isExisting()));
     // Nothing was saved: no server of that name is listed.
-    await clickTestId(b, 'server-cancel');
-    expect(await b.$('[data-testid="server-row"][data-name="found"]').isExisting()).toBe(false);
+    expect(await (await card('cmd')).isExisting()).toBe(false);
   });
 
   it('shows a server that cannot start as failed, with its reason and Try again', async () => {
     await tab(b, 'servers');
-    await openServerForm();
-    await fill('server-name', 'missing');
-    await fill('server-program', `${fwd(dirs.root)}/no-such-server.exe`);
-    await clickTestId(b, 'server-save');
-    await clickTestId(b, 'server-start-confirm-yes');
-    await until('it to fail', async () => {
-      const r = await b.$('[data-testid="server-row"][data-name="missing"]');
-      return (await r.isExisting()) && (await r.getAttribute('data-state')) === 'failed';
-    });
-    const row = await b.$('[data-testid="server-row"][data-name="missing"]');
-    expect(await (await row.$('[data-testid="server-state"]')).getText()).toMatch(/^Failed: ./u);
+    await paste(JSON.stringify({ mcpServers: { missing: { command: `${fwd(dirs.root)}/no-such-server.exe` } } }));
+    await clickTestId(b, 'paste-confirm-yes');
+    await until('it to fail', async () => (await stateOf('missing')) === 'failed');
+    const row = await card('missing');
+    expect(await (await row.$('[data-testid="server-state"]')).getText()).toBe('Not connected.');
     expect(await row.$('[data-testid="server-retry"]').isExisting()).toBe(true);
+    await (await row.$('[data-testid="server-details"]')).click();
+    expect(await (await row.$('[data-testid="server-why"]')).getText()).toMatch(/^What went wrong: ./u);
     await shots(b, '40-servers-failed');
     await (await row.$('[data-testid="server-remove"]')).click();
     await clickTestId(b, 'server-remove-confirm-yes');
-    await until('it to go', async () => !(await b.$('[data-testid="server-row"][data-name="missing"]').isExisting()));
+    await until('it to go', async () => !(await (await card('missing')).isExisting()));
   });
 
   it('keeps the attachment settings with the engine', async () => {

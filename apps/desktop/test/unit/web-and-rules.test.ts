@@ -1,15 +1,14 @@
-// The web tools in the app (the approval of a web call, "Always allow this
-// host", the Web access settings) and the rule of a whole tool server.
+// The web tools in the app: the approval of a web call, "Always allow this
+// host", and the Web access settings.
 import { flushSync } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ApprovalsScreen from '../../src/screens/ApprovalsScreen.svelte';
-import ServersScreen from '../../src/screens/ServersScreen.svelte';
 import SettingsScreen from '../../src/screens/SettingsScreen.svelte';
 import { ARM_DELAY_MS, listableHost, webTarget } from '../../src/lib/approval.ts';
 import { toolInfo } from '../../src/lib/text.ts';
-import type { ServerConfig, WebSettings } from '../../src/lib/types.ts';
+import type { WebSettings } from '../../src/lib/types.ts';
 import { showAll } from './setup.ts';
-import { approval, buttonByText, byTestId, click, preview, render, serverStatus, settle, snapshot, started } from './helpers.ts';
+import { approval, buttonByText, byTestId, click, preview, render, settle, snapshot, started } from './helpers.ts';
 
 const T1 = 't1';
 
@@ -266,74 +265,5 @@ describe('Settings: where the AI searches', () => {
     expect(byTestId(target, 'web-search-unsaved')).toBeTruthy();
     expect(byTestId<HTMLInputElement>(target, 'web-search-url').value).toBe('nonsense');
     expect(app.webSettings?.search_source).toBe('duckduckgo');
-  });
-});
-
-describe('Tool servers: allow, ask or block', () => {
-  const local: ServerConfig = {
-    name: 'notes',
-    enabled: true,
-    transport: { kind: 'stdio', program: 'C:/Tools/notes-server.exe', args: [], env: {} },
-    tools: {},
-    call_secs: 120,
-    rule: 'ask',
-  };
-
-  async function screen(rule: ServerConfig['rule'] = 'ask') {
-    const { app, backend } = await started(snapshot({ path_style: 'windows' }));
-    backend.mcpConfig.mockResolvedValue({ servers: [{ ...local, rule }] });
-    backend.mcpServers.mockResolvedValue([serverStatus({ rule, state: rule === 'block' ? 'blocked' : 'ready', tools: rule === 'block' ? [] : serverStatus().tools })]);
-    const { target } = render(ServersScreen, { app });
-    await settle();
-    return { app, backend, target };
-  }
-
-  it('shows the rule, with Ask first and as the default, and explains each', async () => {
-    const { target } = await screen();
-    const box = byTestId(target, 'server-rule');
-    expect(box.dataset['rule']).toBe('ask');
-    expect(byTestId<HTMLInputElement>(target, 'server-rule-ask').checked).toBe(true);
-    expect(byTestId<HTMLInputElement>(target, 'server-rule-allow').checked).toBe(false);
-    expect(byTestId(target, 'server-rule-detail').textContent).toBe('Every call of its tools asks you first.');
-    expect(box.querySelectorAll('input[type=radio]').length).toBe(3);
-  });
-
-  it('makes Allow only after a question that says it is for Auto mode', async () => {
-    const { backend, target } = await screen();
-    click(byTestId(target, 'server-rule-allow'));
-    await settle();
-    expect(backend.setMcpConfig).not.toHaveBeenCalled();
-    expect(byTestId<HTMLInputElement>(target, 'server-rule-ask').checked).toBe(true);
-    const q = byTestId(target, 'server-rule-confirm');
-    expect(q.textContent).toContain('Auto mode');
-    click(buttonByText(target, 'Cancel'));
-    await settle();
-    expect(backend.setMcpConfig).not.toHaveBeenCalled();
-    click(byTestId(target, 'server-rule-allow'));
-    await settle();
-    click(byTestId(target, 'server-rule-confirm-yes'));
-    await settle();
-    expect(backend.setMcpConfig).toHaveBeenCalledWith({ servers: [{ ...local, rule: 'allow' }] });
-  });
-
-  it('blocks and asks again without a question, since both only ask more', async () => {
-    const { backend, target } = await screen('allow');
-    click(byTestId(target, 'server-rule-block'));
-    await settle();
-    expect(backend.setMcpConfig).toHaveBeenLastCalledWith({ servers: [{ ...local, rule: 'block' }] });
-    click(byTestId(target, 'server-rule-ask'));
-    await settle();
-    expect(backend.setMcpConfig).toHaveBeenLastCalledWith({ servers: [{ ...local, rule: 'ask' }] });
-  });
-
-  it('says a blocked server is blocked and keeps its rule when it is edited', async () => {
-    const { backend, target } = await screen('block');
-    expect(byTestId(target, 'server-state').textContent).toBe('Blocked');
-    click(byTestId(target, 'server-edit'));
-    await settle();
-    byTestId<HTMLFormElement>(target, 'server-form').requestSubmit();
-    await settle();
-    const saved = backend.setMcpConfig.mock.calls.at(-1)?.[0];
-    expect(saved?.servers[0]?.rule).toBe('block');
   });
 });

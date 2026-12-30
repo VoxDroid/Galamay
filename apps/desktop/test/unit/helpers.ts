@@ -296,6 +296,7 @@ export const serverStatus = (over: Partial<ServerStatus> = {}): ServerStatus => 
       allow: false,
       read_only: true,
       destructive: false,
+      says_destructive: false,
     },
   ],
   skipped: [],

@@ -1535,6 +1535,7 @@ dependencies = [
  "unicode-properties",
  "url",
  "whichdisk",
+ "winreg",
  "zip 2.6.1",
 ]
 

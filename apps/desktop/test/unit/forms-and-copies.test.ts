@@ -6,7 +6,6 @@ import CommandView from '../../src/lib/components/CommandView.svelte';
 import ProcessesScreen from '../../src/screens/ProcessesScreen.svelte';
 import ProcessOutput from '../../src/screens/ProcessOutput.svelte';
 import SchedulesScreen from '../../src/screens/SchedulesScreen.svelte';
-import ServersScreen from '../../src/screens/ServersScreen.svelte';
 import StartFailure from '../../src/screens/StartFailure.svelte';
 import StatusScreen from '../../src/screens/StatusScreen.svelte';
 import StepCard from '../../src/screens/StepCard.svelte';
@@ -155,20 +154,6 @@ describe('The form of a scheduled message', () => {
     app.prompts = [...prompts];
     flushSync();
     expect(target.querySelector<HTMLSelectElement>('[data-testid="schedule-form"] select:not([data-testid="schedule-chat"])')?.value).toBe('review');
-  });
-});
-
-describe('The form of a tool server', () => {
-  it('is a program again when that is chosen back', async () => {
-    const s = await started(snapshot());
-    s.backend.mcpConfig.mockResolvedValue({ servers: [] });
-    const { target } = render(ServersScreen, { app: s.app });
-    await settle();
-    await press(byTestId(target, 'server-add'));
-    await press(byTestId(target, 'server-kind-http'));
-    expect(absent(target, 'server-program')).toBe(true);
-    await press(byTestId(target, 'server-kind-stdio'));
-    expect(absent(target, 'server-program')).toBe(false);
   });
 });
 

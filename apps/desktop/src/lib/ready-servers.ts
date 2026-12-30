@@ -1,8 +1,9 @@
-// Ready-made tool servers: for programs people often connect, what to start
-// or which address to use, and the steps on the other side. Each command is
+// Ready-made connections: for programs people often connect, what to start
+// or which address to use, and what to do on the other side. Each command is
 // the one its maker gives. Nothing here is started or saved until the user
-// confirms it on the Tool servers page, as for a server typed by hand.
+// switches it on, on the Tools page.
 import { tr } from '../generated/i18n/tr.ts';
+import { lastPart } from './paste.ts';
 import type { ServerConfig } from './types.ts';
 
 /** A program that starts servers, looked for in PATH. `null`: part of Windows. */
@@ -36,8 +37,10 @@ export interface Step {
 }
 
 interface Common {
-  /** The server's name in Galamay, which the AI sees. */
+  /** The server's name in Galamay, which the AI sees; also its id for `detect_programs`. */
   name: string;
+  /** What tells a saved server apart as this one, whatever it is named: the package it runs, or the address. */
+  mark: string;
   title: string;
   detail: string;
   /** Who makes it. */
@@ -50,6 +53,10 @@ interface Common {
   note?: string;
   /** The steps are for Windows only, so it is not offered elsewhere. */
   windowsOnly?: boolean;
+  /** What to do in the other program, said on the card while it is not connected. */
+  there?: string;
+  /** Said of a connected one, where being connected does not show that the other program is ready. */
+  still?: string;
 }
 
 export type ReadyServer = Common &
@@ -62,6 +69,9 @@ export const READY_SERVERS: readonly ReadyServer[] = [
   {
     kind: 'program',
     name: 'blender',
+    mark: 'mcp-for-blender',
+    there: tr('Open Blender, then press Start in its MCP tab.'),
+    still: tr('It works while Blender is open and its MCP tab is started.'),
     title: 'Blender',
     detail: tr('Build and change the scene you have open.'),
     maker: tr('MCP for Blender, a community project'),
@@ -72,7 +82,7 @@ export const READY_SERVERS: readonly ReadyServer[] = [
     callSecs: 300,
     steps: [
       { text: tr('Open a terminal and run this. It puts an add-on into Blender.'), command: 'uvx mcp-for-blender install-addon' },
-      { text: tr('In Blender, open Edit, Preferences, Add-ons, search for "MCP for Blender" and tick it. If it is not there, restart Blender.') },
+      { text: tr('In Blender, open Edit, Preferences, Add-ons, search for "MCP for Blender" and tick it.') },
       { text: tr('Move the mouse over the 3D view, press N, open the "MCP for Blender" tab and press its start button. Do this each time you open Blender.') },
     ],
     ask: tr('Look at my Blender scene, then add a simple wooden table with four chairs.'),
@@ -81,6 +91,9 @@ export const READY_SERVERS: readonly ReadyServer[] = [
   {
     kind: 'program',
     name: 'roblox',
+    mark: 'mcp.bat',
+    there: tr('Open your place in Roblox Studio.'),
+    still: tr('It works while your place is open in Roblox Studio.'),
     title: 'Roblox Studio',
     detail: tr('Read and change the place you have open.'),
     maker: 'Roblox',
@@ -97,6 +110,7 @@ export const READY_SERVERS: readonly ReadyServer[] = [
   {
     kind: 'program',
     name: 'browser',
+    mark: '@playwright/mcp',
     title: tr('A web browser'),
     detail: tr('Open pages, click and fill in forms in a browser window of its own.'),
     maker: tr('Playwright, by Microsoft'),
@@ -110,6 +124,7 @@ export const READY_SERVERS: readonly ReadyServer[] = [
   {
     kind: 'program',
     name: 'chrome',
+    mark: 'chrome-devtools-mcp',
     title: 'Chrome DevTools',
     detail: tr('Find out why a web page you are building is slow or broken.'),
     maker: 'Google',
@@ -122,6 +137,7 @@ export const READY_SERVERS: readonly ReadyServer[] = [
   {
     kind: 'program',
     name: 'documents',
+    mark: 'markitdown-mcp',
     title: tr('Documents to text'),
     detail: tr('Read PDF, Word, Excel and PowerPoint files.'),
     maker: tr('MarkItDown, by Microsoft'),
@@ -135,6 +151,7 @@ export const READY_SERVERS: readonly ReadyServer[] = [
   {
     kind: 'address',
     name: 'context7',
+    mark: 'https://mcp.context7.com/',
     title: tr('Programming guides'),
     detail: tr('Look up the current documentation of code libraries.'),
     maker: tr('Context7, by Upstash'),
@@ -146,6 +163,7 @@ export const READY_SERVERS: readonly ReadyServer[] = [
   {
     kind: 'address',
     name: 'github',
+    mark: 'https://api.githubcopilot.com/mcp',
     title: 'GitHub',
     detail: tr('Read and change your repositories, issues and pull requests.'),
     maker: 'GitHub',
@@ -159,6 +177,8 @@ export const READY_SERVERS: readonly ReadyServer[] = [
   {
     kind: 'address',
     name: 'figma',
+    mark: 'http://127.0.0.1:3845/',
+    there: tr('Open your file in Figma and turn on its desktop MCP server.'),
     title: 'Figma',
     detail: tr('Read the design you have selected in the Figma desktop app.'),
     maker: 'Figma',
@@ -172,6 +192,9 @@ export const READY_SERVERS: readonly ReadyServer[] = [
   },
 ];
 
+/** What a card says it is: a ready-made one's own words, or what a server of the user's runs or reaches. */
+export type About = { kind: 'said'; text: string } | { kind: 'program'; name: string } | { kind: 'address'; host: string };
+
 /** The server to save. `program` is the full path that was found. */
 export function readyConfig(r: ReadyServer, found: { program: string; token: string }): ServerConfig {
   const base = { name: r.name, enabled: true, tools: {}, call_secs: r.callSecs ?? 120, rule: 'ask' as const };
@@ -180,4 +203,24 @@ export function readyConfig(r: ReadyServer, found: { program: string; token: str
   }
   const token = found.token.trim();
   return { ...base, transport: { kind: 'http', url: r.url, headers: token ? { Authorization: `Bearer ${token}` } : {} } };
+}
+
+/** What may stand before the package without changing what is run. */
+const QUIET = new Set(['-y', '--yes', '-q', '--quiet']);
+
+/**
+ * Whether a saved server is this ready-made connection: by what it runs or
+ * reaches, never by its name alone. The card carries the maker's name, so a
+ * program has to be started the way the maker says: by that launcher, running
+ * that package or script and nothing in front of it.
+ */
+export function isReady(r: ReadyServer, s: ServerConfig): boolean {
+  const t = s.transport;
+  if (r.kind === 'address') return t.kind !== 'stdio' && t.url.startsWith(r.mark);
+  if (t.kind !== 'stdio' || lastPart(t.program).replace(/\.(?:exe|cmd|bat)$/iu, '').toLowerCase() !== r.program) return false;
+  // A script of the program's own: exactly that command line, however it is cased.
+  if (r.launcher === null) return t.args.join('\n').toLowerCase() === r.args.join('\n').toLowerCase();
+  // The package as written, with or without a version behind it.
+  const run = t.args.find((a) => !QUIET.has(a)) ?? '';
+  return run === r.mark || run.startsWith(`${r.mark}@`);
 }

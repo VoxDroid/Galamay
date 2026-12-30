@@ -2198,6 +2198,10 @@ impl Core {
             stop: Arc::new(AtomicBool::new(false)),
         });
         task.phase = Phase::Planning;
+        // A tool of a server that failed: it is tried again now.
+        for r in &requests {
+            self.mcp.wanted(&r.tool);
+        }
         let state = task.state;
         if state != TaskState::Running {
             self.set_state(task_id, TaskState::Running, None);

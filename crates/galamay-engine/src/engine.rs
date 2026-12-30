@@ -219,6 +219,13 @@ async fn bind(
     Err(EngineError::NoPort)
 }
 
+/// The `PATH` a server program is started with: without the folders the AI may
+/// write to. None once the node is gone.
+fn server_path(node: &std::sync::Weak<Node>) -> Option<String> {
+    let node = node.upgrade()?;
+    node.server_path().ok().and_then(|p| p.into_string().ok())
+}
+
 /// After each change in the connected servers' tools, tells the node and
 /// sends the instruction block anew.
 async fn watch_servers(
@@ -234,11 +241,13 @@ async fn watch_servers(
         let tools = mcp.external_tools();
         let blocked = mcp.blocked_servers();
         let signed_out = mcp.signin_servers();
+        let failed = mcp.failed_servers();
         let n = node.clone();
         let scopes = step(&dir, move || {
             n.set_external_tools(tools)
                 .and_then(|()| n.set_blocked_servers(blocked))
                 .and_then(|()| n.set_signin_servers(signed_out))
+                .and_then(|()| n.set_failed_servers(failed))
                 .and_then(|()| n.scopes())
         })
         .await;
@@ -305,7 +314,10 @@ impl Engine {
             .then(|| cfg.node_options.home.clone())
             .flatten();
         let (changed_tx, changed_rx) = mpsc::unbounded_channel();
-        let (mcp, mcp_warning) = Mcp::open(&dir, &cfg.app_version, changed_tx);
+        // Held weakly: the servers must not keep the data folder open.
+        let n = Arc::downgrade(&node);
+        let server_path: crate::mcp::ServerPath = Arc::new(move || server_path(&n));
+        let (mcp, mcp_warning) = Mcp::open_on(&dir, &cfg.app_version, changed_tx, server_path);
         let attach_settings = AttachmentSettings::load(&dir);
         let (prompts, prompts_warning) =
             crate::prompts::Prompts::open(&crate::prompts::PROMPTS, &dir);

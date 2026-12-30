@@ -187,6 +187,7 @@ fn engine_commands(settings: &Value) -> Vec<(&'static str, Value)> {
         ("resume_task", json!({"task": "t1"})),
         ("stop_call", json!({"task": "t1", "call_id": "c1"})),
         ("find_program", json!({"name": "node"})),
+        ("detect_programs", json!({})),
         ("set_mode", json!({"mode": "manual"})),
         ("mode_would_run", json!({"mode": "auto"})),
         ("set_commands", json!({"path": path, "on": true})),
@@ -572,6 +573,26 @@ fn the_window_reads_an_empty_app_and_can_send_every_setting_back() {
     assert_eq!(
         w.get("find_program", json!({"name": "no-such-program-here"})),
         Value::Null
+    );
+    // What is there differs from computer to computer; the ids do not.
+    let programs = w.get("detect_programs", json!({}));
+    let mut ids: Vec<&str> = programs
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(
+        ids,
+        [
+            "blender",
+            "browser",
+            "chrome",
+            "documents",
+            "figma",
+            "roblox"
+        ]
     );
 
     let before = settings_of(&w);

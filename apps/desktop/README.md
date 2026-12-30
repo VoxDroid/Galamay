@@ -392,26 +392,56 @@ on, the default, or never), process logs (7 days, the default, or until
 cleared) with **Clear now**, which asks first, and the longest wait for a
 command in the foreground (600 seconds by default, 60 to 3,600).
 
-## Tool servers
+## Tools
 
-The Tool servers page, behind Settings, lists the connected servers (protocol section 6,
-"Connected servers") from `Engine::mcp_config` and `mcp_servers`, read again
-on `ServersChanged`: each with its state (Connected, Connecting, Failed with
-the engine's reason, Off), its tool count, **Try again** when it failed,
-Turn off or on, Edit, and Remove, which asks first. A server is a program
-on this computer (full path, arguments one per line, an optional starting
-folder, environment entries `NAME=value`) or an address (URL and an
-optional token, sent as `Authorization: Bearer`; `https://`, or `wss://` for a
-WebSocket, and `http://` or `ws://` for this computer only, checked before saving), with a time limit per
-call (1 to 3,600 seconds, 120 by default). The window says that a token and
-environment entries are stored unprotected in `mcp-servers.json` in the
-data folder. Adding a program, or changing how one is started, asks first:
-"Galamay will start this program with your rights each time it runs." Each
-tool has On and **Allow without asking** (off by default); turning the
-latter on asks first, saying that its calls then run without approval in
-every mode, are not limited to your folders and cannot be undone. A tool's
-description is shown as "The server says: ..." in plain text. Every change
-is saved as the whole set with `set_mcp_config`, which the engine checks.
+The Tools page (protocol section 6, "Connected servers") is one grid with one
+card for each connection, added or not: the ready-made ones
+(`src/lib/ready-servers.ts`) and any other server. What is added, or whose
+program is on this computer (`detect_programs` looks only whether files
+exist), comes first. A card has the name, what it is for, one switch, one line
+of how it is doing with the button that fixes it (**Try again**, **Sign in**, a
+box for a new token), and **Details**: the program, its arguments and its
+start folder or the address, the names of its environment entries or headers,
+what a failure said, the steps on the other side, the server's tools, **Edit by hand** and **Remove**, which
+asks first. While the approval mode asks, Details also has Ask, Allow and
+Block and each tool's **Allow without asking**; in Bypass only Block is there.
+A tool's description is shown as "The server says: ..." in plain text.
+
+A saved server is a ready-made card only when it reaches that address, or is
+started by that launcher (`uvx`, `npx`, or `cmd` with exactly Roblox's script)
+with that package first; anything else is a card of its own. The card says the
+saved name when it differs. The focus stays on what was pressed while it is
+saved, goes somewhere near when that goes away, and Escape leaves any open
+form or question.
+
+Switching a ready-made program on the first time shows its whole command line
+and asks: Galamay will start it with your rights each time it runs. A
+ready-made address that takes a token asks for it and says where it goes; no
+other asks.
+
+**Add another** is one box for a command line, an address or the JSON block a
+README gives (`mcpServers` or `servers`; `command`, `args`, `env`, `cwd`,
+`url`, `headers`). `src/lib/paste.ts` reads it, a bare program name is looked
+up with `find_program`, placeholders such as `<token>` are asked for (for each
+server apart, each field saying which server it is for and where it goes), and
+before anything is saved the question shows every command line, argument,
+folder, address, environment entry and header, since pasted text can come from
+anywhere. Only secrets wait for **Show the values**: a name that sounds like
+one, or a value that was typed as one. The others can change which code runs.
+
+**Edit by hand** takes a program (full path, arguments one per line, an
+optional starting folder, environment entries `NAME=value`) or an address (URL
+and an optional token, sent as `Authorization: Bearer`; `https://`, or
+`wss://` for a WebSocket, and `http://` or `ws://` for this computer only,
+checked before saving), with a time limit per call (1 to 3,600 seconds, 120 by
+default). An `Authorization` header that is no `Bearer` token is kept unless a
+token is typed in its place or **Remove that header** is ticked. Changing how a program is started asks first. The window says that a
+token and environment entries are stored unprotected in `mcp-servers.json` in
+the data folder. Every change is saved as the whole set with `set_mcp_config`,
+which the engine checks.
+
+Below the grid are the ways to Skills and prompts, to Roles, commands and
+hooks, and the extra tools.
 
 A server at an address that answers 401 shows **Sign in** (OAuth).
 `prepare_sign_in` finds the service, and the question names every host, warns
