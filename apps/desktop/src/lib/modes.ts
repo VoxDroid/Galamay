@@ -47,7 +47,7 @@ export const EVERY_MODE =
 /** The very short list that asks whatever the mode. The check of commands reads their text, so it is a brake only. */
 export const ALWAYS_ASKS: readonly string[] = [
   tr('Reading or replacing the clipboard, and pictures of the screen.'),
-  tr('Commands that would wipe a disk, destroy backups or boot data, or delete your home folder or a whole drive. This is a brake, not a fence.'),
+  tr('Commands that would wipe a disk, destroy backups or boot data, or delete your home folder or a whole drive. This catches the plain cases, not every one.'),
 ];
 
 /** Who let a change run, in plain words; null when the journal does not say. */

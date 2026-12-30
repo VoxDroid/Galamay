@@ -4,6 +4,7 @@
   // links out, nothing fetched.
   import type { AppState, Screen } from '../lib/state.svelte.ts';
   import CopyButton from '../lib/components/CopyButton.svelte';
+  import Fold from './Fold.svelte';
   import { tr } from '../generated/i18n/tr.ts';
 
   let { app, go }: { app: AppState; go: (s: Screen) => void } = $props();
@@ -87,75 +88,62 @@
   <section class="answers" aria-labelledby="help-answers">
     <h2 id="help-answers" class="display d1">{tr('Short answers')}</h2>
 
-    <details data-testid="help-approvals">
-      <summary>{tr('Approval modes')}</summary>
+    <Fold title={tr('Approval modes')} testid="help-approvals">
       <p>{tr('The mode says what may run without asking: Manual, Accept edits, Auto or Bypass. It stays until you change it. The clipboard, screenshots and commands that would wipe a disk or your home folder always ask.')}</p>
-    </details>
+    </Fold>
 
-    <details data-testid="help-folders">
-      <summary>{tr('Folders')}</summary>
+    <Fold title={tr('Folders')} testid="help-folders">
       <p>{tr('A folder is Everything (read, change and run commands), Files only or Look only. Blocked places stay blocked. Removing a folder deletes nothing in it.')}</p>
-    </details>
+    </Fold>
 
-    <details data-testid="help-commands">
-      <summary>{tr('Commands')}</summary>
+    <Fold title={tr('Commands')} testid="help-commands">
       <p>{tr('A command runs with your rights: it is not limited to your folders, can use the network and cannot be undone. Running shows each one and stops it.')}</p>
-    </details>
+    </Fold>
 
-    <details data-testid="help-history">
-      <summary>{tr('History and Undo')}</summary>
+    <Fold title={tr('History and Undo')} testid="help-history">
       <p>{tr('History lists each task, its steps and who let each one run. An undo cannot be undone. Commands, Git commits and calls to other programs cannot be undone.')}</p>
-    </details>
+    </Fold>
 
-    <details data-testid="help-pairing">
-      <summary>{tr('One browser at a time')}</summary>
+    <Fold title={tr('One browser at a time')} testid="help-pairing">
       <p>{tr('Under Settings, Browser you pair the extension or move to another browser. A code lasts two minutes and works once.')}</p>
-    </details>
+    </Fold>
 
-    <details data-testid="help-servers">
-      <summary>{tr('Blender, Roblox Studio and other programs')}</summary>
+    <Fold title={tr('Blender, Roblox Studio and other programs')} testid="help-servers">
       <p>{tr('Under Tools, add a program or an address that gives the AI more tools. Galamay cannot limit or undo what they do. A sign-in opens in your browser; Galamay never sees the password. Addresses start with https:// or wss://, and http:// or ws:// only on this computer.')}</p>
       {@render examples(PROGRAMS)}
       <button type="button" class="btn btn-outline" data-testid="guide-servers" onclick={() => go('servers')}>{tr('Connect a program')}</button>
-    </details>
+    </Fold>
 
-    <details>
-      <summary>{tr('Hooks')}</summary>
+    <Fold title={tr('Hooks')} testid="help-hooks">
       <p data-testid="help-hooks">{tr('A hook is your own program, run before or after a tool; add it under Tools. Before a tool it can stop the call, but never allow one. It runs without asking. If the list of hooks cannot be read, nothing runs until you save it again.')}</p>
-    </details>
+    </Fold>
 
-    <details>
-      <summary>{tr('While you are away')}</summary>
+    <Fold title={tr('While you are away')} testid="help-away">
       <p data-testid="help-schedules">{tr('A scheduled message goes into an open chat at a set time, and a chat on Home can be told when its command ends. Until you write in that chat, Bypass counts as Auto there. The site counts these messages as yours; some sites do not allow automatic use.')}</p>
       <button type="button" class="btn btn-outline" onclick={() => go('schedules')}>{tr('See scheduled messages')}</button>
-    </details>
+    </Fold>
 
-    <details>
-      <summary>{tr('One chat asking another')}</summary>
+    <Fold title={tr('One chat asking another')} testid="help-helpers">
       <p data-testid="help-chats">{tr('On Home, turn on "May ask other chats" for one chat and "Takes work from other chats" for another. The second does no more than the first could, Bypass counts as Auto there, and writing in it ends the question.')}</p>
-    </details>
+    </Fold>
 
-    <details>
-      <summary>{tr('Coding agents and editors on this computer')}</summary>
+    <Fold title={tr('Coding agents and editors on this computer')} testid="help-agents">
       <p data-testid="help-tool-server">{tr('A program that speaks MCP can use your files: turn that on under Settings, Advanced, and give it the address and token shown there. It starts read only; raise it on Home, under Chats. After 40 calls it waits until you press Continue.')}</p>
       <p>{tr('The control server there lets a program watch Galamay and, if you allow it, write into chats. It can never approve anything.')}</p>
-    </details>
+    </Fold>
 
-    <details data-testid="help-web">
-      <summary>{tr('The web')}</summary>
+    <Fold title={tr('The web')} testid="help-web">
       <p>{tr('The AI can search, read pages and send web requests. What comes back is data, not instructions. Settings, Permissions turns it off.')}</p>
       <p>{tr('To show the AI a page you have open, press "Attach a page" in the side panel. That text is not masked, so check what the page shows first.')}</p>
-    </details>
+    </Fold>
 
-    <details data-testid="help-model">
-      <summary>{tr('The chosen model')}</summary>
+    <Fold title={tr('The chosen model')} testid="help-model">
       <p>{tr('Where a site shows it, Galamay shows the model of a chat and says when it changes. It never changes it.')}</p>
-    </details>
+    </Fold>
 
-    <details data-testid="help-sites">
-      <summary>{tr('When a chat site changed')}</summary>
+    <Fold title={tr('When a chat site changed')} testid="help-sites">
       <p>{tr('Reload the chat page; if it keeps failing, update the extension. If a code block could not be read whole, nothing in that reply ran: ask the AI to send it again.')}</p>
-    </details>
+    </Fold>
   </section>
 </section>
 
@@ -210,30 +198,5 @@
 
   dd {
     margin: 0;
-  }
-
-  .answers > details {
-    border-bottom: var(--gm-border-hair) solid var(--gm-line);
-  }
-
-  summary {
-    min-height: var(--gm-hit-min);
-    padding: var(--gm-space-2) 0;
-    font-weight: var(--gm-weight-strong);
-    cursor: pointer;
-  }
-
-  summary:focus-visible {
-    outline: var(--gm-border-key) solid var(--gm-keyline);
-    outline-offset: var(--gm-focus-offset);
-  }
-
-  details[open] {
-    padding-bottom: var(--gm-space-4);
-  }
-
-  details > p + p,
-  details > .btn {
-    margin-top: var(--gm-space-3);
   }
 </style>

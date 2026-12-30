@@ -28,7 +28,6 @@
       {#each SETTINGS_PLACES as p (p.id)}
         <li>
           <button type="button" class="place-row row-btn" data-testid={`tab-${p.id}`} onclick={() => go?.(p.id)}>
-            <Glyph name={p.glyph} size={24} />
             <span class="words"><span class="strong">{p.label}</span> <span class="muted sm">{p.detail}</span></span>
             <span class="chev muted"><Glyph name="expand" size={16} /></span>
           </button>

@@ -6,6 +6,67 @@ All notable changes to Galamay. The format follows
 
 ## [Unreleased]
 
+Less to set up, less to read, and the AI's work in the middle.
+
+### Changed
+
+- **A new copy works at once.** It starts in Bypass, a folder you add has commands on,
+  and when your browser pairs, Galamay makes a `Galamay` folder in your home folder
+  and starts with your computer, hidden in the tray. Home says so once, with a way
+  to change each. A copy you use already keeps its mode and its folders, and is offered this
+  once ("Let it work" or "Keep it as it is").
+- **Bypass is kept** when Galamay closes. What Galamay sends by itself (scheduled
+  messages, news of a program, messages through the control server) leads to work with the
+  rules of Auto until you write in that chat.
+- **A few commands ask in every mode**, Bypass too: erasing a disk, destroying
+  restore points or boot data, deleting a drive, the home folder or a system
+  folder. This catches the plain cases, not every one.
+- **Home shows the AI's to-do list** while it works, with an arm that reaches down to
+  the step in progress. Setting up is one page: the extension, the code, a folder.
+- **Running** has its own place in the menu: the AI's programs, one line each with
+  Stop and a button for the page each one serves, and the scheduled messages.
+- **Tools** is one page with a card and a switch for each program (Blender, Roblox
+  Studio, Figma, a browser and others) and one box to paste any other into:
+  its command, its address or the block from its README.
+- **Settings has six rows**, and what is rarely needed is folded. A closed group says
+  what in it you changed. Approvals leaves the menu while nothing can ask.
+- The approval mode and "Stop everything" are in the title bar. "Stop everything" is in
+  the tray too.
+- A request for your approval shows what happens and where, then the buttons. Why it
+  asks is one click away, and Deny says how many later steps it skips.
+- A folder is added with one press and is Everything, Files only or Look only.
+- The side panel has the work in the middle: Stop, the to-do list, running programs and
+  steps of one line. A new installation of the extension works in every chat, opens
+  its pairing page by itself, and sends the code at its sixth digit.
+- The chip on the chat page shows how far the list is, stops the task, and opens the
+  side panel (Chrome and Edge).
+- Closing the window of a new copy keeps Galamay in the tray, and says so once.
+- Help is half as long, and texts no longer promise that Galamay asks.
+
+### Added
+
+- The AI is asked to keep a to-do list for work of three steps or more. Each task keeps
+  its own, and History shows how far it got.
+- A folder dropped on the window can be added.
+- A notice when a long task ends or pauses while the window is closed.
+- A program can be stopped from the side panel.
+- The window can be as small as 720 by 480, and Ctrl with plus, minus and 0 changes its size.
+- The extension lists the chat sites as host permissions in Chrome and Edge, so
+  that it can tell which open tabs need a reload.
+
+### Fixed
+
+- A tool server that failed is tried again by itself, a refused token asks for a new
+  one, and one that stopped answering is no longer shown as connected.
+- A `uv` or Node.js installed just now is found without restarting Galamay (Windows).
+- To-do lists written the way other tools write them were refused.
+- Scheduled messages did nothing in Bypass, and were paused for it.
+- A program you stopped was shown as failed.
+- "Allow all" with "Don't ask again" could leave a delete allowed while the window
+  said that nothing was decided.
+- A new copy switched to English at its second start.
+- A chat page that crashed or was closed lost its task and Stop in the side panel.
+
 ## [0.4.2] - 2026-12-25
 
 ### Fixed

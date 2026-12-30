@@ -152,6 +152,10 @@
 
     {#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} testid="home-error" />{/if}
 
+    {#if firstRun && live.length === 0}
+      <p data-testid="try-it"><span class="muted">{tr('For example:')}</span> <q>{FIRST_ASK}</q> <CopyButton text={FIRST_ASK} what={tr('Copy the example')} /></p>
+    {/if}
+
     <FirstSetupNote {app} {go} />
 
     {#if app.openOffer && app.mode !== null && app.mode !== 'bypass'}
@@ -182,10 +186,6 @@
           {#each left as p (p.id)}<ProgramLine {app} program={p} />{/each}
         </ul>
       </div>
-    {/if}
-
-    {#if firstRun && live.length === 0}
-      <p data-testid="try-it"><span class="muted">{tr('For example:')}</span> <q>{FIRST_ASK}</q> <CopyButton text={FIRST_ASK} what={tr('Copy the example')} /></p>
     {/if}
 
     {#if app.update.state === 'available'}

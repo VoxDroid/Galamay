@@ -6,13 +6,15 @@
   import type { ApprovalMode } from '../lib/types.ts';
   import { ALWAYS_ASKS, EVERY_MODE, MODES, raiseAsks } from '../lib/modes.ts';
   import ModeConfirm from './ModeConfirm.svelte';
+  import Fold from './Fold.svelte';
+  import { ACCESS_WORDS, accessLabel } from '../lib/access.ts';
   import AccessSettings from './AccessSettings.svelte';
   import CommandRules from './CommandRules.svelte';
   import Alert from '../lib/components/Alert.svelte';
   import Confirm from '../lib/components/Confirm.svelte';
   import { refocus } from '../lib/focus.ts';
-  import { SAFETY_WORDS, WEB_WORDS } from '../lib/text.ts';
-  import { say, tr } from '../generated/i18n/tr.ts';
+  import { RULE_WORDS, SAFETY_WORDS, WEB_WORDS } from '../lib/text.ts';
+  import { say, tr, trn } from '../generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
@@ -135,6 +137,15 @@
     }
   }
 
+  // What is not as it was shipped, said on the closed groups.
+  const safetyNotes = $derived([app.safetySettings?.mask_secrets === false && tr('Secrets are not masked'), app.safetySettings?.pause_on_model_change === true && SAFETY_WORDS.modelLabel]);
+  const webNotes = $derived([
+    web?.enabled === false && tr('Off'),
+    web?.allow_local === true && tr('This computer and your network allowed'),
+    web !== null && web.read_hosts.length + web.write_hosts.length > 0 && tr('Hosts listed'),
+    web?.search_source === 'searxng' && WEB_WORDS.searxLabel,
+  ]);
+
   // Where searches go. SearXNG is in force only once an address is saved, so
   // picking it with no address shows the field first.
   let searxPicked = $state(false);
@@ -193,14 +204,13 @@
       <span><span class="strong">{m.label}</span> <span class="muted">{m.short}</span></span>
     </label>
   {/each}
-  <details class="exact" data-testid="mode-rules">
-    <summary class="strong">{tr('The exact rules')}</summary>
+  <Fold title={tr('The exact rules')} testid="mode-rules">
     <dl class="facts">
       {#each MODES as m (m.value)}
         <div><dt>{m.label}</dt><dd>{m.does}</dd></div>
       {/each}
     </dl>
-  </details>
+  </Fold>
   {#if app.mode === null}<p class="muted sm">{tr("The mode can be changed while Galamay's engine runs.")}</p>{/if}
   {#if app.modeNote}<p class="sm muted" role="status" data-testid="settings-mode-note">{app.modeNote}</p>{/if}
 </fieldset>
@@ -215,10 +225,14 @@
   <p class="muted sm">{EVERY_MODE}</p>
 </section>
 
+<div class="folds">
+<Fold title={ACCESS_WORDS.legend} notes={[app.defaultAccess !== 'full' && accessLabel(app.defaultAccess)]} testid="fold-new-chats">
 <AccessSettings {app} />
+</Fold>
 
+<Fold title={tr('Safety')} notes={safetyNotes} testid="fold-safety">
 <fieldset class="boxes" disabled={app.busy.has('safety') || !app.safetySettings || maskAsk} data-testid="safety-settings">
-  <legend class="display d1">{tr('Safety')}</legend>
+  <legend class="visually-hidden">{tr('Safety')}</legend>
   <label class="box">
     <input type="checkbox" data-testid="mask-secrets" bind:this={maskBox} checked={app.safetySettings?.mask_secrets ?? true} onchange={changeMask} />
     <span>
@@ -256,9 +270,11 @@
   </Confirm>
 {/if}
 {#if safetyError}<Alert kind="failed" text={say(safetyError)} ondismiss={() => (safetyError = null)} testid="safety-error" />{/if}
+</Fold>
 
+<Fold title={WEB_WORDS.legend} notes={webNotes} testid="fold-web">
 <fieldset class="boxes" disabled={app.busy.has('web') || !web || localAsk} data-testid="web-settings">
-  <legend class="display d1">{WEB_WORDS.legend}</legend>
+  <legend class="visually-hidden">{WEB_WORDS.legend}</legend>
   <label class="box">
     <input
       type="checkbox"
@@ -351,11 +367,19 @@
   </Confirm>
 {/if}
 {#if webError}<Alert kind="failed" text={say(webError)} ondismiss={() => (webError = null)} testid="web-error" />{/if}
+</Fold>
 
+<Fold title={RULE_WORDS.heading} notes={[app.commandRules.length > 0 && trn(app.commandRules.length, '{n} rule', '{n} rules')]} testid="fold-rules">
 <CommandRules {app} />
+</Fold>
+</div>
 
 <style>
-  .exact > summary,
+  .folds {
+    max-width: 760px;
+    border-top: var(--gm-border-hair) solid var(--gm-line);
+  }
+
   .search > summary {
     display: flex;
     flex-wrap: wrap;

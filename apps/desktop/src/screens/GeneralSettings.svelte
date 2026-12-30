@@ -95,8 +95,8 @@
       onchange={(e) => void toggle(e, (on) => app.setNotifyWhenHidden(on), () => app.notifyWhenHidden, (m) => (notifyError = m))}
     />
     <span>
-      <span>{tr('Tell me when something waits while the window is closed')}</span>
-      <span class="muted sm">{tr('It says how many, never which files.')}</span>
+      <span>{tr('Tell me what happens while the window is closed')}</span>
+      <span class="muted sm">{tr('Requests that wait, and long tasks that ended or paused. Never a file name.')}</span>
     </span>
   </label>
 </fieldset>

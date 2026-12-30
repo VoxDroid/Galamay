@@ -3,7 +3,7 @@
   // was shipped, so nothing changed is hidden.
   import type { Snippet } from 'svelte';
 
-  let { title, notes, testid, children }: { title: string; notes: readonly (string | boolean | null | undefined)[]; testid: string; children: Snippet } = $props();
+  let { title, notes = [], testid, children }: { title: string; notes?: readonly (string | boolean | null | undefined)[]; testid: string; children: Snippet } = $props();
 
   const changed = $derived(notes.filter((n) => typeof n === 'string').join(', '));
 </script>

@@ -34,7 +34,7 @@
       </div>
     {/if}
     {#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} testid="first-setup-error" />{/if}
-    <div><button type="button" class="btn btn-outline" data-testid="first-seen" onclick={() => void app.dismissFirstSetup()}>{tr('Fine')}</button></div>
+    <div><button type="button" class="btn btn-outline" data-testid="first-seen" onclick={() => void app.dismissFirstSetup()}>{tr('OK')}</button></div>
   </div>
 {/if}
 

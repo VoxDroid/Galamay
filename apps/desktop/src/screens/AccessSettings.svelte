@@ -22,7 +22,6 @@
 </script>
 
 <section class="block" data-testid="access-settings">
-  <h2 class="display d1">{ACCESS_WORDS.legend}</h2>
   <label class="field">
     <span class="strong">{ACCESS_WORDS.defaultLabel}</span>
     <span class="select"

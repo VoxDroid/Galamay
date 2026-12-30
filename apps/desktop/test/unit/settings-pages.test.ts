@@ -74,7 +74,7 @@ describe('Permissions', () => {
     expect(byTestId<HTMLDetailsElement>(target, 'mode-rules').open).toBe(false);
     const always = words(byTestId(target, 'always-asks'));
     expect(always).toContain('the clipboard');
-    expect(always).toContain('This is a brake, not a fence.');
+    expect(always).toContain('This catches the plain cases, not every one.');
     expect(always).toContain('Blocked places stay blocked.');
   });
 
@@ -127,6 +127,36 @@ describe('Permissions', () => {
     await own.app.loadWebSettings();
     await settle();
     expect(words(byTestId(own.target, 'web-search').querySelector('summary') as Element)).toBe('Where the AI searches Your own SearXNG instance');
+  });
+});
+
+describe('The closed groups of Permissions', () => {
+  const FOLDS = ['mode-rules', 'fold-new-chats', 'fold-safety', 'fold-web', 'fold-rules'];
+
+  it('say nothing while all is as shipped', async () => {
+    const { target } = await settings('privacy');
+    for (const f of FOLDS) {
+      expect(byTestId<HTMLDetailsElement>(target, f).open, f).toBe(false);
+      expect(absent(target, `${f}-changed`), f).toBe(true);
+    }
+  });
+
+  it('say what is not', async () => {
+    const { target } = await settings(
+      'privacy',
+      {
+        status: status({ default_access: 'read_only' }),
+        safety_settings: { mask_secrets: false, notes_in_new_chats: true, pause_on_model_change: true },
+        command_rules: [{ id: 'r1', program: 'git', scope: 'exact', args: ['status'] }],
+      },
+      (b) => b.webSettings.mockResolvedValue({ enabled: false, allow_local: true, read_hosts: ['docs.rs'], write_hosts: [], search_source: 'searxng', searxng_url: 'https://search.example.org' }),
+    );
+    expect(FOLDS.slice(1).map((f) => words(byTestId(target, `${f}-changed`)))).toEqual([
+      'Read only',
+      'Secrets are not masked, Pause the task when the model changes',
+      'Off, This computer and your network allowed, Hosts listed, Your own SearXNG instance',
+      '1 rule',
+    ]);
   });
 });
 

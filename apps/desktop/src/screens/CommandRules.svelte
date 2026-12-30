@@ -43,7 +43,6 @@
 </script>
 
 <section class="rules" data-testid="command-rules">
-  <h2 class="display d1">{RULE_WORDS.heading}</h2>
   <p class="muted explain" data-testid="rules-intro">{RULE_WORDS.intro}</p>
 
   {#if app.commandRules.length === 0}
@@ -99,10 +98,6 @@
   }
 
   .explain {
-    margin: 0;
-  }
-
-  h2 {
     margin: 0;
   }
 

@@ -11,7 +11,8 @@ export interface Place {
   glyph: GlyphName;
 }
 
-export interface Row extends Place {
+/** A row of Settings: words alone, no picture would say more. */
+export interface Row extends Omit<Place, 'glyph'> {
   detail: string;
 }
 
@@ -50,12 +51,12 @@ export const KEYS: Readonly<Record<string, Screen | undefined>> = {
 };
 
 export const SETTINGS_PLACES: readonly Row[] = [
-  { id: 'general', label: tr('General'), detail: tr('Language, look, starting and closing'), glyph: 'home' },
-  { id: 'pairing', label: tr('Browser'), detail: tr('The connected browser and the chat sites'), glyph: 'pair' },
-  { id: 'privacy', label: tr('Permissions'), detail: tr('What the AI may do without asking, and on the web'), glyph: 'blocked' },
-  { id: 'developers', label: tr('Advanced'), detail: tr('Limits, logs, notes, and other programs'), glyph: 'view-raw' },
-  { id: 'help', label: tr('Help'), detail: tr('First steps, things to ask, and keys'), glyph: 'list' },
-  { id: 'about', label: tr('About'), detail: tr('Version, updates and licences'), glyph: 'done' },
+  { id: 'general', label: tr('General'), detail: tr('Language, look, starting and closing') },
+  { id: 'pairing', label: tr('Browser'), detail: tr('The connected browser and the chat sites') },
+  { id: 'privacy', label: tr('Permissions'), detail: tr('What the AI may do without asking, and on the web') },
+  { id: 'developers', label: tr('Advanced'), detail: tr('Limits, logs, notes, and other programs') },
+  { id: 'help', label: tr('Help'), detail: tr('First steps, things to ask, and keys') },
+  { id: 'about', label: tr('About'), detail: tr('Version, updates and licences') },
 ];
 
 /** The place a page behind another belongs to. */
