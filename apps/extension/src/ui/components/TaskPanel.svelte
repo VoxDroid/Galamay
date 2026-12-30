@@ -32,6 +32,7 @@
     resume,
     processes = null,
     processNote,
+    stopping,
     stopProcess,
   }: {
     task: TaskView;
@@ -52,6 +53,7 @@
     /** The programs of the chat shown. */
     processes?: { list: ProcessEntry[]; at: number } | null;
     processNote?: { process: string; text: string } | undefined;
+    stopping?: string[] | undefined;
     stopProcess?: ((id: string) => void) | undefined;
   } = $props();
 
@@ -191,7 +193,7 @@
 
   {#if task.todo !== undefined}<TodoList items={task.todo} ended={!active} />{/if}
 
-  {#if processes !== null && stopProcess}<ProcessesStrip {processes} note={processNote} {connected} stop={stopProcess} />{/if}
+  {#if processes !== null && stopProcess}<ProcessesStrip {processes} note={processNote} {stopping} {connected} stop={stopProcess} />{/if}
 
   {#snippet list()}
     {#if earlier > 0}

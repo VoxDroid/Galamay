@@ -6,9 +6,9 @@
   // only the header, the line and "Pair with the app".
   import { onMount, tick } from 'svelte';
   import type { ApprovalMode, CallPreview, PathStyle, Remember } from '../../shared/protocol.ts';
-  import { EARLIER_TASKS_SHOWN, newerFirst, type BgToPanel, type Mode, type Snapshot } from '../../shared/internal.ts';
+  import { EARLIER_TASKS_SHOWN, newerFirst, taskActive, type BgToPanel, type Mode, type Snapshot } from '../../shared/internal.ts';
   import { connectBackground, type BackgroundLink } from '../lib/background.ts';
-  import { adapterStateText, filesNoteText, linkNeedsPairing, noticeAlertKind, pageNoteText, pageProblemText, PROBE_PROBLEM_TEXT } from '../lib/text.ts';
+  import { adapterStateText, filesNoteText, linkNeedsPairing, noticeAlertKind, pageNoteText, pageProblemText, PROBE_PROBLEM_TEXT, taskStateText } from '../lib/text.ts';
   import { setPathStyle } from '../lib/visible.ts';
   import { keepUnchanged } from '../lib/snapshot.ts';
   import Alert from '../components/Alert.svelte';
@@ -69,9 +69,13 @@
   const connected = $derived(snapshot?.link.kind === 'connected');
   const unpaired = $derived(snapshot !== null && linkNeedsPairing(snapshot.link));
   const chatMatches = browserPages.chatMatches();
-  /** A chat site is open in the tab and Galamay is not on it: it was opened before Galamay was installed. */
+  /**
+   * A chat site is open in the tab and Galamay never heard from it: it was
+   * opened before Galamay was installed. A page Galamay knows that has gone
+   * keeps its task, its Stop and its question in view instead.
+   */
   const reloadNeeded = $derived.by(() => {
-    if (tabInfo?.live === true || address === null || address.loading) return false;
+    if (tabInfo !== null || address === null || address.loading) return false;
     return onChatSite(new URL(address.url), chatMatches);
   });
   /** What is said about the tab shown, and about no tab in particular, newest first. */
@@ -274,6 +278,13 @@
   {#if view === 'about' || view === 'help'}
     <InfoView {view} onback={() => void back()} />
   {:else if view === 'settings'}
+    <!-- A task that goes on is not to be forgotten behind the settings: its state, and the way back to it. -->
+    {#if task !== null && taskActive(task)}
+      <p class="behind sm" data-testid="task-behind" role="status">
+        <span class="strong">{taskStateText(task.state)}</span>
+        <button type="button" class="text-btn sm" data-testid="show-task" onclick={() => void back()}>{tr('Show the task')}</button>
+      </p>
+    {/if}
     <SettingsView onback={() => void back()} onpair={openPairing} onhelp={() => (view = 'help')} onabout={() => (view = 'about')}>
       {#if snapshot !== null}
         {@const known = snapshot}
@@ -297,7 +308,6 @@
             {/snippet}
           </Switches>
         {/key}
-        {#if chatPage !== null && snapshot.prompts.length > 0}<PromptList prompts={snapshot.prompts} oninsert={insertPrompt} />{/if}
       {/if}
     </SettingsView>
   {:else if snapshot === null}
@@ -328,7 +338,7 @@
         </div>
       {/each}
 
-      {#if tabInfo && !reloadNeeded}
+      {#if tabInfo}
         {#if !tabInfo.live || tabInfo.state !== 'ready'}
           <p class="chat sm" data-testid="chat-state" data-state={tabInfo.state}>
             <span class="strong">{tabInfo.providerName}</span>
@@ -352,7 +362,7 @@
             <Alert kind="note" text={pageNoteText(note, tabInfo.providerName)} testid={`page-note-${note}`} />
           {/each}
         {/if}
-        <UseHere settings={snapshot.settings} site={{ id: tabInfo.provider }} chat={chatPage} {task} onuse={use} />
+        {#key activeTab}<UseHere settings={snapshot.settings} site={{ id: tabInfo.provider }} chat={chatPage} {task} onuse={use} />{/key}
       {/if}
 
       {#if snapshot.providers.length === 0}
@@ -384,6 +394,7 @@
             resume={() => bg?.post({ k: 'continue', task: taskId })}
             processes={tabInfo.processes}
             processNote={tabInfo.processNote}
+            stopping={tabInfo.stopping}
             stopProcess={(process: string) => bg?.post({ k: 'stop_process', tab, process })}
           />
           <EarlierTasks tasks={earlier} {connected} {undo} />
@@ -393,11 +404,13 @@
         <!-- With the app away there is nothing to ask for yet: the line above says what to do. -->
         {#if connected}<p class="sm muted" data-testid="no-task">{tr('No task in this tab yet. Ask the AI for something that needs your files.')}</p>{/if}
         {#if tabInfo.processes}
-          <ProcessesStrip processes={tabInfo.processes} note={tabInfo.processNote} {connected} stop={(process: string) => bg?.post({ k: 'stop_process', tab, process })} />
+          <ProcessesStrip processes={tabInfo.processes} note={tabInfo.processNote} stopping={tabInfo.stopping} {connected} stop={(process: string) => bg?.post({ k: 'stop_process', tab, process })} />
         {/if}
       {/if}
 
       {#if tabInfo?.limits}<ChatLimitsLine limits={tabInfo.limits} />{/if}
+      <!-- Here and not in the settings: a prompt that could not be put in is said above. -->
+      {#if chatPage !== null && snapshot.prompts.length > 0}<PromptList prompts={snapshot.prompts} oninsert={insertPrompt} />{/if}
 
       <footer class="foot" data-testid="footer">
         <button type="button" class="text-btn sm" data-testid="works-in" onclick={() => (view = 'settings')}>{worksIn(snapshot)}</button>
@@ -498,9 +511,14 @@
     justify-items: start;
   }
 
-  .chat {
+  .chat,
+  .behind {
     display: flex;
     flex-wrap: wrap;
     gap: var(--gm-space-2) var(--gm-space-3);
+  }
+
+  .behind {
+    align-items: baseline;
   }
 </style>

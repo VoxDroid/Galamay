@@ -55,6 +55,8 @@ export const world = {
   goneTabs: new Set<number>(),
   /** The app is running and takes connections. */
   appRuns: true,
+  /** The app is of another version and says so to whoever greets it. */
+  otherVersion: false,
   /** The app names its tasks right after `welcome`: these messages, then `synced`. Null: it stays silent there. */
   restated: [] as Msg[] | null,
   /** Reasons a store refuses to write or read, by store. */
@@ -82,6 +84,7 @@ export function resetWorld(): void {
   world.session = new Map();
   world.goneTabs = new Set();
   world.appRuns = true;
+  world.otherVersion = false;
   world.restated = [];
   world.localWriteFails = false;
   world.localReadFails = false;
@@ -140,6 +143,7 @@ class FakeApp {
     if (!r.ok) throw new Error(`the worker sent an invalid message: ${r.error}`);
     if (m['type'] === 'pair') this.deliver({ type: 'error', re: m['id'], code: 'pairing_closed', message: 'no code is shown' });
     else if (m['type'] === 'ping') this.deliver({ type: 'pong', re: m['id'] });
+    else if (m['type'] === 'hello' && world.otherVersion) this.deliver({ type: 'error', re: m['id'], code: 'bad_version', message: 'another version' });
     else if (m['type'] === 'hello' || m['type'] === 'prove') void this.exchange(m);
     else world.sent.push(m);
   }

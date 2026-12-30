@@ -420,7 +420,7 @@ function run(spec: ProviderSpec): void {
       case 'chip':
         // The adapter's state is read again: it may have been the same since before the chip had a word.
         chip.siteState(shownState(adapter.state()));
-        chip.show(m.word, m.count ?? null);
+        chip.show(m.word, m.count ?? null, m.need ?? null);
         break;
       case 'activity':
         chip.activity(m.a);

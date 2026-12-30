@@ -26,6 +26,11 @@
 
   /** "Ask me first" was pressed here: once it is Manual, say where it is turned back on. */
   let asked = $state(false);
+
+  /** The button that had the focus is gone: the line in its place takes it. */
+  function takeFocus(el: HTMLElement): void {
+    if (document.activeElement === document.body) el.focus();
+  }
 </script>
 
 {#if mode !== null}
@@ -46,7 +51,9 @@
         >
       {/if}
     </p>
-    {#if asked && mode === 'manual'}<p class="muted" role="status" data-testid="mode-raise-note">{tr('Turn it back on in the Galamay app.')}</p>{/if}
+    {#if asked && mode === 'manual'}
+      <p class="muted" role="status" tabindex="-1" use:takeFocus data-testid="mode-raise-note">{tr('Turn it back on in the Galamay app.')}</p>
+    {/if}
     {#if pending}<p class="muted" role="status" data-testid="mode-pending">{tr('Asking the Galamay app to change the mode.')}</p>{/if}
     {#if note}<p role="status" data-testid="mode-note">{say(note)}</p>{/if}
   </div>

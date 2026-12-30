@@ -11,6 +11,7 @@ import Panel from '../../src/ui/sidepanel/App.svelte';
 import NoChat from '../../src/ui/components/NoChat.svelte';
 import { defaultSettings, type Snapshot } from '../../src/shared/internal.ts';
 import type { LinkStatus } from '../../src/background/link.ts';
+import type { ProcessEntry } from '../../src/shared/protocol.ts';
 import { all, click, one, page, send, show, clear, words } from './component-fake.svelte.ts';
 import { panelBrowser, settle, snapshot, tab, task, type BrowserOptions, type PanelBrowser } from './panel-world.ts';
 
@@ -91,6 +92,30 @@ describe('the pairing page', () => {
     expect(one('mode-ask')).toBeNull();
   });
 
+  it('selects a code that did not pair, so the next one typed or pasted replaces it and sends itself', async () => {
+    const b = await open(Pair);
+    say(b, { link: { kind: 'not_paired' } });
+    const failed = async (req: number): Promise<void> => {
+      b.say({ k: 'pair_result', req, result: { ok: false, reason: 'bad_code', message: '' } });
+      await settle();
+    };
+    const sent = (): unknown[] => b.sent().map((m) => (m.k === 'pair' ? m.code : m.k));
+    type('123456');
+    await failed(1);
+    expect([field().selectionStart, field().selectionEnd]).toEqual([0, 6]);
+    // The same digits again are not sent by themselves; the button does that.
+    type('123456');
+    expect(sent()).toEqual(['123456']);
+    // Another code pasted over the selected one.
+    type('654321');
+    expect(sent()).toEqual(['123456', '654321']);
+    await failed(2);
+    // Typed over it: the first key replaces it all.
+    type('1');
+    type('111111');
+    expect(sent()).toEqual(['123456', '654321', '111111']);
+  });
+
   it.each<[LinkStatus, boolean]>([
     [{ kind: 'app_not_found', retryInMs: 1, found: 'nothing' }, true],
     [{ kind: 'disconnected', retryInMs: 1, found: 'nothing' }, true],
@@ -108,6 +133,16 @@ describe('the pairing page', () => {
 
 describe('a chat tab opened before Galamay was installed', () => {
   const site: BrowserOptions = { url: 'https://chat.example/c/1', matches: ['https://chat.example/*'] };
+
+  it('is not what a page Galamay knows and has lost is taken for: its task, Stop and programs stay', async () => {
+    const b = await open(Panel, site);
+    say(b, { tabs: [tab({ live: false, processes: program })], tasks: [task()] });
+    await settle();
+    expect(one('reload-needed')).toBeNull();
+    expect(words('chat-state')).toContain('Page closed or reloading');
+    expect(one('stop')).not.toBeNull();
+    expect(one('processes')).not.toBeNull();
+  });
 
   it('is said to need a reload, with the button for it', async () => {
     const b = await open(Panel, site);
@@ -193,5 +228,93 @@ describe('Stop on a program from the panel', () => {
     say(b, { tabs: [tab({ processes: program })], tasks });
     click('process-stop');
     expect(b.sent()).toEqual([{ k: 'stop_process', tab: 1, process: 'p1' }]);
+  });
+});
+
+describe('the focus, when the button that had it goes', () => {
+  const press = async (id: string): Promise<void> => {
+    const b = one(id) as HTMLButtonElement;
+    b.focus();
+    b.click();
+    await settle();
+  };
+  const focused = (): string | undefined => (document.activeElement as HTMLElement | null)?.dataset['testid'];
+
+  it('goes from "Ask me first" to where it is turned back on', async () => {
+    const b = await open(Panel);
+    say(b, { approvalMode: 'bypass', session: 'S' });
+    await press('mode-lower-manual');
+    say(b, { approvalMode: 'manual', session: 'S' });
+    await settle();
+    expect(focused()).toBe('mode-raise-note');
+  });
+
+  it('is left where the user took it while the app was asked', async () => {
+    const b = await open(Panel);
+    say(b, { approvalMode: 'bypass', session: 'S' });
+    await press('mode-lower-manual');
+    (one('works-in') as HTMLButtonElement).focus();
+    say(b, { approvalMode: 'manual', session: 'S' });
+    await settle();
+    expect(focused()).toBe('works-in');
+  });
+
+  it('goes from "Use Galamay in this chat" to the line that says it is used', async () => {
+    const asking = { ...defaultSettings(), mode: 'ask' as const };
+    const b = await open(Panel);
+    say(b, { settings: asking, tabs: [tab({ inUse: false })] });
+    await press('use-chat');
+    say(b, { settings: asking, tabs: [tab({ inUse: true })] });
+    await settle();
+    expect(words('used-here')).toBe('Galamay is used in this chat now.');
+    expect(focused()).toBe('used-here');
+    // Nothing of it is said where it was not pressed, or once it works everywhere.
+    say(b, { settings: defaultSettings(), tabs: [tab({ inUse: true })] });
+    expect(one('used-here')).toBeNull();
+  });
+
+  it('stays where the user took it while the chat was being taken into use', async () => {
+    const asking = { ...defaultSettings(), mode: 'ask' as const };
+    const b = await open(Panel);
+    say(b, { settings: asking, tabs: [tab({ inUse: false })] });
+    await press('use-chat');
+    (one('works-in') as HTMLButtonElement).focus();
+    say(b, { settings: asking, tabs: [tab({ inUse: true })] });
+    await settle();
+    expect(one('used-here')).not.toBeNull();
+    expect(focused()).toBe('works-in');
+  });
+
+  it('says a program is being stopped, takes no second press, and goes to the programs once it has ended', async () => {
+    const b = await open(Panel);
+    say(b, { tabs: [tab({ processes: program })] });
+    await press('process-stop');
+    say(b, { tabs: [tab({ processes: program, stopping: ['p1'] })] });
+    const stop = one('process-stop') as HTMLButtonElement;
+    expect([stop.textContent.trim(), stop.getAttribute('aria-disabled'), stop.disabled]).toEqual(['Stopping', 'true', false]);
+    expect(focused()).toBe('process-stop');
+    click('process-stop');
+    expect(b.sent()).toEqual([{ k: 'stop_process', tab: 1, process: 'p1' }]);
+    say(b, { tabs: [tab({ processes: { at: 0, list: [{ ...program.list[0], running: false, state: 'stopped' } as ProcessEntry] } })] });
+    await settle();
+    expect(focused()).toBe('processes');
+  });
+});
+
+describe('the settings view while a task goes on', () => {
+  it('says the state of the task and leads back to it', async () => {
+    const b = await open(Panel);
+    say(b, { tabs: [tab()], tasks: [task({ state: 'waiting_approval' })] });
+    click('open-settings');
+    await settle();
+    expect(words('task-behind')).toContain('Waiting for your approval');
+    click('show-task');
+    await settle();
+    expect(one('settings')).toBeNull();
+    expect(one('task')).not.toBeNull();
+    say(b, { tabs: [tab()], tasks: [task({ state: 'done' })] });
+    click('open-settings');
+    await settle();
+    expect(one('task-behind')).toBeNull();
   });
 });

@@ -4,6 +4,7 @@
   // updates, and Stop; ended ones folded away. The app stops a program only
   // for the tab of its chat.
   import type { ProcessEntry } from '../../shared/protocol.ts';
+  import { tick } from 'svelte';
   import { durationText, processEnd } from '../lib/text.ts';
   import type { GlyphName } from '../../generated/glyphs.ts';
   import Glyph from './Glyph.svelte';
@@ -13,12 +14,15 @@
   let {
     processes,
     note,
+    stopping = [],
     connected = true,
     stop,
   }: {
     processes: { list: ProcessEntry[]; at: number };
     /** Why a program was not stopped. */
     note?: { process: string; text: string } | undefined;
+    /** The programs a Stop is out for and not answered yet. */
+    stopping?: string[] | undefined;
     connected?: boolean;
     stop: (id: string) => void;
   } = $props();
@@ -26,6 +30,13 @@
   let now = $state(Date.now());
   const running = $derived(processes.list.filter((p) => p.running));
   const ended = $derived(processes.list.filter((p) => !p.running));
+  let section = $state<HTMLElement>();
+  // A program that ends moves into the folded list and takes its Stop along: a focus on that goes to the section, not to nowhere.
+  $effect.pre(() => {
+    const ids = running.map((p) => p.id);
+    const held = (document.activeElement as HTMLElement | null)?.dataset['stop'];
+    if (held !== undefined && section?.contains(document.activeElement) && !ids.includes(held)) void tick().then(() => section?.focus());
+  });
   $effect(() => {
     if (running.length === 0) return;
     now = Date.now();
@@ -55,8 +66,19 @@
       >
     </span>
     {#if p.running}
-      <button type="button" class="btn btn-outline" data-testid="process-stop" aria-label={tr('Stop {command}', { command: p.command.slice(0, 80) })} disabled={!connected} onclick={() => stop(p.id)}
-        >{tr('Stop')}</button
+      {@const asked = stopping.includes(p.id)}
+      <!-- Not `disabled` while it is being stopped: the focus stays on it. -->
+      <button
+        type="button"
+        class="btn btn-outline"
+        data-testid="process-stop"
+        data-stop={p.id}
+        aria-label={asked ? tr('Stopping {command}', { command: p.command.slice(0, 80) }) : tr('Stop {command}', { command: p.command.slice(0, 80) })}
+        aria-disabled={asked}
+        disabled={!connected}
+        onclick={() => {
+          if (!asked) stop(p.id);
+        }}>{asked ? tr('Stopping') : tr('Stop')}</button
       >
     {/if}
     {#if note?.process === p.id}<p class="note" role="status" data-testid="process-note">{say(note.text)}</p>{/if}
@@ -64,7 +86,7 @@
 {/snippet}
 
 {#if processes.list.length > 0}
-  <section class="procs" data-testid="processes" aria-label={tr('Programs running in this chat')}>
+  <section class="procs" bind:this={section} tabindex="-1" data-testid="processes" aria-label={tr('Programs running in this chat')}>
     {#if running.length > 0}
       <ul class="plain list">
         {#each running as p (p.id)}{@render row(p)}{/each}
@@ -128,6 +150,11 @@
 
   .note {
     grid-column: 2 / -1;
+  }
+
+  button[aria-disabled='true'] {
+    opacity: 0.6;
+    cursor: default;
   }
 
   summary {

@@ -99,6 +99,9 @@ export const RELOAD_WORDS = trMark('Reload this page to use Galamay here');
 
 /** The line with the chip's `not connected` while the app is away: the one thing to do. */
 export const OPEN_APP_WORDS = trMark('Open the Galamay app.');
+/** The same line where that is not the thing to do: the browser is not paired, or the app's version does not fit. A click on the chip opens the panel, which says more. */
+export const PAIR_WORDS = trMark('Pair with the Galamay app.');
+export const UPDATE_WORDS = trMark('Galamay needs an update.');
 
 /** What a click on the chip says where the browser lets no page open the side panel (Firefox). */
 export const CLICK_ICON_WORDS = trMark('Click the Galamay icon');

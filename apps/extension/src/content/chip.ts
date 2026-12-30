@@ -10,6 +10,7 @@
  * an item's words), and a line from the background's activity (a tool's
  * words, counts and seconds) or, when the site needs the user, one of
  * `NEEDS_YOU_WORDS`, or, while a page file waits, `FILE_WAITING_WORDS`, or,
+ * while the app is not there, the one thing to do about it, or,
  * once the extension is gone from the page, `RELOAD_WORDS`; anything else is
  * refused. No local content (cards, previews, file names, results) ever goes
  * into it.
@@ -34,9 +35,9 @@ import tokens from '../generated/tokens.css?inline';
 import chipCss from './chip.css?inline';
 import { CHIP_GLYPHS } from '../generated/chip-glyphs.ts';
 import { CHIP_FONT_FAMILY } from '../shared/assets.ts';
-import { CHIP_WORDS, type ChipWord, type TodoCount } from '../shared/internal.ts';
+import { CHIP_WORDS, type ChipNeed, type ChipWord, type TodoCount } from '../shared/internal.ts';
 import { markImage, type MarkUrls } from './mark.ts';
-import { activityText, CLICK_ICON_WORDS, FILE_WAITING_WORDS, needsYouWords, OPEN_APP_WORDS, RELOAD_WORDS, ticks, type Activity } from '../shared/activity.ts';
+import { activityText, CLICK_ICON_WORDS, FILE_WAITING_WORDS, needsYouWords, OPEN_APP_WORDS, PAIR_WORDS, RELOAD_WORDS, ticks, UPDATE_WORDS, type Activity } from '../shared/activity.ts';
 import type { AdapterState } from '../shared/protocol.ts';
 import { language, tr, trKey, trMark, type Key } from '../generated/i18n/tr.ts';
 
@@ -166,6 +167,8 @@ export class StatusChip {
   private open: HTMLButtonElement | null = null;
   private stop: HTMLButtonElement | null = null;
   private count: TodoCount | null = null;
+  /** What `not connected` asks of the user when that is not to open the app. */
+  private asks: ChipNeed | null = null;
   private act: Activity | null = null;
   /** The background's word, and the word shown now (they differ while the site needs the user). */
   private background: ChipWord | null = null;
@@ -201,10 +204,11 @@ export class StatusChip {
   }
 
   /** Shows `word`, with the to-do counts when there are any. Returns false, and changes nothing, for anything that is not a chip word. */
-  show(word: unknown, count: TodoCount | null = null): boolean {
+  show(word: unknown, count: TodoCount | null = null, asks: ChipNeed | null = null): boolean {
     if (!isChipWord(word)) return false;
     this.background = word;
     this.count = count;
+    this.asks = asks;
     this.ensure();
     this.paint();
     // The line may be the site's reason, which depends on the word shown.
@@ -379,7 +383,8 @@ export class StatusChip {
     if (this.left) return RELOAD_WORDS;
     if (this.shown === 'needs you') return needsYouWords(this.site);
     if (this.shown === 'file waiting' && this.fileHeld) return FILE_WAITING_WORDS;
-    return this.shown === 'not connected' ? OPEN_APP_WORDS : null;
+    if (this.shown !== 'not connected') return null;
+    return this.asks === 'pair' ? PAIR_WORDS : this.asks === 'update' ? UPDATE_WORDS : OPEN_APP_WORDS;
   }
 
   private renderActivity(): void {

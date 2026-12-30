@@ -1,5 +1,5 @@
 /** Saved prompts: called by `/name` in the user's message, or put into the message box from the side panel. */
-import { expect, openChat, openPanel, openSettings, pair, test, userSends, INSTRUCTIONS } from './fixtures.ts';
+import { expect, openChat, openPanel, pair, test, userSends, INSTRUCTIONS } from './fixtures.ts';
 
 const PROMPTS = [
   { name: 'review', text: 'Review the changes that are not committed yet.\nChange nothing.\n\n{input}' },
@@ -52,7 +52,6 @@ test('the side panel puts a prompt into the message box around what is typed the
   const before = engine.mark();
   const panel = await openPanel(context, extensionId, tab);
   await panel.setViewportSize({ width: 320, height: 900 });
-  await openSettings(panel);
   await panel.getByTestId('prompts').locator('summary').click();
   const rows = panel.getByTestId('prompt');
   await expect(rows).toHaveCount(2);

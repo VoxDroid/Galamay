@@ -79,6 +79,10 @@ export const RESULTS_END = '[/galamay results]';
 export const CHIP_WORDS = ['idle', 'working', 'needs approval', 'paused', 'not sent', 'off', 'not in use', 'not connected', 'needs you', 'file waiting', 'done', 'failed'] as const;
 export type ChipWord = (typeof CHIP_WORDS)[number];
 
+/** Why the chip says `not connected` when opening the app would not help: the browser is not paired with it, or one of the two needs an update. */
+export const CHIP_NEEDS = ['pair', 'update'] as const;
+export type ChipNeed = (typeof CHIP_NEEDS)[number];
+
 /** How far the AI's to-do list is, as the chip may show it: counts only, never the items' words. */
 export interface TodoCount {
   done: number;
@@ -331,8 +335,8 @@ export type BgToContent =
   /** The user says the attached page file is no longer in the message box. */
   | { k: 'file_gone' }
   | { k: 'stop_reply' }
-  /** `count`: how far the task's to-do list is, when there is one. */
-  | { k: 'chip'; word: ChipWord; count?: TodoCount }
+  /** `count`: how far the task's to-do list is, when there is one. `need`: what `not connected` asks of the user, when that is not to open the app. */
+  | { k: 'chip'; word: ChipWord; count?: TodoCount; need?: ChipNeed }
   /** The mode changed for this page (see `ContentInit.mode`). */
   | { k: 'mode'; mode: Mode }
   /** The user pressed "Use Galamay in this chat" (`on`) or "Stop using Galamay in this chat" in the side panel. */
@@ -603,6 +607,8 @@ export interface TabView {
   processes: { list: ProcessEntry[]; at: number } | null;
   /** Why a program of this tab was not stopped from here. */
   processNote?: { process: string; text: string };
+  /** The programs a Stop was sent for and the app has not answered yet. */
+  stopping?: string[];
   /** What the user lets the chat the tab shows do, as the app last said; null while it has not. Display only. */
   limits: ChatLimits | null;
 }
@@ -1077,11 +1083,13 @@ export function parseBgToContent(x: unknown): BgToContent | null {
     case 'stop_reply':
       return { k: 'stop_reply' };
     case 'chip': {
-      const { word, count } = x;
+      const { word, count, need } = x;
       if (typeof word !== 'string' || !(CHIP_WORDS as readonly string[]).includes(word)) return null;
-      if (count === undefined) return { k: 'chip', word: word as ChipWord };
+      if (need !== undefined && !(CHIP_NEEDS as readonly unknown[]).includes(need)) return null;
+      const chip = { k: 'chip' as const, word: word as ChipWord, ...(need === undefined ? {} : { need: need as ChipNeed }) };
+      if (count === undefined) return chip;
       return isObj(count) && isCount(count['done']) && isCount(count['total']) && count['done'] <= count['total']
-        ? { k: 'chip', word: word as ChipWord, count: { done: count['done'], total: count['total'] } }
+        ? { ...chip, count: { done: count['done'], total: count['total'] } }
         : null;
     }
     case 'mode':

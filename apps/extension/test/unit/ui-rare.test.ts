@@ -62,7 +62,7 @@ describe('a press that lands as its tab goes', () => {
   ])('%s asks nothing of any tab', async (_, id, snap, kind) => {
     const b = await panel(snap);
     // What is set once is in the settings view.
-    if (id === 'instructions-again' || id === 'prompt-insert') {
+    if (id === 'instructions-again') {
       click('open-settings');
       await settle();
     }

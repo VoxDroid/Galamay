@@ -77,6 +77,37 @@ describe('Stop on a running program', () => {
     expect(tabIn(side, 1)?.['processNote']).toBeUndefined();
   });
 
+  it('sends no second one while the first is out, and says which programs are being stopped', async () => {
+    const { side, chat } = await withProgram();
+    side.say({ k: 'stop_process', tab: 1, process: 'p1' });
+    await pass(200);
+    expect(tabIn(side, 1)?.['stopping']).toEqual(['p1']);
+    side.say({ k: 'stop_process', tab: 1, process: 'p1' });
+    // A list that still has it running does not answer the Stop.
+    listed(chat);
+    side.say({ k: 'stop_process', tab: 1, process: 'p1' });
+    await pass(200);
+    expect(told('stop_process')).toHaveLength(1);
+    listed(chat, [{ ...PROGRAM, running: false, state: 'stopped' }]);
+    await pass(200);
+    expect(tabIn(side, 1)?.['stopping']).toBeUndefined();
+    // The id names a new run: it can be stopped again.
+    listed(chat);
+    side.say({ k: 'stop_process', tab: 1, process: 'p1' });
+    await pass(200);
+    expect(told('stop_process')).toHaveLength(2);
+  });
+
+  it('does not say a program was left running when it has ended by the time of the refusal', async () => {
+    const { side, chat } = await withProgram();
+    side.say({ k: 'stop_process', tab: 1, process: 'p1' });
+    await pass(50);
+    listed(chat, [{ ...PROGRAM, running: false, state: 'ended' }]);
+    app({ type: 'error', re: told('stop_process')[0]?.['id'], code: 'not_waiting', message: 'No running process p1 in this chat.' });
+    await pass(200);
+    expect(tabIn(side, 1)?.['processNote']).toBeUndefined();
+  });
+
   it('says nothing of a tab that is gone by then', async () => {
     const { side } = await withProgram();
     side.say({ k: 'stop_process', tab: 1, process: 'p1' });
@@ -176,6 +207,40 @@ describe('the counts and the end on the chip', () => {
     world.appRuns = false;
     quitApp();
     await pass(4000);
+    expect(chips(p).at(-1)).toEqual({ k: 'chip', word: 'not connected' });
+  });
+});
+
+describe('what the chip asks for while there is no app', () => {
+  const chips = (p: Port): Msg[] => p.of('chip');
+
+  it('is to pair, on a browser that never was', async () => {
+    endWorker();
+    resetWorld();
+    world.local = new Map();
+    await startWorker({ connected: false });
+    const p = await openChat(1);
+    await pass(5000);
+    p.say({ k: 'user_message', ...conv(1), text: 'hello', turn: 1 });
+    await pass(200);
+    expect(chips(p).at(-1)).toEqual({ k: 'chip', word: 'not connected', need: 'pair' });
+  });
+
+  it('is an update, where an app of another version answers', async () => {
+    endWorker();
+    resetWorld();
+    world.otherVersion = true;
+    await startWorker({ connected: false });
+    const p = await openChat(1);
+    await pass(20_000);
+    expect(chips(p).at(-1)).toEqual({ k: 'chip', word: 'not connected', need: 'update' });
+  });
+
+  it('is to open the app, on a paired browser that finds none', async () => {
+    const p = await openChat(1);
+    world.appRuns = false;
+    quitApp();
+    await pass(20_000);
     expect(chips(p).at(-1)).toEqual({ k: 'chip', word: 'not connected' });
   });
 });

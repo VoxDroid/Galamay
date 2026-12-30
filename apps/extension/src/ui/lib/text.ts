@@ -11,6 +11,7 @@ import { pairFailureWords, type PairFailure } from '../../shared/pairing-words.t
 import { toolWords } from '../../shared/tool-words.ts';
 import type { AppSettings, ApprovalView, NoticeKind, PageNote, PageProblem, SentAnswer, Withdrawn } from '../../shared/internal.ts';
 import { proseParts } from './visible.ts';
+import { linkNeedsPairing } from '../../shared/link-need.ts';
 import { language, num, say, tr, trKey, trn } from '../../generated/i18n/tr.ts';
 
 /**
@@ -101,15 +102,7 @@ const sentences = (...parts: string[]): string => parts.filter((p) => p !== '').
  */
 export const NOT_CONFIRMED = tr('Pairing not confirmed yet.');
 
-/** The link can only work once this browser is paired (again): the status line offers "Pair with the app". */
-export function linkNeedsPairing(s: LinkStatus): boolean {
-  return (
-    s.kind === 'not_paired' ||
-    s.kind === 'old_pairing' ||
-    s.kind === 'pairing_failed' ||
-    ((s.kind === 'app_not_found' || s.kind === 'disconnected') && s.found === 'other_app')
-  );
-}
+export { linkNeedsPairing };
 
 export function linkStatusText(s: LinkStatus): string {
   switch (s.kind) {

@@ -7,7 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HINT_MS, StatusChip, chipWordFor } from '../../src/content/chip.ts';
 import { CLICK_ICON_WORDS } from '../../src/shared/activity.ts';
-import { CHIP_WORDS, OPEN_PANEL, type ChipWord } from '../../src/shared/internal.ts';
+import { CHIP_WORDS, OPEN_PANEL, parseBgToContent, type ChipWord } from '../../src/shared/internal.ts';
 import { chipLine, chipWord, deliver, init, posted, startContent, stopContent, tick, userClick, world } from './content-world.ts';
 
 function captureRoots(): ShadowRoot[] {
@@ -144,6 +144,20 @@ describe('the chip as a button', () => {
     expect(part(roots, '.live').hidden).toBe(true);
   });
 
+  it('says to pair or to update where opening the app would not help', () => {
+    const { roots, c } = chip();
+    const line = (): string | null => part(roots, '.live').textContent;
+    c.show('not connected', null, 'pair');
+    expect(line()).toBe('Pair with the Galamay app.');
+    c.show('not connected', null, 'update');
+    expect(line()).toBe('Galamay needs an update.');
+    c.show('not connected');
+    expect(line()).toBe('Open the Galamay app.');
+    // Once the app is there nothing of it stays.
+    c.show('idle', null, 'pair');
+    expect(part(roots, '.live').hidden).toBe(true);
+  });
+
   it('shows the counts of the to-do list, never words of it', () => {
     const { roots, c } = chip();
     c.show('working', { done: 3, total: 7 });
@@ -195,6 +209,16 @@ describe('the chip on a chat page', () => {
     await open();
     userClick('.stop');
     expect(posted('stop')).toEqual([{ k: 'stop' }]);
+  });
+
+  it('hands what the background says is needed to the chip, and takes no other word for it', async () => {
+    await open();
+    deliver({ k: 'chip', word: 'not connected', need: 'pair' });
+    expect(chipLine()).toBe('Pair with the Galamay app.');
+    deliver({ k: 'chip', word: 'not connected', need: 'update' });
+    expect(chipLine()).toBe('Galamay needs an update.');
+    expect(parseBgToContent({ k: 'chip', word: 'not connected', need: 'update' })).toEqual({ k: 'chip', word: 'not connected', need: 'update' });
+    expect(parseBgToContent({ k: 'chip', word: 'not connected', need: 'anything' })).toBeNull();
   });
 
   it('says where the panel is in Firefox and sends nothing', async () => {

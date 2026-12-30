@@ -28,13 +28,30 @@
   const offer = $derived(settings.mode === 'ask' && siteOn && chat?.inUse === false);
   /** A task of this tab that still waits for something from the chat page. */
   const held = $derived(task !== null && task.gone !== true && (task.state === 'running' || task.state === 'waiting_approval' || task.state === 'paused'));
+  /** The button was pressed here: once Galamay works in the chat, a line says so where the button was. */
+  let pressed = $state(false);
+
+  /** The button that had the focus is gone: the line in its place takes it. */
+  function takeFocus(el: HTMLElement): void {
+    if (document.activeElement === document.body) el.focus();
+  }
 </script>
 
 {#if offer}
   <div class="use" data-testid="not-in-use">
-    <button type="button" class="btn btn-ink" data-testid="use-chat" onclick={() => onuse(true)}>{tr('Use Galamay in this chat')}</button>
+    <button
+      type="button"
+      class="btn btn-ink"
+      data-testid="use-chat"
+      onclick={() => {
+        pressed = true;
+        onuse(true);
+      }}>{tr('Use Galamay in this chat')}</button
+    >
     <p class="sm muted">{tr("Galamay's instructions go in front of your next message here, once.")}</p>
   </div>
+{:else if pressed && here && settings.mode === 'ask'}
+  <p class="sm muted" role="status" tabindex="-1" use:takeFocus data-testid="used-here">{tr('Galamay is used in this chat now.')}</p>
 {/if}
 {#if !here && held}
   {#if settings.mode === 'ask' && siteOn}

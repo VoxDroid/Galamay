@@ -11,6 +11,7 @@ import { PACING_SPREAD, Pacer, pacingFor, pacingMs } from './pacing.ts';
 import { PROVIDERS, BUILD_KIND } from '#providers';
 import { keepNewest } from '../shared/keep-newest.ts';
 import { siteList } from '../shared/sites.ts';
+import { linkNeedsPairing } from '../shared/link-need.ts';
 import { LinkClient, type LinkStatus, type PairingStore, type SessionMessage, type SocketLike } from './link.ts';
 import {
   CONTENT_PORT,
@@ -34,6 +35,7 @@ import {
   type ApprovalView,
   type BgToContent,
   type BgToPanel,
+  type ChipNeed,
   type ChipWord,
   type ContentToBg,
   type Conv,
@@ -536,13 +538,21 @@ function chipWordOf(tab: number, now: number): ChipWord {
   return rest && awaySince !== null && now - awaySince >= AWAY_CHIP_MS ? 'not connected' : word;
 }
 
+/** What `not connected` asks of the user besides opening the app, from the link as the panel shows it. */
+function chipNeed(): ChipNeed | undefined {
+  const seen = linkStatus.kind === 'connecting' && lastFailure !== null ? lastFailure : linkStatus;
+  if ((seen.kind === 'app_not_found' || seen.kind === 'disconnected') && seen.found === 'needs_update') return 'update';
+  return linkNeedsPairing(seen) || seen.kind === 'pairing' ? 'pair' : undefined;
+}
+
 /** Tells each chat tab the one word its status chip shows, when it changes. */
 function updateChips(): void {
   const now = Date.now();
   for (const tab of contentPorts.keys()) {
     const word = chipWordOf(tab, now);
     const count = word === 'not connected' || word === 'not sent' ? null : chipCount(state, tab, confirmed());
-    const chip: BgToContent = count === null ? { k: 'chip', word } : { k: 'chip', word, count };
+    const need = word === 'not connected' ? chipNeed() : undefined;
+    const chip: BgToContent = { k: 'chip', word, ...(count === null ? {} : { count }), ...(need === undefined ? {} : { need }) };
     const said = JSON.stringify(chip);
     if (chips.get(tab) !== said && toTab(tab, chip)) chips.set(tab, said);
     // Only what the page may show: nothing from the user's computer (see pageActivity).
@@ -554,6 +564,11 @@ function updateChips(): void {
 
 /** Where a new chat of each site is opened, for the buttons of the panel and the pairing page. */
 const newChatUrls = new Map(siteList(PROVIDERS).map((s) => [s.id, s.new_chat_url]));
+
+/** The programs of a tab a `stop_process` is out for. */
+function stoppingIn(tab: number): string[] {
+  return [...processStops.values()].filter((s) => s.tab === tab).map((s) => s.process);
+}
 
 function snapshot(): Snapshot {
   const providerName = (id: string): string => PROVIDERS.find((p) => p.id === id)?.name ?? id;
@@ -581,6 +596,7 @@ function snapshot(): Snapshot {
       // Only the processes of the chat the tab shows now.
       processes: t.live && t.processes !== undefined && t.processes.chat === t.chat ? { list: t.processes.list, at: t.processes.at } : null,
       ...(t.live && t.processNote !== undefined ? { processNote: t.processNote } : {}),
+      ...(t.live && processStops.size > 0 ? { stopping: stoppingIn(t.tab) } : {}),
       limits: t.live && confirmed() !== null && t.limits !== undefined && t.limits.chat === t.chat ? { access: t.limits.access, plan: t.limits.plan, off: t.limits.off } : null,
     })),
     tasks: panelTasks(state.tasks),
@@ -978,6 +994,8 @@ function onEngine(m: SessionMessage): void {
         t.processes = { chat: m.chat, list: m.list, at: Date.now() };
         // What was not stopped has ended since: nothing is left to say about it.
         if (t.processNote !== undefined && !m.list.some((p) => p.id === t.processNote?.process && p.running)) delete t.processNote;
+        // A program that no longer runs was answered: a Stop for it is not out any more.
+        for (const [id, s] of processStops) if (s.tab === m.tab && !m.list.some((p) => p.id === s.process && p.running)) processStops.delete(id);
       }
       break;
     }
@@ -1006,7 +1024,8 @@ function onEngine(m: SessionMessage): void {
         processStops.delete(m.re);
         log(`app error ${m.code}: ${m.message}`);
         const t = state.tabs[String(stop.tab)];
-        if (t) t.processNote = { process: stop.process, text: m.code === 'unknown_type' ? PROCESS_STOP_OLD : PROCESS_STOP_FAILED };
+        // Only of a program the app still names as running: one that has ended by now was not left running.
+        if (t?.processes?.list.some((p) => p.id === stop.process && p.running)) t.processNote = { process: stop.process, text: m.code === 'unknown_type' ? PROCESS_STOP_OLD : PROCESS_STOP_FAILED };
         break;
       }
       const req = m.re !== undefined ? requests.get(m.re) : undefined;
@@ -1694,6 +1713,8 @@ function onPanel(port: chrome.runtime.Port, m: PanelToBg): void {
       // Only a running program of the chat the tab shows, as the app last named them.
       const listed = t?.processes !== undefined && t.processes.chat === t.chat ? t.processes.list : [];
       if (t === undefined || !listed.some((p) => p.id === m.process && p.running)) return;
+      // One Stop at a time for a program: a second press would be answered as not running.
+      if (stoppingIn(m.tab).includes(m.process)) return;
       delete t.processNote;
       const id = link.send({ type: 'stop_process', tab: m.tab, process: m.process });
       if (id === null) return refuse('stop_process', en(trMark('The Galamay app is not connected. The program was not stopped.')));

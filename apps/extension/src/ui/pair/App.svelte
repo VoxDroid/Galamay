@@ -70,9 +70,12 @@
     off: tr('Galamay is off.'),
   };
   let field = $state<HTMLInputElement | null>(null);
-  // The code box has the focus when the page opens, and again after a try that did not pair.
+  // The code box has the focus when the page opens, and again after a try that
+  // did not pair, then with the code selected: typing another one replaces it.
   $effect(() => {
-    if (!busy) field?.focus();
+    if (busy) return;
+    field?.focus();
+    if (result?.ok === false) field?.select();
   });
 
   onMount(() => {
@@ -102,11 +105,11 @@
 
   function onInput(e: Event): void {
     const el = e.currentTarget as HTMLInputElement;
-    const before = code.length;
+    const before = code;
     code = el.value.replace(/\D/g, '').slice(0, 6);
     el.value = code;
-    // The sixth digit sends it; the button is for the keyboard and for another try.
-    if (before < 6 && code.length === 6) send();
+    // Six digits that are new send themselves; the button is for the keyboard and for the same code again.
+    if (code !== before && code.length === 6) send();
   }
 
   function send(): void {

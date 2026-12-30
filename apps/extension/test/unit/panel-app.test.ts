@@ -340,10 +340,13 @@ describe('what is shown of the chat', () => {
     expect(words('process-time')).toBe('7 s');
   });
 
-  it('puts a saved prompt into the message box of the tab shown, once per press', async () => {
+  it('puts a saved prompt into the message box of the tab shown, once per press, and says there when it could not', async () => {
     const b = await panel({ prompts: [{ name: 'tidy', line: 'Tidy the folder' }, { name: 'sum', line: 'Sum it up' }] });
-    await settings();
+    // In the view where its notices are, not behind the settings button.
     await press('prompt-insert', 1);
+    show(b, { prompts: [{ name: 'sum', line: 'Sum it up' }], notices: [{ id: 1, at: 0, tab: 1, kind: 'not_sent', text: 'The prompt could not be put into the message box.' }] });
+    expect(words('tab-notice')).toContain('could not be put into the message box');
+    expect(one('prompts')).not.toBeNull();
     expect(b.sent()).toEqual([{ k: 'insert', tab: 1, name: 'sum' }]);
     show(b, { prompts: [] });
     expect(one('prompts')).toBeNull();

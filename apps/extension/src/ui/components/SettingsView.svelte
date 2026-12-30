@@ -1,7 +1,7 @@
 <script lang="ts">
   // What is set once, in place of the panel's content until Back: how Galamay
-  // works in this browser, the chat shown, the saved prompts, and the ways to
-  // Pairing, Help and About.
+  // works in this browser, the chat shown, and the ways to Pairing, Help and
+  // About.
   import type { Snippet } from 'svelte';
   import { tr } from '../../generated/i18n/tr.ts';
 
