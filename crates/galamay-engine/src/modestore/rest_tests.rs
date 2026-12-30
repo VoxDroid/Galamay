@@ -78,3 +78,43 @@ fn a_device_is_no_mode_record() {
     let device = if cfg!(windows) { "NUL" } else { "/dev/null" };
     assert_eq!(read(Path::new(device)), Err("it is not a file".into()));
 }
+
+/// Only a data folder that is surely new takes another first mode.
+#[test]
+fn what_cannot_be_looked_at_counts_as_there() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(never_there(&dir.path().join("journal.db")));
+    assert!(!never_there(dir.path()));
+    // A name no system takes.
+    assert!(!never_there(&dir.path().join("a\0b")));
+}
+
+/// A junction needs no right of its own, so anyone can leave one.
+#[cfg(windows)]
+#[test]
+fn a_junction_in_the_records_place_is_never_followed() {
+    use std::os::windows::process::CommandExt as _;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::fs::write(elsewhere.path().join("kept"), "kept").unwrap();
+    let made = std::process::Command::new("cmd")
+        .args(["/d", "/c", "mklink", "/j"])
+        .arg(dir.path().join(MODE_FILE))
+        .arg(elsewhere.path())
+        .stdout(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let (mut store, mode, _) = ModeStore::open(dir.path());
+    assert_eq!(mode, ApprovalMode::Manual);
+    // Whether it can be replaced or not, what it leads to is left alone.
+    let _ = store.forget();
+    assert_eq!(
+        std::fs::read_to_string(elsewhere.path().join("kept")).unwrap(),
+        "kept"
+    );
+    assert_eq!(ModeStore::open(dir.path()).1, ApprovalMode::Manual);
+}

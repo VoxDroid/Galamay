@@ -5574,8 +5574,8 @@ fn explain_waiting(
         // As when the batch was offered: only where Bypass would have run it.
         if let (true, Some(pv), Some(p)) = (waits, &mut c.preview, &mut c.plan)
             && mode_allows(ApprovalMode::Bypass, pv, p)
-            && mapping::say_why_capped(&c.card_id, p, pv)
         {
+            mapping::say_why_capped(&c.card_id, p, pv);
             changed.push((c.card_id.clone(), p.clone()));
         }
     }

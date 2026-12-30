@@ -32,6 +32,12 @@ struct RecordFile {
     mode: ApprovalMode,
 }
 
+/// Whether there is surely nothing at `path`, not even a link. What cannot
+/// be looked at counts as there.
+pub(crate) fn never_there(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
 /// Writes `mode` as the record of a data folder that is used for the first
 /// time, unless it holds one already. Called before anything is made there,
 /// with `mode` above `manual`; a warning when it could not be written, and
@@ -39,7 +45,7 @@ struct RecordFile {
 pub(crate) fn first_start(data_dir: &Path, mode: ApprovalMode) -> Option<String> {
     let path = data_dir.join(MODE_FILE);
     // Anything of that name is left for `open` to judge.
-    if !matches!(fs::symlink_metadata(&path), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+    if !never_there(&path) {
         return None;
     }
     let store = ModeStore { path, stored: None };

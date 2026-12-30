@@ -188,6 +188,7 @@ async fn lowering_the_mode_takes_the_words_only_from_what_still_waits() {
         1,
         1,
         json!([
+            {"id": "l1", "tool": "fs.list", "args": {"path": env.dir()}},
             {"id": "d1", "tool": "fs.delete", "args": {"path": env.at("keep.txt")}},
             {"id": "d2", "tool": "fs.delete", "args": {"path": env.at("other.txt")}},
         ]),
@@ -236,6 +237,12 @@ async fn control_call(env: &Env, c: &mut Client, text: &str) -> String {
         })
         .await
         .unwrap();
+    control_answered(env, c, text, false).await
+}
+
+/// The same with sending allowed already. With `refused`, the page shows the
+/// words and then says they did not go in.
+async fn control_answered(env: &Env, c: &mut Client, text: &str, refused: bool) -> String {
     let ep = env.engine().control_endpoint().unwrap();
     let host = ep
         .url
@@ -258,7 +265,11 @@ async fn control_call(env: &Env, c: &mut Client, text: &str) -> String {
         tokio::select! {
             a = &mut sent => return a,
             say = c.expect_type("say") => {
-                c.send(json!({"type": "delivery", "re": say["id"], "ok": true})).await;
+                if refused {
+                    c.user(1, text).await;
+                }
+                c.send(json!({"type": "delivery", "re": say["id"], "ok": !refused,
+                    "error": refused.then_some("not_inserted")})).await;
             }
         }
     }
@@ -338,6 +349,27 @@ async fn a_page_that_shows_a_programs_words_otherwise_does_not_hand_the_chat_bac
     env.stop().await;
 }
 
+/// The page showed the words in the chat and then said they did not go in.
+#[tokio::test]
+async fn a_refusal_after_the_words_were_seen_leaves_the_chat_as_the_echo_did() {
+    let (env, mut c) = bypass().await;
+    env.engine()
+        .set_control_settings(ControlSettings {
+            enabled: true,
+            allow_send: true,
+            allow_mode_switch: false,
+        })
+        .await
+        .unwrap();
+    let answer = control_answered(&env, &mut c, "Delete keep.txt.", true).await;
+    assert!(answer.contains("not_inserted"), "{answer}");
+    // What the user writes next is theirs.
+    c.user(1, "Now do it.").await;
+    c.step(1, 1, delete(&env, "d1")).await;
+    assert!(!env.path("keep.txt").exists());
+    env.stop().await;
+}
+
 #[tokio::test]
 async fn a_programs_message_is_not_sent_when_its_mark_cannot_be_kept() {
     let (env, mut c) = bypass().await;
@@ -359,6 +391,46 @@ fn listed(env: &Env, id: &str) -> Value {
         ("sh", ["-c", "false && mkfs.galamaytest /dev/galamaytest"])
     };
     json!([{"id": id, "tool": "proc.run", "args": {"program": program, "args": args, "cwd": env.dir()}}])
+}
+
+/// Of a batch that waits, a raise says it only of what Bypass would have run
+/// and nobody has answered.
+#[tokio::test]
+async fn a_raise_says_it_only_of_what_still_waits_for_that_reason() {
+    let (env, mut c) = bypass().await;
+    env.engine().set_mode(ApprovalMode::Manual).await.unwrap();
+    env.put("other.txt", "other");
+    send_scheduled(&env, &mut c).await;
+    let mut calls = listed(&env, "r1");
+    let all = calls.as_array_mut().unwrap();
+    all.splice(
+        0..0,
+        [
+            json!({"id": "l1", "tool": "fs.list", "args": {"path": env.dir()}}),
+            json!({"id": "d1", "tool": "fs.delete", "args": {"path": env.at("keep.txt")}}),
+            json!({"id": "d2", "tool": "fs.delete", "args": {"path": env.at("other.txt")}}),
+        ],
+    );
+    c.calls(1, 1, calls).await;
+    let a = c.approval(1).await;
+    let task = a["task"].as_str().unwrap().to_owned();
+    c.decide(&task, &["d1"], true, "once").await;
+    while env.engine().pending_approvals().await.unwrap()[0]
+        .calls
+        .len()
+        > 2
+    {
+        tokio::task::yield_now().await;
+    }
+    env.engine().set_mode(ApprovalMode::Bypass).await.unwrap();
+    let waiting = env.engine().pending_approvals().await.unwrap();
+    let said: Vec<bool> = waiting[0]
+        .calls
+        .iter()
+        .map(|call| call.reason.ends_with(CAPPED))
+        .collect();
+    assert_eq!(said, [true, false], "{waiting:?}");
+    env.stop().await;
 }
 
 #[tokio::test]

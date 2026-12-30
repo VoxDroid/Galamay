@@ -270,7 +270,7 @@ impl Engine {
         // journal's name, or a folder that cannot be looked at, was used.
         let journal = dir.join("journal.db");
         let first_warning = (cfg.first_mode > ApprovalMode::Manual
-            && matches!(std::fs::symlink_metadata(&journal), Err(e) if e.kind() == std::io::ErrorKind::NotFound))
+            && crate::modestore::never_there(&journal))
         .then(|| crate::modestore::first_start(&dir, cfg.first_mode))
         .flatten();
         let mut opts = cfg.node_options.clone();
