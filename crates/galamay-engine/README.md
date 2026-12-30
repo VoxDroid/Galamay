@@ -55,6 +55,7 @@ engine.stop().await;                         // releases the data folder
 | `undo(task, step)` | Undoes a task or one step; an open task is stopped first. |
 | `listed_scope(path)` | The grant the folder at `path` has of its own, however the path is spelled; changes nothing |
 | `set_commands(path, on)` | Turns commands on or off for a granted read and write folder (`docs/protocol.md` section 6, "Commands"); sends the instruction block again. Processes already running go on. |
+| `set_scope_write(path, on)` | Makes a granted folder read and write with commands on or off in one step, so that no other level is ever in force in between; sends the instruction block again. A change that would make the block longer than its limit is taken back, as for a grant. |
 | `processes()` | `ProcessInfo` for each of the AI's processes: this run's, running first, then commands earlier runs left open (`earlier: true`, from the journal, for example "left running when Galamay quit; Galamay can no longer stop it", with `pid` and `log`). |
 | `process_output(id, from, max)` | Up to `max` (at most 2,000) lines of a process's output from line `from`, as an `OutputPage`; `gap` says when older lines were removed. |
 | `stop_process(id)`, `more_time(id, secs)`, `to_background(id)`, `set_process_limit(id, secs)` | Stop a process and all it started; give a command waiting in the foreground more time; move it to the background now (its result goes to the AI with status `running`); set or remove a time limit counted from its start. |

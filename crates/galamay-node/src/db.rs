@@ -504,6 +504,16 @@ impl Db {
         Ok(())
     }
 
+    /// Makes one grant read and write with commands on or off, in one
+    /// statement.
+    pub fn set_scope_write(&self, key: i64, commands: bool) -> Result<(), NodeError> {
+        self.conn.execute(
+            "UPDATE grants SET access = ?2, commands = ?3 WHERE id = ?1",
+            params![key, Access::ReadWrite.as_str(), i64::from(commands)],
+        )?;
+        Ok(())
+    }
+
     /// The commands that never ended, in any task.
     pub fn open_run_rows(&self) -> Result<Vec<OpenRunRow>, NodeError> {
         Ok(self
@@ -1151,6 +1161,7 @@ mod tests {
             db.grant_scope("b", "C:/b", Access::Read)
         });
         unreadable(&grants("UPDATE"), |db| db.set_scope_commands(1, true));
+        unreadable(&grants("UPDATE"), |db| db.set_scope_write(1, false));
         unreadable(&grants("UPDATE"), |db| db.set_scope_ident(1, "b"));
         unreadable(&grants("UPDATE"), |db| db.set_scope_unresolved(1));
         unreadable(&grants("UPDATE"), |db| db.set_scope_path(1, "C:/c"));

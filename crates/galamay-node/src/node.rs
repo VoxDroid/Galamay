@@ -1134,20 +1134,7 @@ impl Node {
     /// `path` (section 7 item 15).
     pub fn set_commands(&self, path: &str, on: bool) -> Result<Scope, NodeError> {
         let mut inner = self.lock()?;
-        let parsed = paths::parse(path, inner.opts.home.as_deref()).map_err(NodeError::Scope)?;
-        let res = paths::resolve(&parsed).map_err(NodeError::Scope)?;
-        let ident = paths::stable_identity(&res.path).map_err(NodeError::Scope)?;
-        let Some(s) = inner
-            .scopes
-            .iter()
-            .find(|s| s.id.as_deref() == Some(ident.as_str()))
-            .cloned()
-        else {
-            return Err(NodeError::Scope(format!(
-                "{} is not a granted folder.",
-                display(&res.path)
-            )));
-        };
+        let s = inner.granted(path)?;
         if on && s.access != Access::ReadWrite {
             return Err(NodeError::Scope(format!(
                 "{} is granted for reading only. Commands can be switched on only for a read and write folder.",
@@ -1161,6 +1148,22 @@ impl Node {
             access: s.access,
             added_at: s.added_at,
             commands: on,
+        })
+    }
+
+    /// Makes the granted folder at `path` read and write with commands on or
+    /// off, in one step, so that a folder looked at only never has commands
+    /// on unless they were asked for.
+    pub fn set_scope_write(&self, path: &str, commands: bool) -> Result<Scope, NodeError> {
+        let mut inner = self.lock()?;
+        let s = inner.granted(path)?;
+        inner.db.set_scope_write(s.key, commands)?;
+        inner.load_scopes()?;
+        Ok(Scope {
+            path: display_full(&s.root),
+            access: Access::ReadWrite,
+            added_at: s.added_at,
+            commands,
         })
     }
 
@@ -1754,6 +1757,20 @@ impl Inner {
                 Some(s)
             }
         }
+    }
+
+    /// The grant of the folder at `path`, which must have one of its own.
+    fn granted(&self, path: &str) -> Result<ScopeEntry, NodeError> {
+        let parsed = paths::parse(path, self.opts.home.as_deref()).map_err(NodeError::Scope)?;
+        let res = paths::resolve(&parsed).map_err(NodeError::Scope)?;
+        let ident = paths::stable_identity(&res.path).map_err(NodeError::Scope)?;
+        self.scopes
+            .iter()
+            .find(|s| s.id.as_deref() == Some(ident.as_str()))
+            .cloned()
+            .ok_or_else(|| {
+                NodeError::Scope(format!("{} is not a granted folder.", display(&res.path)))
+            })
     }
 
     /// Why granting a folder at `shown` is refused while `old` is listed
