@@ -175,6 +175,12 @@ pub struct Planned {
     /// the task (`git.commit`).
     #[serde(default)]
     pub always_asks: bool,
+    /// Whether this is a command that erases a disk, destroys restore points
+    /// or boot data, or deletes a drive, the home folder or a system folder
+    /// (section 6, "Commands"). It asks in every approval mode, Bypass
+    /// included.
+    #[serde(default)]
+    pub critical: bool,
     /// Whether Auto mode lets the call run without asking: a call of a tool
     /// of a server the user set to Allow, or a web call to a host the user
     /// allowed. Every stricter mode asks as usual; the node's verdict is

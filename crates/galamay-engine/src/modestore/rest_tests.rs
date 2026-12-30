@@ -21,14 +21,14 @@ fn a_record_that_cannot_be_removed_is_said() {
 
     let dir = tempfile::tempdir().unwrap();
     let (mut store, _, _) = ModeStore::open(dir.path());
-    store.store(ApprovalMode::AcceptEdits, true).unwrap();
+    store.store(ApprovalMode::Bypass, true).unwrap();
     let held = std::fs::OpenOptions::new()
         .read(true)
         .share_mode(0)
         .open(dir.path().join(MODE_FILE))
         .unwrap();
     assert!(store.forget().is_err());
-    assert_eq!(store.on_restart(), Some(ApprovalMode::AcceptEdits));
+    assert_eq!(store.on_restart(), Some(ApprovalMode::Bypass));
     drop(held);
 }
 
@@ -45,6 +45,32 @@ fn a_record_that_opens_but_cannot_be_read_starts_in_manual_with_a_warning() {
     assert_eq!(store.on_restart(), None);
     let warning = warning.unwrap();
     assert!(warning.contains("could not be used"), "{warning}");
+}
+
+#[test]
+fn a_record_that_is_not_there_and_cannot_be_made_is_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut store, _, _) = ModeStore::open(dir.path());
+    let fails =
+        galamay_node::fault::arm("modestore.clear", dir.path(), 0, std::io::ErrorKind::Other);
+    assert!(store.forget().is_err());
+    assert_eq!(fails.fired(), 1);
+    assert_eq!(store.on_restart(), Some(ApprovalMode::Manual));
+}
+
+/// A link in the record's place is replaced by an empty file; what it led to
+/// is left as it was.
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_records_place_is_never_followed() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::write(&elsewhere, "kept").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, dir.path().join(MODE_FILE)).unwrap();
+    let (mut store, _, _) = ModeStore::open(dir.path());
+    store.forget().unwrap();
+    assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "kept");
+    assert_eq!(std::fs::read(dir.path().join(MODE_FILE)).unwrap(), b"");
 }
 
 #[test]

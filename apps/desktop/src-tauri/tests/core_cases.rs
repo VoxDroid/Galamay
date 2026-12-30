@@ -133,9 +133,8 @@ fn a_setting_that_cannot_be_saved_says_so_and_holds_until_galamay_quits() {
     let again = core_at(data.path());
     assert_eq!(again.close_window(), CloseWindow::Ask);
     assert!(again.notify_when_hidden());
-    // A mode change does not fail on it either.
-    core.note_mode(ApprovalMode::Bypass);
-    core.note_mode(ApprovalMode::Manual);
+    // Answering the offer does not fail on it either.
+    core.dismiss_open_offer();
 }
 
 #[tokio::test(flavor = "multi_thread")]

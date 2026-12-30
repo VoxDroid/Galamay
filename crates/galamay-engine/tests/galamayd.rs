@@ -337,7 +337,7 @@ async fn galamayd_reads_and_sets_the_approval_mode() {
 
     let mut d = Daemon::start(data.path());
     d.event("listening").await;
-    assert_eq!(d.ok(json!({"cmd": "mode"})).await, "manual");
+    assert_eq!(d.ok(json!({"cmd": "mode"})).await, "bypass");
     drop(d);
 }
 

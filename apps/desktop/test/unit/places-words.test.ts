@@ -33,9 +33,9 @@ describe('A sentence that names a place in Settings', () => {
   });
 
   // Reading every source file of both apps takes a while on a busy computer.
-  it('names a row in every text of the window and of the engine', { timeout: 300_000 }, () => {
+  it('names a row in every text of the window, the extension and the engine', { timeout: 300_000 }, () => {
     const texts = [
-      ...collect(path.resolve(REPO)).sources.filter((s) => s.apps.includes('desktop')).flatMap((s) => [s.key, s.one ?? '']),
+      ...collect(path.resolve(REPO)).sources.flatMap((s) => [s.key, s.one ?? '']),
       ...engineSentences().flatMap((e) => [e.key, e.one ?? '']),
     ];
     expect(texts.length).toBeGreaterThan(1000);

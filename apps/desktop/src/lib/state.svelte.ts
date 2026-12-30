@@ -1670,7 +1670,7 @@ export class AppState {
     });
   }
 
-  /** Adds a rule to the Auto allow-list from what the user wrote in Safety settings. */
+  /** Adds a rule to the Auto allow-list from what the user wrote on the Permissions page. */
   addCommandRule(draft: RuleDraft): Promise<Result> {
     return this.guarded('rules', async () => {
       const rule = await this.backend.addCommandRule(draft);

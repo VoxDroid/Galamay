@@ -539,15 +539,32 @@ impl Db {
 
     /// Grants the folder with this identity. Granting it again (under any
     /// name) changes its access and refreshes its path. Never touches another
-    /// grant. Returns when the folder was first granted.
-    pub fn grant_scope(&self, ident: &str, path: &str, access: Access) -> Result<i64, NodeError> {
+    /// grant. With `commands`, a new read and write grant, and a read only
+    /// one raised to it, has commands on. Returns when the folder was first
+    /// granted.
+    pub fn grant_scope(
+        &self,
+        ident: &str,
+        path: &str,
+        access: Access,
+        commands: bool,
+    ) -> Result<i64, NodeError> {
         let now = now_secs();
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
-            "INSERT INTO grants(ident, path, access, added_at) VALUES(?1, ?2, ?3, ?4)
+            "INSERT INTO grants(ident, path, access, added_at, commands)
+             VALUES(?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(ident) DO UPDATE SET access = excluded.access, path = excluded.path,
-                 commands = CASE WHEN excluded.access = 'read' THEN 0 ELSE grants.commands END",
-            params![ident, path, access.as_str(), now],
+                 commands = CASE WHEN excluded.access = 'read' THEN 0
+                     WHEN grants.access = 'read' THEN excluded.commands
+                     ELSE grants.commands END",
+            params![
+                ident,
+                path,
+                access.as_str(),
+                now,
+                commands && access == Access::ReadWrite
+            ],
         )?;
         let t: i64 = tx.query_row(
             "SELECT added_at FROM grants WHERE ident = ?1",
@@ -1029,7 +1046,7 @@ mod tests {
     fn a_grant_given_its_own_identity_again_stays() {
         let d = tempfile::tempdir().unwrap();
         let db = Db::open(&d.path().join("j.db"), "j").unwrap();
-        db.grant_scope("a", "C:/a", Access::Read).unwrap();
+        db.grant_scope("a", "C:/a", Access::Read, false).unwrap();
         let key = db.scopes().unwrap()[0].key;
         db.set_scope_ident(key, "a").unwrap();
         assert_eq!(db.scopes().unwrap().len(), 1);
@@ -1040,7 +1057,7 @@ mod tests {
     /// A journal with one grant, one task with a remembered tool and one row.
     fn filled(d: &tempfile::TempDir) -> Db {
         let mut db = Db::open(&d.path().join("j.db"), "j").unwrap();
-        db.grant_scope("a", "C:/a", Access::Read).unwrap();
+        db.grant_scope("a", "C:/a", Access::Read, false).unwrap();
         db.remember("t", "fs.write").unwrap();
         let record = OpRecord::Note { text: "n".into() };
         db.insert_pending(note_row(&record)).unwrap();
@@ -1148,7 +1165,7 @@ mod tests {
         };
         let grants = |event| refuse(event, "grants");
         unreadable(&grants("INSERT"), |db| {
-            db.grant_scope("b", "C:/b", Access::Read)
+            db.grant_scope("b", "C:/b", Access::Read, false)
         });
         unreadable(&grants("UPDATE"), |db| db.set_scope_commands(1, true));
         unreadable(&grants("UPDATE"), |db| db.set_scope_ident(1, "b"));
@@ -1159,7 +1176,7 @@ mod tests {
         unreadable(
             "CREATE TRIGGER damage AFTER INSERT ON grants
              BEGIN UPDATE grants SET added_at = 'x'; END;",
-            |db| db.grant_scope("b", "C:/b", Access::Read),
+            |db| db.grant_scope("b", "C:/b", Access::Read, false),
         );
         // Two rows of one folder become one: both steps of that can fail.
         let twice = "INSERT INTO grants(ident, path, access, added_at)
@@ -1285,13 +1302,14 @@ mod refusal_tests {
     fn a_change_that_cannot_be_begun_or_committed_is_not_kept() {
         let d = tempfile::tempdir().unwrap();
         let mut db = Db::open(&d.path().join("j.db"), "j").unwrap();
-        db.grant_scope("a", "C:/a", Access::Read).unwrap();
-        db.grant_scope("b", "C:/b", Access::ReadWrite).unwrap();
+        db.grant_scope("a", "C:/a", Access::Read, false).unwrap();
+        db.grant_scope("b", "C:/b", Access::ReadWrite, false)
+            .unwrap();
         let keys: Vec<i64> = db.scopes().unwrap().iter().map(|s| s.key).collect();
         let record = OpRecord::Note { text: "n".into() };
         // A commit SQLite refuses: what was done in it is rolled back.
         db.conn.commit_hook(Some(|| true)).unwrap();
-        assert!(db.grant_scope("c", "C:/c", Access::Read).is_err());
+        assert!(db.grant_scope("c", "C:/c", Access::Read, false).is_err());
         assert!(db.set_scope_ident(keys[1], "a").is_err());
         assert!(db.insert_pending(note(&record)).is_err());
         db.conn.commit_hook(None::<fn() -> bool>).unwrap();
@@ -1299,7 +1317,7 @@ mod refusal_tests {
         assert!(db.task_rows("t").unwrap().is_empty());
         // A change that cannot even be begun.
         db.conn.execute_batch("BEGIN").unwrap();
-        assert!(db.grant_scope("c", "C:/c", Access::Read).is_err());
+        assert!(db.grant_scope("c", "C:/c", Access::Read, false).is_err());
         assert!(db.set_scope_ident(keys[1], "a").is_err());
         assert!(db.insert_pending(note(&record)).is_err());
         db.conn.execute_batch("ROLLBACK").unwrap();

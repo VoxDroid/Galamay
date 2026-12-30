@@ -207,12 +207,12 @@ pub struct Snapshot {
     pub look: Look,
     /// Whether Galamay looks for updates by itself.
     pub look_for_updates: bool,
-    /// Bypass was on when Galamay last quit; the mode is back to Manual. Shown
-    /// once, until the window says it was seen.
-    pub bypass_ended: bool,
     /// What a new copy set up by itself when its first browser paired: null
     /// on a copy used before, and once seen.
     pub first_setup: Option<FirstSetup>,
+    /// A copy set up before 0.5 still asks: offer once to let it work without
+    /// asking (`take_open_defaults`, `dismiss_open_offer`).
+    pub open_offer: bool,
     /// The AI's processes, while the engine runs.
     pub processes: Vec<galamay_engine::ProcessInfo>,
     /// The process settings, while the engine runs.

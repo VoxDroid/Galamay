@@ -984,7 +984,7 @@ export const SAFETY_WORDS = {
   modelHelp: tr('A running task pauses when the chat page shows another model, after the step in progress. Some sites show no model.'),
 } as const;
 
-/** What Safety settings and the approval say about the Auto allow-list. */
+/** What the Permissions page and the approval say about the Auto allow-list. */
 export const RULE_WORDS = {
   heading: tr('Commands that run without asking'),
   intro: tr('For Auto mode: a command that matches a rule runs without asking, unless it is dangerous. Only you can add or remove a rule.'),

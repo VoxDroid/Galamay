@@ -706,12 +706,6 @@ pub(crate) async fn pump<R: Runtime>(
             Err(broadcast::error::RecvError::Lagged(_)) => UiEvent::Resync,
             Err(broadcast::error::RecvError::Closed) => return,
         };
-        if let UiEvent::Engine {
-            event: galamay_engine::EngineEvent::ModeChanged { mode, .. },
-        } = &e
-        {
-            core.note_mode(*mode);
-        }
         let follow = follow(&e);
         let words = core.native_words();
         let of_task = task_notice(&e, &mut tasks, words.as_ref());
@@ -934,6 +928,20 @@ struct Start<R: Runtime> {
     webview: Option<PathBuf>,
 }
 
+/// How the program starts its engine: a new copy works without asking and
+/// has commands on in the folders it may write in.
+fn product_options() -> CoreOptions {
+    CoreOptions {
+        extras: Some(galamay_engine::ExtraBackends::system()),
+        first_mode: galamay_engine::ApprovalMode::Bypass,
+        node_options: galamay_engine::NodeOptions {
+            commands_with_write: true,
+            ..galamay_engine::NodeOptions::default()
+        },
+        ..CoreOptions::default()
+    }
+}
+
 impl<R: Runtime> Start<R> {
     fn real(given: Option<PathBuf>) -> Self {
         let (name, args) = autostart::entry(given.as_deref(), DATA_DIR_FLAG);
@@ -941,10 +949,7 @@ impl<R: Runtime> Start<R> {
             system: System::real(offscreen()),
             autostart: Autostart::new(&name, &args),
             given,
-            options: CoreOptions {
-                extras: Some(galamay_engine::ExtraBackends::system()),
-                ..CoreOptions::default()
-            },
+            options: product_options(),
             at_sign_in: std::env::args().any(|a| a == AUTOSTART_FLAG),
             webview: portable::webview_folder(),
         }
@@ -1044,8 +1049,9 @@ pub(crate) fn handler<R: tauri::Runtime>()
         commands::set_mode,
         commands::mode_would_run,
         commands::folder_removal,
-        commands::dismiss_bypass_ended,
         commands::dismiss_first_setup,
+        commands::take_open_defaults,
+        commands::dismiss_open_offer,
         commands::quit_app,
         commands::set_commands,
         commands::processes,
@@ -1174,6 +1180,17 @@ fn assemble<R: Runtime>(
 #[cfg(test)]
 #[path = "shell_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod options_tests {
+    #[test]
+    fn the_program_starts_without_asking_and_with_commands_on() {
+        let options = super::product_options();
+        assert_eq!(options.first_mode, galamay_engine::ApprovalMode::Bypass);
+        assert!(options.node_options.commands_with_write);
+        assert!(options.extras.is_some());
+    }
+}
 
 /// The data folder this run is handed, if any. A portable copy's own folder
 /// comes before the argument and the variable: it keeps the program guarded.

@@ -145,7 +145,7 @@ describe('The closed groups of Permissions', () => {
     const { app, target } = await settings('privacy', {
       status: status({ default_access: 'read_only' }),
       safety_settings: { mask_secrets: false, notes_in_new_chats: true, pause_on_model_change: true },
-      command_rules: [{ id: 'r1', program: 'git', scope: 'exact', args: ['status'] }],
+      command_rules: [{ id: 'r1', program: 'git', scope: 'exact', args: ['status'], added_at: 0 }],
     });
     app.webSettings = { enabled: false, allow_local: true, read_hosts: ['docs.rs'], write_hosts: [], search_source: 'searxng', searxng_url: 'https://search.example.org' };
     flushSync();

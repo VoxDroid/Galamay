@@ -66,7 +66,7 @@
   let alsoForTask = $state(false);
 
   /**
-   * "Also allow for this task" is offered only when every call shown creates
+   * Remembering the answer is offered only when every call shown creates
    * something (risk `write`) and none moves a whole folder (protocol section
    * 7 items 7 and 8, "Approval modes"), as in the desktop app. Otherwise
    * every answer counts for this time only.

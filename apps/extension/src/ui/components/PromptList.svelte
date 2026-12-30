@@ -13,7 +13,7 @@
   <summary class="sm">{tr('Your prompts ({length})', { length: prompts.length })}</summary>
   <div class="body">
     <p class="sm muted">
-      <Tr text={'Put one into the message box, or start your message with its name, like {name}. You change them in the Galamay app, under Settings, Skills.'}>
+      <Tr text={'Put one into the message box, or start your message with its name, like {name}. You change them in the Galamay app, on its Tools page.'}>
         {#snippet name()}{#each prompts.slice(0, 1) as first (first.name)}<span class="mono">{`/${first.name}`}</span>{/each}{/snippet}
       </Tr>
     </p>

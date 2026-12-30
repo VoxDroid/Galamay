@@ -265,6 +265,14 @@ impl Engine {
                 dir.display()
             ))
         })?;
+        // Looked at before the node opens, which makes the journal: only a
+        // data folder never used takes the first mode. Anything of the
+        // journal's name, or a folder that cannot be looked at, was used.
+        let journal = dir.join("journal.db");
+        let first_warning = (cfg.first_mode > ApprovalMode::Manual
+            && matches!(std::fs::symlink_metadata(&journal), Err(e) if e.kind() == std::io::ErrorKind::NotFound))
+        .then(|| crate::modestore::first_start(&dir, cfg.first_mode))
+        .flatten();
         let mut opts = cfg.node_options.clone();
         if opts.git.is_none() {
             opts.git = Some(crate::gitrun::runner());
@@ -436,6 +444,7 @@ impl Engine {
             .into_iter()
             .chain(task_warnings)
             .chain(call_warnings)
+            .chain(first_warning)
             .chain(mode_warning)
             .chain(procs_warning)
             .chain(chats_warning)
@@ -1857,11 +1866,9 @@ impl Engine {
     /// A higher mode applies at once to calls waiting for approval: each one
     /// it allows is decided as allowed, as if the user had allowed it, and
     /// runs with every check of an approved call. A lower mode revokes
-    /// nothing already allowed. `manual`, `accept_edits` and `auto` are kept
-    /// across a restart; `bypass` never is, so the engine starts in `manual`
-    /// after it. A higher mode that cannot be saved is not set
-    /// ([`EngineError::Refused`]); a lower one is set anyway, with a
-    /// warning.
+    /// nothing already allowed. Every mode is kept across a restart. A higher
+    /// mode that cannot be saved is not set ([`EngineError::Refused`]); a
+    /// lower one is set anyway, with a warning.
     pub async fn set_mode(&self, mode: ApprovalMode) -> Result<ApprovalMode, EngineError> {
         self.ask(|reply| Api::SetMode { mode, reply }).await?
     }

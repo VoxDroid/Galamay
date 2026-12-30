@@ -317,6 +317,7 @@ pub(crate) fn blocked(
             tainted: false,
             moves_folder: false,
             always_asks: false,
+            critical: false,
             auto_allow: false,
             auto_run: None,
             content: None,
@@ -787,7 +788,7 @@ impl Inner {
             (
                 Verdict::NeedsApproval,
                 format!(
-                    "This is a tool of {}, a server you connected. It can act outside the granted folders, and Galamay cannot undo what it does, so it needs your approval every time.",
+                    "This is a tool of {}, a server you connected. It can act outside the granted folders, and Galamay cannot undo what it does, so it needs your approval.",
                     crate::text::quote(&t.server, 32)
                 ),
             )
@@ -815,6 +816,7 @@ impl Inner {
                 tainted: true,
                 moves_folder: false,
                 always_asks: false,
+                critical: false,
                 auto_allow: t.server_allow && !t.allow,
                 auto_run: None,
                 content: None,
@@ -847,6 +849,7 @@ impl Inner {
         let rough = || rough_summary(req);
         let mut command = None;
         let mut run_facts = None;
+        let mut critical = false;
         let (kind, action, summary, effects): (Kind, Action, String, Vec<Effect>) = match call {
             ToolCall::Run(a) => {
                 let c = self.check_path(&a.cwd, true).map_err(|e| (rough(), e))?;
@@ -859,7 +862,7 @@ impl Inner {
                 }
                 let cwd = c.res.path;
                 let outside = String::from("The folder is outside the granted folders.");
-                let (program, line, preview) = self
+                let (program, line, preview, listed) = self
                     .scope_of(&cwd)
                     .and_then(|found| found.ok_or(outside))
                     .and_then(|(index, _)| {
@@ -898,6 +901,7 @@ impl Inner {
                     run_facts = Some(self.run_facts(a, &program, &preview));
                 }
                 command = Some(preview);
+                critical = listed;
                 let eff = vec![effect("run", Some(&cwd), None)];
                 (
                     Kind::Run,
@@ -949,7 +953,7 @@ impl Inner {
                         ),
                     ));
                 };
-                let preview = self
+                let (preview, listed) = self
                     .plan_input(id, program, cwd, pending, text)
                     .map_err(|e| (rough(), e))?;
                 let name = program
@@ -975,6 +979,7 @@ impl Inner {
                 }
                 let (note, _) = crate::extras::shown_text(text, 4_000);
                 command = Some(preview);
+                critical = listed;
                 (
                     Kind::Run,
                     Action::Extra {
@@ -2228,26 +2233,26 @@ impl Inner {
         let (mut verdict, mut reason) = decide(kind, &req.tool, state, tainted, moves_folder);
         if req.tool == "notes.write" {
             verdict = Verdict::NeedsApproval;
-            reason = "Notes go into every later chat about this folder, so a change to them needs your approval every time, in every approval mode but Bypass.".into();
+            reason = "Notes go into every later chat about this folder, so a change to them needs your approval, in every approval mode but Bypass.".into();
         }
         // A patch changes or deletes files, so it always needs approval.
         if req.tool == "fs.patch" {
             reason = if kind == Kind::Delete {
-                "This patch deletes a file, so it needs your approval every time. Changed files are saved first, deleted ones go to Galamay's trash, and one undo puts everything back.".into()
+                "This patch deletes a file, so it needs your approval. Changed files are saved first, deleted ones go to Galamay's trash, and one undo puts everything back.".into()
             } else {
-                "A patch changes your files, so it needs your approval every time. The old content is saved first, and one undo puts everything back.".into()
+                "A patch changes your files, so it needs your approval. The old content is saved first, and one undo puts everything back.".into()
             };
         }
         if req.tool == "git.commit" {
             verdict = Verdict::NeedsApproval;
-            reason = "A commit needs your approval every time, in every approval mode but Bypass. Galamay cannot undo it.".into();
+            reason = "A commit needs your approval, in every approval mode but Bypass. Galamay cannot undo it.".into();
         }
         if matches!(
             req.tool.as_str(),
             "git.worktree_add" | "git.worktree_remove"
         ) {
             verdict = Verdict::NeedsApproval;
-            reason = "A git worktree needs your approval every time, in every approval mode but Bypass. Galamay cannot undo it.".into();
+            reason = "A git worktree needs your approval, in every approval mode but Bypass. Galamay cannot undo it.".into();
         }
         // What the approval shows of the text the call writes.
         let content = match (&action, verdict) {
@@ -2323,7 +2328,9 @@ impl Inner {
         if let Some((c, class)) = classed {
             let why = c.class_why.as_deref().unwrap_or_default();
             reason = format!("{}: {why}. {reason}", class.label());
-            if class == galamay_protocol::wire::CommandClass::Dangerous {
+            if critical {
+                reason.push_str(" It asks in every approval mode, Bypass included.");
+            } else if class == galamay_protocol::wire::CommandClass::Dangerous {
                 reason.push_str(" A dangerous command asks in every approval mode except Bypass.");
             }
         }
@@ -2347,6 +2354,7 @@ impl Inner {
                 tainted,
                 moves_folder,
                 always_asks: git_change(&req.tool) || req.tool == "notes.write",
+                critical,
                 auto_allow: false,
                 auto_run,
                 content,
@@ -2939,28 +2947,28 @@ fn decide(
         ),
         Kind::External => (
             Verdict::NeedsApproval,
-            "A tool of a connected server needs your approval every time.".into(),
+            "A tool of a connected server needs your approval.".into(),
         ),
         Kind::Run => (
             Verdict::NeedsApproval,
             format!(
-                "{} Running one needs your approval every time.",
+                "{} Running one needs your approval.",
                 crate::command::NOT_FENCED
             ),
         ),
         Kind::Delete => (
             Verdict::NeedsApproval,
-            "Deleting needs your approval every time. The item goes to Galamay's trash, and undo puts it back."
+            "Deleting needs your approval. The item goes to Galamay's trash, and undo puts it back."
                 .into(),
         ),
         Kind::Overwrite => (
             Verdict::NeedsApproval,
-            "Replacing an existing file needs your approval every time. The old content is saved first, and undo restores it."
+            "Replacing an existing file needs your approval. The old content is saved first, and undo restores it."
                 .into(),
         ),
         Kind::Write if moves_folder => (
             Verdict::NeedsApproval,
-            "Moving a whole folder needs your approval every time. Undo moves it back.".into(),
+            "Moving a whole folder needs your approval. Undo moves it back.".into(),
         ),
         Kind::Write => {
             let remembered = state.remembered.iter().any(|t| t == tool);

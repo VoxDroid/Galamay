@@ -3,7 +3,7 @@
   <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/images/banner-dark.png" />
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/banner-light.png" />
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.webp" />
-  <img src="docs/images/banner-light.webp" alt="Galamay. Turn web AI chats like ChatGPT and Gemini into agents on your computer: files, commands, Blender, Roblox Studio, the web, and any MCP server. No API key, and it asks you first." width="100%" />
+  <img src="docs/images/banner-light.webp" alt="Galamay. Turn web AI chats like ChatGPT and Gemini into agents on your computer: files, commands, Blender, Roblox Studio, the web, and any MCP server. No API key." width="100%" />
 </picture>
 </h1>
 
@@ -33,12 +33,12 @@ Studio. You need no API key: the chat stays where it is, in its own tab, with
 the account you already have.
 
 A small browser extension listens for the AI's requests, and a desktop app
-decides what may happen. It opens files only in folders you grant, asks you
-before a change, and can undo every file change. A command or another program
-can reach further and cannot be undone, so you see exactly what will run
-before you allow it. A new copy grants one folder by itself: when your browser
-first pairs it makes `Galamay` in your home folder, with commands on. Remove it
-under Folders and it is not made again.
+decides what may happen. It opens files only in folders you grant, and can undo
+every file change. A new installation works without asking you, with commands
+on in the folders you let it change; a command or another program can reach
+further and cannot be undone. One setting makes it ask before each change. A new
+copy grants one folder by itself: when your browser first pairs it makes
+`Galamay` in your home folder. Remove it under Folders and it is not made again.
 
 > [!NOTE]
 > Galamay is still early, and you may run into bugs. Try it first on a folder
@@ -85,7 +85,7 @@ conversation is folded away there, and "Show" opens it.
 | "Build a small wooden house in my Blender scene" | It works in the Blender you have open. |
 | "Make the door in my Roblox game open when someone touches it" | It writes the script in Roblox Studio. |
 | "Open my site and check that the form works" | It uses a web browser of its own. |
-| "Commit this with a short message" | It shows you the commit, and makes it when you allow it. |
+| "Commit this with a short message" | It makes the commit; while the mode asks, it shows you the commit first. |
 
 **Any MCP server.** Programs that offer tools to AI apps through MCP, the
 common way to connect them, work with a chat in your browser too. Blender,
@@ -110,10 +110,11 @@ The name is Filipino for tentacles. One of them brings you each question.
 
 ## A look around
 
-### It asks before it changes anything
+### Ask before every change, if you like
 
-Each request shows what will change, line by line, and where. Allow it, deny
-it, or let further new files through for the rest of the task. Deleting and
+In Manual mode each request shows what will change, line by line, and where.
+Allow it, deny it,
+or let further new files through for the rest of the task. Deleting and
 replacing take a press that you hold, so a stray click does nothing.
 
 <picture>
@@ -149,16 +150,16 @@ English were translated by a computer and not checked by native speakers.
 | Area | What there is |
 | --- | --- |
 | **Files** | List, search, read, write, edit, move, copy, delete, zip and unzip, compare two files, put back an earlier version, work in notebooks |
-| **Commands** | Run programs in folders where you allow it, show what they print, keep them running, stop them. Each one shows its exact line and its risk first. A command cannot be undone. |
+| **Commands** | Run programs in granted folders with commands on, show what they print, keep them running, stop them. Each one shows its exact line and its risk. A command cannot be undone. |
 | **Git** | Status, differences, log, commits, which ask in every mode but Bypass, and a separate worktree for a task |
 | **Hooks** | A program of yours that runs before or after a tool: before, it can stop the call (other chats wait meanwhile); after, it can add a note. It can never allow anything. |
 | **Other programs** | Blender, Roblox Studio, a web browser, GitHub, Figma and more through tool servers (MCP): the Tools page has the steps for each, and takes any other server too |
 | **For other programs** | An editor, a desktop chat app or an agent in a terminal that speaks MCP can use Galamay's file and command tools, with the same folders, approvals, History and Undo. Off by default: Settings, Advanced. |
 | **The web** | Web search, web pages and web requests, files attached to the chat, and "Attach a page" in the side panel for pages you have open |
 | **A second chat** | The AI in one chat can ask the AI in another open chat for part of the work and gets the answer back. Off until you allow it for both chats; you see the text before it goes, except in Bypass, and the second chat may do no more than the first. |
-| **While you are away** | Messages sent into an open chat at a set time, and word to the AI when a command it left running ends. Off until you set them, never in Bypass, with a daily limit. Chat sites count these like your own messages, and some do not allow automatic use. |
+| **While you are away** | Messages sent into an open chat at a set time, and word to the AI when a command it left running ends. Off until you set them, with a daily limit; what they lead to asks as in Auto mode, also in Bypass. Chat sites count these like your own messages, and some do not allow automatic use. |
 | **Memory** | Project instruction files, skills, and notes for each folder |
-| **Control** | Four approval modes from asking for everything to asking for nothing, an access level for each chat, a plan mode in which the AI first says what it wants to do, and on most sites the chosen model, with an optional pause when it changes |
+| **Control** | Four approval modes from asking for everything to Bypass, where almost nothing asks and which a new installation starts in, an access level for each chat, a plan mode in which the AI first says what it wants to do, and on most sites the chosen model, with an optional pause when it changes |
 | **Languages** | The window, the side panel and the chip on the chat page in English and fourteen other languages (Settings, General). The AI always gets its instructions in English. |
 | **Care** | Values that look like passwords and keys are masked before they reach a chat. Keys, credentials and browser profiles are blocked even inside a granted folder. |
 
@@ -256,14 +257,18 @@ made when you paired them.
 Every reply from the AI, and everything a tool reads, is treated as
 untrusted. A tool call can only touch granted folders (yours, and the
 `Galamay` folder a new copy makes); a few kinds of paths (keys, credentials,
-browser profiles, Galamay's own data) are blocked even inside them. In Manual
-mode, the default, writes need your approval unless
-you allowed that tool for the task, and deletes and overwrites need it every
-time, as does every change once the task has read a file's content. Accept
-edits, Auto and Bypass, which only you can turn on in the app, let more go
-ahead without asking; in Bypass only the clipboard and the screen still ask.
+browser profiles, Galamay's own data) are blocked even inside them. A new installation starts in Bypass mode: nothing asks but
+the clipboard, the screen and a short list of critical commands (erasing a
+disk, deleting a drive or the home folder, and the like). So text planted in a
+page or a file can make the AI change files or run commands without you; choose
+Manual, Accept edits or Auto in the app if you want to decide first. In Manual
+mode writes need your approval unless you allowed that tool for the task, and
+deletes and overwrites need it every time, as does every change once the task
+has read a file's content. Only you can raise the mode, and it is kept when
+Galamay quits.
 An approval counts only for the exact call you were shown. Every change is
 journaled before it is made, so it can be undone, and deleted files go to Galamay's own trash.
+What a command changed cannot be undone.
 After you press Stop, nothing runs in that chat until something new is asked there,
 also when the AI was still writing.
 A reply from the AI is acted on at most once, and each call in it runs at

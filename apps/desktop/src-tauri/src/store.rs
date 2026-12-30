@@ -6,9 +6,9 @@
 //! (`tray_notice_seen`), and whether Galamay starts in the tray
 //! when Windows starts it (`start_in_tray`) and whether it shows a Windows
 //! notification when changes wait for an answer while the window is hidden
-//! (`notify_when_hidden`, on unless turned off), and whether the approval
-//! mode was Bypass (`bypass_on`), so the next start can say that it is back
-//! to Manual, and how the window looks (`look`). The mode itself is the engine's, in `engine-mode.json`.
+//! (`notify_when_hidden`, on unless turned off), whether the offer to work
+//! without asking was answered (`open_offered`), and how the window looks
+//! (`look`). The mode itself is the engine's, in `engine-mode.json`.
 //! Whether Windows starts it at all
 //! is not kept here: that is the Run entry in the user's registry, which
 //! Settings turns on and off.
@@ -149,10 +149,18 @@ pub struct Prefs {
     /// changes wait for an answer. On unless turned off.
     #[serde(default = "on")]
     pub notify_when_hidden: bool,
-    /// The approval mode is Bypass. Bypass lasts until Galamay quits, and the
-    /// next start says that the mode is back to Manual.
+    /// What versions before 0.5 wrote while the mode was Bypass. Read once,
+    /// at the first start of this version, and then gone.
+    #[serde(
+        default,
+        rename = "bypass_on",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub old_bypass_on: bool,
+    /// The offer to stop asking was answered, or was never needed: a new
+    /// copy starts that way. Only a copy set up before 0.5 starts without.
     #[serde(default)]
-    pub bypass_on: bool,
+    pub open_offered: bool,
     /// How the window looks.
     #[serde(default)]
     pub look: Look,
@@ -204,7 +212,8 @@ impl Default for Prefs {
             close_window: CloseWindow::default(),
             start_in_tray: false,
             notify_when_hidden: true,
-            bypass_on: false,
+            old_bypass_on: false,
+            open_offered: false,
             look: Look::default(),
             language: None,
             look_for_updates: true,
@@ -311,7 +320,10 @@ impl PrefsFile {
             } else {
                 p.new_copy = true;
                 p.prefs.setup_due = true;
+                p.prefs.open_offered = true;
             }
+            // The engine makes the data folder only after this.
+            let _ = fs::create_dir_all(dir);
             p.save();
             // Nothing the user set.
             p.unsaved = false;
@@ -473,6 +485,19 @@ mod tests {
     }
 
     #[test]
+    fn a_new_installation_is_recorded_before_its_data_folder_is_made() {
+        let d = tempfile::tempdir().unwrap();
+        let data = d.path().join("app").join("engine");
+        assert!(PrefsFile::open(&data).prefs.open_offered);
+        // The engine makes its journal there, and the next start reads the
+        // same installation.
+        fs::write(data.join("journal.db"), b"").unwrap();
+        let p = PrefsFile::open(&data);
+        assert!(p.prefs.open_offered);
+        assert_eq!(p.prefs.language, None);
+    }
+
+    #[test]
     fn prefs_round_trip() {
         let d = tempfile::tempdir().unwrap();
         let mut p = PrefsFile::open(d.path());
@@ -486,7 +511,7 @@ mod tests {
         assert!(p.save());
         assert_eq!(
             fs::read_to_string(d.path().join(PREFS_FILE)).unwrap(),
-            r#"{"close_window":"tray","start_in_tray":false,"notify_when_hidden":true,"bypass_on":false,"look":{"style":"lively","text":"medium","theme":"system","spacing":"roomy"},"language":null,"look_for_updates":true,"setup_due":true,"folder_granted":false,"start_chosen":false,"tray_notice_seen":false,"first_setup":null}"#
+            r#"{"close_window":"tray","start_in_tray":false,"notify_when_hidden":true,"open_offered":true,"look":{"style":"lively","text":"medium","theme":"system","spacing":"roomy"},"language":null,"look_for_updates":true,"setup_due":true,"folder_granted":false,"start_chosen":false,"tray_notice_seen":false,"first_setup":null}"#
         );
         p.prefs.start_in_tray = true;
         assert!(p.save());

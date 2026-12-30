@@ -185,22 +185,22 @@ describe("the line in the side panel", () => {
     }
     expect(help).toContain(EVERY_MODE_WORDS);
     expect(MODE_WORDS.manual.line).toBe(
-      "Asks before every change and every command.",
+      "Asks before every change and command.",
     );
     expect(MODE_WORDS.accept_edits.line).toContain(
       "copying or moving a single file without replacing one",
     );
     expect(MODE_WORDS.bypass.line).toBe(
-      "Changes and commands run without asking. The clipboard, screenshots and commands that wipe a disk or delete a drive, your home folder or a system folder still ask. Blocked folders stay blocked, file changes can be undone, commands cannot.",
+      "Nothing asks, except the clipboard, screenshots and commands that would wipe a disk or your home folder.",
     );
     expect(MODE_WORDS.accept_edits.line).toBe(
-      "New files and folders, and copying or moving a single file without replacing one, go ahead without asking. Replacing a file goes ahead without asking until the AI has read a file's content in this task. Deleting and moving a folder always ask. After the AI has read a file's content, changes in places where programs run files by themselves (such as .git, .vscode, build and test configuration, scripts) ask too. Commands always ask.",
+      "Most new and replaced files go ahead. Deleting and commands ask.",
     );
     expect(MODE_WORDS.auto.line).toBe(
-      "Creating, copying or moving a single file, and replacing a file go ahead without asking. Deleting and moving a folder go ahead without asking until the AI has read a file's content in this task; then they ask. After the AI has read a file's content, changes in places where programs run files by themselves (such as .git, .vscode, build and test configuration, scripts) ask too. Commands ask, unless one of your rules allows them.",
+      "Most file changes go ahead, deleting too. Commands ask unless a rule allows them.",
     );
     expect(EVERY_MODE_WORDS).toBe(
-      "In every mode, file changes happen only inside folders you granted and can still be undone. Commands run only in folders that allow them, are not limited to your granted folders, and cannot be undone.",
+      "Blocked places stay blocked. File changes stay in your folders and can be undone. Commands need a folder with commands on, can reach the whole computer and cannot be undone.",
     );
   });
 
@@ -658,6 +658,7 @@ describe("moving a whole folder", () => {
     expect(needsHold([move(false)])).toBe(false);
     expect(canRememberForTask([write, move(false)])).toBe(true);
     expect(canRememberForTask([write, move(true)])).toBe(false);
+    for (const tool of ['git.commit', 'git.worktree_add', 'notes.write']) expect(canRememberForTask([write, { ...write, tool }]), tool).toBe(false);
     expect(
       canRememberForTask([
         write,
@@ -674,9 +675,9 @@ describe("moving a whole folder", () => {
     ]);
   });
 
-  it('"Also allow for this task" has the words the desktop app uses', () => {
+  it('the box that remembers a yes has the words the desktop app uses', () => {
     expect(TASK_REMEMBER_WORDS).toBe(
-      "Also allow for this task: later calls of the same tool that create a new file or folder, or copy or move a single file without replacing one, run without asking until the AI reads a file's content. Deleting, replacing a file and moving a folder still ask.",
+      "Don't ask again for this kind of change in this task, until the AI reads a file",
     );
   });
 });

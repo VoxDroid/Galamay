@@ -449,9 +449,14 @@ export function isFolderMove(c: CallPreview): boolean {
   return c.contents !== undefined && c.effects.some((e) => e.op === 'move');
 }
 
-/** "Also allow for this task" is offered only when every call shown creates something and none moves a folder. */
+/** A commit, another change by Git and a folder note create something, and still need an answer each time. */
+function asksEachTime(c: CallPreview): boolean {
+  return c.tool.startsWith('git.') || c.tool === 'notes.write';
+}
+
+/** An answer can be remembered for the task only when every call shown creates something, none moves a folder and none asks each time. */
 export function canRememberForTask(calls: readonly CallPreview[]): boolean {
-  return calls.length > 0 && calls.every((c) => c.risk === 'write' && !isFolderMove(c));
+  return calls.length > 0 && calls.every((c) => c.risk === 'write' && !isFolderMove(c) && !asksEachTime(c));
 }
 
 /**

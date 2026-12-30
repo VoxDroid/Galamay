@@ -32,7 +32,7 @@ test.describe('about and help', () => {
     for (const heading of ['Pairing', 'Where Galamay works', 'The chip on the chat page', 'Approval modes', 'When a chat site changed', 'History and Undo']) {
       await expect(help.getByRole('heading', { name: heading })).toBeVisible();
     }
-    await expect(help).toContainText('Asks before every change and every command.');
+    await expect(help).toContainText('Asks before every change and command.');
     expect(asked).toEqual([]);
 
     const page = await context.newPage();

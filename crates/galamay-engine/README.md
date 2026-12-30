@@ -39,7 +39,7 @@ engine.stop().await;                         // releases the data folder
 | `start_warnings()` | Warnings from the start: a damaged pairing record, a pairing record from an earlier version (the extension must pair again), a damaged task record, lines of the record of handled replies that could not be read, or that record not readable or writable at all (then no reply from the AI is acted on in this run). |
 | `subscribe()` | A new receiver of `EngineEvent`s. Events emitted before the call are not delivered. |
 | `status()` | Port, whether the extension is connected (and its version), the paired origin, whether a code is active, the lock after wrong codes, the details of the pairing, the number of open tasks, the path style, the approval mode, the access level of new chats and how many chats are in plan mode. |
-| `mode()` / `set_mode(mode)` | The approval mode (`ApprovalMode`: `Manual`, `AcceptEdits`, `Auto`, `Bypass`; `docs/protocol.md` section 7, "Approval modes") / sets it, returning the mode in force. The app may set any mode. A raise applies at once to calls waiting for approval; a lowering takes back what the mode decided in batches that have not started running and offers those calls again (the user's own decisions stay). `bypass` is never kept across a restart, and a change by the extension never raises the mode a restart starts in. A raise that cannot be saved is refused (`EngineError::Refused`); a lowering is set anyway, with a warning. Emits `ModeChanged` and sends `mode` to the extension when the mode changes. |
+| `mode()` / `set_mode(mode)` | The approval mode (`ApprovalMode`: `Manual`, `AcceptEdits`, `Auto`, `Bypass`; `docs/protocol.md` section 7, "Approval modes") / sets it, returning the mode in force. The app may set any mode. A raise applies at once to calls waiting for approval; a lowering takes back what the mode decided in batches that have not started running and offers those calls again (the user's own decisions stay). Every mode is kept across a restart, `bypass` too, and a change by the extension never raises the mode a restart starts in. A raise that cannot be saved is refused (`EngineError::Refused`); a lowering is set anyway, with a warning. Emits `ModeChanged` and sends `mode` to the extension when the mode changes. |
 | `would_run_without_asking(mode)` | How many calls waiting for approval now a raise to `mode` would let run, counted with the same rule the raise uses; 0 at or below the mode in force. Changes nothing; the count can be out of date by the time the user confirms, and the raise decides from what it finds then. |
 | `start_pairing()` / `cancel_pairing()` | Opens a new code (voiding any earlier one) / voids it. |
 | `unpair()` | Forgets the paired extension and closes every connection. |
@@ -70,7 +70,10 @@ engine.stop().await;                         // releases the data folder
 `EngineConfig` holds the data folder, the port (`None` scans 47615 to 47624,
 `Some(p)` uses `p`, `Some(0)` lets the system choose), the clock (`SystemClock`
 or `ManualClock` for tests), the real-time tick on which deadlines are checked,
-the `Limits`, the node's options and the version reported in `welcome`.
+the `Limits`, the node's options, the version reported in `welcome` and
+`first_mode`, the approval mode of a data folder never used before. Of the
+node's options, `commands_with_write` (off by default, set by the desktop app)
+turns commands on in each new read and write grant.
 
 **Start events.** Node recovery and start warnings happen inside
 `Engine::start`, before anyone can call `subscribe()`, so they never arrive as
@@ -109,11 +112,13 @@ too, nothing more is written and no further reply is acted on in that run.
 `engine-mode.json` (`MODE_FILE`) holds the approval mode the engine starts
 in: `{"version": 1, "mode": "auto"}`, written to a temporary file of a name
 no other write uses and renamed, and read through one handle with a bounded
-read. Choosing `bypass` writes `manual`; a change by the extension is kept as
-the lower of its mode and the record already kept. A missing record starts
-the engine in `manual`; an unusable one (unreadable, not a file, too large,
-damaged, another version, or naming `bypass`) does too, with a start
-warning, until a mode is chosen in the app, which rewrites it.
+read. A change by the extension is kept as the lower of its mode and the
+record already kept. A missing record starts the engine in `manual`; an
+unusable one (unreadable, not a file, too large, damaged or another version)
+does too, with a start warning, until a mode is chosen in the app, which
+rewrites it. Only a data folder never used (no `journal.db` in it) takes
+`EngineConfig::first_mode` instead, written to the record at once: `Manual`
+by default and in `galamayd`, `Bypass` from the desktop app.
 
 ## galamayd
 
@@ -261,6 +266,10 @@ details are noted.
   first message after `welcome`. A lowering takes back the mode's decisions
   in batches not yet running: `mode`, then `cards` with those calls at
   `needs_approval` without `allowed_by_mode`, then `approval` with them.
+  `bypass` counts as `auto` for a program, a chat answering another chat's
+  question, and a chat Galamay or a control client wrote into until the user
+  writes there. A critical command (`Planned::critical`) is never allowed by
+  a mode or a rule.
 - **Batch order.** After a change that does not succeed, the changes after
   it are `skipped`, with `skipped_after` on their cards; reads always run.
   A user message before a batch starts running cancels it in every mode.

@@ -754,8 +754,9 @@ impl Core {
     /// A tab says it shows another chat. A site that gives a new chat its id
     /// late can be read so while it is the same conversation, and a page
     /// without an id gets a new name each time it is loaded. So what a
-    /// question left on the chat holds for the new one too, until the user
-    /// writes there: while a question or a task is open in the tab, and
+    /// question, or a message Galamay or a program typed, left on the chat
+    /// holds for the new one too, until the user writes there: while a
+    /// question or a task is open in the tab, and
     /// whenever the page has no chat id (`no_id`). A chat that got its id
     /// keeps the name it had before, so with nothing open the new name of a
     /// page with an id is another conversation: nothing is carried. An
@@ -769,8 +770,9 @@ impl Core {
             .any(|q| matches!(q.state, State::Open { tab: typed, .. } if typed == tab))
             || self.tabs.get(&tab).is_some_and(|t| t.open_task.is_some());
         let now = self.chat_id_of(tab);
-        if self.chats.lent_to(left).is_some() && (working || no_id.unwrap_or(!from_id(&now))) {
-            if let Err(why) = self.chats.carry(left, &now, Some(self.label_of(tab))) {
+        let lent = self.chats.lent_to(left).is_some();
+        if (lent || self.has_say_mark(left)) && (working || no_id.unwrap_or(!from_id(&now))) {
+            if lent && let Err(why) = self.chats.carry(left, &now, Some(self.label_of(tab))) {
                 self.shared.emit(EngineEvent::Warning {
                     message: format!("A chat asked by another one stays held to its level only until Galamay is closed: {why}."),
                 });

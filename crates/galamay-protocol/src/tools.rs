@@ -476,7 +476,7 @@ fn make_builtin() -> Vec<ToolDef> {
                 Change,
                 false,
                 vec![req("paths", Paths), req("message", Text)],
-                "Commit exactly these files. The user approves every time; it cannot be undone.",
+                "Commit exactly these files. May need approval; it cannot be undone.",
             );
             d.undoable = false;
             d
@@ -487,7 +487,7 @@ fn make_builtin() -> Vec<ToolDef> {
                 Change,
                 false,
                 vec![req("path", Path), req("name", Text)],
-                "A new branch with its own copy of the files. The user approves every time.",
+                "A new branch with its own copy of the files. May need approval.",
             );
             d.undoable = false;
             d.shown_when = ShownWhen::Folded;
@@ -551,7 +551,7 @@ fn make_builtin() -> Vec<ToolDef> {
                 req("content", Text),
                 opt("append", Boolean),
             ],
-            "Replace those notes, or append. The user approves every time.",
+            "Replace those notes, or append. May need approval.",
         ),
         builtin(
             "fs.patch",

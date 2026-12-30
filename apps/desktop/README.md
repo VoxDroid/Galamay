@@ -35,7 +35,7 @@ unpacked inside a repository is not committed with it.
   starts in the tray when it starts at sign-in, whether it notifies while
   the window is closed, and what a new copy still has to set up or has set up
   (see A new copy), as
-  `{"close_window":"tray","start_in_tray":false,"notify_when_hidden":true,"bypass_on":false,"look":{"style":"lively","text":"medium","theme":"system","spacing":"roomy"},"language":"en","look_for_updates":true,"setup_due":false,"folder_granted":false,"start_chosen":false,"tray_notice_seen":false,"first_setup":null}`
+  `{"close_window":"tray","start_in_tray":false,"notify_when_hidden":true,"open_offered":true,"look":{"style":"lively","text":"medium","theme":"system","spacing":"roomy"},"language":"en","look_for_updates":true,"setup_due":false,"folder_granted":false,"start_chosen":false,"tray_notice_seen":false,"first_setup":null}`
   (`language` is `null` when it follows the system; `close_window` is `"ask"`, `"tray"` or `"quit"`; see Closing the window,
   Starting at sign-in, Notification and Approval mode below). A new copy
   writes `"tray"`; a file without the field is from an earlier version and
@@ -247,8 +247,11 @@ asking:
   run files by themselves (such as .git, .vscode, build and test
   configuration, scripts) ask too. Commands ask, unless one of your rules allows them.
 - **Bypass**: nothing asks, commands included, except the clipboard,
-  screenshots and commands that would wipe a disk or your home folder.
+  screenshots and the critical commands (protocol section 6, "Commands").
   Blocked folders stay blocked, file changes can be undone, commands cannot.
+  A new installation starts in it, and it is kept when Galamay quits. Work
+  nobody typed (a schedule, a process update, the control server's send) is
+  treated as in Auto.
 
 Under the modes the page lists what always asks and, folded, the exact rules.
 
@@ -260,9 +263,14 @@ the question says how many of them will then run at once, as the engine
 counts them (`Engine::would_run_without_asking`). If the engine cannot save a
 raise, the mode stays as it was and the question says so.
 
-The tray icon's tooltip names the mode in force. The browser extension can
-only lower the mode; when it does, the window shows the new mode at once and
-says that the extension changed it.
+The Approvals screen always shows the mode in force with its line, and the
+tray icon's tooltip names it. A copy set up before version 0.5 keeps its mode
+and is offered once (`open_offer` in the snapshot) to stop asking and to turn
+commands on in the folders it may write in (`take_open_defaults`), or not
+(`dismiss_open_offer`). A copy that was in Bypass when an older version quit
+goes on in Bypass. The browser extension can only lower the mode; when it
+does, the window shows the new mode at once and says that the extension
+changed it.
 
 ## Approvals
 
@@ -302,7 +310,8 @@ shown." when the engine cut it. Plain text only.
 ## Commands
 
 On the Folders screen each read and write folder has the switch "Let the AI
-run commands in this folder.", off by default, followed by the sentence
+run commands in this folder.", on for a folder granted by the app since
+version 0.5, followed by the sentence
 "Commands are not limited to your granted folders, can use the network, and
 cannot be undone by Galamay." Turning it on asks first (Cancel and Escape
 keep it off). Turning it off at once when none of the AI's processes run in

@@ -974,6 +974,7 @@ fn refused(req: &Request, summary: String, reason: String) -> PlanResult {
             tainted: false,
             moves_folder: false,
             always_asks: false,
+            critical: false,
             auto_allow: false,
             auto_run: None,
             run: None,
@@ -1042,7 +1043,7 @@ impl Inner {
         };
         let reason = if let Some(what) = target.local {
             format!(
-                "This reaches {}, {what}, which you allowed in Galamay's settings. A call to your own computer or network needs your approval every time, in every approval mode but Bypass.",
+                "This reaches {}, {what}, which you allowed in Galamay's settings. A call to your own computer or network needs your approval, in every approval mode but Bypass.",
                 crate::text::quote(&target.host, 64)
             )
         } else if auto_allow {
@@ -1112,7 +1113,7 @@ impl Inner {
         let host = crate::text::quote(&target.host, 64);
         let reason = if let Some(what) = target.local {
             format!(
-                "This sends your search words to {host}, {what}, which you allowed in Galamay's settings. A call to your own computer or network needs your approval every time, in every approval mode but Bypass."
+                "This sends your search words to {host}, {what}, which you allowed in Galamay's settings. A call to your own computer or network needs your approval, in every approval mode but Bypass."
             )
         } else if auto_allow {
             format!(
@@ -1183,6 +1184,7 @@ fn external_plan(req: &Request, shape: Shape<'_>) -> PlanResult {
             tainted: true,
             moves_folder: false,
             always_asks: target.local.is_some(),
+            critical: false,
             auto_allow,
             auto_run: None,
             run: None,

@@ -230,7 +230,7 @@ describe('approval buttons', () => {
     expect(html('delete')).not.toContain('data-testid="remember-task"'); // a delete and a write
     const writes = html('write');
     expect(writes).toContain('data-testid="remember-task"');
-    expect(writes).toContain('Also allow for this task: later calls of the same tool that create a new file or folder');
+    expect(writes).toContain("Don't ask again for this kind of change in this task");
     const only = (risk: 'overwrite' | 'delete'): string =>
       render(TaskPanel, {
         props: {

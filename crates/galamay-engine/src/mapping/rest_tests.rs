@@ -41,6 +41,7 @@ fn a_card_never_shows_only_some_of_a_plans_paths() {
         tainted: false,
         moves_folder: false,
         always_asks: false,
+        critical: false,
         auto_allow: false,
         auto_run: None,
         content: None,
