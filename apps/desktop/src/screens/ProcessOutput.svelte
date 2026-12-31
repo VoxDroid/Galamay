@@ -1,8 +1,9 @@
 <script lang="ts">
   // A process's output as it comes. New lines are fetched when the engine
   // says there are more (at most four times a second); at most KEEP lines
-  // are kept here, the full output stays in the log. "Follow the end"
-  // scrolls to the newest line; scrolling up turns it off.
+  // are kept here, the full output stays in the log. The newest line stays in
+  // view while the box is scrolled to its end; scrolled up, it stays where it
+  // is. What can be done with the process stands below, beside Copy.
   import type { AppState } from '../lib/state.svelte.ts';
   import type { ProcessInfo } from '../lib/types.ts';
   import { AppFailure } from '../lib/backend.ts';
@@ -10,7 +11,7 @@
   import CopyButton from '../lib/components/CopyButton.svelte';
   import Alert from '../lib/components/Alert.svelte';
   import { visibleProse } from '../lib/text.ts';
-  import { untrack } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
   import { say, tr } from '../generated/i18n/tr.ts';
 
   /** Most lines kept on screen. */
@@ -20,7 +21,7 @@
   /** Read before an error line by screen readers. */
   const ERR_WORD = `${tr('Error output:')} `;
 
-  let { app, process }: { app: AppState; process: ProcessInfo } = $props();
+  let { app, process, actions }: { app: AppState; process: ProcessInfo; actions?: Snippet | undefined } = $props();
 
   interface Line {
     n: number;
@@ -89,8 +90,7 @@
 
   function onscroll(e: UIEvent & { currentTarget: HTMLElement }): void {
     const box = e.currentTarget;
-    const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 8;
-    if (!atEnd && follow) follow = false;
+    follow = box.scrollHeight - box.scrollTop - box.clientHeight < 8;
   }
 
   $effect(() => {
@@ -99,20 +99,15 @@
 </script>
 
 <div class="output" data-testid="process-output">
-  <div class="bar sm">
-    <label class="follow">
-      <input type="checkbox" bind:checked={follow} data-testid="output-follow" />
-      <span>{tr('Follow the end')}</span>
-    </label>
-    <CopyButton text={lines.map((l) => visibleProse(l.text)).join('\n')} what={tr('Copy the output shown')} testid="output-copy" />
-  </div>
   {#if gap}<p class="muted sm" data-testid="output-gap"><SafeText value={say(gap)} max={300} /></p>{/if}
   {#if dropped}<p class="muted sm">{tr('Only the newest {count} lines are shown here; the log holds all of it.', { count: KEEP })}</p>{/if}
   {#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} testid="output-error" />{/if}
   {#if lines.length === 0}
     <p class="muted sm" data-testid="output-none">{tr('No output yet.')}</p>
   {:else}
-    <ol class="lines mono sm" bind:this={box} {onscroll} aria-label={tr('Output')} aria-live="off" data-testid="output-lines">
+    <!-- The box is focused to be scrolled with the keyboard. -->
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+    <ol class="lines mono sm" bind:this={box} {onscroll} tabindex="0" aria-label={tr('Output')} aria-live="off" data-testid="output-lines">
       {#each lines as l, i (i)}
         <li data-err={l.err}>
           {#if l.err}<span class="stream faint">{tr('err')}</span><span class="visually-hidden">{ERR_WORD}</span>{/if}<SafeText value={l.text} max={4000} />
@@ -120,37 +115,41 @@
       {/each}
     </ol>
   {/if}
+  <div class="bar">
+    {@render actions?.()}
+    {#if lines.length > 0}<CopyButton text={lines.map((l) => visibleProse(l.text)).join('\n')} what={tr('Copy the output shown')} testid="output-copy" />{/if}
+  </div>
 </div>
 
 <style>
   .output {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--gm-space-2);
   }
 
   .bar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: var(--gm-space-4);
-  }
-
-  .follow {
-    display: flex;
-    align-items: center;
-    gap: var(--gm-space-2);
-    cursor: pointer;
+    gap: var(--gm-space-3);
   }
 
   .lines {
     margin: 0;
     padding: var(--gm-space-2) var(--gm-space-3);
     list-style: none;
-    height: 320px;
+    max-height: min(320px, 45vh);
     overflow: auto;
     border: var(--gm-border-hair) solid var(--gm-line);
     border-radius: var(--gm-radius-sm);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+  }
+
+  .lines:focus-visible {
+    outline: var(--gm-border-key) solid var(--gm-keyline);
+    outline-offset: var(--gm-focus-offset);
   }
 
   .stream {

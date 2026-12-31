@@ -198,7 +198,7 @@ Weights: `--gm-weight-regular` 400, `--gm-weight-strong` 600, `--gm-weight-displ
 
 `--gm-spine-color` defaults to `var(--gm-status-waiting-mark)` in `tokens.css`. A card sets it to the `-mark` token of its current status, as in the last line.
 
-**Elevation.** Prints don't float, so nothing has a blurred shadow. There are two levels. **Flat** (the default): separate things by surface tone (`--gm-bg`, `--gm-surface`, `--gm-sunk`) and hairlines. **Raised** is only for the approval prompt, the desktop app's approval band, confirmations, notices and the folder-grant panel: `box-shadow: var(--gm-elev-raised)`, a hard plate offset 3 px down, like a second print pass. Its value is `0 3px 0 0 rgba(28, 18, 20, 0.18)` in light and `0 3px 0 0 rgba(0, 0, 0, 0.55)` in dark.
+**Elevation.** Prints don't float, so nothing has a blurred shadow. There are two levels. **Flat** (the default): separate things by surface tone (`--gm-bg`, `--gm-surface`, `--gm-sunk`) and hairlines. **Raised** is only for the approval prompt, the desktop app's approval band, confirmations, notices and the line that asks about a dropped folder: `box-shadow: var(--gm-elev-raised)`, a hard plate offset 3 px down, like a second print pass. Its value is `0 3px 0 0 rgba(28, 18, 20, 0.18)` in light and `0 3px 0 0 rgba(0, 0, 0, 0.55)` in dark.
 
 ## Motion
 
@@ -241,7 +241,7 @@ The tag on the arm has room for a few words, so it names files without their fol
 
 ## Look
 
-The desktop app's Look page (Settings, Look) sets how the window looks. Each choice is applied at once and kept in the app's settings file.
+In the desktop app, Settings, General sets how the window looks. Each choice is applied at once and kept in the app's settings file.
 
 | Setting | Choices | What it does |
 | --- | --- | --- |
@@ -321,11 +321,11 @@ Height `--gm-chip-height` (28px), radius `--gm-radius-sm`, padding `0 var(--gm-s
 | blocked | `blocked` | seal with a road bar carved across (in blue) | blocked |
 | paused | `paused` | brush ring with two cut bars | paused |
 
-The side panel puts the task first: how Galamay works here is one row of choices, and what is set once is folded under "More settings".
+The side panel puts the task first: what is set once is in the settings view, behind the one button in the header, and how Galamay works here is one quiet line under the task.
 
 Other words use these palettes: "stopped", "skipped" and "ended" use the `stop` glyph on the `paused` palette; "denied" and "undone" use their own glyphs on the `waiting` palette; "undoing" uses the `running` palette and "not finished" the `waiting` palette.
 
-The chip the extension puts in the provider's page shows the Galamay mark, the glyph and one word (idle, working, needs approval, paused, not sent, off, not in use, not connected, needs you, file waiting) and nothing else. `not connected` takes the place of idle once the app has been away for 3 seconds, since a message sent then goes out without Galamay; it has the look of paused too. When the extension was reloaded, updated or removed under an open page, the chip stays with that word and "Reload this page to use Galamay here" as its second part, where Galamay was in use. `needs you` is put up by the page itself while the site waits for the user (a bot check, a question, a message limit, a sign-in), with the reason as its second part; it has the look of paused. `file waiting` is put up by the page too, while a file the user attached may be in the message box, with fixed words as its second part; it has the look of paused. It never shows local file names or content. Unlike the panel chips it has a `--gm-border-hair` edge in `--gm-line-strong`, an opaque status background and the `--gm-elev-raised` shadow, so it reads on light and dark chat pages and text under it cannot show through. After 4 seconds with no change of its word it fades to 55 percent; a change of word, or the pointer over it, brings it back to full (with reduced motion there is no fade, only the two states).
+The chip the extension puts in the provider's page shows the Galamay mark alone while nothing goes on, else the mark, the glyph and one word (working, needs approval, paused, done, failed, not sent, not in use, not connected, needs you, file waiting), with the to-do counts ("3 of 7") and a short line when there are any; it is hidden while Galamay is off. It is the one part of the page that takes the pointer: a click opens the side panel, and while a task goes on a Stop button stands at its end. `done` has the look of `idle` with the done glyph, until the next message. `not connected` takes the place of idle once the app has been away for 3 seconds, since a message sent then goes out without Galamay; it has the look of paused too, and its second part is the one thing to do ("Open the Galamay app.", "Pair with the Galamay app.", or "Galamay needs an update."). When the extension was reloaded, updated or removed under an open page, the chip stays with that word and "Reload this page to use Galamay here" as its second part, where Galamay was in use. `needs you` is put up by the page itself while the site waits for the user (a bot check, a question, a message limit, a sign-in), with the reason as its second part; it has the look of paused. `file waiting` is put up by the page too, while a file the user attached may be in the message box, with fixed words as its second part; it has the look of paused. It never shows local file names or content. Unlike the panel chips it has a `--gm-border-hair` edge in `--gm-line-strong`, an opaque status background and the `--gm-elev-raised` shadow, so it reads on light and dark chat pages and text under it cannot show through. After 4 seconds with no change of its word it fades to 55 percent; a change of word, or the pointer over it, brings it back to full (with reduced motion there is no fade, only the two states).
 
 ### Hidden and look-alike characters
 
@@ -364,7 +364,7 @@ A question that stops the user, such as what closing the window should do, is a 
 - Keeping the answer is a separate choice that is never pre-selected: an unticked box ("Remember my choice and stop asking"), which says where the choice can be changed later.
 - Every answer kept across restarts has a control in Settings, the last place of the menu, so nothing the user chose once is out of reach.
 
-The same way back holds for the smaller questions in the desktop app (an inline confirmation, the folder grant panel): Escape, while the focus is in the question, is the same as its Cancel, and the focus then goes back to the button that asked. A question that opens takes the focus on its safe choice, or on its first choice when nothing is chosen yet.
+The same way back holds for the smaller questions in the desktop app (an inline confirmation, the line that asks about a dropped folder): Escape, while the focus is in the question, is the same as its Cancel, and the focus then goes back to the button that asked. A question that opens takes the focus on its safe choice, or on its first choice when nothing is chosen yet.
 
 ### Copy
 
@@ -374,34 +374,36 @@ The same way back holds for the smaller questions in the desktop app (an inline 
 
 ### Approval mode in the desktop app
 
-- Settings lists the four modes as choices, strictest first, each with one short line, and one line under them on what holds in every mode. "The exact rules" opens the full wording of each, and the question before a raise shows it too.
-- Going down applies at once, and so does going up to Accept edits while nothing waits. Going up to Auto or Bypass, or to Accept edits while changes wait, asks first in the style of the close question, with the focus on **Cancel**, an ink button, and the raise as an outline button: nothing that asks less is the default. When changes wait, the question says how many of them will run at once.
-- The Approvals screen always shows the mode in force in one hairline-bordered line under its heading, with a **Change** text button.
-- While Bypass is on, a raised band on the `running` palette (madder: the arm works on its own) with the `running` glyph sits above the page on every screen and offers **Back to Manual**. After a restart, a band on the `paused` palette says once that the mode is back to Manual, with **Dismiss**.
+- Settings, Permissions lists the four modes as choices, strictest first, each with one short line, then what always asks and one line on what holds in every mode. "The exact rules" opens the full wording of each.
+- Going down applies at once, and so does going up while the raise would let no waiting change run. A raise that would let waiting changes run asks first in the style of the close question, with the focus on **Cancel**, an ink button, and the raise as an outline button: nothing that asks less is the default. The question says how many of them will run at once.
 
 ### Notifications
 
 A notification from the desktop app says only what needs the user, in one plain sentence with a count ("2 requests wait for your answer."), never a file or folder name, and opens the place where it is answered. It is announced once for each rise in the count, never repeated for what is already there, and Settings can turn it off.
 
-Notices about the AI's processes follow the same rule: the engine's sentence, which names the process by its id ("p3 was stopped at its time limit."), never a command line or path.
+News of a task is one plain sentence with no request and no path ("The AI finished a task."), only for one that ran more than 30 seconds or paused, and opens Home. The first time the window goes to the tray, one notification says that Galamay is still running; it is never repeated.
+
+Notices about the AI's processes follow the same rule: the engine's sentence, only for a background program that failed, which names it by its program, for a build tool also the command, and its id ("npm run dev (p3) exited with code 1."), never an option or a path, and no other word of the line.
 
 ### Commands and processes in the desktop app
 
 - A command's approval leads with "Run a command." and the sentence that commands are not limited to granted folders, can use the network and cannot be undone. Program, each argument and the exact line are shown whole, in mono; nothing is cut.
-- Turning commands on for a folder, stopping a process and clearing logs each ask in the inline confirmation style, safe choice first. Quitting while processes run asks in the close-question style, focus on Cancel.
+- Lowering a folder while its programs run and clearing logs each ask in the inline confirmation style, safe choice first; stopping a program does not ask. Quitting while processes run asks in the close-question style, focus on Cancel.
 - Output is mono on `--gm-line`-bordered paper, 320 px high, newest at the bottom; error-stream lines carry a faint "err" and a screen-reader word, not only a colour.
 - Elapsed time ticks once a second in plain units ("running for 1 min 5 s").
 
 ### Tool servers in the desktop app
 
-- Ready-made connections come first: a grid of programs, each with its steps in order, the commands to copy, and one example to ask a chat once it is connected. They use the same question before anything starts as a server typed by hand. The list is `apps/desktop/src/lib/ready-servers.ts`; a program goes in only with the command its own maker gives, and with its usage reports off where the maker offers that.
-- What a server says (its own name, its tools' descriptions, whether a tool only reads or may destroy) is always introduced as the server's words ("The server says: ..."), in plain text, never as Galamay's.
-- Adding a program asks in the inline confirmation style with "Galamay will start this program with your rights each time it runs."; "Allow without asking" for a tool asks the same way and names what it gives up.
+- One page, Tools: one grid with one card for each connection, added or not. A card has the name, what it is for in a few words, one switch, and one line of how it is doing in plain words with the one button that fixes it. Everything else is behind one closed "Details". What is added comes first, then the programs found on this computer; the order holds while the page is open, so a card never moves from under the hand that switches it.
+- The ready-made list is `apps/desktop/src/lib/ready-servers.ts`; a program goes in only with the command its own maker gives, and with its usage reports off where the maker offers that.
+- What a server says (its own name, its tools' descriptions, whether a tool only reads or may destroy) is always introduced as the server's words ("The server says: ..."), in plain text, never as Galamay's. Nothing is said for a server that said nothing.
+- Switching a program on the first time asks in the inline confirmation style, with the whole command line and "Galamay will start this program with your rights each time it runs."; "Allow without asking" for a tool asks the same way and names what it gives up.
+- Pasted text can come from anywhere: before it is saved, every command line, argument, folder, address, entry and header is shown. Only secret values wait to be asked for; a value typed for one server goes to no other.
 - A server tool's approval shows the arguments whole in mono on `--gm-sunk`, under the sentence that Galamay does not control the tool.
 
 ### Keyboard in the desktop app
 
-Ctrl+1 opens Home, Ctrl+2 Pairing, Ctrl+3 Folders, Ctrl+4 Approvals, Ctrl+5 History, Ctrl+6 Settings, Ctrl+7 Processes, Ctrl+8 How to use Galamay and Ctrl+9 About, with the focus on the page's heading (no focus ring on a heading). Settings lists the keys under "Keyboard".
+Ctrl+1 opens Home, Ctrl+2 Running, Ctrl+3 History, Ctrl+4 Folders, Ctrl+5 Tools, Ctrl+6 Settings, Ctrl+7 Approvals, Ctrl+8 Help and Ctrl+9 About, with the focus on the page's heading (no focus ring on a heading). Help lists the keys.
 
 ### Fields and drop-down lists
 

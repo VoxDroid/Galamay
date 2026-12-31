@@ -1152,7 +1152,11 @@ fn rule7_moving_a_folder_asks_every_time_whatever_was_remembered() {
     let p = e.plan("t", &folder_move);
     assert_eq!(p[0].verdict, Verdict::NeedsApproval, "{}", p[0].reason);
     assert!(p[0].moves_folder);
-    assert!(p[0].reason.contains("every time"), "{}", p[0].reason);
+    assert!(
+        p[0].reason.contains("Moving a whole folder"),
+        "{}",
+        p[0].reason
+    );
     let o = e.node.execute("t", &folder_move, &[]).unwrap();
     assert_eq!(o[0].status, Status::Denied);
     assert!(e.sp("Photos").is_dir());

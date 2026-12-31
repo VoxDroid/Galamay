@@ -136,11 +136,11 @@ describe('firefox build: the manifest', () => {
     }
   });
 
-  it('the Chrome manifest is unchanged: no Firefox key, no host permissions, the connection guard', async () => {
+  it('the Chrome manifest keeps what is its own: no Firefox key, the chat sites as host permissions, the connection guard', async () => {
     const m = await readManifest(chromeDir);
     expect(m['browser_specific_settings']).toBeUndefined();
     expect(m['sidebar_action']).toBeUndefined();
-    expect(m['host_permissions']).toBeUndefined();
+    expect(m['host_permissions']).toEqual(SITE_MATCHES);
     expect(m['externally_connectable']).toEqual({ ids: [] });
     expect(m['background']).toEqual({ service_worker: 'background.js', type: 'module' });
     expect(m['permissions']).toEqual(['storage', 'sidePanel', 'alarms']);

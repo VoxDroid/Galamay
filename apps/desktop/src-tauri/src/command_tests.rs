@@ -31,6 +31,8 @@ use crate::store::CloseWindow;
 use crate::system::WindowAsk;
 use crate::updates::Updates;
 
+mod work_tests;
+
 struct Window {
     view: tauri::WebviewWindow<MockRuntime>,
     core: Arc<AppCore>,
@@ -179,9 +181,13 @@ fn engine_commands(settings: &Value) -> Vec<(&'static str, Value)> {
         ("decide", json!({"input": decision})),
         ("undo", json!({"task": "t1", "step": 1})),
         ("stop_task", json!({"task": "t1"})),
+        ("stop_all", json!({})),
+        ("task_todo", json!({"task": "t1"})),
+        ("open_port", json!({"port": 3000})),
         ("resume_task", json!({"task": "t1"})),
         ("stop_call", json!({"task": "t1", "call_id": "c1"})),
         ("find_program", json!({"name": "node"})),
+        ("detect_programs", json!({})),
         ("set_mode", json!({"mode": "manual"})),
         ("mode_would_run", json!({"mode": "auto"})),
         ("set_commands", json!({"path": path, "on": true})),
@@ -568,6 +574,26 @@ fn the_window_reads_an_empty_app_and_can_send_every_setting_back() {
         w.get("find_program", json!({"name": "no-such-program-here"})),
         Value::Null
     );
+    // What is there differs from computer to computer; the ids do not.
+    let programs = w.get("detect_programs", json!({}));
+    let mut ids: Vec<&str> = programs
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(
+        ids,
+        [
+            "blender",
+            "browser",
+            "chrome",
+            "documents",
+            "figma",
+            "roblox"
+        ]
+    );
 
     let before = settings_of(&w);
     for (set, key) in [
@@ -604,6 +630,23 @@ fn folders_are_granted_changed_and_taken_back_from_the_window() {
         w.get("set_folder_access", json!({"path": path, "access": "read"}))["access"],
         "read"
     );
+    // Read and write with the commands named: set in the same step. Read only
+    // takes none, whatever is named.
+    let raised = w.get(
+        "set_folder_access",
+        json!({"path": path, "access": "read_write", "commands": false}),
+    );
+    assert_eq!(raised["access"], "read_write");
+    assert_eq!(raised["commands"], false);
+    let lowered = w.get(
+        "set_folder_access",
+        json!({"path": path, "access": "read", "commands": true}),
+    );
+    assert_eq!(lowered["access"], "read");
+    assert_eq!(lowered["commands"], false);
+    // Commands are yes, no or not named.
+    let wrong = json!({"path": path, "access": "read_write", "commands": "yes"});
+    assert!(w.call("set_folder_access", wrong).is_err());
     assert_eq!(
         w.get("folder_removal", json!({"path": path}))["changes"]
             .as_array()
@@ -652,14 +695,14 @@ fn what_the_window_chooses_is_read_back() {
     w.get("set_notify_when_hidden", json!({"value": false}));
     let look = json!({"style": "still", "text": "large", "theme": "dark", "spacing": "compact"});
     w.get("set_look", json!({"value": look}));
-    w.get("dismiss_bypass_ended", json!({}));
+    w.get("dismiss_open_offer", json!({}));
     let s = w.get("snapshot", json!({}));
     assert_eq!(s["close_window"], "tray");
     assert_eq!(s["start_in_tray"], true);
     assert_eq!(s["look_for_updates"], false);
     assert_eq!(s["notify_when_hidden"], false);
     assert_eq!(s["look"], look);
-    assert_eq!(s["bypass_ended"], false);
+    assert_eq!(s["open_offer"], false);
     // Asked of the system, which has no entry of that name.
     assert_eq!(s["start_at_login"], false);
     assert_eq!(
@@ -667,6 +710,7 @@ fn what_the_window_chooses_is_read_back() {
         json!({"state": "not_set_up"})
     );
 
+    assert_eq!(w.get("take_open_defaults", json!({})), "bypass");
     assert_eq!(w.get("set_mode", json!({"mode": "auto"})), "auto");
     assert_eq!(w.get("mode_would_run", json!({"mode": "bypass"})), 0);
     assert_eq!(w.get("status", json!({}))["mode"], "auto");
@@ -779,6 +823,7 @@ fn what_is_not_there_is_refused_in_the_form_the_window_reads() {
         ("open_site", json!({"site": "chatgpt"})),
         ("resume_task", json!({"task": "t1"})),
         ("stop_call", json!({"task": "t1", "call_id": "c1"})),
+        ("open_port", json!({"port": 9})),
     ] {
         match w.call(cmd, args) {
             Err(e) => {
@@ -873,6 +918,7 @@ fn has(told: &Told, what: &str) -> bool {
 #[test]
 fn closing_the_window_asks_and_the_answer_is_kept_when_the_user_says_so() {
     let w = Window::open();
+    w.core.set_close_window(CloseWindow::Ask).unwrap();
     w.pump();
     let told = w.listen();
     shell::close_main(w.view.app_handle(), &w.core);
@@ -959,6 +1005,7 @@ fn events_reach_the_window_in_their_order_and_missed_ones_make_it_read_again() {
     let notice = UiEvent::Engine {
         event: galamay_engine::EngineEvent::ProcessNotice {
             id: "p".into(),
+            name: "p1".into(),
             what: "ended".into(),
         },
     };
@@ -1137,10 +1184,15 @@ fn a_site_is_opened_at_the_address_the_extension_listed_for_it() {
     });
     let w = Window::around(env.core.clone(), tempfile::tempdir().unwrap());
     // The window names the site; an address of its own is not looked at.
-    w.get(
-        "open_site",
-        json!({"site": "chatgpt", "address": "https://evil.example/"}),
-    );
+    let named = json!({"site": "chatgpt", "address": "https://evil.example/"});
+    // The list may be taken in a moment after the pong.
+    for tries in 0.. {
+        if w.call("open_site", named.clone()).is_ok() {
+            break;
+        }
+        assert!(tries < 200, "the site never became known");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     assert_eq!(
         opened(&w),
         ("https://chatgpt.com/".to_owned(), "the page".to_owned())
@@ -1324,5 +1376,43 @@ fn closing_from_the_window_is_carried_out_on_the_window() {
     let w = Window::open();
     let app = w.view.app_handle();
     commands::answer_close(app.clone(), app.state(), commands::CloseChoice::Hide, false);
-    assert_eq!(w.fakes.take(), [Asked::Window(WindowAsk::Hide)]);
+    // The first time ever, it is said that Galamay goes on in the tray.
+    let said = "Galamay is still running here. Quit it from this icon.";
+    assert_eq!(
+        w.fakes.take(),
+        [
+            Asked::Window(WindowAsk::Hide),
+            Asked::Notify(said.to_owned())
+        ]
+    );
+}
+
+/// The extension's folder is shown by the system; the window names no path.
+#[test]
+fn the_extension_folder_of_the_app_is_opened_by_the_system() {
+    let source = tempfile::tempdir().unwrap();
+    std::fs::write(
+        source.path().join("manifest.json"),
+        r#"{"version":"1.0.0"}"#,
+    )
+    .unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let core = AppCore::new(
+        data.path(),
+        CoreOptions {
+            extension_source: Some(source.path().to_owned()),
+            ..fakes::options()
+        },
+    );
+    let w = Window::around(core, data);
+    assert!(w.call("open_extension_folder", json!({})).is_err());
+    assert!(w.fakes.asked().is_empty());
+    tauri::async_runtime::block_on(w.core.start()).unwrap();
+    w.get("open_extension_folder", json!({"path": "elsewhere"}));
+    let (folder, name) = opened(&w);
+    assert_eq!(name, "the folder");
+    assert_eq!(
+        std::path::PathBuf::from(folder),
+        w.core.data_dir().join("browser-extension")
+    );
 }

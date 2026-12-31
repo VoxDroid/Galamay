@@ -14,6 +14,7 @@ test.describe('about and help', () => {
       if (!r.url().startsWith('chrome-extension://')) asked.push(r.url());
     });
 
+    await panel.getByTestId('open-settings').click();
     await panel.getByTestId('open-about').click();
     const about = panel.getByTestId('info-about');
     await expect(about).toContainText('About Galamay');
@@ -31,7 +32,7 @@ test.describe('about and help', () => {
     for (const heading of ['Pairing', 'Where Galamay works', 'The chip on the chat page', 'Approval modes', 'When a chat site changed', 'History and Undo']) {
       await expect(help.getByRole('heading', { name: heading })).toBeVisible();
     }
-    await expect(help).toContainText('Asks before every change and every command.');
+    await expect(help).toContainText('Asks before every change and command.');
     expect(asked).toEqual([]);
 
     const page = await context.newPage();

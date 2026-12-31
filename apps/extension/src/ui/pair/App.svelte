@@ -1,9 +1,12 @@
 <script lang="ts">
+  // The pairing page, which opens by itself after a new install: type the code
+  // the app shows and it is sent at the sixth digit. Once paired it says where
+  // Galamay works, with a way to change it, and opens a new chat.
   import { onMount } from 'svelte';
   import type { PairResult } from '../../background/link.ts';
-  import type { BgToPanel, Snapshot } from '../../shared/internal.ts';
+  import type { BgToPanel, Mode, Snapshot } from '../../shared/internal.ts';
   import { connectBackground, type BackgroundLink } from '../lib/background.ts';
-  import { pairFailureText } from '../lib/text.ts';
+  import { linkNeedsPairing, pairFailureText } from '../lib/text.ts';
   import { KEPT_AFTER_CUT } from '../../shared/pairing-words.ts';
   import { proseParts } from '../lib/visible.ts';
   import { onLanguageReload } from '../../shared/language.ts';
@@ -45,6 +48,38 @@
 
   const valid = $derived(/^\d{6}$/.test(code));
   const keptAfterCut = $derived(!busy && snapshot?.link.kind === 'connected' && snapshot.link.keptAfterCut === true);
+  /** The user wants to pair although this browser is paired: with an app that was installed again, say. */
+  let again = $state(false);
+  /** Paired, whether the app answers now or not, and no other app is there instead: the code has nothing left to do. */
+  const done = $derived.by(() => {
+    if (result?.ok === true || keptAfterCut) return true;
+    if (again) return false;
+    const link = snapshot?.link;
+    if (link === undefined || linkNeedsPairing(link)) return false;
+    return link.kind === 'connected' || ((link.kind === 'app_not_found' || link.kind === 'disconnected') && link.unconfirmed !== true && link.found !== 'other_app');
+  });
+  /** Up to six sites a new chat can be opened on. */
+  const newChats = (providers: Snapshot['providers']) => providers.flatMap((p) => (p.url === undefined ? [] : [{ id: p.id, name: p.name, url: p.url }])).slice(0, 6);
+  /** The choice of where Galamay works is shown. */
+  let changing = $state(false);
+  const MODE_WORDS: ReadonlyArray<{ mode: Mode; words: string }> = [
+    { mode: 'every', words: tr('Every chat') },
+    { mode: 'ask', words: tr('Only when I ask') },
+    { mode: 'off', words: tr('Off') },
+  ];
+  const WORKS: Record<Mode, string> = {
+    every: tr('Galamay works in every new message on these sites.'),
+    ask: tr('Galamay works only in the chats you choose in the side panel.'),
+    off: tr('Galamay is off.'),
+  };
+  let field = $state<HTMLInputElement | null>(null);
+  // The code box has the focus when the page opens, and again after a try that
+  // did not pair, then with the code selected: typing another one replaces it.
+  $effect(() => {
+    if (busy) return;
+    field?.focus();
+    if (result?.ok === false) field?.select();
+  });
 
   onMount(() => {
     bg = connectBackground(
@@ -73,17 +108,24 @@
 
   function onInput(e: Event): void {
     const el = e.currentTarget as HTMLInputElement;
+    const before = code;
     code = el.value.replace(/\D/g, '').slice(0, 6);
     el.value = code;
+    // Six digits that are new send themselves; the button is for the keyboard and for the same code again.
+    if (code !== before && code.length === 6) send();
   }
 
-  function submit(e: SubmitEvent): void {
-    e.preventDefault();
-    if (!valid || busy) return;
+  function send(): void {
+    if (!/^\d{6}$/.test(code) || busy) return;
     busy = true;
     result = null;
     req += 1;
     bg?.post({ k: 'pair', code, req });
+  }
+
+  function submit(e: SubmitEvent): void {
+    e.preventDefault();
+    send();
   }
 </script>
 
@@ -107,30 +149,32 @@
   {/if}
 
   <section class="step">
-    <p>{tr('In the Galamay app on this computer, open Settings, then Pairing, and start it. The app shows a six-digit code. Type it here.')}</p>
+    {#if !done}
+      <p>{tr('Galamay shows a code. Type it here.')}</p>
 
-    <form onsubmit={submit} class="form">
-      <label for="code" class="sm strong">{tr('Code from the app')}</label>
-      <div class="row">
-        <input
-          id="code"
-          type="text"
-          class="code"
-          data-testid="pair-code"
-          inputmode="numeric"
-          autocomplete="one-time-code"
-          maxlength="6"
-          placeholder="000000"
-          value={code}
-          oninput={onInput}
-          disabled={busy}
-        />
-        <button class="btn btn-ink" type="submit" data-testid="pair-submit" disabled={!valid || busy}
-          ><Glyph name="pair" size={16} />{` ${busy ? trc('while pairing runs', 'Pairing') : tr('Pair')}`}</button
-        >
-      </div>
-      <p class="sm muted">{tr('The code works once, for two minutes.')}</p>
-    </form>
+      <form onsubmit={submit} class="form">
+        <label for="code" class="sm strong">{tr('Code from the app')}</label>
+        <div class="row">
+          <input
+            bind:this={field}
+            id="code"
+            type="text"
+            class="code"
+            data-testid="pair-code"
+            inputmode="numeric"
+            autocomplete="one-time-code"
+            maxlength="6"
+            placeholder="000000"
+            value={code}
+            oninput={onInput}
+            disabled={busy}
+          />
+          <button class="btn btn-ink" type="submit" data-testid="pair-submit" disabled={!valid || busy}
+            ><Glyph name="pair" size={16} />{` ${busy ? trc('while pairing runs', 'Pairing') : tr('Pair')}`}</button
+          >
+        </div>
+      </form>
+    {/if}
 
     {#if keptAfterCut}
       <!-- Section 2, "Pending pairing": the app kept the pairing whose last step was cut off. -->
@@ -150,16 +194,41 @@
         </p>
       {/if}
     {/if}
+
+    {#if done && snapshot}
+      {@const sites = newChats(snapshot.providers)}
+      <div class="works" data-testid="works">
+        <p>
+          {`${WORKS[snapshot.settings.mode]} `}
+          <button type="button" class="text-btn" data-testid="change-works" aria-expanded={changing} onclick={() => (changing = !changing)}>{tr('Change')}</button>
+        </p>
+        {#if changing}
+          <fieldset class="options">
+            <legend class="visually-hidden">{tr('Galamay works in')}</legend>
+            {#each MODE_WORDS as m (m.mode)}
+              <label class="option sm">
+                <input type="radio" name="galamay-mode" value={m.mode} checked={snapshot.settings.mode === m.mode} data-testid={`mode-${m.mode}`} onchange={() => bg?.post({ k: 'mode', mode: m.mode })} />
+                <span>{m.words}</span>
+              </label>
+            {/each}
+          </fieldset>
+        {/if}
+        {#if sites.length > 0 && snapshot.settings.mode !== 'off'}
+          <div class="sites">
+            {#each sites as site (site.id)}
+              <button type="button" class="btn btn-outline" data-testid="open-site" data-site={site.id} onclick={() => void chrome.tabs.create({ url: site.url })}>{site.name}</button>
+            {/each}
+          </div>
+        {/if}
+      </div>
+    {/if}
   </section>
 
   {#if isPaired(snapshot)}
-    <section class="forget">
-      <hr class="hair" />
-      <p class="sm muted">{tr('Forgetting the pairing disconnects this browser from the app. You can pair again later.')}</p>
-      <p>
-        <button type="button" class="btn btn-outline" data-testid="unpair" onclick={() => bg?.post({ k: 'unpair' })}>{tr('Forget this pairing')}</button>
-      </p>
-    </section>
+    <p class="forget">
+      {#if done && result?.ok !== true}<button type="button" class="text-btn sm" data-testid="pair-another" onclick={() => (again = true)}>{tr('Type another code')}</button>{/if}
+      <button type="button" class="text-btn sm" data-testid="unpair" onclick={() => bg?.post({ k: 'unpair' })}>{tr('Forget this pairing')}</button>
+    </p>
   {/if}
 
   {#if snapshot && snapshot.providers.length === 0}
@@ -241,8 +310,32 @@
     color: var(--gm-status-done-fg);
   }
 
-  .forget {
+  .works {
     display: grid;
-    gap: var(--gm-space-3);
+    gap: var(--gm-space-4);
+  }
+
+  .options {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--gm-space-4);
+    margin: 0;
+    padding: 0;
+    border: 0;
+    min-width: 0;
+  }
+
+  .option {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gm-space-2);
+    min-height: var(--gm-hit-min);
+    cursor: pointer;
+  }
+
+  .sites {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--gm-space-2);
   }
 </style>

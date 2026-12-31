@@ -39,7 +39,7 @@ test.describe('link version 2', () => {
     const panel = await context.newPage();
     await panel.goto(pageUrl(extensionId, 'sidepanel'));
     await engine.waitSession(after);
-    await expect(panel.getByTestId('link-status')).toHaveAttribute('data-kind', 'connected');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-link', 'connected');
     const hellos = engine.all('hello');
     const nonces = new Set(hellos.map((h) => h.nonce));
     expect(nonces.size).toBe(hellos.length);

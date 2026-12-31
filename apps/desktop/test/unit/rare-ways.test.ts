@@ -12,7 +12,6 @@ import HooksBlock from '../../src/screens/HooksBlock.svelte';
 import ProcessesScreen from '../../src/screens/ProcessesScreen.svelte';
 import QuitNotice from '../../src/screens/QuitNotice.svelte';
 import SchedulesScreen from '../../src/screens/SchedulesScreen.svelte';
-import ServersScreen from '../../src/screens/ServersScreen.svelte';
 import SettingsScreen from '../../src/screens/SettingsScreen.svelte';
 import SiteCheck from '../../src/lib/components/SiteCheck.svelte';
 import { accessLabel } from '../../src/lib/access.ts';
@@ -22,7 +21,7 @@ import { Stage as Arm } from '../../src/lib/stage.ts';
 import type { Stillness } from '../../src/lib/still.svelte.ts';
 import { commandValues, splitShortened } from '../../src/lib/text.ts';
 import type { AccessLevel, AllowedBy, ApprovalMode, SavedHook, WebSettings } from '../../src/lib/types.ts';
-import { allByTestId, byTestId, chatLabel, click, preview, proc, render, settle, snapshot, started, status } from './helpers.ts';
+import { allByTestId, approval, byTestId, chatLabel, click, preview, proc, render, settle, snapshot, started, status } from './helpers.ts';
 import { showAll } from './setup.ts';
 import { stillness } from './still-harness.svelte.ts';
 
@@ -185,7 +184,7 @@ describe('An answer given while "always allow this host" is being saved', () => 
     backend.webSettings.mockResolvedValue(web);
     await app.loadWebSettings();
     const still = { holds: () => true, moved: false } as unknown as Stillness;
-    const { target } = render(ApprovalCall, { app, task: 't1', call, offer: undefined, row: null, still, onseen: nothing });
+    const { target } = render(ApprovalCall, { app, task: 't1', call, offer: undefined, row: null, still, onseen: nothing, answering: () => nothing });
     await settle();
     showAll();
     vi.advanceTimersByTime(2_000);
@@ -240,8 +239,9 @@ describe('A question opened while a drawing had the focus', () => {
 
 describe('The settings', () => {
   it('take an answer to a mode switch that comes after the page was left: it only must not throw', async () => {
-    const { app, backend } = await started(snapshot({ status: status({ mode: 'manual' }) }));
-    const shown = render(SettingsScreen, { app });
+    const { app, backend } = await started(snapshot({ status: status({ mode: 'manual' }), approvals: [approval('t1', [preview()])] }));
+    backend.modeWouldRun.mockResolvedValue(1);
+    const shown = render(SettingsScreen, { app, part: 'privacy' });
     await settle();
     await press(byTestId(shown.target, 'mode-auto'));
     const answer = later<ApprovalMode>();
@@ -286,21 +286,6 @@ describe('A hook switched off while it was deleted elsewhere', () => {
     await settle();
     expect(box.checked).toBe(false);
     expect(absent(target, 'hook-row')).toBe(true);
-  });
-});
-
-describe('A form that was closed', () => {
-  it('saves nothing when its own submit still arrives', async () => {
-    const { app, backend } = await started();
-    const { target } = render(ServersScreen, { app });
-    await settle();
-    await press(byTestId(target, 'server-add'));
-    const form = byTestId<HTMLFormElement>(target, 'server-form');
-    await press(byTestId(target, 'server-cancel'));
-    expect(absent(target, 'server-form')).toBe(true);
-    form.dispatchEvent(new SubmitEvent('submit', { cancelable: true }));
-    await settle();
-    expect(backend.setMcpConfig).not.toHaveBeenCalled();
   });
 });
 

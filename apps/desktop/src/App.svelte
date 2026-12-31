@@ -1,66 +1,44 @@
 <script lang="ts">
-  // The window: its own title bar, a menu of five places, and one page at a
-  // time. Everything that is set once lives behind Settings, one click
-  // further. A band over the page says when something waits, wherever the
+  // The window: its own title bar, the menu, and one page at a time.
+  // Everything that is set once lives behind Settings, one click further. A band over the page says when something waits, wherever the
   // user is, and the arm holds it up (Stage).
   import type { AppState, Screen } from './lib/state.svelte.ts';
   import Glyph from './lib/components/Glyph.svelte';
   import Mark from './lib/components/Mark.svelte';
   import TitleBar from './lib/components/TitleBar.svelte';
   import Stage from './lib/components/Stage.svelte';
-  import type { GlyphName } from './generated/glyphs.ts';
   import StatusScreen from './screens/StatusScreen.svelte';
   import PairingScreen from './screens/PairingScreen.svelte';
   import FoldersScreen from './screens/FoldersScreen.svelte';
   import ApprovalsScreen from './screens/ApprovalsScreen.svelte';
   import HistoryScreen from './screens/HistoryScreen.svelte';
   import SettingsScreen from './screens/SettingsScreen.svelte';
-  import LookScreen from './screens/LookScreen.svelte';
   import ProcessesScreen from './screens/ProcessesScreen.svelte';
   import ServersScreen from './screens/ServersScreen.svelte';
   import SkillsScreen from './screens/SkillsScreen.svelte';
   import SchedulesScreen from './screens/SchedulesScreen.svelte';
-  import SitesScreen from './screens/SitesScreen.svelte';
   import AboutScreen from './screens/AboutScreen.svelte';
   import HelpScreen from './screens/HelpScreen.svelte';
+  import { keepFocus } from './lib/keep-focus.ts';
   import QuitNotice from './screens/QuitNotice.svelte';
   import StartFailure from './screens/StartFailure.svelte';
   import CloseNotice from './screens/CloseNotice.svelte';
   import { refocus } from './lib/focus.ts';
   import { tick } from 'svelte';
-  import { IN_SETTINGS } from './lib/places.ts';
+  import { KEYS, menuFor, placeName, placeOf } from './lib/places.ts';
   import { tr, trn } from './generated/i18n/tr.ts';
 
   let { app }: { app: AppState } = $props();
 
-  const PLACES: { id: Screen; label: string; glyph: GlyphName }[] = [
-    { id: 'status', label: tr('Home'), glyph: 'home' },
-    { id: 'approvals', label: tr('Approvals'), glyph: 'needs-approval' },
-    { id: 'history', label: tr('History'), glyph: 'history' },
-    { id: 'folders', label: tr('Folders'), glyph: 'folder' },
-    { id: 'settings', label: tr('Settings'), glyph: 'settings' },
-  ];
-  /** Ctrl and a number open a page; the numbers are those of earlier versions. */
-  const KEYS: Record<string, Screen | undefined> = {
-    1: 'status',
-    2: 'pairing',
-    3: 'folders',
-    4: 'approvals',
-    5: 'history',
-    6: 'settings',
-    7: 'processes',
-    8: 'help',
-    9: 'about',
-  };
-
   /** The place of the menu a page belongs to. */
-  const place = $derived(IN_SETTINGS.has(app.screen) ? 'settings' : app.screen);
+  const place = $derived(placeOf(app.screen));
+  const places = $derived(menuFor(app.mode, app.screen));
   let scrolled = $state(0);
   /** Whether the page comes from below in the menu, so it moves the other way. */
   let back = $state(false);
   let lastPlace = 0;
   $effect.pre(() => {
-    const now = PLACES.findIndex((p) => p.id === place);
+    const now = places.findIndex((p) => p.id === place);
     back = now < lastPlace;
     lastPlace = now;
   });
@@ -70,7 +48,7 @@
   let marker = $state({ top: 0, end: 0, down: true });
   let rail = $state<HTMLElement | null>(null);
   // Another text size or spacing moves the places too.
-  const placed = $derived({ at: place, text: app.look.text, spacing: app.look.spacing });
+  const placed = $derived({ at: place, among: places.length, text: app.look.text, spacing: app.look.spacing });
   $effect(() => {
     const { at } = placed;
     void tick().then(() => {
@@ -92,8 +70,14 @@
   // Ctrl+1 to Ctrl+9 open the pages by their numbers; the focus goes to
   // the page's heading, so the next Tab starts at the top of its page.
   function onkeydown(e: KeyboardEvent): void {
+    if (e.key === 'Escape') {
+      // Escape closes the form the focus is in, as its Cancel does.
+      const form = e.target instanceof Element ? e.target.closest('form') : null;
+      form?.querySelector<HTMLElement>('[data-cancel]')?.click();
+      return;
+    }
     if (!e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return;
-    if (!app.ready || app.engine.state === 'failed' || app.closeAsked || app.quitAsked) return;
+    if (!app.ready || app.engine.state === 'failed' || app.closeAsked || app.quitAsked || document.querySelector('[aria-modal="true"]')) return;
     const n = /^[1-9]$/.test(e.key) ? Number(e.key) : 0;
     const to = KEYS[n];
     if (!to) return;
@@ -106,14 +90,31 @@
     });
   }
 
+  let shell = $state<HTMLElement | null>(null);
+  $effect(() => keepFocus(shell as HTMLElement));
+
+  let width = $state(0);
+  /** The menu shows its glyphs alone; the names stay for a screen reader and under the pointer. */
+  const narrow = $derived(width > 0 && width <= 820);
+
   const waiting = $derived(app.waitingCount + app.pendingPlans.length);
   const runningCount = $derived(app.runningProcesses.length);
+
+  // Said when a request comes in, and not again as they are answered.
+  let news = $state('');
+  let heard = 0;
+  $effect(() => {
+    news = waiting > heard ? trn(waiting, 'A request needs your answer.', '{n} requests need your answer.') : '';
+    heard = waiting;
+  });
 </script>
 
-<svelte:window {onkeydown} />
+<svelte:window {onkeydown} bind:innerWidth={width} />
 
-<div class="window">
-<TitleBar {app} />
+<div class="window" bind:this={shell} inert={app.closeAsked || app.quitAsked}>
+<TitleBar {app} {go} />
+<!-- Always there, so a screen reader says what comes into it. -->
+<p class="visually-hidden" role="status" data-testid="told">{news}</p>
 {#if !app.ready && app.loadError === null}
   <div class="boot" aria-busy="true">
     <Mark size={48} />
@@ -131,7 +132,7 @@
   <StartFailure {app} />
 {:else}
   <div class="shell">
-    <nav class="rail" aria-label={tr('Places')} bind:this={rail}>
+    <nav class="rail" class:narrow aria-label={tr('Places')} bind:this={rail}>
       <span
         class="marker"
         class:down={marker.down}
@@ -139,7 +140,7 @@
         style:top={`${String(marker.top)}px`}
         style:bottom={`calc(100% - ${String(marker.end)}px)`}
       ></span>
-      {#each PLACES as p (p.id)}
+      {#each places as p (p.id)}
         <button
           type="button"
           class="place"
@@ -147,14 +148,15 @@
           data-place={p.id}
           data-testid={`tab-${p.id}`}
           data-rail-end={p.id === 'settings' ? '' : undefined}
+          title={narrow ? p.label : undefined}
           onclick={() => go(p.id)}
         >
           <Glyph name={p.glyph} size={20} />
-          <span>{p.label}</span>
+          <span class="label">{p.label}</span>
           {#if p.id === 'approvals' && waiting > 0}
             <span class="count" data-palette="approval" aria-label={trn(waiting, '{n} waiting', '{n} waiting')}>{waiting}</span>
           {/if}
-          {#if p.id === 'settings' && runningCount > 0}
+          {#if p.id === 'processes' && runningCount > 0}
             <span class="count" data-palette="running" data-testid="menu-running" aria-label={trn(runningCount, '{n} program running', '{n} programs running')}>{runningCount}</span>
           {/if}
         </button>
@@ -163,7 +165,7 @@
 
     <div class="slot">
     {#if waiting > 0 && app.screen !== 'approvals' && app.screen !== 'status'}
-      <div class="band raised reach" role="status" data-palette="approval" data-testid="approval-band">
+      <div class="band raised reach" data-palette="approval" data-testid="approval-band">
         <Glyph name="needs-approval" size={20} />
         <p>
           <span class="strong">{trn(waiting, 'A request needs your answer.', '{n} requests need your answer.', { n: String(waiting) })}</span>
@@ -173,33 +175,11 @@
       </div>
     {/if}
 
-    {#if app.mode === 'bypass'}
-      <div class="band raised reach" role="status" data-palette="running" data-testid="bypass-band">
-        <Glyph name="running" size={20} />
-        <p>
-          <span class="strong">{tr('Bypass is on: every change runs without asking.')}</span>
-          <span class="muted">{tr('It lasts until Galamay quits. File changes can still be undone; commands cannot.')}</span>
-        </p>
-        <button type="button" class="btn btn-ink" data-testid="bypass-off" disabled={app.busy.has('mode')} onclick={() => void app.setMode('manual')}
-          >{tr('Back to Manual')}</button
-        >
-      </div>
-    {:else if app.bypassEnded}
-      <div class="band raised reach" role="status" data-palette="paused" data-testid="bypass-ended">
-        <Glyph name="paused" size={20} />
-        <p>
-          <span class="strong">{tr('The approval mode is back to Manual.')}</span>
-          <span class="muted">{tr('Bypass was on when Galamay last quit, and it lasts only until then.')}</span>
-        </p>
-        <button type="button" class="text-btn" data-testid="bypass-ended-dismiss" onclick={() => void app.dismissBypassEnded()}>{tr('Dismiss')}</button>
-      </div>
-    {/if}
-
     <main class="page" bind:this={page} onscroll={(e) => (scrolled = e.currentTarget.scrollTop)}>
       {#key app.screen}
       <div class="column" class:back>
-        {#if place === 'settings' && app.screen !== 'settings'}
-          <button type="button" class="text-btn up" data-testid="back-to-settings" onclick={() => go('settings')}><span class="left"><Glyph name="expand" size={16} /></span>{` ${tr('Settings')}`}</button>
+        {#if place !== app.screen}
+          <button type="button" class="text-btn up" data-testid="back" onclick={() => go(place)}><span class="left"><Glyph name="expand" size={16} /></span>{` ${placeName(place)}`}</button>
         {/if}
         {#if app.screen === 'status'}
           <StatusScreen {app} {go} />
@@ -219,14 +199,10 @@
           <SkillsScreen {app} />
         {:else if app.screen === 'schedules'}
           <SchedulesScreen {app} />
-        {:else if app.screen === 'sites'}
-          <SitesScreen {app} />
         {:else if app.screen === 'help'}
           <HelpScreen {app} {go} />
         {:else if app.screen === 'about'}
           <AboutScreen {app} />
-        {:else if app.screen === 'look'}
-          <LookScreen {app} />
         {:else}
           <SettingsScreen {app} {go} part={app.screen} />
         {/if}
@@ -295,11 +271,32 @@
     border-right: var(--gm-border-hair) solid var(--gm-line);
   }
 
-  :global(:root[data-text='large']) .rail {
+  .rail.narrow {
+    min-width: 0;
+  }
+
+  .narrow .label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .narrow .count {
+    position: absolute;
+    right: -2px;
+    top: -2px;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 3px;
+  }
+
+  :global(:root[data-text='large']) .rail:not(.narrow) {
     min-width: 232px;
   }
 
-  :global(:root[data-text='larger']) .rail {
+  :global(:root[data-text='larger']) .rail:not(.narrow) {
     min-width: 250px;
   }
 

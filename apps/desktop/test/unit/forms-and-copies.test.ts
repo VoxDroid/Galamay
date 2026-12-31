@@ -6,12 +6,11 @@ import CommandView from '../../src/lib/components/CommandView.svelte';
 import ProcessesScreen from '../../src/screens/ProcessesScreen.svelte';
 import ProcessOutput from '../../src/screens/ProcessOutput.svelte';
 import SchedulesScreen from '../../src/screens/SchedulesScreen.svelte';
-import ServersScreen from '../../src/screens/ServersScreen.svelte';
 import StartFailure from '../../src/screens/StartFailure.svelte';
 import StatusScreen from '../../src/screens/StatusScreen.svelte';
 import StepCard from '../../src/screens/StepCard.svelte';
 import type { ProcessInfo, ScheduleInfo, Snapshot, Unattended } from '../../src/lib/types.ts';
-import { allByTestId, buttonByText, byTestId, chatLabel, click, entry, fakeClipboard, proc, render, row, scope, settle, snapshot, started, status } from './helpers.ts';
+import { buttonByText, byTestId, chatLabel, click, entry, fakeClipboard, proc, render, scope, settle, snapshot, started, status } from './helpers.ts';
 
 const absent = (t: ParentNode, id: string): boolean => t.querySelector(`[data-testid="${id}"]`) === null;
 
@@ -42,7 +41,7 @@ describe('A copy button', () => {
     const s = await started(snapshot({ scopes: [scope()], status: status({ paired_origin: 'chrome-extension://abcdefghijklmnopabcdefghijklmnop', connected: true }) }));
     const { target } = render(StatusScreen, { app: s.app, go: vi.fn() });
     await settle();
-    await press([...byTestId(target, 'try-it').querySelectorAll('.try-actions button')][1] as Element);
+    await press(byTestId(target, 'try-it').querySelector('button') as Element);
     expect(copied).toEqual(['List what is in my folder and tell me what each file is.']);
   });
 
@@ -56,8 +55,11 @@ describe('A copy button', () => {
     await press(byTestId(target, 'output-copy'));
     expect(copied).toEqual(['two\nthree']);
     expect(byTestId(target, 'output-gap').textContent).toBe('The first line is gone.');
-    // Not followed: what comes is added without moving the list.
-    await press(byTestId(target, 'output-follow'));
+    // Scrolled up, so not followed: what comes is added without moving the list.
+    const box = byTestId(target, 'output-lines');
+    Object.defineProperties(box, { scrollHeight: { value: 500 }, clientHeight: { value: 100 } });
+    box.dispatchEvent(new Event('scroll'));
+    await settle();
     const scrolled = vi.spyOn(Element.prototype, 'scrollTo');
     s.app.outputLines = { [p.id]: 4 };
     await settle();
@@ -76,13 +78,12 @@ describe('A process that has ended', () => {
     return { ...s, target, p };
   }
 
-  it('has no process id or log to show when there is none, and asks before it is started again', async () => {
+  it('has no process id or log to show when there is none, and can be started again', async () => {
     const { target, backend } = await opened({ running: false, state: 'ended', exit_code: 0, pid: null, log: null, can_restart: true });
     expect(absent(target, 'process-pid')).toBe(true);
     expect(absent(target, 'process-open-log')).toBe(true);
     await press(byTestId(target, 'process-restart'));
-    expect(byTestId(target, 'process-restart-confirm').textContent).not.toContain('are stopped');
-    expect(backend.restartProcess).not.toHaveBeenCalled();
+    expect(backend.restartProcess).toHaveBeenCalledWith('p1');
   });
 
   it('is not opened again by a restart that answers after its row was closed', async () => {
@@ -90,7 +91,6 @@ describe('A process that has ended', () => {
     let done: () => void = () => undefined;
     backend.restartProcess.mockImplementationOnce(() => new Promise((yes) => (done = () => yes(undefined))));
     await press(byTestId(target, 'process-restart'));
-    await press(byTestId(target, 'process-restart-confirm-yes'));
     await press(target.querySelector('.row-btn') as Element);
     done();
     await settle();
@@ -157,20 +157,6 @@ describe('The form of a scheduled message', () => {
   });
 });
 
-describe('The form of a tool server', () => {
-  it('is a program again when that is chosen back', async () => {
-    const s = await started(snapshot());
-    s.backend.mcpConfig.mockResolvedValue({ servers: [] });
-    const { target } = render(ServersScreen, { app: s.app });
-    await settle();
-    await press(byTestId(target, 'server-add'));
-    await press(byTestId(target, 'server-kind-http'));
-    expect(absent(target, 'server-program')).toBe(true);
-    await press(byTestId(target, 'server-kind-stdio'));
-    expect(absent(target, 'server-program')).toBe(false);
-  });
-});
-
 describe('Starting again after a failed start', () => {
   it('says what else went wrong, which can be put away', async () => {
     const s = await started(snapshot({ engine: { state: 'failed', kind: 'ports', message: 'No port was free.', detail: 'x' } as never, status: null }));
@@ -184,15 +170,3 @@ describe('Starting again after a failed start', () => {
   });
 });
 
-describe('Home with a named pairing', () => {
-  it('shows the name, the browser and the extension version', async () => {
-    const paired = { name: 'Work', paired_at: 0, client: { browser: 'Brave', browser_version: '147', platform: 'Windows' } };
-    const s = await started(snapshot({ history: [row()], scopes: [scope()], status: status({ paired_origin: 'chrome-extension://abcdefghijklmnopabcdefghijklmnop', connected: true, ext_version: '1.2.3', paired: paired as never }) }));
-    const { target } = render(StatusScreen, { app: s.app, go: vi.fn() });
-    await settle();
-    expect(byTestId(target, 'status-paired-with').textContent).toContain('Work');
-    expect(byTestId(target, 'connection-details').textContent).toContain('1.2.3');
-    expect(byTestId(target, 'connection-details').textContent).toContain('Brave');
-    expect(allByTestId(target, 'lately')).toHaveLength(1);
-  });
-});

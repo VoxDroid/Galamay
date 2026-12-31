@@ -80,7 +80,8 @@ export interface Backend {
   stopWatch(id: string): Promise<void>;
   pickFolder(): Promise<string | null>;
   addFolder(path: string, access: Access): Promise<ScopeView>;
-  setFolderAccess(path: string, access: Access): Promise<ScopeView>;
+  /** With `commands`, a change to read and write sets them in the same step. */
+  setFolderAccess(path: string, access: Access, commands?: boolean): Promise<ScopeView>;
   removeFolder(path: string): Promise<ScopeRemoval>;
   /** What removing a folder would change; changes nothing. */
   folderRemoval(path: string): Promise<ScopeRemoval>;
@@ -118,8 +119,20 @@ export interface Backend {
   setLookForUpdates(value: boolean): Promise<void>;
   /** Sets the approval mode; returns the mode in force. */
   setMode(mode: ApprovalMode): Promise<ApprovalMode>;
-  /** The notice that Bypass ended with the last run was seen. */
-  dismissBypassEnded(): Promise<void>;
+  /** Yes to the offer: nothing asks from now on, and commands are on in every folder the AI may write in. Returns the mode in force. */
+  takeOpenDefaults(): Promise<ApprovalMode>;
+  /** No to the offer; it is not made again. */
+  dismissOpenOffer(): Promise<void>;
+  /** What a new copy set up by itself was seen. */
+  dismissFirstSetup(): Promise<void>;
+  /** Stops every task that is open and every program the AI started. */
+  stopAll(): Promise<void>;
+  /** Opens http://localhost:<port> in the default browser, for a port one of the AI's programs listens on. */
+  openPort(port: number): Promise<void>;
+  /** The AI's task list as this task left it. */
+  taskTodo(task: string): Promise<TodoList | null>;
+  /** Which of the ready-made connections' programs are on this computer, by their id. */
+  detectPrograms(): Promise<Record<string, boolean>>;
   /** Quits; unless `confirmed`, the app first asks the window when the AI's processes run. */
   quitApp(confirmed?: boolean): Promise<void>;
   setCommands(path: string, on: boolean): Promise<ScopeView>;
@@ -139,6 +152,8 @@ export interface Backend {
   /** Opens the project's page in the default browser. */
   openProjectPage(): Promise<void>;
   openNewestRelease(): Promise<void>;
+  /** Shows the folder a browser loads the extension from. */
+  openExtensionFolder(): Promise<void>;
   mcpConfig(): Promise<McpConfig>;
   setMcpConfig(config: McpConfig): Promise<void>;
   mcpServers(): Promise<ServerStatus[]>;
@@ -313,7 +328,7 @@ export const tauriBackend: Backend = {
   stopWatch: (id) => call('stop_watch', { id }),
   pickFolder: () => call('pick_folder'),
   addFolder: (path, access) => call('add_folder', { path, access }),
-  setFolderAccess: (path, access) => call('set_folder_access', { path, access }),
+  setFolderAccess: (path, access, commands) => call('set_folder_access', { path, access, commands }),
   removeFolder: (path) => call('remove_folder', { path }),
   folderRemoval: (path) => call('folder_removal', { path }),
   modeWouldRun: (mode) => call('mode_would_run', { mode }),
@@ -339,7 +354,13 @@ export const tauriBackend: Backend = {
   setLookForUpdates: (value) => call('set_look_for_updates', { value }),
   setNotifyWhenHidden: (value) => call('set_notify_when_hidden', { value }),
   setMode: (mode) => call('set_mode', { mode }),
-  dismissBypassEnded: () => call('dismiss_bypass_ended'),
+  takeOpenDefaults: () => call('take_open_defaults'),
+  dismissOpenOffer: () => call('dismiss_open_offer'),
+  dismissFirstSetup: () => call('dismiss_first_setup'),
+  stopAll: () => call('stop_all'),
+  openPort: (port) => call('open_port', { port }),
+  taskTodo: (task) => call('task_todo', { task }),
+  detectPrograms: () => call('detect_programs'),
   quitApp: (confirmed) => call('quit_app', { confirmed: confirmed ?? false }),
   setCommands: (path, on) => call('set_commands', { path, on }),
   processes: () => call('processes'),
@@ -355,6 +376,7 @@ export const tauriBackend: Backend = {
   openProcessLog: (task, step) => call('open_process_log', { task, step }),
   openProjectPage: () => call('open_project_page'),
   openNewestRelease: () => call('open_newest_release'),
+  openExtensionFolder: () => call('open_extension_folder'),
   mcpConfig: () => call('mcp_config'),
   setMcpConfig: (config) => call('set_mcp_config', { config }),
   mcpServers: () => call('mcp_servers'),

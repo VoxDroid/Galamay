@@ -40,7 +40,8 @@ import {
   isFolderMove,
   needsHold,
 } from "../../src/ui/lib/text.ts";
-import ApprovalModeRow from "../../src/ui/components/ApprovalModeRow.svelte";
+import ModeLine from "../../src/ui/components/ModeLine.svelte";
+import InfoView from "../../src/ui/components/InfoView.svelte";
 import CardItem from "../../src/ui/components/CardItem.svelte";
 import TaskPanel from "../../src/ui/components/TaskPanel.svelte";
 
@@ -151,7 +152,7 @@ describe("only stepping down", () => {
   });
 });
 
-describe("the row in the side panel", () => {
+describe("the line in the side panel", () => {
   const row = (
     mode: (typeof APPROVAL_MODES)[number] | null,
     extra: Partial<{
@@ -160,7 +161,7 @@ describe("the row in the side panel", () => {
       canChange: boolean;
     }> = {},
   ): string =>
-    render(ApprovalModeRow, {
+    render(ModeLine, {
       props: {
         mode,
         pending: false,
@@ -171,66 +172,48 @@ describe("the row in the side panel", () => {
       },
     }).body;
 
-  it("says the mode is not known until the app names it, and offers nothing", () => {
-    const html = row(null);
-    expect(html).toContain('data-mode="unknown"');
-    expect(plain(html)).toContain("Approval mode: not known yet");
-    expect(html).not.toContain("mode-lower-");
+  it("says nothing until the app names the mode", () => {
+    expect(row(null)).not.toContain("approval-mode");
+    expect(row(null)).not.toContain("mode-lower-");
   });
 
-  it("names each mode by its plain label with one line saying what it lets through", () => {
+  it("names each mode by its plain label; Help says what each lets through", () => {
+    const help = plain(render(InfoView, { props: { view: "help", onback: () => undefined } }).body);
     for (const mode of APPROVAL_MODES) {
-      const html = row(mode);
-      expect(plain(html)).toContain(`Approval mode: ${MODE_WORDS[mode].name}`);
-      expect(plain(html)).toContain(plain(MODE_WORDS[mode].line));
-      expect(plain(html)).toContain(EVERY_MODE_WORDS);
+      expect(plain(row(mode))).toContain(`Mode: ${MODE_WORDS[mode].name}`);
+      expect(help).toContain(plain(MODE_WORDS[mode].line));
     }
+    expect(help).toContain(EVERY_MODE_WORDS);
     expect(MODE_WORDS.manual.line).toBe(
-      "Asks before every change and every command.",
-    );
-    expect(MODE_WORDS.accept_edits.line).toContain(
-      "copying or moving a single file without replacing one",
+      "Asks before every change and command.",
     );
     expect(MODE_WORDS.bypass.line).toBe(
-      "Nothing asks, commands included, except the clipboard and screenshots. Blocked folders stay blocked, file changes can be undone, commands cannot. Galamay goes back to Manual when it restarts.",
+      "Nothing asks, except the clipboard, screenshots and commands that would wipe a disk or your home folder.",
     );
     expect(MODE_WORDS.accept_edits.line).toBe(
-      "New files and folders, and copying or moving a single file without replacing one, go ahead without asking. Replacing a file goes ahead without asking until the AI has read a file's content in this task. Deleting and moving a folder always ask. After the AI has read a file's content, changes in places where programs run files by themselves (such as .git, .vscode, build and test configuration, scripts) ask too. Commands always ask.",
+      "Most new and replaced files go ahead. Deleting and commands ask.",
     );
     expect(MODE_WORDS.auto.line).toBe(
-      "Creating, copying or moving a single file, and replacing a file go ahead without asking. Deleting and moving a folder go ahead without asking until the AI has read a file's content in this task; then they ask. After the AI has read a file's content, changes in places where programs run files by themselves (such as .git, .vscode, build and test configuration, scripts) ask too. Commands ask, unless one of your rules allows them.",
+      "Most file changes go ahead, deleting too. Commands ask unless a rule allows them.",
     );
     expect(EVERY_MODE_WORDS).toBe(
-      "In every mode, file changes happen only inside folders you granted and can still be undone. Commands run only in folders where you turned them on, are not limited to your granted folders, and cannot be undone.",
+      "Blocked places stay blocked. File changes stay in your folders and can be undone. Commands need a folder with commands on, can reach the whole computer and cannot be undone.",
     );
   });
 
-  it("offers only the modes below the one in force; raising is done in the app", () => {
+  it("has one button, to Manual, while the mode asks less than that; no way up", () => {
     expect(row("manual")).not.toContain("mode-lower-");
-    expect(row("auto").match(/data-testid="mode-lower-[a-z_]+"/g)).toEqual([
-      'data-testid="mode-lower-manual"',
-      'data-testid="mode-lower-accept_edits"',
-    ]);
-    expect(
-      row("bypass").match(/data-testid="mode-lower-[a-z_]+"/g),
-    ).toHaveLength(3);
-    expect(plain(row("manual"))).toContain(
-      "To let Galamay ask less, change the approval mode in the Galamay app.",
-    );
-    expect(plain(row("auto"))).toContain("Switch to Manual");
+    for (const mode of ["accept_edits", "auto", "bypass"] as const) {
+      expect(row(mode).match(/data-testid="mode-lower-[a-z_]+"/g)).toEqual(['data-testid="mode-lower-manual"']);
+      expect(plain(row(mode))).toContain("Ask me first");
+    }
   });
 
-  it("a standing warning while Bypass is on, a quieter one for Auto, none otherwise", () => {
-    expect(row("bypass")).toMatch(
-      /<div(?=[^>]*data-level="bypass")(?=[^>]*data-testid="mode-warning")/,
-    );
-    expect(plain(row("bypass"))).toContain("Bypass is on.");
-    expect(row("auto")).toMatch(/<div(?=[^>]*data-level="auto")(?=[^>]*data-testid="mode-warning")/);
-    expect(row("accept_edits")).not.toContain("mode-warning");
-    expect(row("manual")).not.toContain("mode-warning");
+  it("no warning stands over any mode", () => {
+    for (const mode of APPROVAL_MODES) expect(row(mode)).not.toContain("mode-warning");
   });
 
-  it("the buttons wait for the app: not before its word is trusted, not while a change is on its way", () => {
+  it("the button waits for the app: not before its word is trusted, not while a change is on its way", () => {
     const lowerButton = (html: string): string =>
       /<button[^>]*data-testid="mode-lower-manual"[^>]*>/.exec(html)?.[0] ?? "";
     expect(lowerButton(row("auto", { canChange: false }))).toContain(
@@ -672,6 +655,7 @@ describe("moving a whole folder", () => {
     expect(needsHold([move(false)])).toBe(false);
     expect(canRememberForTask([write, move(false)])).toBe(true);
     expect(canRememberForTask([write, move(true)])).toBe(false);
+    for (const tool of ['git.commit', 'git.worktree_add', 'notes.write']) expect(canRememberForTask([write, { ...write, tool }]), tool).toBe(false);
     expect(
       canRememberForTask([
         write,
@@ -688,9 +672,9 @@ describe("moving a whole folder", () => {
     ]);
   });
 
-  it('"Also allow for this task" has the words the desktop app uses', () => {
+  it('the box that remembers a yes has the words the desktop app uses', () => {
     expect(TASK_REMEMBER_WORDS).toBe(
-      "Also allow for this task: later calls of the same tool that create a new file or folder, or copy or move a single file without replacing one, run without asking until the AI reads a file's content. Deleting, replacing a file and moving a folder still ask.",
+      "Don't ask again for this kind of change in this task, until the AI reads a file",
     );
   });
 });

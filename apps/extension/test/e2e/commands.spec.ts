@@ -78,7 +78,7 @@ test.describe('commands', () => {
     await expect(card).toContainText('Running in the background as p3.');
   });
 
-  test('the processes strip lists the chat\'s commands, their state and a time that goes on; it offers no control', async ({ context, extensionId, engine }) => {
+  test('the processes strip lists the chat\'s commands, their state and a time that goes on; a running one has Stop', async ({ context, extensionId, engine }) => {
     await pair(context, extensionId, engine);
     const { tab } = await openChat(context, engine);
     const panel = await openPanel(context, extensionId, tab);
@@ -102,7 +102,10 @@ test.describe('commands', () => {
     // The running one's time goes on between the app's updates.
     const first = Number(/(\d+) s/.exec((await p3.getByTestId('process-time').textContent()) ?? '')?.[1]);
     await expect.poll(async () => Number(/(\d+) s/.exec((await p3.getByTestId('process-time').textContent()) ?? '')?.[1]), { timeout: 5000 }).toBeGreaterThan(first);
-    await expect(strip.getByRole('button')).toHaveCount(0);
+    // Stop only on the running one; the ended one is folded away.
+    await expect(strip.getByTestId('process-stop')).toHaveCount(1);
+    await p3.getByTestId('process-stop').click();
+    expect((await engine.waitFor('stop_process', (m) => m.tab === tab)).process).toBe('p3');
     // The newest list for the chat replaces it.
     engine.send({ type: 'processes', tab, chat, list: [] });
     await expect(panel.getByTestId('processes')).toHaveCount(0);

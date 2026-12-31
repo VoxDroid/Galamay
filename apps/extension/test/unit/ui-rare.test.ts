@@ -61,6 +61,11 @@ describe('a press that lands as its tab goes', () => {
     ['Stop a task', 'stop', { tabs: [tab()], tasks: [task()] }, 'stop'],
   ])('%s asks nothing of any tab', async (_, id, snap, kind) => {
     const b = await panel(snap);
+    // What is set once is in the settings view.
+    if (id === 'instructions-again') {
+      click('open-settings');
+      await settle();
+    }
     await pressAsTheTabGoes(b, id);
     expect(b.sent().filter((m) => m.k === kind)).toEqual([]);
     expect(one(id)).toBeNull();

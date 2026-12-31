@@ -1,11 +1,14 @@
 //! The app's own small file in the data folder: `desktop-prefs.json`, which
 //! records what closing the window does (`close_window`: ask every time,
-//! keep running in the tray, or quit) and whether Galamay starts in the tray
+//! keep running in the tray, or quit), what a new copy still has to set up
+//! or has set up (`setup_due`, `folder_granted`, `start_chosen`,
+//! `first_setup`), whether it was said once that Galamay goes on in the tray
+//! (`tray_notice_seen`), and whether Galamay starts in the tray
 //! when Windows starts it (`start_in_tray`) and whether it shows a Windows
 //! notification when changes wait for an answer while the window is hidden
-//! (`notify_when_hidden`, on unless turned off), and whether the approval
-//! mode was Bypass (`bypass_on`), so the next start can say that it is back
-//! to Manual, and how the window looks (`look`). The mode itself is the engine's, in `engine-mode.json`.
+//! (`notify_when_hidden`, on unless turned off), whether the offer to work
+//! without asking was answered (`open_offered`), and how the window looks
+//! (`look`). The mode itself is the engine's, in `engine-mode.json`.
 //! Whether Windows starts it at all
 //! is not kept here: that is the Run entry in the user's registry, which
 //! Settings turns on and off.
@@ -36,9 +39,10 @@ pub const OLD_TASKS_FILE: &str = "desktop-tasks.json";
 #[serde(rename_all = "snake_case")]
 pub enum CloseWindow {
     /// Ask each time, with the choice to remember the answer.
-    #[default]
     Ask,
-    /// Hide the window; Galamay keeps running in the tray.
+    /// Hide the window; Galamay keeps running in the tray. What a new copy
+    /// does.
+    #[default]
     Tray,
     /// Quit Galamay.
     Quit,
@@ -111,13 +115,31 @@ pub struct Look {
     pub spacing: Spacing,
 }
 
+/// What Galamay set up by itself when the first browser of a new copy paired,
+/// until the user has seen it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirstSetup {
+    /// The folder it made and granted.
+    pub folder: Option<String>,
+    /// Whether it starts with the computer now, hidden in the tray.
+    pub starts_with_computer: bool,
+}
+
+impl FirstSetup {
+    /// This, unless nothing is left in it to say.
+    pub fn still(self) -> Option<Self> {
+        (self.folder.is_some() || self.starts_with_computer).then_some(self)
+    }
+}
+
 /// User preferences. Fields this version does not know, such as the
 /// `close_notice_seen` that earlier versions wrote, are ignored and dropped
 /// at the next save.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Prefs {
-    /// What closing the window does.
-    #[serde(default)]
+    /// What closing the window does. A file without it is from a copy that
+    /// asked.
+    #[serde(default = "asks")]
     pub close_window: CloseWindow,
     /// When Windows starts Galamay at sign-in, the window stays hidden and
     /// Galamay waits in the tray.
@@ -127,10 +149,18 @@ pub struct Prefs {
     /// changes wait for an answer. On unless turned off.
     #[serde(default = "on")]
     pub notify_when_hidden: bool,
-    /// The approval mode is Bypass. Bypass lasts until Galamay quits, and the
-    /// next start says that the mode is back to Manual.
+    /// What versions before 0.5 wrote while the mode was Bypass. Read once,
+    /// at the first start of this version, and then gone.
+    #[serde(
+        default,
+        rename = "bypass_on",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub old_bypass_on: bool,
+    /// The offer to stop asking was answered, or was never needed: a new
+    /// copy starts that way. Only a copy set up before 0.5 starts without.
     #[serde(default)]
-    pub bypass_on: bool,
+    pub open_offered: bool,
     /// How the window looks.
     #[serde(default)]
     pub look: Look,
@@ -143,6 +173,23 @@ pub struct Prefs {
     /// unless turned off; only a release build can look.
     #[serde(default = "on")]
     pub look_for_updates: bool,
+    /// A new copy whose first browser has not paired yet. Never set for a
+    /// copy that was used before.
+    #[serde(default)]
+    pub setup_due: bool,
+    /// The user granted a folder before that.
+    #[serde(default)]
+    pub folder_granted: bool,
+    /// The user used the switch for starting at sign-in: a new copy leaves it
+    /// as it is.
+    #[serde(default)]
+    pub start_chosen: bool,
+    /// It was said once that Galamay goes on in the tray.
+    #[serde(default)]
+    pub tray_notice_seen: bool,
+    /// What was set up by itself, until the user has seen it.
+    #[serde(default)]
+    pub first_setup: Option<FirstSetup>,
 }
 
 // The type is the field's, which serde asks for.
@@ -155,34 +202,44 @@ const fn on() -> bool {
     true
 }
 
+const fn asks() -> CloseWindow {
+    CloseWindow::Ask
+}
+
 impl Default for Prefs {
     fn default() -> Self {
         Self {
             close_window: CloseWindow::default(),
             start_in_tray: false,
             notify_when_hidden: true,
-            bypass_on: false,
+            old_bypass_on: false,
+            open_offered: false,
             look: Look::default(),
             language: None,
             look_for_updates: true,
+            setup_due: false,
+            folder_granted: false,
+            start_chosen: false,
+            tray_notice_seen: false,
+            first_setup: None,
         }
     }
 }
 
-/// Reads a JSON file. A missing file gives the default; a damaged one is
-/// renamed to `<name>.damaged` and also gives the default.
-fn load<T: DeserializeOwned + Default>(path: &Path) -> T {
+/// Reads a JSON file. `None` when there is none or it cannot be read; a
+/// damaged one is renamed to `<name>.damaged`.
+fn load<T: DeserializeOwned>(path: &Path) -> Option<T> {
     match fs::read(path) {
         Ok(bytes) => match serde_json::from_slice(&bytes) {
-            Ok(v) => v,
+            Ok(v) => Some(v),
             Err(_) => {
                 let mut aside = path.as_os_str().to_owned();
                 aside.push(".damaged");
                 let _ = fs::rename(path, PathBuf::from(aside));
-                T::default()
+                None
             }
         },
-        Err(_) => T::default(),
+        Err(_) => None,
     }
 }
 
@@ -212,6 +269,8 @@ pub struct PrefsFile {
     kept: Prefs,
     /// A change of the values could not be saved.
     unsaved: bool,
+    /// The file was made for a copy that was never used.
+    new_copy: bool,
 }
 
 /// `file` with every value that differs between `before` and `now`, as `now`
@@ -224,7 +283,10 @@ fn with_changes(before: &Prefs, now: &Prefs, file: Prefs) -> Prefs {
             .unwrap_or_default()
     };
     let (before, mut out) = (fields(before), fields(&file));
-    for (name, value) in fields(now) {
+    let now = fields(now);
+    // What is written no more was taken away.
+    out.retain(|name, _| now.contains_key(name) || !before.contains_key(name));
+    for (name, value) in now {
         if before.get(&name) != Some(&value) {
             out.insert(name, value);
         }
@@ -237,12 +299,19 @@ impl PrefsFile {
     pub fn open(dir: &Path) -> Self {
         let path = dir.join(PREFS_FILE);
         let first = !path.exists();
-        let prefs: Prefs = load(&path);
+        let read: Option<Prefs> = load(&path);
+        // A file that is there and cannot be read may have said to ask.
+        let lost = !first && read.is_none();
+        let mut prefs = read.unwrap_or_default();
+        if lost {
+            prefs.close_window = CloseWindow::Ask;
+        }
         let mut p = Self {
             kept: prefs.clone(),
             prefs,
             path,
             unsaved: false,
+            new_copy: false,
         };
         if first {
             // Versions before there were languages wrote this file only once
@@ -250,7 +319,14 @@ impl PrefsFile {
             // installation. Saved now, as the engine is about to make one.
             if dir.join("journal.db").exists() {
                 p.prefs.language = english();
+                p.prefs.close_window = CloseWindow::Ask;
+            } else {
+                p.new_copy = true;
+                p.prefs.setup_due = true;
+                p.prefs.open_offered = true;
             }
+            // The engine makes the data folder only after this.
+            let _ = fs::create_dir_all(dir);
             p.save();
             // Nothing the user set.
             p.unsaved = false;
@@ -259,10 +335,33 @@ impl PrefsFile {
         p
     }
 
+    /// A new copy where no tray shows goes on asking before it hides.
+    pub fn ask_in_a_new_copy(&mut self) {
+        if self.new_copy {
+            self.prefs.close_window = CloseWindow::Ask;
+            self.save();
+        }
+    }
+
+    /// Writes the file where there is none yet: the data folder could not be
+    /// made, or written to, when a new copy first tried.
+    pub fn write_if_missing(&mut self) {
+        if !self.path.exists() && save(&self.path, &self.prefs).is_ok() {
+            self.kept = self.prefs.clone();
+            self.unsaved = false;
+        }
+    }
+
     /// Reads the file again. A change the user made that could not be saved
     /// holds until Galamay quits, so it is put into what the file has, which
     /// may be more than could be read before.
     pub fn look_again(&mut self, dir: &Path) {
+        // With no file there is nothing to read, and what is known of a new
+        // copy must not be lost because its journal is there now.
+        if !self.path.exists() {
+            self.write_if_missing();
+            return;
+        }
         let mut again = Self::open(dir);
         if self.unsaved {
             again.prefs = with_changes(&self.kept, &self.prefs, again.prefs);
@@ -282,6 +381,10 @@ impl PrefsFile {
 }
 
 #[cfg(test)]
+#[path = "store_setup_tests.rs"]
+mod setup_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -298,17 +401,17 @@ mod tests {
         fs::create_dir(&file).unwrap();
         let mut p = PrefsFile::open(d.path());
         assert!(!p.prefs.start_in_tray);
-        p.prefs.close_window = CloseWindow::Tray;
+        p.prefs.close_window = CloseWindow::Quit;
         assert!(!p.save());
         // Still not: the change holds.
         p.look_again(d.path());
-        assert_eq!(p.prefs.close_window, CloseWindow::Tray);
+        assert_eq!(p.prefs.close_window, CloseWindow::Quit);
         // The user repaired it.
         fs::remove_dir(&file).unwrap();
         fs::rename(&away, &file).unwrap();
         p.look_again(d.path());
         for p in [p, PrefsFile::open(d.path())] {
-            assert_eq!(p.prefs.close_window, CloseWindow::Tray);
+            assert_eq!(p.prefs.close_window, CloseWindow::Quit);
             assert!(p.prefs.start_in_tray);
             assert_eq!(p.prefs.language.as_deref(), Some("de"));
         }
@@ -349,7 +452,12 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         fs::write(d.path().join(PREFS_FILE), b"{not json").unwrap();
         let p = PrefsFile::open(d.path());
-        assert_eq!(p.prefs.close_window, CloseWindow::Ask);
+        // What it had chosen for closing is not known, so it asks.
+        let want = Prefs {
+            close_window: CloseWindow::Ask,
+            ..Prefs::default()
+        };
+        assert_eq!(p.prefs, want);
         assert!(d.path().join(format!("{PREFS_FILE}.damaged")).exists());
     }
 
@@ -380,10 +488,23 @@ mod tests {
     }
 
     #[test]
+    fn a_new_installation_is_recorded_before_its_data_folder_is_made() {
+        let d = tempfile::tempdir().unwrap();
+        let data = d.path().join("app").join("engine");
+        assert!(PrefsFile::open(&data).prefs.open_offered);
+        // The engine makes its journal there, and the next start reads the
+        // same installation.
+        fs::write(data.join("journal.db"), b"").unwrap();
+        let p = PrefsFile::open(&data);
+        assert!(p.prefs.open_offered);
+        assert_eq!(p.prefs.language, None);
+    }
+
+    #[test]
     fn prefs_round_trip() {
         let d = tempfile::tempdir().unwrap();
         let mut p = PrefsFile::open(d.path());
-        assert_eq!(p.prefs.close_window, CloseWindow::Ask);
+        assert_eq!(p.prefs.close_window, CloseWindow::Tray);
         for choice in [CloseWindow::Tray, CloseWindow::Quit, CloseWindow::Ask] {
             p.prefs.close_window = choice;
             assert!(p.save());
@@ -393,7 +514,7 @@ mod tests {
         assert!(p.save());
         assert_eq!(
             fs::read_to_string(d.path().join(PREFS_FILE)).unwrap(),
-            r#"{"close_window":"tray","start_in_tray":false,"notify_when_hidden":true,"bypass_on":false,"look":{"style":"lively","text":"medium","theme":"system","spacing":"roomy"},"language":null,"look_for_updates":true}"#
+            r#"{"close_window":"tray","start_in_tray":false,"notify_when_hidden":true,"open_offered":true,"look":{"style":"lively","text":"medium","theme":"system","spacing":"roomy"},"language":null,"look_for_updates":true,"setup_due":true,"folder_granted":false,"start_chosen":false,"tray_notice_seen":false,"first_setup":null}"#
         );
         p.prefs.start_in_tray = true;
         assert!(p.save());

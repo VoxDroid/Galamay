@@ -1,16 +1,20 @@
 <script lang="ts">
-  // Start pairing, show the six-digit code large with the time left, cancel;
-  // unpair with a confirmation. While paired: which browser it is, the
-  // extension's version, when it paired and last connected, and a name the
-  // user can give the pairing. The browser's words come from the extension,
-  // so they are shown as text only.
+  // Settings, Browser: the connection in one line, pairing with the six-digit
+  // code, a name for the pairing, changing to another browser, unpairing and
+  // the chat sites. The rest about the connection is folded. The browser's
+  // words come from the extension, so they are shown as text only.
   import { AppFailure } from '../lib/backend.ts';
-  import type { AppState } from '../lib/state.svelte.ts';
+  import type { AppState, Screen } from '../lib/state.svelte.ts';
   import Glyph from '../lib/components/Glyph.svelte';
   import Confirm from '../lib/components/Confirm.svelte';
   import Alert from '../lib/components/Alert.svelte';
+  import { older } from '../lib/version.ts';
+  import ExtensionFolder from '../lib/components/ExtensionFolder.svelte';
   import SafeText from '../lib/components/SafeText.svelte';
   import CopyButton from '../lib/components/CopyButton.svelte';
+  import PathText from '../lib/components/PathText.svelte';
+  import SelfCheck from '../lib/components/SelfCheck.svelte';
+  import SitesScreen from './SitesScreen.svelte';
   import { refocus } from '../lib/focus.ts';
   import { browserText, charCount, codeGroups, countdown, originText, pairingClosedText, whenMs } from '../lib/text.ts';
   import Tr from '../generated/i18n/Tr.svelte';
@@ -25,6 +29,16 @@
   const pairingName = $derived(details?.name ?? null);
   const browser = $derived(browserText(details?.client));
   const extVersion = $derived(details?.ext_version ?? s?.ext_version ?? null);
+  const extOld = $derived(paired !== null && older(extVersion ?? '', app.appVersion));
+  const firefox = $derived(details?.client?.browser === 'firefox');
+  /** The paired browser's name alone, for a sentence. */
+  const browserName = $derived(browserText(details?.client ? { browser: details.client.browser } : null));
+  const other = $derived(s?.other_browser ?? null);
+  /** The self-check leads to where a line can be put right: the sites are further down this page. */
+  function go(to: Screen): void {
+    if (to === 'pairing') document.getElementById('sites-title')?.focus();
+    else app.screen = to;
+  }
 
   let pageError = $state<string | null>(null);
   async function openPage(): Promise<void> {
@@ -127,13 +141,24 @@
     if (r.ok) confirmUnpair = false;
     else if (r.error.code !== 'busy') error = r.error.message;
   }
+
+  let switching = $state(false);
+  let switchButton = $state<HTMLButtonElement | null>(null);
+
+  /** One browser at a time: the paired one is dropped, then a code is shown for the other. */
+  async function useOther(): Promise<void> {
+    const r = await app.unpair();
+    if (!r.ok) {
+      if (r.error.code !== 'busy') error = r.error.message;
+      return;
+    }
+    switching = false;
+    await start();
+  }
 </script>
 
 <section aria-labelledby="pairing-title" class="screen">
-  <h1 id="pairing-title" class="display d2">{tr('Pairing')}</h1>
-  <p class="lg lead">
-    {tr('Pairing lets the Galamay extension in your browser talk to this app. Only the browser you pair can connect, and only from this computer.')}
-  </p>
+  <h1 id="pairing-title" class="display d2">{tr('Browser')}</h1>
 
   {#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} />{/if}
 
@@ -144,13 +169,15 @@
         <Tr text={'It can be tried again in {time}. The lock lasts longer each time it happens.'}>{#snippet time()}<span class="mono strong">{countdown(lockLeft)}</span>{/snippet}</Tr>
       </p>
       <p class="muted sm">
-        {tr('Several codes in a row were wrong or not finished. If these were your own typing mistakes you can end the lock now. If you do not know where they came from, leave it locked: a program on this computer may be guessing.')}
+        {tr('If these were your own typing mistakes, end the lock. If you do not know where they came from, leave it: a program on this computer may be guessing.')}
       </p>
       <div>
         <button type="button" class="btn btn-outline" data-testid="pairing-unlock" disabled={app.busy.has('pairing')} onclick={unlock}>{tr('End the lock now')}</button>
       </div>
     </div>
   {/if}
+
+  {#if app.extensionProblem !== null}<p class="sm" data-testid="extension-problem">{say(app.extensionProblem)}</p>{/if}
 
   {#if !s}
     <p class="muted">{tr('Galamay is starting.')}</p>
@@ -167,143 +194,202 @@
         <p class="sm" data-testid="pairing-left">
           <Tr text={'Works once, for {time} more.'}>{#snippet time()}<span class="mono strong">{countdown(left)}</span>{/snippet}</Tr>
         </p>
-        <p class="sm muted" data-testid="pairing-tries">
-          {tr('After five tries that were wrong or not finished, the code stops working even if time is left. Then get a new code.')}
-        </p>
+        <p class="sm muted" data-testid="pairing-tries">{tr('After five wrong or unfinished tries the code stops working.')}</p>
       </div>
       <div class="actions">
         <button type="button" class="btn btn-outline" disabled={app.busy.has('pairing')} onclick={cancel}>{tr('Cancel pairing')}</button>
         <button type="button" class="text-btn" disabled={app.busy.has('pairing')} onclick={start}>{tr('Get a new code')}</button>
       </div>
     </div>
-  {:else if paired}
+  {:else}
     {#if app.pairingClosed}
       <!-- A pairing that did not finish leaves the one in force as it was. -->
       <p class="strong" data-testid="pairing-closed" data-cause={app.pairingClosed.cause}>
         <SafeText value={pairingClosedText(app.pairingClosed)} max={300} oneLine />
       </p>
     {/if}
-    <div class="state" data-testid="paired">
-      <p class="lg strong paired"><Glyph name="connected" size={20} /> {tr('Paired')}</p>
-      <p>
-        {app.justPaired ? tr('Your browser is now paired with Galamay.') : tr('This app is paired with the Galamay extension')}
-        <span class="mono untrusted-path faint sm">{originText(paired)}</span>
-      </p>
-      <p class="muted">
-        {s.connected ? tr('It is connected right now.') : tr('It is not connected right now. It connects by itself while the browser is open.')}
-      </p>
-    </div>
-    <dl class="facts" data-testid="pairing-facts">
-      <div>
-        <dt class="muted">{tr('Name')}</dt>
-        <dd data-testid="pairing-name">
-          {#if renaming}
-            <form class="rename" novalidate onsubmit={saveName}>
-              <label class="sm" for="pairing-name-input">{tr('A name for this pairing, at most {NAME_MAX} characters, such as Work laptop', { NAME_MAX })}</label>
-              <input
-                id="pairing-name-input"
-                type="text"
-                autocomplete="off"
-                spellcheck="false"
-                data-testid="pairing-name-input"
-                bind:this={nameInput}
-                bind:value={nameDraft}
-              />
-              <span class="rename-actions">
-                <button type="submit" class="btn btn-ink" data-testid="pairing-name-save" disabled={nameBusy}>{tr('Save name')}</button>
-                <button type="button" class="btn btn-outline" data-testid="pairing-name-cancel" disabled={nameBusy} onclick={cancelRename}>{tr('Cancel')}</button>
-              </span>
-            </form>
+    {#if paired}
+      <div class="state" data-testid="paired">
+        {#if s.connected}
+          <p class="lg strong line on" data-testid="browser-line">
+            <Glyph name="connected" size={20} />
+            {app.justPaired ? tr('Your browser is now paired with Galamay.') : browserName ? tr('Connected to {browser}.', { browser: browserName }) : tr('Connected.')}
+          </p>
+        {:else}
+          <p class="lg strong line off" data-testid="browser-line">
+            <Glyph name="disconnected" size={20} />
+            {browserName ? tr('Paired with {browser}, not connected.', { browser: browserName }) : tr('Paired, not connected.')}
+          </p>
+          <p class="muted sm">{tr('It connects by itself while the browser is open.')}</p>
+        {/if}
+        {#if other}
+          <p data-testid="other-browser">
+            {other === 'firefox'
+              ? tr('Firefox tried to connect. Galamay works with one browser at a time.')
+              : tr('A Chrome, Edge or Brave browser tried to connect. Galamay works with one browser at a time.')}
+          </p>
+        {/if}
+      </div>
+
+      <div class="name" data-testid="pairing-name">
+        {#if renaming}
+          <form class="rename" novalidate onsubmit={saveName}>
+            <label class="sm" for="pairing-name-input">{tr('A name for this pairing, at most {NAME_MAX} characters, such as Work laptop', { NAME_MAX })}</label>
+            <input id="pairing-name-input" type="text" autocomplete="off" spellcheck="false" data-testid="pairing-name-input" bind:this={nameInput} bind:value={nameDraft} />
+            <span class="actions">
+              <button type="submit" class="btn btn-ink" data-testid="pairing-name-save" disabled={nameBusy}>{tr('Save name')}</button>
+              <button type="button" class="btn btn-outline" data-testid="pairing-name-cancel" disabled={nameBusy} onclick={cancelRename}>{tr('Cancel')}</button>
+            </span>
+          </form>
+        {:else}
+          <span class="muted">{tr('Name')}</span>
+          {#if pairingName}
+            <span class="strong" data-testid="pairing-name-value"><SafeText value={pairingName} max={60} oneLine /></span>
           {:else}
-            {#if pairingName}
-              <span class="strong" data-testid="pairing-name-value"><SafeText value={pairingName} max={60} oneLine /></span>
-            {:else}
-              <span class="muted" data-testid="pairing-name-value">{tr('No name given')}</span>
-            {/if}
-            <button type="button" class="text-btn sm" data-testid="pairing-rename" bind:this={renameButton} disabled={nameBusy} onclick={startRename}
-              >{pairingName ? tr('Rename') : tr('Give it a name')}</button
-            >
-            {#if pairingName}
-              <button type="button" class="text-btn sm" data-testid="pairing-name-clear" disabled={nameBusy} onclick={() => void clearName()}>{tr('Clear name')}</button>
-            {/if}
+            <span class="muted" data-testid="pairing-name-value">{tr('No name given')}</span>
           {/if}
-          {#if nameError}<Alert kind="failed" text={say(nameError)} ondismiss={() => (nameError = null)} testid="pairing-name-error" />{/if}
-        </dd>
+          <button type="button" class="text-btn sm" data-testid="pairing-rename" bind:this={renameButton} disabled={nameBusy} onclick={startRename}
+            >{pairingName ? tr('Rename') : tr('Give it a name')}</button
+          >
+          {#if pairingName}
+            <button type="button" class="text-btn sm" data-testid="pairing-name-clear" disabled={nameBusy} onclick={() => void clearName()}>{tr('Clear name')}</button>
+          {/if}
+        {/if}
+        {#if nameError}<Alert kind="failed" text={say(nameError)} ondismiss={() => (nameError = null)} testid="pairing-name-error" />{/if}
       </div>
-      <div>
-        <dt class="muted">{tr('Browser')}</dt>
-        <dd data-testid="pairing-browser">
-          {#if browser}{browser}{:else}<span class="muted">{tr('The extension has not said which browser it runs in.')}</span>{/if}
-        </dd>
-      </div>
-      <div>
-        <dt class="muted">{tr('Extension version')}</dt>
-        <dd data-testid="pairing-ext-version">
-          {#if extVersion}<SafeText value={extVersion} max={40} oneLine />{:else}<span class="muted">{tr('Not known until it connects')}</span>{/if}
-        </dd>
-      </div>
-      <div>
-        <dt class="muted">{tr('Paired')}</dt>
-        <dd data-testid="pairing-paired-at">
-          {#if details && details.paired_at > 0}{whenMs(details.paired_at)}{:else}<span class="muted">{tr('Not recorded: it paired before Galamay kept the time')}</span>{/if}
-        </dd>
-      </div>
-      <div>
-        <dt class="muted">{tr('Last connected')}</dt>
-        <dd data-testid="pairing-last-connected">
-          {#if details?.last_connected_at}{whenMs(details.last_connected_at)}{:else}<span class="muted">{tr('Not since it paired')}</span>{/if}
-        </dd>
-      </div>
-    </dl>
-    {#if confirmUnpair}
-      <Confirm
-        question={tr('Unpair this browser?')}
-        confirmLabel={tr('Unpair')}
-        cancelLabel={tr('Keep paired')}
-        busy={app.busy.has('unpair')}
-        testid="unpair-confirm"
-        onconfirm={unpair}
-        oncancel={() => {
-          confirmUnpair = false;
-          refocus(() => unpairButton);
-        }}
-      >
-        {tr('The extension stops working with Galamay at once, and anything waiting for an answer in the browser is cancelled. To use it again, pair it again with a new code. Your granted folders and history stay as they are.')}
-      </Confirm>
+
+      {#if confirmUnpair}
+        <Confirm
+          question={tr('Unpair this browser?')}
+          confirmLabel={tr('Unpair')}
+          cancelLabel={tr('Keep paired')}
+          busy={app.busy.has('unpair')}
+          testid="unpair-confirm"
+          onconfirm={unpair}
+          oncancel={() => {
+            confirmUnpair = false;
+            refocus(() => unpairButton);
+          }}
+        >
+          {tr('The extension stops working with Galamay at once, and what waits for an answer in the browser is cancelled. Folders and history stay.')}
+        </Confirm>
+      {:else if switching}
+        <Confirm
+          question={tr('Use another browser?')}
+          confirmLabel={tr('Unpair and show a code')}
+          cancelLabel={tr('Keep paired')}
+          busy={app.busy.has('unpair')}
+          testid="switch-confirm"
+          onconfirm={() => void useOther()}
+          oncancel={() => {
+            switching = false;
+            refocus(() => switchButton);
+          }}
+        >
+          {browserName
+            ? tr('{browser} is unpaired: it stops working with Galamay at once, and what waits for an answer there is cancelled. Folders and history stay.', { browser: browserName })
+            : tr('The paired browser is unpaired: it stops working with Galamay at once, and what waits for an answer there is cancelled. Folders and history stay.')}
+        </Confirm>
+      {:else}
+        <div class="actions">
+          <button type="button" class="btn btn-outline" data-testid="use-other-browser" bind:this={switchButton} onclick={() => (switching = true)}>{tr('Use the other browser')}</button>
+          <button type="button" class="btn btn-outline" data-testid="unpair" bind:this={unpairButton} onclick={() => (confirmUnpair = true)}>{tr('Unpair')}</button>
+        </div>
+      {/if}
     {:else}
+      <div class="state">
+        <p class="lg strong line off" data-testid="browser-line">
+          <Glyph name="disconnected" size={20} />
+          {app.pairingClosed ? tr('No browser is paired. Start pairing again to get a new code.') : tr('No browser is paired.')}
+        </p>
+        {#if app.extensionFolder !== null}
+          <ExtensionFolder {app} folder={app.extensionFolder} />
+        {/if}
+        <ol class="how" start={app.extensionFolder === null ? 1 : 4}>
+          {#if app.extensionFolder === null}
+          <li>
+            <Tr text="Install the Galamay extension in Chrome or Edge: download the file for Chrome and Edge from Releases on the <link>project page</link>, unpack it into a folder that stays, then on the browser's extensions page turn on developer mode, choose Load unpacked and pick that folder.">
+              {#snippet link(words)}<button type="button" class="text-btn inline" data-testid="pairing-project-page" onclick={() => void openPage()}>{words}</button>{/snippet}
+            </Tr>
+          </li>
+          {/if}
+          <li>{tr('Press Start pairing. A six-digit code appears here.')}</li>
+          <li>{tr('In the browser, open the Galamay side panel, choose Pair with the app and type the code.')}</li>
+        </ol>
+        {#if pageError}<Alert kind="failed" text={say(pageError)} ondismiss={() => (pageError = null)} testid="pairing-page-error" />{/if}
+      </div>
       <div>
-        <button type="button" class="btn btn-outline" data-testid="unpair" bind:this={unpairButton} onclick={() => (confirmUnpair = true)}>{tr('Unpair')}</button>
+        <button type="button" class="btn btn-ink" data-testid="start-pairing" disabled={app.busy.has('pairing') || (lockLeft !== null && lockLeft > 0)} onclick={start}
+          ><Glyph name="pair" size={16} /> {tr('Start pairing')}</button
+        >
       </div>
     {/if}
-  {:else}
-    <div class="state">
-      {#if app.pairingClosed}
-        <p class="strong" data-testid="pairing-closed" data-cause={app.pairingClosed.cause}>
-          <SafeText value={pairingClosedText(app.pairingClosed)} max={300} oneLine />
-        </p>
-        <p class="muted">{tr('Start pairing again to get a new code.')}</p>
-      {:else}
-        <p>{tr('No browser is paired.')}</p>
-      {/if}
-      <ol class="how muted">
-        <li>
-          <Tr text="Install the Galamay extension in Chrome or Edge: under Releases on the <link>project page</link>, download the file for Chrome and Edge and unpack it into a folder that stays. On the browser's extensions page, turn on developer mode, choose Load unpacked and pick that folder.">
-            {#snippet link(words)}<button type="button" class="text-btn inline" data-testid="pairing-project-page" onclick={() => void openPage()}>{words}</button>{/snippet}
-          </Tr>
-        </li>
-        <li>{tr('Press Start pairing. A six-digit code appears here.')}</li>
-        <li>
-          {tr('In the browser, open the Galamay side panel, choose Pair with the app, and type the code on the page that opens. It works once, for two minutes and at most five tries.')}
-        </li>
-      </ol>
-      {#if pageError}<Alert kind="failed" text={say(pageError)} ondismiss={() => (pageError = null)} testid="pairing-page-error" />{/if}
-    </div>
-    <div>
-      <button type="button" class="btn btn-ink" data-testid="start-pairing" disabled={app.busy.has('pairing') || (lockLeft !== null && lockLeft > 0)} onclick={start}
-        ><Glyph name="pair" size={16} /> {tr('Start pairing')}</button
-      >
-    </div>
   {/if}
+
+  {#if extOld && (firefox || app.extensionFolder === null)}
+    <div data-testid="extension-get">
+      {#if firefox}<p class="sm">{tr('Firefox: open the .xpi file with Firefox and press Add.')}</p>{/if}
+      <button type="button" class="btn btn-outline" onclick={() => void openPage()}>{tr('Get the extension')}</button>
+    </div>
+  {:else if paired && app.extensionFolder !== null}
+    <details class="more" data-testid="extension-load" open={extOld}>
+      <summary class="strong">{tr('Load the extension from the app’s folder')}</summary>
+      <p class="sm muted">{tr('For an extension loaded from a downloaded folder: remove it first. The new one has another id, so pair again. It starts in every chat: set Only when I ask, or switched-off sites, again.')}</p>
+      <ExtensionFolder {app} folder={app.extensionFolder} />
+    </details>
+  {/if}
+
+  {#if s}
+    <details class="more" data-testid="connection-details">
+      <summary class="strong">{tr('Connection details')}</summary>
+      <dl class="facts" data-testid="pairing-facts">
+        {#if paired}
+          <div>
+            <dt class="muted">{tr('Extension')}</dt>
+            <dd><span class="mono untrusted-path">{originText(paired)}</span></dd>
+          </div>
+          <div>
+            <dt class="muted">{tr('Browser')}</dt>
+            <dd data-testid="pairing-browser">
+              {#if browser}{browser}{:else}<span class="muted">{tr('The extension has not said which browser it runs in.')}</span>{/if}
+            </dd>
+          </div>
+          <div>
+            <dt class="muted">{tr('Extension version')}</dt>
+            <dd data-testid="pairing-ext-version">
+              {#if extVersion}<SafeText value={extVersion} max={40} oneLine />{:else}<span class="muted">{tr('Not known until it connects')}</span>{/if}
+            </dd>
+          </div>
+          <div>
+            <dt class="muted">{tr('Paired')}</dt>
+            <dd data-testid="pairing-paired-at">
+              {#if details && details.paired_at > 0}{whenMs(details.paired_at)}{:else}<span class="muted">{tr('Not recorded: it paired before Galamay kept the time')}</span>{/if}
+            </dd>
+          </div>
+          <div>
+            <dt class="muted">{tr('Last connected')}</dt>
+            <dd data-testid="pairing-last-connected">
+              {#if details?.last_connected_at}{whenMs(details.last_connected_at)}{:else}<span class="muted">{tr('Not since it paired')}</span>{/if}
+            </dd>
+          </div>
+        {/if}
+        <div>
+          <dt class="muted">{tr('Port')}</dt>
+          <dd>
+            <span class="mono" data-testid="port">{s.port}</span>
+            <span class="muted sm">{tr('The extension looks for Galamay on ports 47615 to 47624 on this computer only.')}</span>
+          </dd>
+        </div>
+        <div>
+          <dt class="muted">{tr('Data folder')}</dt>
+          <dd><PathText value={app.dataDir} raw /></dd>
+        </div>
+      </dl>
+      <SelfCheck {app} {go} without={['extension']} />
+    </details>
+  {/if}
+
+  <SitesScreen {app} />
 </section>
 
 <style>
@@ -315,12 +401,7 @@
 
   .screen {
     display: grid;
-    gap: var(--gm-space-5);
-  }
-
-  .lead {
-    max-width: 760px;
-    color: var(--gm-text-muted);
+    gap: var(--gm-space-4);
   }
 
   .code-panel {
@@ -370,19 +451,70 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: var(--gm-space-4);
+    gap: var(--gm-space-3);
   }
 
   .state {
     display: grid;
-    gap: var(--gm-space-3);
+    gap: var(--gm-space-2);
     max-width: 760px;
   }
 
-  .facts {
-    margin: 0;
+  .line {
+    display: flex;
+    align-items: center;
+    gap: var(--gm-space-3);
+  }
+
+  .line.on {
+    color: var(--gm-status-done-fg);
+  }
+
+  .line.off :global(svg) {
+    color: var(--gm-text-muted);
+  }
+
+  .name {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: var(--gm-space-3);
+    row-gap: var(--gm-space-2);
+    max-width: 760px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .rename {
+    display: grid;
+    gap: var(--gm-space-2);
+    width: 100%;
+    max-width: 420px;
+  }
+
+  .more {
     display: grid;
     max-width: 760px;
+  }
+
+  .more > summary {
+    width: fit-content;
+    min-height: var(--gm-hit-min);
+    display: flex;
+    align-items: center;
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .more > summary:focus-visible {
+    outline: var(--gm-border-key) solid var(--gm-keyline);
+    outline-offset: var(--gm-focus-offset);
+  }
+
+  .facts {
+    margin: 0 0 var(--gm-space-4);
+    display: grid;
     border-top: var(--gm-border-hair) solid var(--gm-line);
   }
 
@@ -390,7 +522,7 @@
     display: grid;
     grid-template-columns: 160px minmax(0, 1fr);
     gap: var(--gm-space-4);
-    padding: var(--gm-space-3) 0;
+    padding: var(--gm-space-2) 0;
     border-bottom: var(--gm-border-hair) solid var(--gm-line);
   }
 
@@ -407,26 +539,6 @@
     row-gap: var(--gm-space-2);
     min-width: 0;
     overflow-wrap: anywhere;
-  }
-
-  .rename {
-    display: grid;
-    gap: var(--gm-space-2);
-    width: 100%;
-    max-width: 420px;
-  }
-
-  .rename-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--gm-space-3);
-  }
-
-  .paired {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--gm-space-3);
-    color: var(--gm-status-done-fg);
   }
 
   .how {

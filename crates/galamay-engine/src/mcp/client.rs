@@ -462,7 +462,12 @@ impl Client {
                         // The answer comes on the event stream.
                         Ok(()) if lock(&h.endpoint).is_some() => return,
                         Ok(()) => "the server ended its answer without a result".to_string(),
-                        Err(e) => e,
+                        Err(e) => {
+                            if e.lost {
+                                let _ = notes.send(Note::Closed(e.why.clone()));
+                            }
+                            e.why
+                        }
                     };
                     if let Some(tx) = lock(&waiting).open.remove(&id) {
                         let _ = tx.send(Err(why));
@@ -821,9 +826,11 @@ fn with_token(headers: &HeaderList, token: Option<&str>) -> HeaderList {
 fn refusal(status: u16) -> &'static str {
     match status {
         401 => {
-            " (the server asks you to sign in, or refused the token; see Tool servers in Galamay's settings)"
+            " (the server asks you to sign in, or refused the token; see the Tools page in Galamay)"
         }
-        403 => " (the server refused the credentials; check the headers in Galamay's settings)",
+        403 => {
+            " (the server refused the credentials; check its token on the Tools page in Galamay, or remove it and add it again)"
+        }
         _ => "",
     }
 }
@@ -1132,6 +1139,26 @@ fn built(
         .map_err(|e| format!("the request could not be built ({e})"))
 }
 
+/// Why a request failed, in words, and whether the server was not reached at
+/// all: then it is no longer connected.
+#[derive(Debug)]
+struct Failed {
+    why: String,
+    lost: bool,
+}
+
+impl From<String> for Failed {
+    fn from(why: String) -> Self {
+        Failed { why, lost: false }
+    }
+}
+
+impl From<Failed> for String {
+    fn from(f: Failed) -> Self {
+        f.why
+    }
+}
+
 impl Http {
     fn new(
         url: &str,
@@ -1188,12 +1215,12 @@ impl Http {
     async fn authorized(
         &self,
         request: impl Fn(Option<&str>) -> Result<hyper::Request<Full<Bytes>>, String>,
-    ) -> Result<hyper::Response<hyper::body::Incoming>, String> {
+    ) -> Result<hyper::Response<hyper::body::Incoming>, Failed> {
         let send = |req: Result<hyper::Request<Full<Bytes>>, String>| async {
-            self.client
-                .request(req?)
-                .await
-                .map_err(|e| format!("the server could not be reached ({e})"))
+            self.client.request(req?).await.map_err(|e| Failed {
+                why: format!("the server could not be reached ({e})"),
+                lost: true,
+            })
         };
         let token = self.auth.bearer().await;
         let mut resp = send(request(token.as_deref())).await;
@@ -1216,20 +1243,25 @@ impl Http {
 
     /// Posts one message. A server that was restarted no longer knows the
     /// session (404): another one is started and the message posted again.
-    async fn send(&self, msg: &Value) -> Result<hyper::Response<hyper::body::Incoming>, String> {
+    async fn send(&self, msg: &Value) -> Result<hyper::Response<hyper::body::Incoming>, Failed> {
         let had = lock(&self.session).clone();
         let resp = self.send_once(msg).await?;
         let Some(had) = had.filter(|_| resp.status() == hyper::StatusCode::NOT_FOUND) else {
-            return answered(resp);
+            return Ok(answered(resp)?);
         };
-        self.renew(&had)
-            .await
-            .map_err(|e| format!("the server ended the session and gave no other one ({e})"))?;
-        answered(self.send_once(msg).await?)
+        self.renew(&had).await.map_err(|e| Failed {
+            why: format!(
+                "the server ended the session and gave no other one ({})",
+                e.why
+            ),
+            lost: e.lost,
+        })?;
+        let again = self.send_once(msg).await;
+        again.and_then(|resp| answered(resp).map_err(Failed::from))
     }
 
     /// Starts another session in place of `old`, unless that is done.
-    async fn renew(&self, old: &hyper::header::HeaderValue) -> Result<(), String> {
+    async fn renew(&self, old: &hyper::header::HeaderValue) -> Result<(), Failed> {
         let _one = self.renewing.lock().await;
         {
             let mut session = lock(&self.session);
@@ -1246,7 +1278,7 @@ impl Http {
         started
     }
 
-    async fn initialize_again(&self) -> Result<(), String> {
+    async fn initialize_again(&self) -> Result<(), Failed> {
         let who = lock(&self.hello).clone();
         let hello = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": who});
         let resp = answered(self.send_once(&hello).await?)?;
@@ -1261,13 +1293,14 @@ impl Http {
         // The wait was answered or failed just above.
         rx.await.unwrap_or(Err("channel closed".to_string()))?;
         let ready = json!({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}});
-        answered(self.send_once(&ready).await?).map(drop)
+        answered(self.send_once(&ready).await?)?;
+        Ok(())
     }
 
     async fn send_once(
         &self,
         msg: &Value,
-    ) -> Result<hyper::Response<hyper::body::Incoming>, String> {
+    ) -> Result<hyper::Response<hyper::body::Incoming>, Failed> {
         let resp = self.authorized(|token| self.build(msg, token)).await?;
         if let Some(s) = resp.headers().get("mcp-session-id") {
             if s.len() <= 256 && s.to_str().is_ok() {
@@ -1296,7 +1329,7 @@ impl Http {
         waiting: &Waiting,
         outbox: &mpsc::UnboundedSender<Value>,
         notes: &mpsc::UnboundedSender<Note>,
-    ) -> Result<(), String> {
+    ) -> Result<(), Failed> {
         let before = lock(&self.session).clone();
         let resp = self.send(msg).await?;
         if before.is_some() && *lock(&self.session) != before {
@@ -1306,7 +1339,8 @@ impl Http {
         if lock(&self.endpoint).is_some() {
             return Ok(());
         }
-        self.read_answer(resp, msg, waiting, outbox, notes).await
+        self.read_answer(resp, msg, waiting, outbox, notes).await?;
+        Ok(())
     }
 
     /// Reads every message of the answer to `msg`.

@@ -17,7 +17,6 @@ const GERMAN = {
   done: 'fertig',
   Show: 'Zeigen',
   'Show {words}': '{words} zeigen',
-  'Galamay: {n} results': ['Galamay: {n} Ergebnis', 'Galamay: {n} Ergebnisse'],
 };
 
 const RESULTS = ['[galamay results]', '[result id=c1 tool=- status=ok]', 'a.png', '[/result]', '[/galamay results]'].join('\n');
@@ -95,12 +94,12 @@ describe("Galamay's own text in the chat", () => {
     const chip = host === null ? undefined : roots.get(host);
     const word = (): string | null | undefined => chip?.querySelector('.word')?.textContent;
     const button = chip?.querySelector('button.toggle');
-    expect(word()).toBe('Galamay: 1 Ergebnis, fertig');
+    expect(word()).toBe('fertig');
     expect(button?.textContent).toBe('Zeigen');
-    expect(button?.getAttribute('aria-label')).toBe('Galamay: 1 Ergebnis, fertig zeigen');
+    expect(button?.getAttribute('aria-label')).toBe('fertig zeigen');
     setLanguage('en', {});
     a.redraw();
-    expect(word()).toBe('Galamay: 1 result, done');
+    expect(word()).toBe('done');
     expect(button?.textContent).toBe('Show');
   });
 });

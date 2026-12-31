@@ -1,5 +1,5 @@
 <script lang="ts">
-  // The Auto allow-list, in Safety settings: the rules that let one program,
+  // The Auto allow-list, on Settings, Permissions: the rules that let one program,
   // with chosen arguments, run in Auto mode without asking. Only this screen
   // and the approval of a command make a rule; nothing the AI sends can.
   import type { AppState } from '../lib/state.svelte.ts';
@@ -43,7 +43,6 @@
 </script>
 
 <section class="rules" data-testid="command-rules">
-  <h2 class="display d1 sub">{RULE_WORDS.heading}</h2>
   <p class="muted explain" data-testid="rules-intro">{RULE_WORDS.intro}</p>
 
   {#if app.commandRules.length === 0}
@@ -66,8 +65,9 @@
     </ul>
   {/if}
 
+  <details class="adding" data-testid="rule-adding">
+    <summary class="strong">{tr('Add a rule')}</summary>
   <form class="card form" novalidate onsubmit={add} data-testid="rule-form">
-    <h3 class="strong">{tr('Add a rule')}</h3>
     <label>{tr('Program')} <input type="text" bind:value={program} data-testid="rule-program" autocomplete="off" disabled={!ready} /></label>
     <p class="sm muted" data-testid="rule-name-help">{RULE_WORDS.nameHelp()}</p>
     <fieldset class="scope">
@@ -86,6 +86,7 @@
       <button type="submit" class="btn btn-ink" data-testid="rule-add" disabled={busy || !ready || program.trim() === ''}>{tr('Add rule')}</button>
     </div>
   </form>
+  </details>
   {#if error}<Alert kind="failed" text={say(error)} ondismiss={() => (error = null)} testid="rules-error" />{/if}
 </section>
 
@@ -98,6 +99,21 @@
 
   .explain {
     margin: 0;
+  }
+
+  summary {
+    width: fit-content;
+    min-height: var(--gm-hit-min);
+    display: flex;
+    align-items: center;
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  summary:focus-visible {
+    outline: var(--gm-border-key) solid var(--gm-keyline);
+    outline-offset: var(--gm-focus-offset);
   }
 
   .list {

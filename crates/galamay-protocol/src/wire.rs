@@ -380,6 +380,12 @@ pub const MAX_PROCESS_COMMAND_CHARS: usize = 256;
 /// Longest `state` of a `processes` entry, in characters.
 pub const MAX_PROCESS_STATE_CHARS: usize = 200;
 
+/// Most items of a task's list in `task_state`.
+pub const MAX_TODO_ITEMS: usize = 50;
+
+/// Longest `text` of one item of that list, in characters.
+pub const MAX_TODO_TEXT_CHARS: usize = 300;
+
 /// Most lines in a call preview's `content` (section 3, `CallPreview`).
 pub const MAX_CONTENT_LINES: usize = 200;
 
@@ -619,6 +625,51 @@ pub struct ProcessEntry {
     pub started_at: i64,
     /// How long it has run or ran, in milliseconds, when this was sent.
     pub running_ms: u64,
+    /// How it ended; absent while it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<ProcessEnd>,
+}
+
+/// How a process ended, for what a UI paints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProcessEnd {
+    /// It exited with code 0.
+    Ok,
+    /// It exited with another code, was ended by a signal, could not start,
+    /// or wrote more than it may.
+    Failed,
+    /// Somebody stopped it: the user, the AI, a time limit, the end of its
+    /// task or Galamay.
+    Stopped,
+}
+
+/// The AI's task list of one task, as `task_state` carries it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskTodo {
+    /// The items, in the AI's order.
+    pub items: Vec<TaskTodoItem>,
+}
+
+/// One item of a [`TaskTodo`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskTodoItem {
+    /// What to do: the AI's words.
+    pub text: String,
+    /// Where it stands.
+    pub status: TodoStatus,
+}
+
+/// Where an item of the task list stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TodoStatus {
+    /// Not started.
+    Todo,
+    /// Being done.
+    Doing,
+    /// Done.
+    Done,
 }
 
 /// What a call preview shows of the text a call writes (section 3,
@@ -1598,6 +1649,9 @@ pub struct UndoFailure {
     pub path: String,
     /// Why, in plain language.
     pub reason: String,
+    /// What a command or another program did: it stays, and is no failure.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept: bool,
 }
 
 /// Largest length of a `chat` value, in characters (section 3, `chat_ready`).
@@ -2266,6 +2320,14 @@ pub enum ExtensionMessage {
         /// The call, as on its card.
         call_id: String,
     },
+    /// The user stopped one process of the chat in `tab` (section 3,
+    /// `stop_process`).
+    StopProcess {
+        /// Tab id.
+        tab: TabId,
+        /// The process id, as in `processes`.
+        process: String,
+    },
     /// Undo a task, or one step of it.
     Undo {
         /// Task id.
@@ -2340,6 +2402,11 @@ pub enum EngineMessage {
         app_version: String,
         /// How the engine's system writes paths, for display only.
         path_style: PathStyle,
+        /// The version of the browser extension in the app's own folder, when
+        /// it has one, so that a copy loaded from there can tell that loading
+        /// itself again brings it up to date.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        extension_version: Option<String>,
     },
     /// Ends what the engine sends right after `welcome` (section 3, "After
     /// welcome"): a `task_state` for every task it mentions, with the cards
@@ -2448,6 +2515,10 @@ pub enum EngineMessage {
         /// changes, with the same `state`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         activity: Option<Activity>,
+        /// The task's list, sent after each write of it and when the task is
+        /// told again after `welcome`. Absent: what was last sent holds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        todo: Option<TaskTodo>,
     },
     /// Result of `undo`.
     UndoReport {
@@ -2623,6 +2694,7 @@ impl WireMessage for ExtensionMessage {
         "decision",
         "stop",
         "stop_call",
+        "stop_process",
         "resume",
         "undo",
         "get_attachment",
@@ -2651,6 +2723,7 @@ impl WireMessage for ExtensionMessage {
             Self::Decision { .. } => "decision",
             Self::Stop { .. } => "stop",
             Self::StopCall { .. } => "stop_call",
+            Self::StopProcess { .. } => "stop_process",
             Self::Resume { .. } => "resume",
             Self::Undo { .. } => "undo",
             Self::GetAttachment { .. } => "get_attachment",
@@ -2722,6 +2795,12 @@ impl WireMessage for ExtensionMessage {
                 }
             }
             Self::ChatTitle { title, .. } => title_text(title),
+            Self::StopProcess { process, .. } => {
+                if process.is_empty() {
+                    return Err("a process id is empty".into());
+                }
+                within("a process id", process, MAX_PROCESS_ID_CHARS)
+            }
             Self::ChatPage { model: Some(m), .. } => label_text("`model`", m, MAX_CHAT_MODEL_CHARS),
             Self::Sites { sites } => {
                 if sites.len() > MAX_SITES {
@@ -2835,10 +2914,26 @@ impl WireMessage for EngineMessage {
                 Ok(())
             }
             Self::TaskState {
-                reason, activity, ..
+                reason,
+                activity,
+                todo,
+                ..
             } => {
                 if let Some(r) = reason {
                     within("a `task_state` reason", r, MAX_NOTE_CHARS)?;
+                }
+                if let Some(list) = todo {
+                    if list.items.len() > MAX_TODO_ITEMS {
+                        return Err(format!(
+                            "`task_state` lists more than {MAX_TODO_ITEMS} items"
+                        ));
+                    }
+                    for i in &list.items {
+                        if i.text.is_empty() {
+                            return Err("a task list item `text` is empty".into());
+                        }
+                        within("a task list item `text`", &i.text, MAX_TODO_TEXT_CHARS)?;
+                    }
                 }
                 match activity {
                     Some(a) => within("a `task_state` activity", &a.text, MAX_ACTIVITY_CHARS),
@@ -3436,6 +3531,7 @@ mod tests {
                     re: MessageId::new("p1").unwrap(),
                     app_version: "1".into(),
                     path_style: style,
+                    extension_version: None,
                 }
             );
             assert_eq!(style.as_str(), name);
@@ -4096,6 +4192,7 @@ mod tests {
                 reason: None,
                 by_user: false,
                 activity: None,
+                todo: None,
             },
         );
         let value: Value = serde_json::from_str(&encode(&env).unwrap()).unwrap();

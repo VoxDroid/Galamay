@@ -5,6 +5,12 @@
 //! started (a program, under a job object that ends it with Galamay) or
 //! reached (streamable HTTP), its tools are listed, and the node plans every
 //! call to them: one approval per call unless the user allowed that tool.
+//!
+//! A server that could not be reached, or whose connection ended, is tried
+//! again by itself: after 5 seconds, after 30, and then every 5 minutes for
+//! an address. A program is tried three times, and after that when one of
+//! its tools is called or the user asks. A server that is off, blocked or
+//! waiting for a sign-in is never tried by itself.
 
 pub(crate) mod client;
 pub mod config;
@@ -13,7 +19,7 @@ pub(crate) mod oauth;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use galamay_node::ExternalTool;
@@ -42,13 +48,20 @@ const EXTRAS_SECS: u64 = 5;
 /// Longest text of one result, in characters.
 pub(crate) const RESULT_CHARS: usize = 8_000;
 
+/// How long after a failure a server is tried again, the first, the second
+/// and every later time. A program is tried this often and no more.
+const RETRY_SECS: [u64; 3] = [5, 30, 300];
+/// A connection that held this long counts as good: the next failure is
+/// tried again from the start.
+const STEADY_SECS: u64 = 60;
+
 /// The reason a server that answered 401 shows.
 const NEEDS_SIGN_IN: &str = "the server asks you to sign in, or refused the token (HTTP 401)";
 
 /// What the AI is told about a server that asks for a sign-in.
 fn sign_in_sentence(server: &str) -> String {
     format!(
-        "the server {server} asks for a sign-in. Only the user can do that: in Galamay, open Tool servers and press Sign in."
+        "the server {server} asks for a sign-in. Only the user can do that: in Galamay, open Tools and press Sign in."
     )
 }
 
@@ -80,8 +93,12 @@ pub struct ServerTool {
     pub allow: bool,
     /// The server says it only reads.
     pub read_only: bool,
-    /// The server says it may destroy something.
+    /// It may destroy something: it does not only read, and the server did
+    /// not say that it destroys nothing.
     pub destructive: bool,
+    /// The server itself says it may destroy something. Only this is told
+    /// to people as the server's words.
+    pub says_destructive: bool,
     #[serde(skip)]
     params: Vec<ParamSpec>,
     /// Other than [`Method::Tool`] for the tools Galamay adds for a
@@ -134,6 +151,54 @@ struct Live {
     /// Goes up with every connection, so a late answer of an older one is
     /// dropped.
     generation: u64,
+    /// The retries begun since a connection last held.
+    retries: usize,
+    /// Since when the connection holds.
+    since: Option<Instant>,
+    /// When it was last tried, and whether that attempt still runs.
+    tried: Option<Instant>,
+    trying: bool,
+}
+
+/// Why a server is connected.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Why {
+    /// The user asked, or the settings changed: the state says "connecting".
+    Asked,
+    /// By itself, after a failure: it stays "failed" until it works.
+    Again,
+}
+
+/// Whether a server is connected at all: switched on and not blocked.
+fn usable(s: &ServerConfig) -> bool {
+    s.enabled && s.rule != ServerRule::Block
+}
+
+/// Marks a new attempt on a server's entry and ends what it held. Gives the
+/// attempt's number.
+fn begin(l: &mut Live, s: &ServerConfig, why: Why) -> u64 {
+    l.generation += 1;
+    l.client = None;
+    l.notes = None;
+    l.auth = None;
+    l.since = None;
+    l.tools.clear();
+    l.skipped.clear();
+    l.hello = ServerHello::default();
+    l.tried = Some(Instant::now());
+    l.trying = usable(s);
+    if why == Why::Asked {
+        l.retries = 0;
+        l.error = None;
+        l.state = if s.rule == ServerRule::Block {
+            "blocked"
+        } else if s.enabled {
+            "connecting"
+        } else {
+            "off"
+        };
+    }
+    l.generation
 }
 
 /// How long the manager waits for a server.
@@ -145,6 +210,10 @@ struct Limits {
     start: Duration,
     /// To say whether it has resources or prompts.
     extras: Duration,
+    /// Before a failed server is tried again.
+    retries: [Duration; 3],
+    /// After which a connection that held counts as good.
+    steady: Duration,
 }
 
 impl Default for Limits {
@@ -153,9 +222,14 @@ impl Default for Limits {
             connect: Duration::from_secs(CONNECT_SECS),
             start: Duration::from_secs(START_SECS),
             extras: Duration::from_secs(EXTRAS_SECS),
+            retries: RETRY_SECS.map(Duration::from_secs),
+            steady: Duration::from_secs(STEADY_SECS),
         }
     }
 }
+
+/// Gives the `PATH` a server program is started with.
+pub(crate) type ServerPath = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
 struct Inner {
     limits: Limits,
@@ -166,6 +240,8 @@ struct Inner {
     live: Mutex<HashMap<String, Live>>,
     changed: mpsc::UnboundedSender<()>,
     signins: SignIns,
+    /// The `PATH` a server program is started with, when the node can tell.
+    path: ServerPath,
     /// The latest progress each running call's server reported, by token.
     progress: Mutex<HashMap<String, galamay_protocol::wire::CardProgress>>,
     /// The file of the servers could not be read at the start, so what it
@@ -329,6 +405,7 @@ fn take_tools(
         let hint = |k: &str| hints.and_then(|h| h.get(k)).and_then(Value::as_bool);
         let read_only = hint("readOnlyHint").unwrap_or(false);
         let destructive = !read_only && hint("destructiveHint").unwrap_or(true);
+        let says_destructive = !read_only && hint("destructiveHint") == Some(true);
         let setting = server.tool(name);
         let spec = ToolSpec {
             name: call_name.clone(),
@@ -344,6 +421,7 @@ fn take_tools(
             allow: setting.allow,
             read_only,
             destructive,
+            says_destructive,
             params,
             method: Method::Tool,
         });
@@ -411,6 +489,7 @@ fn add_extras(server: &ServerConfig, resources: bool, prompts: bool, tools: &mut
             allow: setting.allow,
             read_only: true,
             destructive: false,
+            says_destructive: false,
             params,
             method,
         });
@@ -677,13 +756,25 @@ fn result_output(server: &str, tool: &str, r: &Value, offset: usize, mask: bool)
 
 impl Mcp {
     /// Loads the configuration and connects every enabled server. A change
-    /// in the tools the AI can call is signalled on `changed`.
+    /// in the tools the AI can call is signalled on `changed`; a server
+    /// program is started with the `PATH` that `path` gives.
+    pub(crate) fn open_on(
+        dir: &std::path::Path,
+        app_version: &str,
+        changed: mpsc::UnboundedSender<()>,
+        path: ServerPath,
+    ) -> (Mcp, Option<String>) {
+        Mcp::open_with(dir, app_version, changed, Limits::default(), path)
+    }
+
+    /// [`Mcp::open_on`] with Galamay's own `PATH`.
+    #[cfg(test)]
     pub(crate) fn open(
         dir: &std::path::Path,
         app_version: &str,
         changed: mpsc::UnboundedSender<()>,
     ) -> (Mcp, Option<String>) {
-        Mcp::open_with(dir, app_version, changed, Limits::default())
+        Mcp::open_on(dir, app_version, changed, Arc::new(|| None))
     }
 
     fn open_with(
@@ -691,6 +782,7 @@ impl Mcp {
         app_version: &str,
         changed: mpsc::UnboundedSender<()>,
         limits: Limits,
+        path: ServerPath,
     ) -> (Mcp, Option<String>) {
         let (config, warning) = McpConfig::load(dir);
         let (signins, signin_warning) = SignIns::open(
@@ -719,6 +811,7 @@ impl Mcp {
                 live: Mutex::new(HashMap::new()),
                 changed,
                 signins,
+                path,
                 progress: Mutex::new(HashMap::new()),
                 unread: AtomicBool::new(unread),
             }),
@@ -778,13 +871,21 @@ impl Mcp {
 
     /// Connects `name` again, as "Try again" in the desktop app does.
     pub(crate) fn reconnect(&self, name: &str) -> Result<(), String> {
-        let s = self
-            .config()
-            .servers
-            .into_iter()
-            .find(|s| s.name == name)
-            .ok_or_else(|| format!("No server is named {name}."))?;
-        self.connect(&s);
+        let (s, generation) = {
+            // Read under the lock of the connections, so a change to the
+            // settings comes wholly before this or wholly after it.
+            let mut live = lock(&self.inner.live);
+            let s = self
+                .config()
+                .servers
+                .into_iter()
+                .find(|s| s.name == name)
+                .ok_or_else(|| format!("No server is named {name}."))?;
+            let generation = begin(live.entry(s.name.clone()).or_default(), &s, Why::Asked);
+            (s, generation)
+        };
+        self.signal();
+        self.run(&s, generation, Why::Asked);
         Ok(())
     }
 
@@ -794,33 +895,25 @@ impl Mcp {
 
     /// Ends any connection of `s` and, when it is enabled, starts a new one.
     fn connect(&self, s: &ServerConfig) {
-        let generation = {
-            let mut live = lock(&self.inner.live);
-            let l = live.entry(s.name.clone()).or_default();
-            l.generation += 1;
-            l.client = None;
-            l.notes = None;
-            l.auth = None;
-            l.tools.clear();
-            l.skipped.clear();
-            l.error = None;
-            l.hello = ServerHello::default();
-            l.state = if s.rule == ServerRule::Block {
-                "blocked"
-            } else if s.enabled {
-                "connecting"
-            } else {
-                "off"
-            };
-            l.generation
-        };
+        let generation = begin(
+            lock(&self.inner.live).entry(s.name.clone()).or_default(),
+            s,
+            Why::Asked,
+        );
         self.signal();
-        if !s.enabled || s.rule == ServerRule::Block {
+        self.run(s, generation, Why::Asked);
+    }
+
+    /// The attempt that [`begin`] announced, when the server is one that is
+    /// connected at all.
+    fn run(&self, s: &ServerConfig, generation: u64, why: Why) {
+        if !usable(s) {
             return;
         }
         let me = self.clone();
-        let s = s.clone();
+        let mut s = s.clone();
         self.inner.handle.spawn(async move {
+            me.give_path(&mut s).await;
             let (notes_tx, notes_rx) = mpsc::unbounded_channel();
             let auth = match address_of(&s.transport) {
                 Some(url) => me.inner.signins.auth(&s.name, url),
@@ -857,9 +950,12 @@ impl Mcp {
                 let Some(l) = live.get_mut(&s.name).filter(|l| l.generation == generation) else {
                     return;
                 };
+                l.trying = false;
                 match got {
                     Ok((client, hello, tools, skipped)) => {
                         l.state = "ready";
+                        l.error = None;
+                        l.since = Some(Instant::now());
                         l.challenge.clear();
                         l.auth = Some(auth);
                         l.client = Some(client);
@@ -880,7 +976,13 @@ impl Mcp {
                                 l.error = Some(e);
                             }
                         }
-                        me.signal();
+                        // A retry that failed again changes nothing to show.
+                        let news = why == Why::Asked || l.state != "failed";
+                        drop(live);
+                        if news {
+                            me.signal();
+                        }
+                        me.retry_later(&s.name, generation);
                         return;
                     }
                 }
@@ -888,6 +990,114 @@ impl Mcp {
             me.signal();
             me.watch(s.name.clone(), generation, notes_rx).await;
         });
+    }
+
+    /// Adds the `PATH` to the variables of a server program, unless the user
+    /// set one for it.
+    async fn give_path(&self, s: &mut ServerConfig) {
+        let config::Transport::Stdio { env, .. } = &mut s.transport else {
+            return;
+        };
+        if env.keys().any(|k| k.eq_ignore_ascii_case("PATH")) {
+            return;
+        }
+        let path = self.inner.path.clone();
+        if let Ok(Some(path)) = tokio::task::spawn_blocking(move || path()).await {
+            env.insert("PATH".to_owned(), path);
+        }
+    }
+
+    /// Sets the time for the next try of a server that failed. Nothing is
+    /// set for one that is in another state, and nothing more for a program
+    /// that had its tries.
+    fn retry_later(&self, name: &str, generation: u64) {
+        let program = self
+            .config()
+            .servers
+            .iter()
+            .any(|s| s.name == name && matches!(s.transport, config::Transport::Stdio { .. }));
+        let wait = {
+            let mut live = lock(&self.inner.live);
+            let Some(l) = live
+                .get_mut(name)
+                .filter(|l| l.generation == generation && l.state == "failed")
+            else {
+                return;
+            };
+            let waits = &self.inner.limits.retries;
+            if program && l.retries >= waits.len() {
+                return;
+            }
+            let wait = waits[l.retries.min(waits.len() - 1)];
+            l.retries += 1;
+            wait
+        };
+        // Held weakly: a wait does not keep the servers alive.
+        let inner = Arc::downgrade(&self.inner);
+        let name = name.to_owned();
+        self.inner.handle.spawn(async move {
+            tokio::time::sleep(wait).await;
+            if let Some(inner) = inner.upgrade() {
+                Mcp { inner }.try_again(&name, Some(generation));
+            }
+        });
+    }
+
+    /// Tries a failed server again without a word to the user. With
+    /// `generation`, only if nothing happened to it since.
+    fn try_again(&self, name: &str, generation: Option<u64>) {
+        let (s, next) = {
+            // One lock from the look at the settings to the new attempt, so a
+            // server switched off or removed meanwhile is not started, and no
+            // entry is made for one that is gone.
+            let mut live = lock(&self.inner.live);
+            let Some(s) = self
+                .config()
+                .servers
+                .into_iter()
+                .find(|s| s.name == name && usable(s))
+            else {
+                return;
+            };
+            let Some(l) = live.get_mut(name).filter(|l| {
+                l.state == "failed"
+                    && match generation {
+                        Some(g) => l.generation == g,
+                        // Not while an attempt runs, and not call after call.
+                        None => {
+                            !l.trying
+                                && l.tried
+                                    .is_none_or(|t| t.elapsed() >= self.inner.limits.retries[0])
+                        }
+                    }
+            }) else {
+                return;
+            };
+            let next = begin(l, &s, Why::Again);
+            (s, next)
+        };
+        // Trying again changes nothing to show until it works.
+        self.run(&s, next, Why::Again);
+    }
+
+    /// The AI calls `tool`: when it belongs to a server that failed, that
+    /// server is tried again now.
+    pub(crate) fn wanted(&self, tool: &str) {
+        let server = tool
+            .strip_prefix(SERVER_TOOL_PREFIX)
+            .and_then(|rest| rest.split_once('.'));
+        if let Some((server, _)) = server {
+            self.try_again(server, None);
+        }
+    }
+
+    /// The servers that could not be reached, for the node.
+    pub(crate) fn failed_servers(&self) -> Vec<String> {
+        let live = lock(&self.inner.live);
+        live.iter()
+            .filter(|(_, l)| l.state == "failed")
+            .map(|(name, _)| name.clone())
+            .collect()
     }
 
     /// Follows what a server says on its own: a changed tool list is read
@@ -953,8 +1163,16 @@ impl Mcp {
                         l.client = None;
                         l.notes = None;
                         l.tools.clear();
+                        // A program that ends as soon as it is up is not
+                        // started over and over.
+                        if l.since
+                            .is_some_and(|t| t.elapsed() >= self.inner.limits.steady)
+                        {
+                            l.retries = 0;
+                        }
                     }
                     self.signal();
+                    self.retry_later(&name, generation);
                     return;
                 }
             }
@@ -1025,7 +1243,7 @@ impl Mcp {
                     allow: t.allow,
                     server_allow: s.rule == ServerRule::Allow,
                     read_only: t.read_only,
-                    destructive: t.destructive,
+                    destructive: t.says_destructive,
                 });
             }
         }
@@ -1084,7 +1302,7 @@ impl Mcp {
         let known = config.servers.iter().find(|s| s.name == server);
         if known.is_some_and(|s| s.rule == ServerRule::Block) {
             return CallOutput::failed(format!(
-                "Nothing was sent: the user blocked the server {server} in Galamay's settings."
+                "Nothing was sent: the user blocked the server {server} on the Tools page in Galamay."
             ));
         }
         let secs = known.map_or(config::DEFAULT_CALL_SECS, |s| s.call_secs);
@@ -1588,3 +1806,5 @@ mod tests {
 
 #[cfg(test)]
 mod rest_tests;
+#[cfg(test)]
+mod retry_tests;

@@ -14,12 +14,15 @@
  *   `moz-extension://<uuid>`, where the uuid is made for each install and is
  *   not `runtime.id` (that is the add-on id). So the origin is read from
  *   the extension's own address, never built from the id.
+ * - Opening the side panel from a click on the page. Chrome can
+ *   (`sidePanel.open`, with the click); Firefox opens its sidebar only from
+ *   its own button.
  * - Site access. In Firefox the sites in `host_permissions` are optional:
  *   the user can leave them out or take them back, and the content script
  *   does not run on a site that is not allowed. The side panel shows what
  *   is missing and asks for it from a click (`permissions.request` needs
- *   one). In Chrome the content script's match patterns are enough and the
- *   manifest has no `host_permissions`, so nothing is ever missing.
+ *   one). Chrome grants them with the install (the same sites the content
+ *   script runs on), so nothing is ever missing.
  *
  * The functions look the browser up each time they are called, so the module
  * can be loaded anywhere (a test, a page without `chrome`) and is checked
@@ -30,11 +33,12 @@
 export interface ExtensionApi {
   runtime?: {
     getURL(path: string): string;
-    getManifest(): { host_permissions?: string[] | undefined };
+    getManifest(): { host_permissions?: string[] | undefined; side_panel?: unknown };
   };
   sidePanel?: {
     setOptions(options: { tabId: number; path: string; enabled: boolean }): Promise<unknown>;
     setPanelBehavior(behavior: { openPanelOnActionClick: boolean }): Promise<unknown>;
+    open?(options: { tabId: number }): Promise<unknown>;
   };
   sidebarAction?: {
     toggle?(): Promise<unknown>;
@@ -68,7 +72,15 @@ export interface BrowserApi {
   openPanelFromToolbar(): void;
   /** Background: the side panel may be opened for this chat tab, with its address. Firefox has one sidebar, so nothing to do. */
   enablePanelFor(tab: number, path: string): void;
-  /** The sites the manifest asks for as host permissions: none in Chrome, the chat sites in Firefox. */
+  /**
+   * Background, at once from the message of a click in the tab: opens its side
+   * panel. Firefox opens its sidebar only from its own button, so nothing to do.
+   */
+  openPanel(tab: number | undefined): void;
+  /**
+   * The sites the user may have to allow: none in Chrome, where they are given
+   * with the install; the chat sites in Firefox, where they are optional.
+   */
   hostOrigins(): string[];
   /** Of those, the ones the user has not allowed (or took back). */
   missingHostOrigins(): Promise<string[]>;
@@ -98,7 +110,10 @@ export function createBrowserApi(g: ExtensionGlobals = globalThis as ExtensionGl
   };
   const hostOrigins = (): string[] => {
     try {
-      return (ext().runtime?.getManifest().host_permissions ?? []).filter((o) => /^https?:\/\//.test(o));
+      const manifest = ext().runtime?.getManifest();
+      // Chrome's manifest names them too (the panel reads a chat tab's address), but grants them at install.
+      if (manifest?.side_panel !== undefined) return [];
+      return (manifest?.host_permissions ?? []).filter((o) => /^https?:\/\//.test(o));
     } catch {
       return [];
     }
@@ -128,6 +143,11 @@ export function createBrowserApi(g: ExtensionGlobals = globalThis as ExtensionGl
       const e = ext();
       if (kind() === 'firefox') return;
       void e.sidePanel?.setOptions({ tabId: tab, path, enabled: true }).catch(noop);
+    },
+    openPanel(tab) {
+      const e = ext();
+      if (tab === undefined || kind() === 'firefox') return;
+      void e.sidePanel?.open?.({ tabId: tab }).catch(noop);
     },
     hostOrigins,
     async missingHostOrigins() {

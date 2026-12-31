@@ -143,12 +143,23 @@ fn a_chat_is_named_by_its_title_its_site_or_neither() {
     assert_eq!(chat_name(&label), "a chat");
 }
 
+fn typed(chat: &str, words: &str) -> Typed {
+    Typed {
+        tab: 9,
+        chat: chat.into(),
+        words: words.into(),
+        was: None,
+    }
+}
+
 /// The echoes of control clients are remembered, the newest thirty-two.
 #[tokio::test]
 async fn only_the_newest_control_texts_are_known_as_echoes() {
     let mut r = Rig::ready();
     for n in 0..=OTHERS_MAX {
-        r.core.auto.sent_for_another(&format!("text {n}"));
+        r.core
+            .auto
+            .sent_for_another(typed("chat1", &format!("text {n}")));
     }
     let mark = |r: &mut Rig| {
         r.core
@@ -462,12 +473,12 @@ async fn what_is_on_its_way_follows_a_renamed_chat() {
 #[tokio::test]
 async fn many_ends_that_cannot_be_told_are_counted() {
     let mut r = away();
-    r.core
-        .set_mode(ApprovalMode::Bypass, ModeSource::App, None)
-        .unwrap();
     for n in 1..=12 {
         ended(&mut r, n, "gone");
     }
+    // No tab shows the chat, and they waited too long.
+    r.clock
+        .advance(Duration::from_millis(u64::try_from(WAIT_MS).unwrap()));
     r.emitted();
     assert_eq!(tell(&mut r, "gone"), None);
     let told = notices(&mut r);

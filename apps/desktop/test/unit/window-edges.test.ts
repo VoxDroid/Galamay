@@ -60,11 +60,11 @@ describe('The window', () => {
     };
     expect(key({ key: '0', ctrlKey: true })).toBe(false);
     expect(key({ key: 'a', ctrlKey: true })).toBe(false);
-    for (const init of [{ key: '3' }, { key: '3', ctrlKey: true, altKey: true }, { key: '3', ctrlKey: true, shiftKey: true }, { key: '3', ctrlKey: true, metaKey: true }]) {
+    for (const init of [{ key: '4' }, { key: '4', ctrlKey: true, altKey: true }, { key: '4', ctrlKey: true, shiftKey: true }, { key: '4', ctrlKey: true, metaKey: true }]) {
       expect(key(init)).toBe(false);
     }
     expect(app.screen).toBe('status');
-    expect(key({ key: '3', ctrlKey: true })).toBe(true);
+    expect(key({ key: '4', ctrlKey: true })).toBe(true);
     expect(app.screen).toBe('folders');
   });
 
@@ -181,9 +181,8 @@ describe('The question before quitting', () => {
   it('says how many stop when only some are left running', async () => {
     const { target } = await asked([proc({ detached: true }), proc({ id: 'p2', task: 't2' })]);
     const text = byTestId(target, 'quit-running').textContent.replace(/\s+/g, ' ');
-    expect(text).toContain('2 processes started by the AI are still running.');
-    expect(text).toContain('Quitting Galamay stops 1 of them.');
-    expect(text).toContain('1 background process is left running');
+    expect(text).toContain('Quitting stops 1 program the AI started.');
+    expect(text).toContain('1 program keeps running');
   });
 });
 

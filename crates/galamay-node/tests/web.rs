@@ -243,6 +243,34 @@ fn secrets_in_headers_and_addresses_are_masked_in_the_preview_and_the_journal() 
     }
 }
 
+/// Reading a page changed nothing, so an undo has nothing to say of it. What
+/// a request to a server did stays, and is no failure of the undo.
+#[test]
+fn an_undo_passes_a_read_page_over_and_says_that_a_request_stays() {
+    let env = Env::new();
+    env.node.set_web_policy(policy(false, &[], &[])).unwrap();
+    let approvals = [galamay_node::Approval::allow_once("c1".to_owned())];
+    for (tool, args) in [
+        ("web.fetch", json!({"url": "https://example.com/"})),
+        (
+            "http.request",
+            json!({"method": "POST", "url": "https://example.com/"}),
+        ),
+    ] {
+        plan_one(&env, tool, args.clone());
+        let r = req("c1", tool, args);
+        let (outcome, start) = env.node.execute_external("t1", &r, &approvals).unwrap();
+        let start = start.unwrap_or_else(|| panic!("{tool}: {}", outcome.body));
+        env.node.external_ended("t1", start.step, true, "").unwrap();
+    }
+    env.node.record_note("t1", "note", "Read it.").unwrap();
+    let report = env.node.undo("t1", None).unwrap();
+    assert_eq!(report.restored, 0);
+    assert_eq!(report.failed.len(), 1, "{:?}", report.failed);
+    assert!(report.failed[0].kept);
+    assert!(report.failed[0].reason.contains("request on galamay.web"));
+}
+
 #[test]
 fn the_plain_run_path_cannot_make_a_web_call() {
     let env = Env::new();

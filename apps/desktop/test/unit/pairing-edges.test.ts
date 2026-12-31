@@ -153,3 +153,27 @@ describe('The project page', () => {
     expect(absent(target, 'pairing-page-error')).toBe(true);
   });
 });
+
+describe('An extension older than the app', () => {
+  const at = async (folder: string | null, browser?: string) => {
+    const s = await started(
+      snapshot({ app_version: '1.2.0', extension_folder: folder, status: status({ paired: browser ? { ...details, client: { browser } } : details }) }),
+    );
+    const { target } = render(PairingScreen, { app: s.app });
+    await settle();
+    return { ...s, target };
+  };
+
+  it('opens the steps for the app\u2019s folder, or offers the download where there is none', async () => {
+    const chrome = await at('C:/data/browser-extension', 'chrome');
+    expect(byTestId<HTMLDetailsElement>(chrome.target, 'extension-load').open).toBe(true);
+    expect(absent(chrome.target, 'extension-get')).toBe(true);
+    for (const [folder, browser] of [['C:/data/browser-extension', 'firefox'], [null, 'chrome']] as const) {
+      const { target, backend } = await at(folder, browser);
+      expect(absent(target, 'extension-load')).toBe(true);
+      expect(byTestId(target, 'extension-get').textContent.includes('.xpi')).toBe(browser === 'firefox');
+      await press(buttonByText(target, 'Get the extension'));
+      expect(backend.openProjectPage).toHaveBeenCalled();
+    }
+  });
+});

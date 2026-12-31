@@ -11,7 +11,7 @@ import { PROVIDERS } from '#providers';
 import { providerForOrigin, type ProviderSpec } from '../providers/spec.ts';
 import { ChatAdapter } from './adapter.ts';
 import { Engagement } from './engage.ts';
-import { CONTENT_PORT, NOT_IN_USE, PAGE_FILE_HELD, SWITCHED_OFF, notTyped, parseBgToContent, type BgToContent, type ContentToBg } from '../shared/internal.ts';
+import { CONTENT_PORT, NOT_IN_USE, OPEN_PANEL, PAGE_FILE_HELD, SWITCHED_OFF, notTyped, parseBgToContent, type BgToContent, type ContentToBg } from '../shared/internal.ts';
 import { StatusChip } from './chip.ts';
 import { greet } from './greet.ts';
 import { ModelWatch } from './model.ts';
@@ -71,7 +71,24 @@ function run(spec: ProviderSpec): void {
   const titleRules = { noTitle: spec.noTitle, noTitlePattern: spec.noTitlePattern, titleTail: spec.titleTail };
   const titles = new TitleWatch();
   const models = new ModelWatch(Date.now());
-  const chip = new StatusChip(window, { fontUrl: chrome.runtime.getURL(CHIP_FONT_PATH), markUrls, top: spec.chipTop, avoid: () => adapter.underChip() });
+  // Firefox opens its sidebar only from its own button: the chip says so there.
+  const opensPanel = !markUrls.x1.startsWith('moz-extension:');
+  const openPanel = (): void => {
+    try {
+      // With the message goes the click the browser asks for before it opens the panel.
+      void chrome.runtime.sendMessage(OPEN_PANEL).catch(() => undefined);
+    } catch {
+      // The extension was reloaded or removed under this page.
+    }
+  };
+  const chip = new StatusChip(window, {
+    fontUrl: chrome.runtime.getURL(CHIP_FONT_PATH),
+    markUrls,
+    top: spec.chipTop,
+    avoid: () => adapter.underChip(),
+    onOpen: opensPanel ? openPanel : undefined,
+    onStop: () => post({ k: 'stop' }),
+  });
   /**
    * What the page reported before the background said whether Galamay is
    * used here (its `init`): passed on if it is, dropped if not. Nothing the
@@ -403,7 +420,7 @@ function run(spec: ProviderSpec): void {
       case 'chip':
         // The adapter's state is read again: it may have been the same since before the chip had a word.
         chip.siteState(shownState(adapter.state()));
-        chip.show(m.word);
+        chip.show(m.word, m.count ?? null, m.need ?? null);
         break;
       case 'activity':
         chip.activity(m.a);

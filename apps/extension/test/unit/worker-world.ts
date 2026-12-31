@@ -55,6 +55,8 @@ export const world = {
   goneTabs: new Set<number>(),
   /** The app is running and takes connections. */
   appRuns: true,
+  /** The app is of another version and says so to whoever greets it. */
+  otherVersion: false,
   /** The app names its tasks right after `welcome`: these messages, then `synced`. Null: it stays silent there. */
   restated: [] as Msg[] | null,
   /** Reasons a store refuses to write or read, by store. */
@@ -73,6 +75,13 @@ export const world = {
   sent: [] as Msg[],
   panels: [] as Array<{ tab: number; path: string }>,
   log: [] as string[],
+  /** What `welcome` names besides: the app's copy of the extension. */
+  appCopyVersion: undefined as string | undefined,
+  /** The manifest's `version_name`, and what `management.getSelf` says of the install. */
+  versionName: undefined as string | undefined,
+  installType: 'normal',
+  /** How often the worker loaded the extension again. */
+  reloads: 0,
   /** Connections the worker tried to open. */
   tries: 0,
 };
@@ -82,6 +91,7 @@ export function resetWorld(): void {
   world.session = new Map();
   world.goneTabs = new Set();
   world.appRuns = true;
+  world.otherVersion = false;
   world.restated = [];
   world.localWriteFails = false;
   world.localReadFails = false;
@@ -94,12 +104,16 @@ export function resetWorld(): void {
   world.sent = [];
   world.panels = [];
   world.log = [];
+  world.appCopyVersion = undefined;
+  world.versionName = undefined;
+  world.installType = 'normal';
+  world.reloads = 0;
   world.tries = 0;
 }
 
 let ids = 0;
 let socket: FakeApp | null = null;
-let events = { connect: event(), startup: event(), added: event(), removed: event(), alarm: event() };
+let events = { connect: event(), startup: event(), added: event(), removed: event(), alarm: event(), installed: event(), message: event() };
 
 const opened = (s: FakeApp): void => void (socket = s);
 
@@ -140,6 +154,7 @@ class FakeApp {
     if (!r.ok) throw new Error(`the worker sent an invalid message: ${r.error}`);
     if (m['type'] === 'pair') this.deliver({ type: 'error', re: m['id'], code: 'pairing_closed', message: 'no code is shown' });
     else if (m['type'] === 'ping') this.deliver({ type: 'pong', re: m['id'] });
+    else if (m['type'] === 'hello' && world.otherVersion) this.deliver({ type: 'error', re: m['id'], code: 'bad_version', message: 'another version' });
     else if (m['type'] === 'hello' || m['type'] === 'prove') void this.exchange(m);
     else world.sent.push(m);
   }
@@ -153,7 +168,8 @@ class FakeApp {
       return;
     }
     opened(this);
-    this.deliver({ type: 'welcome', re: m['id'], app_version: '9.9', path_style: 'windows' });
+    const copy = world.appCopyVersion === undefined ? {} : { extension_version: world.appCopyVersion };
+    this.deliver({ type: 'welcome', re: m['id'], app_version: '9.9', path_style: 'windows', ...copy });
     if (world.restated === null) return;
     for (const r of world.restated) this.deliver(r);
     this.deliver({ type: 'synced', tasks: new Set(world.restated.map((r) => r['task']).filter(Boolean)).size });
@@ -173,6 +189,12 @@ class FakeApp {
     this.onclose?.({ code: 1006, reason: '' });
   }
 }
+
+/** What the worker asks the browser to open. */
+export const extension = {
+  openOptionsPage: vi.fn(() => Promise.resolve()),
+  openPanel: vi.fn(() => Promise.resolve()),
+};
 
 function browser(): unknown {
   const store = (map: () => Map<string, unknown>, writeFails: () => boolean, readFails: () => boolean) => ({
@@ -200,21 +222,36 @@ function browser(): unknown {
     runtime: quiet({
       id: 'ext',
       getURL: (path: string) => `chrome-extension://ext/${path}`,
-      getManifest: () => ({ version: '0.0.0', permissions: ['storage'], content_scripts: [{ matches: ['https://claude.ai/*'] }] }),
+      getManifest: () => ({
+        version: '0.0.0',
+        permissions: ['storage'],
+        content_scripts: [{ matches: ['https://claude.ai/*'] }],
+        ...(world.versionName === undefined ? {} : { version_name: world.versionName }),
+      }),
+      reload: () => {
+        world.reloads++;
+      },
       onConnect: events.connect,
       onStartup: events.startup,
+      onInstalled: events.installed,
+      onMessage: events.message,
+      openOptionsPage: extension.openOptionsPage,
     }),
     storage: quiet({
       local: store(() => world.local, () => world.localWriteFails, () => world.localReadFails),
       session: store(() => world.session, () => world.sessionFails, () => world.sessionFails),
     }),
+    management: { getSelf: () => Promise.resolve({ installType: world.installType }) },
     permissions: quiet({ onAdded: events.added, getAll: () => Promise.resolve({ permissions: [], origins: [] }) }),
     alarms: quiet({ onAlarm: events.alarm }),
+    // Chrome, not Firefox: it has a side panel and no sidebar.
+    sidebarAction: undefined,
     sidePanel: quiet({
       setOptions: (o: { tabId: number; path: string }) => {
         world.panels.push({ tab: o.tabId, path: o.path });
         return Promise.resolve();
       },
+      open: extension.openPanel,
     }),
     tabs: quiet({
       onRemoved: events.removed,
@@ -252,7 +289,9 @@ export async function until(ok: () => boolean, what = 'the condition'): Promise<
 
 /** Loads the worker and waits until it is connected (when the app runs). Fake timers must be on. */
 export async function startWorker(opts: { connected?: boolean } = {}): Promise<void> {
-  events = { connect: event(), startup: event(), added: event(), removed: event(), alarm: event() };
+  events = { connect: event(), startup: event(), added: event(), removed: event(), alarm: event(), installed: event(), message: event() };
+  extension.openOptionsPage.mockClear();
+  extension.openPanel.mockClear();
   socket = null;
   vi.clearAllTimers();
   vi.resetModules();
@@ -357,6 +396,9 @@ export const notices = (p: Port): Array<{ kind: string; text: string; tab: numbe
 export const removed = (tab: number): void => events.removed.fire(tab);
 export const alarm = (name: string): void => events.alarm.fire({ name });
 export const startup = (): void => events.startup.fire();
+export const installed = (reason: string): void => events.installed.fire({ reason });
+/** A `runtime.sendMessage` from a page. */
+export const message = (m: unknown, sender: Msg): void => events.message.fire(m, sender);
 export const permissionAdded = (): void => events.added.fire();
 
 /** A request for one call; `preview` names what the user sees, 32 bytes as the app sends them. */

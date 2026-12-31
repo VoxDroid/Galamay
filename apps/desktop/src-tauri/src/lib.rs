@@ -30,7 +30,9 @@ mod commands;
 #[path = "../tests/common/mod.rs"]
 mod common;
 pub mod core;
+mod detect;
 pub mod error;
+mod extension_copy;
 #[cfg(test)]
 mod fakes;
 pub mod model;
@@ -42,6 +44,7 @@ mod shell;
 pub mod sites;
 pub mod store;
 mod system;
+mod traycheck;
 mod updates;
 pub mod validate;
 

@@ -88,8 +88,12 @@ impl<R: Runtime> DesktopWindow for WebviewWindow<R> {
 /// What is asked of the tray icon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrayAsk {
-    /// The menu in these words, or in English.
-    Menu(Option<NativeWords>),
+    /// The menu in these words, or in English, with "Stop everything" while
+    /// there is something to stop.
+    Menu {
+        words: Option<Box<NativeWords>>,
+        stop: bool,
+    },
     /// What it says under the pointer.
     Tooltip(String),
     /// Take it away.
@@ -116,6 +120,8 @@ pub struct System<R: Runtime> {
     pub focused: fn(&WebviewWindow<R>) -> Option<bool>,
     pub build_tray: fn(&AppHandle<R>) -> tauri::Result<()>,
     pub tray: fn(&AppHandle<R>, TrayAsk),
+    /// Whether a tray icon would be seen on this desktop.
+    pub tray_there: fn() -> bool,
     pub notify: fn(&AppHandle<R>, String, Opened),
     pub pick_folder: fn(&AppHandle<R>, Picked),
     /// Starts another program; the name says in an error what did not open.
@@ -142,6 +148,7 @@ impl<R: Runtime> System<R> {
             focused,
             build_tray: shell::build_tray,
             tray: shell::ask_tray,
+            tray_there: crate::traycheck::there,
             notify: show_notification,
             pick_folder,
             start,

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "The main window may call the app's own commands and nothing else: no file system, shell, opener or dialog access from the web view.",
+  "description": "The main window may call the app's own commands and set its own zoom (the zoom keys on Linux and macOS), and nothing else: no file system, shell, opener or dialog access from the web view.",
   "windows": ["main"],
   "local": true,
   "permissions": [
@@ -23,6 +23,9 @@
     "allow-decide",
     "allow-undo",
     "allow-stop-task",
+    "allow-stop-all",
+    "allow-task-todo",
+    "allow-open-port",
     "allow-retry-start",
     "allow-answer-close",
     "allow-set-close-window",
@@ -41,7 +44,9 @@
     "allow-set-mode",
     "allow-mode-would-run",
     "allow-folder-removal",
-    "allow-dismiss-bypass-ended",
+    "allow-dismiss-first-setup",
+    "allow-take-open-defaults",
+    "allow-dismiss-open-offer",
     "allow-quit-app",
     "allow-set-commands",
     "allow-processes",
@@ -57,6 +62,7 @@
     "allow-open-process-log",
     "allow-open-project-page",
     "allow-open-newest-release",
+    "allow-open-extension-folder",
     "allow-mcp-config",
     "allow-set-mcp-config",
     "allow-mcp-servers",
@@ -92,6 +98,7 @@
     "allow-resume-task",
     "allow-stop-call",
     "allow-find-program",
+    "allow-detect-programs",
     "allow-command-rules",
     "allow-add-command-rule",
     "allow-remove-command-rule",
@@ -127,6 +134,7 @@
     "allow-capture-windows",
     "allow-choose-window",
     "allow-web-settings",
-    "allow-set-web-settings"
+    "allow-set-web-settings",
+    "core:webview:allow-set-webview-zoom"
   ]
 }

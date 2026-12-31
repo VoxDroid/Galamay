@@ -53,17 +53,15 @@ export function accessLabel(level: AccessLevel): string {
 export const PLAN_NOTE_MAX = 1000;
 
 export const ACCESS_WORDS = {
-  legend: tr('Access and result size'),
+  legend: tr('New chats'),
   defaultLabel: tr('New chats start with'),
-  defaultHelp:
-    tr('A chat can be given its own level under Chats on Home. Where a level and the approval mode differ, the stricter one holds. Only you can change a level, here.'),
-  sitesLead: tr('The most characters of one result Galamay types into a chat of each site. A longer result is read in parts.'),
+  defaultHelp: tr('A chat can have its own level, under Chats on Home. The stricter of level and mode holds.'),
+  sitesLead: tr('The most characters of one result typed into a chat of each site. A longer result is read in parts.'),
   noEngine: tr('These can be changed while Galamay runs.'),
   chatsHeading: tr('Chats'),
-  chatsLead:
-    tr('What the AI may do in each chat. Plan mode lets only tools that read run, until you approve a plan the AI sends.'),
+  chatsLead: tr('What the AI may do in each chat. Plan mode lets only tools that read run, until you approve its plan.'),
   planLabel: tr('Plan mode'),
   planOn: tr('Only tools that read run. The AI sends a plan and waits for you.'),
-  toolsHelp: tr('What you switch off here the AI cannot use in this chat. A tool that is on still follows the access level, the approval mode and your settings.'),
+  toolsHelp: tr('The AI cannot use what you switch off. A tool that is on still follows the access level and the approval mode.'),
   plansHeading: tr('Plans waiting for you'),
 } as const;

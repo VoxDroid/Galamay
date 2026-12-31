@@ -444,8 +444,15 @@ for (const version of [1, 2] as const) {
 
 /** Types a code into the pairing page and returns what it said. */
 async function pairTry(page: Page, code: string): Promise<{ ok: boolean; reason: string | null; cause: string | null; text: string }> {
-  await page.getByTestId('pair-code').fill(code);
-  await page.getByTestId('pair-submit').click();
+  const field = page.getByTestId('pair-code');
+  const another = page.getByTestId('pair-another');
+  await expect(field.or(another)).toBeVisible();
+  // A browser that is paired already asks for another code first.
+  if (await another.isVisible()) await another.click();
+  const same = (await field.inputValue()) === code;
+  await field.fill(code);
+  // The sixth digit sends a new code; the same one again needs the button.
+  if (same) await page.getByTestId('pair-submit').click();
   const res = page.getByTestId('pair-result');
   await expect(res).toBeVisible({ timeout: 90_000 });
   return {

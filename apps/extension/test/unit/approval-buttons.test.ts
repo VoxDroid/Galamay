@@ -277,7 +277,8 @@ describe('what each call shows', () => {
   it('says it of the rows only when another change is not simple', () => {
     request([mkdir('a'), mkdir('b'), mkdir('c'), remove('d')]);
     expect(words('rows-note')).toContain('Each change shown in one row');
-    expect(all('approval-summary')).toHaveLength(1);
+    // A delete says nothing its list of what will change does not: no summary above it.
+    expect(all('approval-summary')).toHaveLength(0);
   });
 
   it('shows the whole command with the folder it runs in', () => {

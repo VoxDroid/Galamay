@@ -5,28 +5,28 @@ import { flushSync } from 'svelte';
 import { describe, expect, it } from 'vitest';
 import App from '../../src/App.svelte';
 import LookScreen from '../../src/screens/LookScreen.svelte';
-import { IN_SETTINGS, SETTINGS_PLACES } from '../../src/lib/places.ts';
+import { SETTINGS_PLACES, placeOf } from '../../src/lib/places.ts';
 import { blot } from '../../src/lib/ink.ts';
 import { HOSTILE, approval, byTestId, click, injected, preview, render, row, scope, settle, snapshot, started } from './helpers.ts';
 
 const root = document.documentElement;
 
 describe('The menu', () => {
-  it('has five places, and every other page is one click behind Settings', async () => {
+  it('lists its places, and every row of Settings is one click behind it', async () => {
     const { app } = await started();
     const { target } = render(App, { app });
     const menu = [...target.querySelectorAll('nav [data-place]')].map((b) => b.textContent.trim());
-    expect(menu).toEqual(['Home', 'Approvals', 'History', 'Folders', 'Settings']);
+    expect(menu).toEqual(['Home', 'Running', 'History', 'Folders', 'Tools', 'Approvals', 'Settings']);
     for (const p of SETTINGS_PLACES) {
       click(byTestId(target, 'tab-settings'));
       await settle();
       click(byTestId(target, `tab-${p.id}`));
       await settle();
       expect(app.screen).toBe(p.id);
-      expect(IN_SETTINGS.has(app.screen)).toBe(true);
+      expect(placeOf(app.screen)).toBe('settings');
       // The menu still shows where this is, and the way back is on the page.
       expect(byTestId(target, 'tab-settings').getAttribute('aria-current')).toBe('page');
-      click(byTestId(target, 'back-to-settings'));
+      click(byTestId(target, 'back'));
       await settle();
       expect(app.screen).toBe('settings');
     }
@@ -35,7 +35,8 @@ describe('The menu', () => {
   it('gives each page of Settings the title its row has', async () => {
     const { app } = await started();
     const { target } = render(App, { app });
-    for (const p of SETTINGS_PLACES.filter((x) => x.id !== 'about')) {
+    // Running is a page of its own in the menu, under its own name.
+    for (const p of SETTINGS_PLACES.filter((x) => x.id !== 'about' && x.id !== 'processes')) {
       app.screen = p.id;
       await settle();
       expect(target.querySelector('main h1')?.textContent).toBe(p.label);

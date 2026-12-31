@@ -40,6 +40,11 @@ export interface BrowserOptions {
   hosts?: string[];
   /** The tabs of the window, for "Attach a page". */
   tabs?: Array<{ id: number; url: string; title: string }>;
+  /** The address of the tab in front, as the browser gives it for a chat site, and whether it still loads. */
+  url?: string;
+  status?: 'loading' | 'complete';
+  /** The content script match patterns of the manifest. */
+  matches?: string[];
 }
 
 export function panelBrowser(opts: BrowserOptions = {}) {
@@ -52,6 +57,10 @@ export function panelBrowser(opts: BrowserOptions = {}) {
   const added = event();
   const removed = event();
   const changed = event();
+  const updated = event();
+  let address = { url: opts.url, status: opts.status ?? 'complete' };
+  const reload = vi.fn(() => Promise.resolve());
+  const create = vi.fn(() => Promise.resolve({ id: 99 }));
   let allow = opts.allow ?? true;
   const request = vi.fn((p: { permissions?: string[]; origins?: string[] }) => {
     if (allow) for (const n of [...(p.permissions ?? []), ...(p.origins ?? [])]) granted.add(n);
@@ -66,7 +75,7 @@ export function panelBrowser(opts: BrowserOptions = {}) {
     runtime: {
       id: 'x',
       getURL: (path: string) => `chrome-extension://x/${path}`,
-      getManifest: () => ({ version: '9.8.7', host_permissions: opts.hosts ?? [], content_scripts: [] }),
+      getManifest: () => ({ version: '9.8.7', host_permissions: opts.hosts ?? [], content_scripts: opts.matches ? [{ matches: opts.matches }] : [] }),
       openOptionsPage,
       connect: ({ name }: { name: string }) => {
         const message = event();
@@ -89,9 +98,12 @@ export function panelBrowser(opts: BrowserOptions = {}) {
     },
     tabs: {
       onActivated: activated,
+      onUpdated: updated,
+      reload,
+      create,
       query: (q: { active?: boolean }) =>
-        Promise.resolve(q.active === true ? (front === null ? [] : [{ id: front }]) : (opts.tabs ?? [])),
-      get: (id: number) => Promise.resolve(opts.tabs?.find((t) => t.id === id)),
+        Promise.resolve(q.active === true ? (front === null ? [] : [{ id: front, ...address }]) : (opts.tabs ?? [])),
+      get: (id: number) => Promise.resolve(opts.tabs?.find((t) => t.id === id) ?? (address.url === undefined ? undefined : { id, ...address })),
     },
     windows: { onFocusChanged: focused },
     scripting: { executeScript: read },
@@ -138,6 +150,15 @@ export function panelBrowser(opts: BrowserOptions = {}) {
     openOptionsPage,
     activated,
     focused,
+    updated,
+    reload,
+    create,
+    /** The tab in front went to another address, or finished loading. */
+    async navigate(url: string | undefined, status: 'loading' | 'complete' = 'complete', id: number | null = front): Promise<void> {
+      address = { url, status };
+      updated.fire(id);
+      await settle();
+    },
     /** The user brings another tab to the front. */
     async front(tab: number | null, how: 'activated' | 'focused' = 'activated'): Promise<void> {
       front = tab;

@@ -2,6 +2,7 @@
 //! `build.rs` and granted in `capabilities/main.json`; the window can call
 //! nothing else. Arguments keep their snake_case names on the JavaScript side.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -89,6 +90,11 @@ pub async fn snapshot(
 ) -> Result<Snapshot, AppError> {
     let mut s = core.snapshot().await;
     s.start_at_login = autostart.is_on();
+    // Told as set up only while it is still so.
+    s.first_setup = s.first_setup.and_then(|mut done| {
+        done.starts_with_computer &= s.start_at_login;
+        done.still()
+    });
     Ok(s)
 }
 
@@ -215,14 +221,22 @@ pub async fn add_folder(
     core.add_folder(&path, access).await
 }
 
+/// Changes a folder between read only and read and write. With `commands`, a
+/// change to read and write sets them in the same step.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn set_folder_access(
     core: Core<'_>,
     path: String,
     access: Access,
+    commands: Option<bool>,
 ) -> Result<ScopeView, AppError> {
     path_len_ok(&path)?;
-    core.set_folder_access(&path, access).await
+    match commands {
+        Some(commands) if access == Access::ReadWrite => {
+            core.set_folder_write(&path, commands).await
+        }
+        _ => core.set_folder_access(&path, access).await,
+    }
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -257,11 +271,30 @@ pub async fn stop_task(core: Core<'_>, task: String) -> Result<(), AppError> {
     core.stop_task(&task).await
 }
 
+/// Stops every open task and every program of the AI.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn stop_all(core: Core<'_>) -> Result<(), AppError> {
+    core.stop_all().await
+}
+
+/// The AI's task list as one task left it.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn task_todo(core: Core<'_>, task: String) -> Result<Option<TodoList>, AppError> {
+    core.task_todo(&task).await
+}
+
 /// Where a program typed by name alone is, for the Tool servers form. The
 /// window shows the path for the user to accept; nothing is saved here.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn find_program(core: Core<'_>, name: String) -> Result<Option<String>, AppError> {
     core.find_program(&name).await
+}
+
+/// Which of the ready-made connections' programs are on this computer, for
+/// the Tools page to sort by.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn detect_programs(core: Core<'_>) -> Result<HashMap<String, bool>, AppError> {
+    core.detect_programs().await
 }
 
 /// Continue on a paused task.
@@ -311,7 +344,7 @@ pub fn answer_close<R: Runtime>(
         });
     }
     match choice {
-        CloseChoice::Hide => shell::hide_main(&app),
+        CloseChoice::Hide => shell::to_tray(&app),
         CloseChoice::Quit => shell::request_quit(&app),
     }
 }
@@ -324,7 +357,13 @@ pub fn set_close_window(core: Core<'_>, value: CloseWindow) -> Result<(), AppErr
 
 /// Turns starting at sign-in on or off. Returns whether it is on now.
 #[tauri::command(rename_all = "snake_case")]
-pub fn set_start_at_login(autostart: State<'_, Autostart>, on: bool) -> Result<bool, AppError> {
+pub fn set_start_at_login(
+    core: Core<'_>,
+    autostart: State<'_, Autostart>,
+    on: bool,
+) -> Result<bool, AppError> {
+    // A new copy does not turn it on after the user has said.
+    core.note_start_choice();
     autostart.set(on)
 }
 
@@ -481,10 +520,23 @@ pub async fn mode_would_run(core: Core<'_>, mode: ApprovalMode) -> Result<usize,
     core.mode_would_run(mode).await
 }
 
-/// The notice that Bypass ended with the last run was seen.
+/// Yes to the offer to stop asking, with commands on where the AI may write.
+/// Returns the mode in force.
 #[tauri::command(rename_all = "snake_case")]
-pub fn dismiss_bypass_ended(core: Core<'_>) {
-    core.dismiss_bypass_ended();
+pub async fn take_open_defaults(core: Core<'_>) -> Result<ApprovalMode, AppError> {
+    core.take_open_defaults().await
+}
+
+/// No to that offer.
+#[tauri::command(rename_all = "snake_case")]
+pub fn dismiss_open_offer(core: Core<'_>) {
+    core.dismiss_open_offer();
+}
+
+/// The window has shown what a new copy set up by itself.
+#[tauri::command(rename_all = "snake_case")]
+pub fn dismiss_first_setup(core: Core<'_>) {
+    core.dismiss_first_setup();
 }
 
 /// Sets whether a Windows notification says, while the window is hidden,
@@ -535,6 +587,18 @@ pub async fn stop_process(core: Core<'_>, id: String) -> Result<(), AppError> {
 #[tauri::command(rename_all = "snake_case")]
 pub async fn restart_process(core: Core<'_>, id: String) -> Result<(), AppError> {
     core.restart_process(&id).await
+}
+
+/// Opens the page one of the AI's programs serves. The window names a port
+/// only; Galamay makes the address.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn open_port<R: Runtime>(
+    app: AppHandle<R>,
+    core: Core<'_>,
+    port: u16,
+) -> Result<(), AppError> {
+    let address = core.port_address(port).await?;
+    opener::open_address(&address).and_then(|cmd| system::start_program(&app, cmd, "the page"))
 }
 
 /// Sends a message about a process into the chat that started it.
@@ -918,6 +982,16 @@ pub async fn open_skill_folder<R: Runtime>(
 fn open_folder<R: Runtime>(app: &AppHandle<R>, folder: &std::path::Path) -> Result<(), AppError> {
     let cmd = opener::open(std::env::consts::OS, folder);
     system::start_program(app, cmd, "the folder")
+}
+
+/// Opens the folder a browser loads the extension from. The path is the
+/// app's own: the window passes none.
+#[tauri::command(rename_all = "snake_case")]
+pub fn open_extension_folder<R: Runtime>(
+    app: AppHandle<R>,
+    core: Core<'_>,
+) -> Result<(), AppError> {
+    open_folder(&app, &core.extension_folder()?)
 }
 
 /// The user-wide instructions as written.

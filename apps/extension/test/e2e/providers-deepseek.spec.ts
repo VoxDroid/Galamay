@@ -15,8 +15,8 @@ test.describe('DeepSeek', () => {
     await pair(context, extensionId, engine);
     const { page, tab } = await open(context, engine, `${ORIGIN}/`);
     const panel = await openPanel(context, extensionId, tab);
-    await expect(panel.getByTestId('chat-state')).toHaveAttribute('data-state', 'ready');
-    await expect(panel.getByTestId('chat-state')).toContainText('DeepSeek');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-chat', 'ready');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-site', 'deepseek');
     await expect(panel.getByTestId('page-note-web_search')).toContainText("DeepSeek's web search is on");
     // Switched off on the page by the user: the note goes. Galamay never clicks it.
     await page.locator('div.ds-toggle-button--selected').evaluate((el) => {
@@ -57,7 +57,7 @@ test.describe('DeepSeek', () => {
       });
     }, UUID);
     const panel = await openPanel(context, extensionId, tab);
-    await expect(panel.getByTestId('chat-state')).toHaveAttribute('data-state', 'ready');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-chat', 'ready');
 
     await page.locator('textarea[name="search"]').click();
     await page.keyboard.insertText('List my downloads');

@@ -123,6 +123,19 @@ export function tempDirs(): { data: string; root: string; cleanup: () => void } 
 }
 
 /**
+ * A new installation does not ask; most cases are about the question. A data
+ * folder with no record of the mode gets one that says Manual.
+ */
+function asksFirst(data: string): void {
+  try {
+    mkdirSync(data, { recursive: true });
+    writeFileSync(path.join(data, 'engine-mode.json'), '{"version":1,"mode":"manual"}', { flag: 'wx' });
+  } catch {
+    // there is a record already, or a file stands where the folder would be
+  }
+}
+
+/**
  * Runs a PowerShell script with `GALAMAY_E2E_DIR` set to `dir`. For names
  * Node cannot write or remove: it turns an unpaired surrogate into U+FFFD.
  */
@@ -166,6 +179,7 @@ export interface App {
 
 /** Starts the real app with its data in `dataDir`, through tauri-driver. */
 export async function launch(dataDir: string, theme: 'light' | 'dark' = 'light', extra: string[] = []): Promise<App> {
+  asksFirst(dataDir);
   const port = await freePort();
   const nativePort = await freePort();
   const driver: ChildProcess = spawn(

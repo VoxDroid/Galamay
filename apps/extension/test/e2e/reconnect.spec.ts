@@ -91,7 +91,7 @@ test.describe('after the app reconnects', () => {
     const before = engine.mark();
     await engine.start();
     await engine.waitSession(before);
-    await expect(panel.getByTestId('link-status')).toHaveAttribute('data-kind', 'connected');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-link', 'connected');
 
     // Connected, but the app has not named its tasks yet: the request is greyed and being checked.
     await expect(panel.getByTestId('approval-checking')).toBeVisible();
@@ -177,7 +177,7 @@ test.describe('after the app reconnects', () => {
     await engine.start();
     // The extension tries and is told the app is not paired: no session opens.
     await engine.waitFor('hello', () => true, 15_000, before);
-    await expect(panel.getByTestId('link-status')).not.toHaveAttribute('data-kind', 'connected');
+    await expect(panel.getByTestId('sidepanel')).not.toHaveAttribute('data-link', 'connected');
     await expect(panel.getByTestId('approval-offline')).toBeVisible();
     for (const b of await panel.getByTestId('allow-call').all()) await expect(b).toBeDisabled();
     expect(await forgeDecision(panel, 'r3', [{ call_id: 'c2', preview: previewOf('r3', calls[1] ?? {}) }])).toContain('not connected');
@@ -197,7 +197,7 @@ test.describe('after the app reconnects', () => {
     try {
       await engine.stop();
       await other.waitSession(0);
-      await expect(panel.getByTestId('link-status')).toHaveAttribute('data-kind', 'connected');
+      await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-link', 'connected');
       await expect(panel.getByTestId('task')).toHaveAttribute('data-state', 'gone');
       await expect(panel.getByTestId('task-gone')).toContainText(GONE_WORDS);
       await expect(panel.getByTestId('approval-withdrawn')).toHaveAttribute('data-why', 'unknown');

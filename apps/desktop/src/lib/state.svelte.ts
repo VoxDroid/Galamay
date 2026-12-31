@@ -63,6 +63,7 @@ import type {
   WatchInfo,
   UiEvent,
   UndoReport,
+  FirstSetup,
 } from './types.ts';
 
 export type Screen =
@@ -75,11 +76,8 @@ export type Screen =
   | 'servers'
   | 'skills'
   | 'schedules'
-  | 'sites'
   | 'settings'
-  | 'look'
   | 'general'
-  | 'commands'
   | 'privacy'
   | 'developers'
   | 'about'
@@ -185,7 +183,9 @@ export class AppState {
   mcpConfig = $state<McpConfig | null>(null);
   servers = $state<ServerStatus[] | null>(null);
   serversError = $state<string | null>(null);
-  /** The sites the extension supports and the chat tabs it reported; null until Status or Sites first loads them. */
+  /** Which ready-made connections' programs are on this computer, by id: a hint to sort by, never a promise. */
+  programsFound = $state<Record<string, boolean>>({});
+  /** The sites the extension supports and the chat tabs it reported; null until Home or the Browser page first loads them. */
   sites = $state<SitesView | null>(null);
   /** The user asked to quit while the AI's processes run, and the question is open. */
   quitAsked = $state(false);
@@ -200,8 +200,21 @@ export class AppState {
   startInTray = $state(false);
   /** Whether a Windows notification says, while the window is hidden, how many changes wait. */
   notifyWhenHidden = $state(true);
-  /** Bypass was on when Galamay last quit, and the notice is not dismissed. */
-  bypassEnded = $state(false);
+  /** A copy set up before 0.5 still asks, and the user has not answered the offer to change that. */
+  openOffer = $state(false);
+  /** What this new copy set up by itself, until the user has seen it. */
+  firstSetup = $state<FirstSetup | null>(null);
+  /** The folder a browser loads the extension from, and why it could not be written. */
+  extensionFolder = $state<string | null>(null);
+  extensionProblem = $state<string | null>(null);
+  /** A folder the user dropped on the window, until Folders has taken it. */
+  droppedFolder = $state<string | null>(null);
+  /** The task whose details History shows; Home sets it to lead there. */
+  openedTask = $state<string | null>(null);
+  /** The process whose row Running shows opened; null leaves the choice to the page. */
+  openedProcess = $state<string | null>(null);
+  /** The task lists of ended tasks the user opened, as each task left it. */
+  taskTodos = $state<Record<string, TodoList | null>>({});
   /** The last change of the approval mode made from the browser, in words. */
   modeNote = $state<string | null>(null);
   /** The user closed the window and the question about it is open. */
@@ -382,7 +395,10 @@ export class AppState {
     this.look = s.look;
     this.lookForUpdates = s.look_for_updates;
     applyLook(s.look);
-    this.bypassEnded = s.bypass_ended;
+    this.openOffer = s.open_offer;
+    this.firstSetup = s.first_setup;
+    this.extensionFolder = s.extension_folder;
+    this.extensionProblem = s.extension_problem;
     this.recovery = s.recovery;
     for (const w of s.warnings) this.notice(say(w));
     if (g.status === this.gen.status) this.setStatus(s.status);
@@ -519,10 +535,18 @@ export class AppState {
         if (!this.closeAsked) this.screen = 'approvals';
         return;
       case 'show_processes':
-        if (!this.closeAsked) this.screen = 'processes';
+        if (this.closeAsked) return;
+        if (e.id) this.showProcess(e.id);
+        else this.screen = 'processes';
         return;
       case 'show_schedules':
         if (!this.closeAsked) this.screen = 'schedules';
+        return;
+      case 'show_home':
+        if (!this.closeAsked) this.screen = 'status';
+        return;
+      case 'dropped':
+        this.dropped(e.path);
         return;
       case 'update':
         this.update = e.update;
@@ -871,18 +895,19 @@ export class AppState {
     );
   }
 
-  addFolder(path: string, access: Access): Promise<Result> {
+  /** Grants a folder; `report` is the grant as the app has it. A folder that had one keeps what was chosen for it. */
+  addFolder(path: string, access: Access, report: (granted: ScopeView) => void = () => undefined): Promise<Result> {
     return this.guarded('folders', async () => {
-      await this.backend.addFolder(path, access);
+      report(await this.backend.addFolder(path, access));
       this.invalidate('scopes');
       await this.flush();
     });
   }
 
-  setFolderAccess(path: string, access: Access): Promise<Result> {
+  setFolderAccess(path: string, access: Access, commands?: boolean): Promise<Result> {
     return this.guarded('folders', async () => {
       try {
-        await this.backend.setFolderAccess(path, access);
+        await this.backend.setFolderAccess(path, access, commands);
       } finally {
         this.invalidate('scopes');
         await this.flush();
@@ -1103,7 +1128,7 @@ export class AppState {
       const now = await this.backend.setMode(mode);
       if (this.status) this.status = { ...this.status, mode: now };
       this.modeNote = null;
-      if (now !== 'bypass') this.bypassEnded = false;
+      if (now === 'bypass') this.openOffer = false;
     });
   }
 
@@ -1116,14 +1141,84 @@ export class AppState {
     }
   }
 
-  /** Hides the notice that Bypass ended with the last run. */
-  async dismissBypassEnded(): Promise<void> {
-    this.bypassEnded = false;
+  /** Yes to the offer made to a copy that was set up before 0.5: nothing asks, and commands are on where the AI may write. */
+  takeOpenDefaults(): Promise<Result> {
+    return this.guarded('mode', async () => {
+      try {
+        const now = await this.backend.takeOpenDefaults();
+        if (this.status) this.status = { ...this.status, mode: now };
+        this.openOffer = false;
+      } finally {
+        this.invalidate('scopes', 'status', 'approvals');
+        await this.flush();
+      }
+    });
+  }
+
+  /** No to that offer. */
+  async dismissOpenOffer(): Promise<void> {
+    this.openOffer = false;
     try {
-      await this.backend.dismissBypassEnded();
+      await this.backend.dismissOpenOffer();
+    } catch {
+      // Seen here; at worst it is made once more after a restart.
+    }
+  }
+
+  /** What was set up by itself has been seen. */
+  async dismissFirstSetup(): Promise<void> {
+    this.firstSetup = null;
+    try {
+      await this.backend.dismissFirstSetup();
     } catch {
       // Seen here; at worst it shows once more after a restart.
     }
+  }
+
+  /** Stops every open task and every program the AI started. */
+  stopAll(): Promise<Result> {
+    return this.guarded('stop-all', async () => {
+      try {
+        await this.backend.stopAll();
+      } finally {
+        this.invalidate('history', 'status', 'approvals', 'processes');
+        await this.flush();
+      }
+    });
+  }
+
+  /** Opens the page one of the AI's programs serves. */
+  openPort(port: number): Promise<Result> {
+    return this.guarded(`port:${String(port)}`, () => this.backend.openPort(port));
+  }
+
+  /** Reads the task list an ended task left. */
+  async loadTaskTodo(task: string): Promise<void> {
+    try {
+      const list = await this.backend.taskTodo(task);
+      this.taskTodos = { ...this.taskTodos, [task]: list };
+    } catch {
+      // The details then show the task without its list.
+    }
+  }
+
+  /** A folder dropped on the window: Folders shows it and asks nothing the picker would not. */
+  dropped(path: string): void {
+    if (this.closeAsked || this.quitAsked) return;
+    this.droppedFolder = path;
+    this.screen = 'folders';
+  }
+
+  /** Leads to a task's details in History. */
+  showTask(task: string): void {
+    this.openedTask = task;
+    this.screen = 'history';
+  }
+
+  /** Leads to a program's row on Running. */
+  showProcess(id: string): void {
+    this.openedProcess = id;
+    this.screen = 'processes';
   }
 
   /** Sets whether a Windows notification says, while the window is hidden, how many changes wait. */
@@ -1266,6 +1361,15 @@ export class AppState {
   chatOf(tab: number | null | undefined): ChatView | null {
     if (tab === null || tab === undefined) return null;
     return this.sites?.chats.find((c) => c.tab === tab && c.present) ?? null;
+  }
+
+  /** Looks which of the ready-made connections' programs are on this computer. */
+  async detectPrograms(): Promise<void> {
+    try {
+      this.programsFound = await this.backend.detectPrograms();
+    } catch {
+      // The page is then in its own order, with no program marked.
+    }
   }
 
   /** Saves the whole set of tool servers; the engine checks it first. */
@@ -1585,7 +1689,7 @@ export class AppState {
     });
   }
 
-  /** Adds a rule to the Auto allow-list from what the user wrote in Safety settings. */
+  /** Adds a rule to the Auto allow-list from what the user wrote on the Permissions page. */
   addCommandRule(draft: RuleDraft): Promise<Result> {
     return this.guarded('rules', async () => {
       const rule = await this.backend.addCommandRule(draft);

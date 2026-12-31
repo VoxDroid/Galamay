@@ -194,7 +194,7 @@
       </label>
       <div class="actions">
         <button type="submit" class="btn btn-ink" data-testid="hook-save" disabled={busy || !ready}>{tr('Save')}</button>
-        <button type="button" class="btn btn-outline" data-testid="hook-cancel" onclick={() => (editing = undefined)}>{tr('Cancel')}</button>
+        <button type="button" class="btn btn-outline" data-cancel data-testid="hook-cancel" onclick={() => (editing = undefined)}>{tr('Cancel')}</button>
       </div>
     </form>
   {/if}

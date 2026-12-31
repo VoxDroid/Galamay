@@ -45,11 +45,16 @@ pub enum EngineEvent {
         /// The process as it is now.
         info: Box<crate::procs::ProcessInfo>,
     },
-    /// Something about a process the user may want to know at once: it
-    /// failed, or was stopped at its time limit or for too much output.
+    /// A background process failed: it exited with another code than 0,
+    /// or was stopped for too much output.
     ProcessNotice {
         /// The process.
         id: String,
+        /// What it is called: its program and id, such as `npm run dev
+        /// (p1)`. `what` starts with it, so the window needs it no second
+        /// time.
+        #[serde(skip)]
+        name: String,
         /// What happened, in plain words.
         what: String,
     },

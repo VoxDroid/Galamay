@@ -90,6 +90,8 @@ pub struct Engine {
     tools: Box<ToolServer>,
     chats: ChatControls,
     site_settings: std::sync::Mutex<SiteSettings>,
+    /// The AI's task lists, shared with the core and its jobs.
+    todos: crate::todo::Todos,
 }
 
 /// Seconds since 1970.
@@ -144,6 +146,15 @@ pub(crate) fn instructions_for(
         &folders,
         servers,
     )
+}
+
+/// Why a grant, or a wider one, was taken back.
+fn too_many_folders() -> EngineError {
+    EngineError::Refused(format!(
+        "Galamay cannot grant more folders: the list of granted folders it gives the AI \
+         would be longer than {MAX_INSTRUCTIONS_CHARS} characters. Remove a folder you no \
+         longer need, or grant a folder that holds several of them."
+    ))
 }
 
 /// Whether commands are on for some granted read and write folder.
@@ -208,6 +219,13 @@ async fn bind(
     Err(EngineError::NoPort)
 }
 
+/// The `PATH` a server program is started with: without the folders the AI may
+/// write to. None once the node is gone.
+fn server_path(node: &std::sync::Weak<Node>) -> Option<String> {
+    let node = node.upgrade()?;
+    node.server_path().ok().and_then(|p| p.into_string().ok())
+}
+
 /// After each change in the connected servers' tools, tells the node and
 /// sends the instruction block anew.
 async fn watch_servers(
@@ -223,11 +241,13 @@ async fn watch_servers(
         let tools = mcp.external_tools();
         let blocked = mcp.blocked_servers();
         let signed_out = mcp.signin_servers();
+        let failed = mcp.failed_servers();
         let n = node.clone();
         let scopes = step(&dir, move || {
             n.set_external_tools(tools)
                 .and_then(|()| n.set_blocked_servers(blocked))
                 .and_then(|()| n.set_signin_servers(signed_out))
+                .and_then(|()| n.set_failed_servers(failed))
                 .and_then(|()| n.scopes())
         })
         .await;
@@ -265,6 +285,14 @@ impl Engine {
                 dir.display()
             ))
         })?;
+        // Looked at before the node opens, which makes the journal: only a
+        // data folder never used takes the first mode. Anything of the
+        // journal's name, or a folder that cannot be looked at, was used.
+        let journal = dir.join("journal.db");
+        let first_warning = (cfg.first_mode > ApprovalMode::Manual
+            && crate::modestore::never_there(&journal))
+        .then(|| crate::modestore::first_start(&dir, cfg.first_mode))
+        .flatten();
         let mut opts = cfg.node_options.clone();
         if opts.git.is_none() {
             opts.git = Some(crate::gitrun::runner());
@@ -286,7 +314,10 @@ impl Engine {
             .then(|| cfg.node_options.home.clone())
             .flatten();
         let (changed_tx, changed_rx) = mpsc::unbounded_channel();
-        let (mcp, mcp_warning) = Mcp::open(&dir, &cfg.app_version, changed_tx);
+        // Held weakly: the servers must not keep the data folder open.
+        let n = Arc::downgrade(&node);
+        let server_path: crate::mcp::ServerPath = Arc::new(move || server_path(&n));
+        let (mcp, mcp_warning) = Mcp::open_on(&dir, &cfg.app_version, changed_tx, server_path);
         let attach_settings = AttachmentSettings::load(&dir);
         let (prompts, prompts_warning) =
             crate::prompts::Prompts::open(&crate::prompts::PROMPTS, &dir);
@@ -332,6 +363,7 @@ impl Engine {
                 events,
             )
             .with_ai_home(ai_home)
+            .with_extension_version(cfg.extension_version.clone())
             .with_workstyle(workstyle),
         );
         let web = crate::web::Web::new(web_settings, &cfg.app_version);
@@ -355,6 +387,7 @@ impl Engine {
         let (site_settings, sites_warning) = SiteSettings::load(&dir);
         let (unattended, unattended_warning) = Store::open(&dir);
 
+        let todos = crate::todo::Todos::open(&dir);
         let core = tokio::spawn(
             Core::new(
                 shared.clone(),
@@ -369,7 +402,7 @@ impl Engine {
                     mcp.clone(),
                     AttachStore::default(),
                     (attach_settings, safety_settings),
-                    crate::todo::Todos::open(&dir),
+                    todos.clone(),
                 ),
             )
             .with_controls(chats.clone(), site_settings.clone())
@@ -436,6 +469,7 @@ impl Engine {
             .into_iter()
             .chain(task_warnings)
             .chain(call_warnings)
+            .chain(first_warning)
             .chain(mode_warning)
             .chain(procs_warning)
             .chain(chats_warning)
@@ -483,6 +517,7 @@ impl Engine {
             tools,
             chats,
             site_settings: std::sync::Mutex::new(site_settings),
+            todos,
         })
     }
 
@@ -731,41 +766,64 @@ impl Engine {
     }
 
     pub async fn add_scope(&self, path: &str, access: Access) -> Result<Scope, EngineError> {
-        let before = self.scopes().await?;
+        // By the folder and not by its path: one that was moved keeps its
+        // grant when the change is taken back.
+        let earlier = self.listed_scope(path).await;
         let n = self.node.clone();
         let p = path.to_owned();
         let scope = step(&self.dir, move || n.add_scope(&p, access)).await?;
-        let after = self.scopes().await?;
-        if instructions_for(
-            &after,
+        self.keep_or_take_back(scope, earlier).await
+    }
+
+    /// Keeps the changed grant `now` when the instruction block is within its
+    /// limit, and else puts it back as it was, commands and all. A change
+    /// that only takes something away is always kept.
+    async fn keep_or_take_back(
+        &self,
+        now: Scope,
+        earlier: Option<Scope>,
+    ) -> Result<Scope, EngineError> {
+        let narrower = earlier.as_ref().is_some_and(|was| {
+            (now.access == Access::Read || was.access == Access::ReadWrite)
+                && (was.commands || !now.commands)
+                && now.path.len() <= was.path.len()
+        });
+        if narrower || self.instructions_fit().await? {
+            return self.scopes_changed().await.map(|()| now);
+        }
+        let n = self.node.clone();
+        step(&self.dir, move || match earlier {
+            None => n.remove_scope(&now.path).map(drop),
+            Some(was) if was.access == Access::Read => {
+                n.add_scope(&now.path, Access::Read).map(drop)
+            }
+            Some(was) => n.set_scope_write(&now.path, was.commands).map(drop),
+        })
+        .await?;
+        Err(too_many_folders())
+    }
+
+    /// Whether the instruction block with the grants as they are now is within
+    /// its limit.
+    async fn instructions_fit(&self) -> Result<bool, EngineError> {
+        let scopes = self.scopes().await?;
+        let block = instructions_for(
+            &scopes,
             self.shared.ai_home.as_deref(),
             &self.mcp.catalogue(),
             self.web.settings().enabled,
             &self.extra_tools(),
-        )
-        .chars()
-        .count()
-            > MAX_INSTRUCTIONS_CHARS
-        {
-            // Put the grants back as they were.
-            let n = self.node.clone();
-            let earlier = before
-                .iter()
-                .find(|s| s.path == scope.path)
-                .map(|s| s.access);
-            let p = scope.path.clone();
-            step(&self.dir, move || match earlier {
-                Some(old) => n.add_scope(&p, old).map(|_| ()),
-                None => n.remove_scope(&p).map(|_| ()),
-            })
-            .await?;
-            return Err(EngineError::Refused(format!(
-                "Galamay cannot grant more folders: the list of granted folders it gives the AI \
-                 would be longer than {MAX_INSTRUCTIONS_CHARS} characters. Remove a folder you no \
-                 longer need, or grant a folder that holds several of them."
-            )));
-        }
-        self.scopes_changed().await.map(|()| scope)
+        );
+        Ok(block.chars().count() <= MAX_INSTRUCTIONS_CHARS)
+    }
+
+    /// The grant the folder at `path` has of its own, however the path is
+    /// spelled; changes nothing.
+    pub async fn listed_scope(&self, path: &str) -> Option<Scope> {
+        let n = self.node.clone();
+        let p = path.to_owned();
+        let found = blocking(&self.dir, move || n.listed_scope(&p)).await;
+        found.ok().flatten()
     }
 
     /// Switches commands on or off for a granted read and write folder
@@ -777,6 +835,17 @@ impl Engine {
         let p = path.to_owned();
         let scope = step(&self.dir, move || n.set_commands(&p, on)).await?;
         self.scopes_changed().await.map(|()| scope)
+    }
+
+    /// Makes a granted folder read and write with commands on or off, in one
+    /// step (section 6, "Commands"), and sends the instruction block again.
+    /// As with [`Engine::add_scope`], a change that would make the block
+    /// longer than its limit is taken back.
+    pub async fn set_scope_write(&self, path: &str, commands: bool) -> Result<Scope, EngineError> {
+        let n = self.node.clone();
+        let p = path.to_owned();
+        let (earlier, scope) = step(&self.dir, move || n.set_scope_write(&p, commands)).await?;
+        self.keep_or_take_back(scope, Some(earlier)).await
     }
 
     /// The AI's processes: this run's, running first, then the commands
@@ -1707,7 +1776,19 @@ impl Engine {
         let n = self.node.clone();
         let journal = step(&self.dir, move || n.tasks()).await?;
         let records = self.shared.task_store().all();
-        Ok(summaries(records, journal))
+        let mut all = summaries(records, journal);
+        let mut lists = self.todos.counts();
+        for t in &mut all {
+            t.todo = lists.remove(&t.id);
+        }
+        Ok(all)
+    }
+
+    /// The AI's task list as `task` last wrote it, for the details of a task
+    /// that may be long over; `None` when it wrote none, or so long ago that
+    /// the list is not kept any more.
+    pub fn task_todo(&self, task: &str) -> Option<crate::todo::TodoList> {
+        self.todos.of_task(task)
     }
 
     /// The chat tabs the extension reported and has not closed, by tab
@@ -1857,11 +1938,9 @@ impl Engine {
     /// A higher mode applies at once to calls waiting for approval: each one
     /// it allows is decided as allowed, as if the user had allowed it, and
     /// runs with every check of an approved call. A lower mode revokes
-    /// nothing already allowed. `manual`, `accept_edits` and `auto` are kept
-    /// across a restart; `bypass` never is, so the engine starts in `manual`
-    /// after it. A higher mode that cannot be saved is not set
-    /// ([`EngineError::Refused`]); a lower one is set anyway, with a
-    /// warning.
+    /// nothing already allowed. Every mode is kept across a restart. A higher
+    /// mode that cannot be saved is not set ([`EngineError::Refused`]); a
+    /// lower one is set anyway, with a warning.
     pub async fn set_mode(&self, mode: ApprovalMode) -> Result<ApprovalMode, EngineError> {
         self.ask(|reply| Api::SetMode { mode, reply }).await?
     }

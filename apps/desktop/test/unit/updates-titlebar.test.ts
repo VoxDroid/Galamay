@@ -138,7 +138,7 @@ describe('The title bar', () => {
   };
   const bar = async (over: Partial<Snapshot> = {}) => {
     const s = await started(snapshot(over));
-    const shown = render(TitleBar, { app: s.app });
+    const shown = render(TitleBar, { app: s.app, go: vi.fn() });
     await settle();
     return { ...s, ...shown };
   };

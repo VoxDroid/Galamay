@@ -101,7 +101,6 @@ test.describe('screenshots', () => {
     const code = engine.openPairing();
     const wrong = code === '111111' ? '222222' : '111111';
     await page.getByTestId('pair-code').fill(wrong);
-    await page.getByTestId('pair-submit').click();
     await expect(page.getByTestId('pair-result')).toHaveAttribute('data-ok', 'false');
     // The status line is told apart from the result; the shot waits for both.
     await expect(page.getByTestId('link-status')).toHaveAttribute('data-kind', 'pairing_failed');
@@ -110,8 +109,8 @@ test.describe('screenshots', () => {
 
     // An exchange cut after the share: the page asks for a new code.
     engine.dropOnShare = true;
+    await page.getByTestId('pair-code').fill('');
     await page.getByTestId('pair-code').fill(code);
-    await page.getByTestId('pair-submit').click();
     await expect(page.getByTestId('pair-result')).toHaveAttribute('data-reason', 'incomplete');
     await expect(page.getByTestId('link-status')).toHaveAttribute('data-kind', 'pairing_failed');
     if (LANG === undefined) await expect(page.getByTestId('link-status-text')).toContainText('did not complete');
@@ -119,13 +118,13 @@ test.describe('screenshots', () => {
     engine.dropOnShare = false;
 
     // The user starts pairing again in the app, as the page asked, and types the new code.
+    await page.getByTestId('pair-code').fill('');
     await page.getByTestId('pair-code').fill(engine.openPairing());
-    await page.getByTestId('pair-submit').click();
     await expect(page.getByTestId('pair-result')).toHaveAttribute('data-ok', 'true');
     await expect(page.getByTestId('link-status')).toHaveAttribute('data-kind', 'connected');
     await shoot(page, '04-pairing-paired');
 
-    await expect(panel.getByTestId('link-status')).toHaveAttribute('data-kind', 'connected');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-link', 'connected');
     await expect(panel.getByTestId('not-a-chat')).toBeVisible();
     await shoot(panel, '05-panel-no-chat-page');
   });
@@ -414,7 +413,7 @@ test.describe('screenshots', () => {
     const panel = await context.newPage();
     await panelSize(panel);
     await panel.goto(pageUrl(extensionId, 'sidepanel'));
-    await expect(panel.getByTestId('link-status')).toHaveAttribute('data-kind', 'connected');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-link', 'connected');
     // The app forgot this browser: the extension keeps its pairing and says what to do.
     engine.revokeAll();
     await engine.stop();
@@ -432,14 +431,14 @@ test.describe('screenshots', () => {
       await userSends(page, 'Sort the photos in my Downloads folder');
       await engine.waitFor('assistant_done', (m) => m.tab === tab);
       for (const [state, word] of [
-        ['done', 'idle'],
+        ['done', 'done'],
         ['running', 'working'],
         ['waiting_approval', 'needs approval'],
         ['paused', 'paused'],
       ] as const) {
         engine.send({ type: 'task_state', tab, task: `chip-${pageTheme}`, state });
         // The chip's word comes first; the line saying what Galamay is doing follows it in the same closed root.
-        await expect.poll(async () => (await chipWord(page))?.startsWith(WORDS[word] ?? word) ?? false).toBe(true);
+        await expect.poll(async () => (await chipWord(page))?.includes(WORDS[word] ?? word) ?? false).toBe(true);
         for (const colorScheme of SCHEMES) {
           await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
           await page.evaluate(() => document.fonts.ready.then(() => undefined));

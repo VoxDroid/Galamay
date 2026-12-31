@@ -5,6 +5,7 @@ import type { Component } from 'svelte';
 import { flushSync } from 'svelte';
 import { describe, expect, it, vi } from 'vitest';
 import AccessSettings from '../../src/screens/AccessSettings.svelte';
+import SiteSizes from '../../src/screens/SiteSizes.svelte';
 import ChatAccessBlock from '../../src/screens/ChatAccessBlock.svelte';
 import CommandRules from '../../src/screens/CommandRules.svelte';
 import CommandsBlock from '../../src/screens/CommandsBlock.svelte';
@@ -12,7 +13,6 @@ import ExtraToolsSettings from '../../src/screens/ExtraToolsSettings.svelte';
 import HooksBlock from '../../src/screens/HooksBlock.svelte';
 import InstructionFiles from '../../src/screens/InstructionFiles.svelte';
 import PromptsBlock from '../../src/screens/PromptsBlock.svelte';
-import ReadyServers from '../../src/screens/ReadyServers.svelte';
 import RolesBlock from '../../src/screens/RolesBlock.svelte';
 import SettingsScreen from '../../src/screens/SettingsScreen.svelte';
 import ToolServerBlock from '../../src/screens/ToolServerBlock.svelte';
@@ -33,7 +33,6 @@ async function screen(component: Component<{ app: AppState }>, over: Partial<Sna
 
 const absent = (t: ParentNode, id: string): boolean => t.querySelector(`[data-testid="${id}"]`) === null;
 const field = (t: ParentNode, id: string): HTMLInputElement => byTestId<HTMLInputElement>(t, id);
-const words = (el: Element): string => el.textContent.replace(/\s+/g, ' ').trim();
 
 async function press(el: Element): Promise<void> {
   await settle();
@@ -116,7 +115,7 @@ describe('Access and result size', () => {
   }
 
   it('keeps the size in force in the box when it could not be changed or reset, and says why', async () => {
-    const { target, backend } = await screen(AccessSettings, { site_sizes: [size] });
+    const { target, backend } = await screen(SiteSizes, { site_sizes: [size] });
     backend.setSiteResultChars.mockRejectedValueOnce(refused);
     await change(target, '5000');
     expect(field(target, 'site-size-input').value).toBe('9000');
@@ -224,36 +223,6 @@ describe('The tool server', () => {
   });
 });
 
-describe('A ready-made server on Windows', () => {
-  const windows: Partial<Snapshot> = { path_style: 'windows' };
-
-  async function ready(over: Partial<Snapshot> = windows, before: (b: FakeBackend) => void = () => {}) {
-    const s = await screen(ReadyServers, over, before);
-    await s.app.loadServers();
-    await settle();
-    return s;
-  }
-
-  it('says how to install the program that starts it, and copies each command', async () => {
-    const copied = fakeClipboard();
-    const { target } = await ready(windows, (b) => void b.findProgram.mockResolvedValue(null));
-    await press(byTestId(target, 'ready-blender'));
-    expect(words(byTestId(target, 'ready-launcher'))).toContain('press the Windows key');
-    for (const copy of target.querySelectorAll('.command button')) await press(copy);
-    expect(copied).toEqual(['winget install --id=astral-sh.uv -e', 'uvx mcp-for-blender install-addon']);
-  });
-
-  it('names the address the calls go to, with the limit worth knowing where there is one', async () => {
-    const { target } = await ready();
-    await press(byTestId(target, 'ready-context7'));
-    await press(byTestId(target, 'ready-connect'));
-    expect(words(byTestId(target, 'ready-confirm'))).toContain('is sent to this address:');
-    await press(byTestId(target, 'ready-figma'));
-    await press(byTestId(target, 'ready-connect'));
-    expect(words(byTestId(target, 'ready-confirm'))).toContain('paid Dev or Full seat');
-  });
-});
-
 const hook: SavedHook = { name: 'guard', when: 'before', tools: ['fs.write'], folder: null, program: '/opt/check', args: [], timeout_secs: 20, enabled: true };
 
 describe('A form that is open while the lists are read again', () => {
@@ -322,7 +291,7 @@ describe('Settings while the engine is not running', () => {
     const s = await started(snapshot());
     s.backend.webSettings.mockRejectedValue(refused);
     await s.app.loadWebSettings();
-    const { target } = render(SettingsScreen, { app: s.app, go: vi.fn() });
+    const { target } = render(SettingsScreen, { app: s.app, go: vi.fn(), part: 'privacy' });
     await settle();
     expect(target.querySelector<HTMLInputElement>('[data-testid="search-searxng"]')?.checked ?? false).toBe(false);
   });
@@ -330,7 +299,7 @@ describe('Settings while the engine is not running', () => {
   it('lets the words about control by other programs be put away', async () => {
     const control = { enabled: true, allow_send: false, allow_mode_switch: true, endpoint: ENDPOINT };
     const s = await started(snapshot({ control }));
-    const { target } = render(SettingsScreen, { app: s.app, go: vi.fn() });
+    const { target } = render(SettingsScreen, { app: s.app, go: vi.fn(), part: 'developers' });
     await settle();
     s.backend.setControlSettings.mockRejectedValueOnce(refused);
     await press(byTestId(target, 'control-server'));

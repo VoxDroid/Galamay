@@ -75,14 +75,34 @@ function result(b: PanelBrowser, req: number, r: PairResult): void {
 const shownResult = (): HTMLElement | null => one('pair-result');
 
 describe('the code', () => {
-  it('takes digits only, six at most', async () => {
-    await paired();
+  it('can be typed again: at once when another app answers, and on request when this browser is paired', async () => {
+    const other = await paired({ kind: 'app_not_found', retryInMs: 1000, found: 'other_app' });
+    expect(one('pair-code')).not.toBeNull();
+    expect(one('pair-another')).toBeNull();
+    show(other, { kind: 'app_not_found', retryInMs: 1000, found: 'nothing' });
+    expect(one('pair-code')).toBeNull();
+    show(other, connected);
+    expect(one('pair-code')).toBeNull();
+    (one('pair-another') as HTMLButtonElement).click();
+    flushSync();
+    expect(one('pair-another')).toBeNull();
+    type('123456');
+    expect(other.sent().at(-1)).toMatchObject({ k: 'pair', code: '123456' });
+    result(other, 1, { ok: true });
+    expect(shownResult()?.dataset['ok']).toBe('true');
+    expect(one('pair-code')).toBeNull();
+    expect(one('pair-another')).toBeNull();
+  });
+
+  it('takes digits only, six at most, and sends itself at the sixth', async () => {
+    const b = await paired();
     type('12a 3-4');
     expect(field().value).toBe('1234');
     expect(button('pair-submit').disabled).toBe(true);
+    expect(b.sent()).toEqual([]);
     type('123 456 789');
     expect(field().value).toBe('123456');
-    expect(button('pair-submit').disabled).toBe(false);
+    expect(b.sent()).toEqual([{ k: 'pair', code: '123456', req: 1 }]);
   });
 
   it('is not sent before it has six digits, by the button or by Enter', async () => {
@@ -131,8 +151,8 @@ describe('the answer', () => {
     result(b, 1, { ok: true });
     expect(words('pair-result')).toBe('Paired. Galamay is connected to the app.');
     expect(shownResult()?.dataset['ok']).toBe('true');
-    expect(field().value).toBe('');
-    expect(field().disabled).toBe(false);
+    // Paired: there is no code left to type.
+    expect(one('pair-code')).toBeNull();
   });
 
   it.each<[PairResult & { ok: false }, string]>([
@@ -189,16 +209,13 @@ describe('the answer', () => {
     expect(b.ports).toHaveLength(2);
   });
 
-  it('says that the app kept a pairing whose last step was cut off, but not while a new try runs', async () => {
+  it('says that the app kept a pairing whose last step was cut off', async () => {
     const b = await paired({ ...connected, keptAfterCut: true });
     expect(shownResult()?.dataset['kept']).toBe('true');
     expect(words('pair-result')).toContain('the Galamay app kept the new pairing');
-    type('123456');
-    enter();
-    expect(shownResult()).toBeNull();
+    expect(one('pair-code')).toBeNull();
     show(b, connected);
-    result(b, 1, { ok: true });
-    expect(shownResult()?.dataset['kept']).toBeUndefined();
+    expect(shownResult()).toBeNull();
   });
 });
 

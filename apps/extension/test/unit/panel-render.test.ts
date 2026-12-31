@@ -230,7 +230,7 @@ describe('approval buttons', () => {
     expect(html('delete')).not.toContain('data-testid="remember-task"'); // a delete and a write
     const writes = html('write');
     expect(writes).toContain('data-testid="remember-task"');
-    expect(writes).toContain('Also allow for this task: later calls of the same tool that create a new file or folder');
+    expect(writes).toContain("Don't ask again for this kind of change in this task");
     const only = (risk: 'overwrite' | 'delete'): string =>
       render(TaskPanel, {
         props: {
@@ -290,9 +290,9 @@ describe('panel text helpers', () => {
   });
 
   it('describes every link state and pairing failure in words', () => {
-    expect(linkStatusText({ kind: 'app_not_found', retryInMs: 1500, found: 'nothing' })).toBe(
-      'The paired Galamay app was not found. Is it running? If it is, it may be paired with another browser since: its Home screen says so. Then unpair there and pair this browser again. Trying again in 2 s.',
-    );
+    // One line, one thing to do; the next try comes by itself.
+    expect(linkStatusText({ kind: 'app_not_found', retryInMs: 1500, found: 'nothing' })).toBe('Open the Galamay app.');
+    expect(linkStatusText({ kind: 'disconnected', retryInMs: 1500, found: 'nothing' })).toBe('Open the Galamay app.');
     expect(linkStatusText({ kind: 'app_not_found', retryInMs: 1500, found: 'other_app' })).toContain('not the one this browser is paired with');
     expect(linkStatusText({ kind: 'disconnected', retryInMs: 500, found: 'needs_update' })).toContain('needs an update');
     expect(linkStatusText({ kind: 'old_pairing' })).toContain('Pair this browser with the app again');

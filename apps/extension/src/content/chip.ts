@@ -1,22 +1,30 @@
 /**
- * A small status chip on the chat page: a glyph and a word or two (idle,
- * working, needs approval, paused, not sent, needs you, file waiting) and nothing else.
+ * A small status chip on the chat page: the Galamay mark alone while nothing
+ * goes on, else a glyph and a word or two (working, needs approval, paused,
+ * done, failed, not sent, needs you, file waiting). Hidden while Galamay is off.
  *
  * It sits in a closed shadow root, so page scripts get `null` from
  * `shadowRoot` and page styles cannot reach inside; its own styles are
  * scoped to that root and cannot reach the page. The only text it can ever
- * hold is one of `CHIP_WORDS`, and after it a line from the background's
- * activity or, when the site needs the user, one of `NEEDS_YOU_WORDS`, or,
- * while a page file waits, `FILE_WAITING_WORDS`, or, once the extension is
- * gone from the page, `RELOAD_WORDS`; anything else is refused. No local content (cards, previews, file names,
- * results) ever goes into it.
+ * hold is one of `CHIP_WORDS`, the counts of the to-do list ("3 of 7", never
+ * an item's words), and a line from the background's activity (a tool's
+ * words, counts and seconds) or, when the site needs the user, one of
+ * `NEEDS_YOU_WORDS`, or, while a page file waits, `FILE_WAITING_WORDS`, or,
+ * while the app is not there, the one thing to do about it, or,
+ * once the extension is gone from the page, `RELOAD_WORDS`; anything else is
+ * refused. No local content (cards, previews, file names, results) ever goes
+ * into it.
+ *
+ * It is the only part of the page Galamay takes the pointer for. A click on
+ * it opens the side panel (in Firefox it says to click the toolbar button),
+ * and while a task goes on a Stop button stops this tab's task. Only the
+ * user's own clicks count (`isTrusted`, the primary button): a page script
+ * cannot reach the buttons, and an event it makes is refused.
  *
  * The chip fades after a few seconds with no change of its word, so text
  * under it shows a little more. The fade is a CSS animation: a change of
  * word starts it again by switching to a twin of it (`data-fade`), with no
- * timer and no layout read. A fixed chip lets every click through, so CSS
- * cannot see the pointer on it; while it is faded, a pointer listener
- * checks where the pointer is and brings it back to full while it is over it.
+ * timer and no layout read; the pointer or the keyboard on it brings it back.
  *
  * Its word is set in the design's text face, loaded from the extension's own
  * files (the one web accessible resource, for the provider origins only)
@@ -27,11 +35,11 @@ import tokens from '../generated/tokens.css?inline';
 import chipCss from './chip.css?inline';
 import { CHIP_GLYPHS } from '../generated/chip-glyphs.ts';
 import { CHIP_FONT_FAMILY } from '../shared/assets.ts';
-import { CHIP_WORDS, type ChipWord } from '../shared/internal.ts';
+import { CHIP_WORDS, type ChipNeed, type ChipWord, type TodoCount } from '../shared/internal.ts';
 import { markImage, type MarkUrls } from './mark.ts';
-import { activityText, FILE_WAITING_WORDS, needsYouWords, RELOAD_WORDS, STILL_WORKING, ticks, type Activity } from '../shared/activity.ts';
+import { activityText, CLICK_ICON_WORDS, FILE_WAITING_WORDS, needsYouWords, OPEN_APP_WORDS, PAIR_WORDS, RELOAD_WORDS, ticks, UPDATE_WORDS, type Activity } from '../shared/activity.ts';
 import type { AdapterState } from '../shared/protocol.ts';
-import { language, trKey, trMark, type Key } from '../generated/i18n/tr.ts';
+import { language, tr, trKey, trMark, type Key } from '../generated/i18n/tr.ts';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -60,6 +68,9 @@ export const CHIP_LOOK: Readonly<Record<ChipWord, { palette: string; glyph: keyo
   'needs you': { palette: 'paused', glyph: 'paused' },
   // Galamay waits for the user's message to take their file.
   'file waiting': { palette: 'paused', glyph: 'paused' },
+  // The chip has no palette of its own for done: the look of idle, with the done mark.
+  done: { palette: 'waiting', glyph: 'done' },
+  failed: { palette: 'failed', glyph: 'failed' },
 };
 
 /** Each chip word as it is drawn: the word itself stays English wherever it is stored, sent and compared. */
@@ -74,10 +85,18 @@ export const CHIP_TEXT: Readonly<Record<ChipWord, Key>> = {
   'not connected': trMark('not connected'),
   'needs you': trMark('needs you'),
   'file waiting': trMark('file waiting'),
+  done: trMark('done'),
+  failed: trMark('failed'),
 };
 
 /** The words `needs you` and `file waiting` take the place of: while the site needs the user, they show nothing the user must know more. The rest (approval, not sent, off, not in use) stay. */
-const GIVES_WAY: ReadonlySet<ChipWord> = new Set<ChipWord>(['idle', 'working', 'paused']);
+const GIVES_WAY: ReadonlySet<ChipWord> = new Set<ChipWord>(['idle', 'working', 'paused', 'done', 'failed']);
+
+/** The background's words while a task goes on: the chip then has a Stop button. */
+const LIVE_TASK: ReadonlySet<ChipWord> = new Set<ChipWord>(['working', 'needs approval', 'paused']);
+
+/** How long a click says where the panel is, in Firefox. */
+export const HINT_MS = 6000;
 
 /** The word the chip shows, from the background's word, the adapter's state on the page and whether a page file waits. */
 export function chipWordFor(background: ChipWord, state: AdapterState | null, fileHeld = false): ChipWord {
@@ -124,6 +143,12 @@ export interface ChipOptions {
   top?: number | undefined;
   /** What the site shows where the chip may sit (a notice, a button): looked up each time the chip is placed; where the chip would cover it, it moves just below it. */
   avoid?: (() => Element | null) | undefined;
+  /** The user clicked the chip: opens the side panel. Absent where no page can (Firefox): the chip then says to click the toolbar button. */
+  onOpen?: (() => void) | undefined;
+  /** The user pressed Stop on the chip. */
+  onStop?: (() => void) | undefined;
+  /** Whether an event is the user's own; tests stand in for the browser's flag. */
+  isTrusted?: ((e: Event) => boolean) | undefined;
 }
 
 export class StatusChip {
@@ -135,10 +160,15 @@ export class StatusChip {
   private chip: HTMLElement | null = null;
   private label: HTMLElement | null = null;
   private path: SVGPathElement | null = null;
+  /** The counts of the to-do list, after the word. */
+  private counted: HTMLElement | null = null;
   /** The live line after the word: what Galamay is doing now. */
   private live: HTMLElement | null = null;
-  /** The slim line under the chip while a call runs. */
-  private note: HTMLElement | null = null;
+  private open: HTMLButtonElement | null = null;
+  private stop: HTMLButtonElement | null = null;
+  private count: TodoCount | null = null;
+  /** What `not connected` asks of the user when that is not to open the app. */
+  private asks: ChipNeed | null = null;
   private act: Activity | null = null;
   /** The background's word, and the word shown now (they differ while the site needs the user). */
   private background: ChipWord | null = null;
@@ -150,10 +180,12 @@ export class StatusChip {
   private again: ReturnType<typeof setTimeout> | null = null;
   /** The extension was reloaded, updated or removed under this page: only a reload of the page brings Galamay back. */
   private left = false;
-  private watching = false;
   private fadeSeq = false;
-  private readonly onMove = (e: PointerEvent): void => this.pointerAt(e.clientX, e.clientY);
-  private readonly onFadeEnd = (): void => this.watch();
+  private readonly onOpen: (() => void) | undefined;
+  private readonly onStop: (() => void) | undefined;
+  private readonly trusted: (e: Event) => boolean;
+  /** Where the panel cannot be opened from here: how long the chip says so. */
+  private hint: ReturnType<typeof setTimeout> | null = null;
   private ticker: ReturnType<typeof setInterval> | null = null;
   private observer: MutationObserver | null = null;
   private fontAdded = false;
@@ -166,12 +198,17 @@ export class StatusChip {
     this.markUrls = options.markUrls;
     this.top = chipTopFrom(options.top);
     this.avoid = options.avoid;
+    this.onOpen = options.onOpen;
+    this.onStop = options.onStop;
+    this.trusted = options.isTrusted ?? ((e) => e.isTrusted);
   }
 
-  /** Shows `word`. Returns false, and changes nothing, for anything that is not a chip word. */
-  show(word: unknown): boolean {
+  /** Shows `word`, with the to-do counts when there are any. Returns false, and changes nothing, for anything that is not a chip word. */
+  show(word: unknown, count: TodoCount | null = null, asks: ChipNeed | null = null): boolean {
     if (!isChipWord(word)) return false;
     this.background = word;
+    this.count = count;
+    this.asks = asks;
     this.ensure();
     this.paint();
     // The line may be the site's reason, which depends on the word shown.
@@ -255,6 +292,7 @@ export class StatusChip {
     this.left = true;
     this.site = null;
     this.fileHeld = false;
+    this.count = null;
     this.activity(null);
     this.show('not connected');
   }
@@ -274,6 +312,21 @@ export class StatusChip {
     if (this.label) this.label.textContent = trKey(CHIP_TEXT[word]);
     this.chip?.setAttribute('data-palette', look.palette);
     this.path?.setAttribute('d', CHIP_GLYPHS[look.glyph]);
+    if (this.chip) {
+      // At rest the mark alone; the word stays for a screen reader.
+      this.chip.toggleAttribute('data-rest', word === 'idle');
+      this.chip.hidden = word === 'off';
+    }
+    if (this.counted) {
+      const c = this.count;
+      this.counted.hidden = c === null;
+      this.counted.textContent = c === null ? '' : tr('{done} of {total}', { done: c.done, total: c.total });
+    }
+    if (this.stop) {
+      this.stop.textContent = tr('Stop');
+      this.stop.hidden = this.left || !LIVE_TASK.has(bg);
+    }
+    if (this.open) this.open.title = this.onOpen === undefined ? trKey(CLICK_ICON_WORDS) : tr('Open the Galamay side panel');
     if (word !== this.shown) {
       this.shown = word;
       this.restartFade();
@@ -284,40 +337,34 @@ export class StatusChip {
   private restartFade(): void {
     this.fadeSeq = !this.fadeSeq;
     this.chip?.setAttribute('data-fade', this.fadeSeq ? 'b' : 'a');
-    this.chip?.removeAttribute('data-hover');
-    this.unwatch();
   }
 
-  /** The fade has finished: the pointer is watched until the word changes or the pointer comes over the chip. */
-  private watch(): void {
-    if (this.watching || this.chip?.hasAttribute('data-fade') !== true) return;
-    this.watching = true;
-    this.win.addEventListener('pointermove', this.onMove, { passive: true });
+  /** A click on the chip or its Stop: only the user's own, with the primary button, counts. */
+  private clicked(e: MouseEvent, what: 'open' | 'stop'): void {
+    e.preventDefault();
+    if (!this.trusted(e) || e.button !== 0) return;
+    if (what === 'stop') {
+      this.onStop?.();
+      return;
+    }
+    if (this.onOpen !== undefined) {
+      this.onOpen();
+      return;
+    }
+    this.stopHint();
+    this.hint = setTimeout(() => {
+      this.hint = null;
+      this.renderActivity();
+    }, HINT_MS);
+    this.renderActivity();
   }
 
-  private unwatch(): void {
-    if (!this.watching) return;
-    this.watching = false;
-    this.win.removeEventListener('pointermove', this.onMove);
+  private stopHint(): void {
+    if (this.hint !== null) clearTimeout(this.hint);
+    this.hint = null;
   }
 
-  /** Over the chip: full strength. Off it again: the fade starts over. A read of the chip's box only when the pointer is near the top. */
-  private pointerAt(x: number, y: number): void {
-    const chip = this.chip;
-    if (!chip || y > CHIP_TOP_MAX + 80) return;
-    const r = chip.getBoundingClientRect();
-    const over = x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
-    const on = chip.hasAttribute('data-hover');
-    if (over && !on) chip.setAttribute('data-hover', '');
-    if (!over && on) this.restartFade();
-  }
-
-  /**
-   * What Galamay is doing now, after the word (null: nothing). A running
-   * call's seconds tick here, once a second. While a call runs, a slim line
-   * under the chip says the user can wait or send a message. Both let every
-   * click through: the user's typing is never in their way.
-   */
+  /** What Galamay is doing now, after the word (null: nothing). A running call's seconds tick here, once a second. */
   activity(a: Activity | null): void {
     this.act = a;
     if (a === null && this.host === null) return;
@@ -331,19 +378,22 @@ export class StatusChip {
     }
   }
 
+  /** The reason the chip gives by itself, in place of the background's line: the user has something to do. */
+  private need(): Key | null {
+    if (this.left) return RELOAD_WORDS;
+    if (this.shown === 'needs you') return needsYouWords(this.site);
+    if (this.shown === 'file waiting' && this.fileHeld) return FILE_WAITING_WORDS;
+    if (this.shown !== 'not connected') return null;
+    return this.asks === 'pair' ? PAIR_WORDS : this.asks === 'update' ? UPDATE_WORDS : OPEN_APP_WORDS;
+  }
+
   private renderActivity(): void {
-    // The site needs the user, or a page file waits: that reason, in place of what the background sent.
-    const need = this.background === null ? null : this.left ? RELOAD_WORDS : this.shown === 'needs you' ? needsYouWords(this.site) : this.shown === 'file waiting' && this.fileHeld ? FILE_WAITING_WORDS : null;
+    const need = this.need();
+    const said = this.hint !== null ? CLICK_ICON_WORDS : need;
     const a = this.act;
     if (this.live) {
-      this.live.hidden = need === null && a === null;
-      this.live.textContent = need !== null ? trKey(need) : a === null ? '' : activityText(a, Date.now());
-    }
-    if (this.note) {
-      // Only while a call runs (and the site does not wait for the user); otherwise it holds no text at all.
-      const shown = need === null && a?.kind === 'running';
-      this.note.hidden = !shown;
-      this.note.textContent = shown ? trKey(STILL_WORKING) : '';
+      this.live.hidden = said === null && a === null;
+      this.live.textContent = said !== null ? trKey(said) : a === null ? '' : activityText(a, Date.now());
     }
   }
 
@@ -351,13 +401,15 @@ export class StatusChip {
     if (this.ticker !== null) clearInterval(this.ticker);
     this.ticker = null;
     this.stopPlacing();
+    this.stopHint();
     this.observer?.disconnect();
     this.observer = null;
-    this.unwatch();
     this.host?.remove();
     this.host = null;
     this.live = null;
-    this.note = null;
+    this.counted = null;
+    this.open = null;
+    this.stop = null;
     this.chip = null;
     this.label = null;
     this.path = null;
@@ -396,7 +448,7 @@ export class StatusChip {
         style.textContent = chipStyles();
         root.append(style);
       }
-      const chip = doc.createElement('span');
+      const chip = doc.createElement('div');
       chip.className = 'chip';
       chip.lang = language();
       chip.setAttribute('role', 'status');
@@ -412,26 +464,47 @@ export class StatusChip {
       const path = doc.createElementNS(SVG_NS, 'path');
       path.setAttribute('fill', 'currentColor');
       svg.append(path);
+      const open = doc.createElement('button');
+      open.type = 'button';
+      open.className = 'open';
+      // The name of the button: a screen reader hears it before the word.
+      const name = doc.createElement('span');
+      name.className = 'name';
+      // i18n: same
+      name.textContent = 'Galamay ';
       const label = doc.createElement('span');
       label.className = 'word';
-      if (this.markUrls) chip.append(markImage(doc, this.markUrls));
+      const counted = doc.createElement('span');
+      counted.className = 'count';
+      counted.hidden = true;
+      if (this.markUrls) open.append(markImage(doc, this.markUrls));
       const live = doc.createElement('span');
       live.className = 'live';
       // The seconds change every second: read out when the line changes, not on every tick.
       live.setAttribute('aria-live', 'off');
       live.hidden = true;
-      const note = doc.createElement('span');
-      note.className = 'note';
-      note.hidden = true;
-      // Inside the chip, so it takes the chip's tokens; placed under it.
-      chip.append(svg, label, live, note);
-      // The fade (chip.css) ends here; the end of the one for the chip itself, not of a child's.
-      chip.addEventListener('animationend', (e) => {
-        if (e.target === chip) this.onFadeEnd();
+      open.append(svg, name, label, counted, live);
+      const stop = doc.createElement('button');
+      stop.type = 'button';
+      stop.className = 'stop';
+      stop.hidden = true;
+      chip.append(open, stop);
+      open.addEventListener('click', (e) => this.clicked(e, 'open'));
+      stop.addEventListener('click', (e) => this.clicked(e, 'stop'));
+      // The chip is Galamay's: the site's own handlers do not see what is done on it, and the
+      // focus stays where the user is typing.
+      for (const type of ['click', 'dblclick', 'mouseup', 'pointerdown', 'pointerup', 'keydown', 'keyup', 'keypress']) {
+        chip.addEventListener(type, (e) => e.stopPropagation());
+      }
+      chip.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
       });
       root.append(chip);
       this.live = live;
-      this.note = note;
+      this.counted = counted;
+      this.open = open;
+      this.stop = stop;
       this.host = host;
       this.chip = chip;
       this.label = label;

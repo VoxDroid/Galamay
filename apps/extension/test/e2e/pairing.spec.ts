@@ -1,7 +1,7 @@
 import type { BrowserContext, Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { FakeEngine } from './fake-engine.ts';
-import { test, expect, pair, pageUrl, openChat, openPanel, stopServiceWorker, userSends, MOCK_URL } from './fixtures.ts';
+import { codeField, test, expect, pair, pageUrl, openChat, openPanel, stopServiceWorker, userSends, MOCK_URL } from './fixtures.ts';
 
 const { version: VERSION } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string };
 
@@ -20,7 +20,6 @@ test.describe('pairing', () => {
     const page = await context.newPage();
     await page.goto(pageUrl(extensionId, 'pair'));
     await page.getByTestId('pair-code').fill(engine.openPairing());
-    await page.getByTestId('pair-submit').click();
     await expect(page.locator('html')).toHaveAttribute('lang', 'es');
     await expect(page.getByTestId('pair-result')).toHaveAttribute('data-ok', 'true');
     // It is said once: a page loaded later starts anew.
@@ -38,7 +37,6 @@ test.describe('pairing', () => {
     const page = await context.newPage();
     await page.goto(pageUrl(extensionId, 'pair'));
     await page.getByTestId('pair-code').fill(code);
-    await page.getByTestId('pair-submit').click();
     await expect(page.getByTestId('pair-result')).toHaveAttribute('data-ok', 'true');
 
     // `pair` asks only whether pairing is open: a nonce, nothing from the code.
@@ -87,7 +85,7 @@ test.describe('pairing', () => {
       expect(u.host).toBe('127.0.0.1:47615');
       expect(u.origin).toBe(`chrome-extension://${extensionId}`);
     }
-    await expect(panel.getByTestId('link-status')).toHaveAttribute('data-kind', 'connected');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-link', 'connected');
     await expect(page.getByTestId('link-status-text')).toContainText('Connected to the Galamay app');
   });
 
@@ -97,8 +95,9 @@ test.describe('pairing', () => {
     await page.goto(pageUrl(extensionId, 'pair'));
     const result = page.getByTestId('pair-result');
     for (let i = 1; i <= 5; i++) {
+      // Emptied first: the sixth digit of a code typed anew sends it.
+      await page.getByTestId('pair-code').fill('');
       await page.getByTestId('pair-code').fill('222222');
-      await page.getByTestId('pair-submit').click();
       if (i < 5) {
         await expect(result).toHaveAttribute('data-reason', 'bad_code');
         await expect(result).toContainText('Check the code the Galamay app shows.');
@@ -117,8 +116,8 @@ test.describe('pairing', () => {
     expect(engine.codeEnds).toEqual(['attempts']);
     expect(engine.pairingOpen).toBe(false);
     // The right code no longer works: no code is open, and no share is sent for it.
+    await page.getByTestId('pair-code').fill('');
     await page.getByTestId('pair-code').fill('111111');
-    await page.getByTestId('pair-submit').click();
     await expect(result).toHaveAttribute('data-cause', 'none_open');
     await expect(result).toContainText('no Galamay app is waiting for a code. Start pairing in the Galamay app.');
     expect(engine.all('pair_share')).toHaveLength(5);
@@ -132,7 +131,6 @@ test.describe('pairing', () => {
     const page = await context.newPage();
     await page.goto(pageUrl(extensionId, 'pair'));
     await page.getByTestId('pair-code').fill(code);
-    await page.getByTestId('pair-submit').click();
     await expect(page.getByTestId('pair-result')).toHaveAttribute('data-reason', 'busy');
     await expect(page.getByTestId('pair-result')).toContainText(
       'the Galamay app is handling other pairing attempts. Wait a few seconds and try again.',
@@ -150,7 +148,6 @@ test.describe('pairing', () => {
     const page = await context.newPage();
     await page.goto(pageUrl(extensionId, 'pair'));
     await page.getByTestId('pair-code').fill(code);
-    await page.getByTestId('pair-submit').click();
     await expect(page.getByTestId('pair-result')).toHaveAttribute('data-reason', 'incomplete');
     await expect(page.getByTestId('pair-result')).toContainText(
       'pairing did not complete. Start pairing in the Galamay app again and type the new code.',
@@ -176,7 +173,6 @@ test.describe('pairing', () => {
     const page = await context.newPage();
     await page.goto(pageUrl(extensionId, 'pair'));
     await page.getByTestId('pair-code').fill('123456');
-    await page.getByTestId('pair-submit').click();
     await expect(page.getByTestId('pair-result')).toHaveAttribute('data-reason', 'pairing_closed');
     await expect(page.getByTestId('pair-result')).toHaveAttribute('data-cause', 'none_open');
     await expect(page.getByTestId('pair-result')).toContainText('no Galamay app is waiting for a code.');
@@ -188,7 +184,6 @@ test.describe('pairing', () => {
     const page = await context.newPage();
     await page.goto(pageUrl(extensionId, 'pair'));
     await page.getByTestId('pair-code').fill('333333');
-    await page.getByTestId('pair-submit').click();
     await expect(page.getByTestId('pair-result')).toHaveAttribute('data-cause', 'none_open');
     expect(engine.all('pair')).toHaveLength(1);
     expect(engine.all('pair_share')).toHaveLength(0);
@@ -213,7 +208,7 @@ test.describe('pairing', () => {
       await pair(context, extensionId, engine);
       const { tab } = await openChat(context, engine);
       const panel = await openPanel(context, extensionId, tab);
-      await expect(panel.getByTestId('link-status-text')).toContainText('Connected');
+      await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-link', 'connected');
     } finally {
       await engine.stop();
     }
@@ -240,7 +235,8 @@ test.describe('pairing', () => {
     const before = engine.mark();
     await pair(context, extensionId, engine);
     await engine.waitSession(before);
-    await expect(status).toHaveAttribute('data-kind', 'connected');
+    // Connected is not worth a line.
+    await expect(status).toHaveCount(0);
   });
 
   test('a Galamay app that is not paired, on a lower port, is passed over: the session is with the paired one', async ({ context, extensionId, engine }) => {
@@ -261,7 +257,7 @@ test.describe('pairing', () => {
       for (const m of engine.received.slice(before)) expect(['hello']).toContain(m.type);
       const { tab } = await openChat(context, paired);
       const panel = await openPanel(context, extensionId, tab);
-      await expect(panel.getByTestId('link-status')).toHaveAttribute('data-kind', 'connected');
+      await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-link', 'connected');
       expect(engine.all('chat_ready')).toHaveLength(0);
     } finally {
       await paired.stop();
@@ -315,7 +311,7 @@ test.describe('pairing', () => {
       expect(stored['galamay.pairing']).toEqual(after);
       expect(engine.all('hello')).toHaveLength(0);
       await pair(context, extensionId, engine);
-      await expect(panel.getByTestId('link-status')).toHaveAttribute('data-kind', 'connected');
+      await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-link', 'connected');
     });
   }
 
@@ -361,8 +357,8 @@ async function pairAgainUntilProve(context: BrowserContext, extensionId: string,
   const before = engine.mark();
   const page = await context.newPage();
   await page.goto(pageUrl(extensionId, 'pair'));
+  await codeField(page);
   await page.getByTestId('pair-code').fill(code);
-  await page.getByTestId('pair-submit').click();
   await engine.waitFor('prove', () => true, 10_000, before);
   return page;
 }
@@ -417,7 +413,7 @@ test.describe('pending pairing (section 2)', () => {
     );
     const panel = await context.newPage();
     await panel.goto(pageUrl(extensionId, 'sidepanel'));
-    await expect(panel.getByTestId('link-status')).toHaveAttribute('data-kind', 'connected');
+    await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-link', 'connected');
   });
 
   test('cut before the engine stored the new key: the earlier key stays in force on both sides', async ({ context, extensionId, engine }) => {
@@ -482,7 +478,7 @@ test.describe('pending pairing (section 2)', () => {
       const panel = await context.newPage();
       await panel.goto(pageUrl(extensionId, 'sidepanel'));
       await engine.waitSession(before);
-      await expect(panel.getByTestId('link-status')).toHaveAttribute('data-kind', 'connected');
+      await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-link', 'connected');
       const settled = kept === 'new' ? candidate : earlier;
       await expect.poll(() => storedPairing(context), { timeout: 30_000 }).toEqual({ version: 3, link_key: settled });
       expect(engine.linkKeyHex).toBe(settled);

@@ -109,6 +109,8 @@ fn after_a_crash_every_way_into_the_node_says_to_restart_it() {
     fails(n.set_skill_roots(&[]), why);
     fails(n.set_blocked_servers(Vec::new()), why);
     fails(n.set_signin_servers(Vec::new()), why);
+    fails(n.set_failed_servers(Vec::new()), why);
+    fails(n.server_path(), why);
     fails(n.set_web_policy(Default::default()), why);
     fails(n.run_started("t", 1, 1, None, false), why);
     fails(n.run_not_started("t", 1, ""), why);
@@ -117,6 +119,8 @@ fn after_a_crash_every_way_into_the_node_says_to_restart_it() {
     fails(n.set_elevated(false), why);
     fails(n.set_tainted("t"), why);
     fails(n.set_commands(&folder, true), why);
+    fails(n.set_scope_write(&folder, true), why);
+    assert_eq!(n.listed_scope(&folder), None);
     fails(n.commands_on(), why);
     fails(n.undo("t", None), why);
     fails(n.find_program("cmd"), why);

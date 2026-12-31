@@ -78,7 +78,7 @@ const STOP_LOOK: Duration = Duration::from_millis(50);
 pub(crate) const INSTRUCTION_LINE: &str =
     "A call may be refused by a hook the user set up; then do not try another way around it.\n";
 /// What the AI is told while the list of hooks cannot be read.
-const LOST: &str = "The user's list of hooks could not be read, so nothing is run until the user looks at Settings, Skills in Galamay.";
+const LOST: &str = "The user's list of hooks could not be read, so nothing is run until the user looks at the hooks on the Tools page of Galamay.";
 /// What the AI is told when its call was stopped before it could run.
 pub(crate) const STOPPED: &str = "Stopped by the user before it could run. Nothing was run.";
 
@@ -331,7 +331,9 @@ impl Hooks {
             aside
         };
         let warning = warning.map(|w| {
-            format!("{w} Nothing the AI asks for is run until you look at Settings, Skills.")
+            format!(
+                "{w} Nothing the AI asks for is run until you look at your hooks on the Tools page."
+            )
         });
         let lost = lost.map(|p| galamay_node::shown_path(&p));
         (

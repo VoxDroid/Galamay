@@ -159,6 +159,66 @@ pub(crate) fn preview_with(
     preview_token(card_id, &pv).map(|preview| CallPreview { preview, ..pv })
 }
 
+/// Why a call asks although the mode reads Bypass.
+pub(crate) const CAPPED_WHY: &str =
+    "Bypass does not count here: you did not type the message this answers.";
+/// The same for a call of a connected program.
+pub(crate) const PROGRAM_WHY: &str = "Bypass does not count for a connected program.";
+
+/// Adds `why`, one of the two above, to the reason of a call offered for approval, in its
+/// plan and in its preview, which is signed again. False, with both left as
+/// they were, when it says so already or the longer preview would not fit.
+pub(crate) fn say_why_capped(
+    why: &str,
+    card_id: &str,
+    plan: &mut Planned,
+    preview: &mut CallPreview,
+) -> bool {
+    if plan.reason.ends_with(why) {
+        return false;
+    }
+    let room = MAX_SUMMARY_CHARS - why.len() - 1;
+    let reason = format!("{} {why}", crate::frames::clip_middle(&plan.reason, room));
+    let mut longer = CallPreview {
+        reason: reason.clone(),
+        ..preview.clone()
+    };
+    let token = crate::frames::preview_fits(&longer)
+        .then(|| preview_token(card_id, &longer))
+        .flatten();
+    let Some(token) = token else {
+        return false;
+    };
+    longer.preview = token;
+    *preview = longer;
+    plan.reason = reason;
+    true
+}
+
+/// Takes what [`say_why_capped`] added back out of a call that waits, once the mode is not
+/// Bypass any more, and signs the preview again. False when it was not said.
+pub(crate) fn unsay_why_capped(
+    card_id: &str,
+    plan: &mut Planned,
+    preview: &mut CallPreview,
+) -> bool {
+    let said = [CAPPED_WHY, PROGRAM_WHY];
+    let Some(reason) = said.iter().find_map(|w| plan.reason.strip_suffix(w)) else {
+        return false;
+    };
+    let mut shorter = CallPreview {
+        reason: reason.trim_end().to_owned(),
+        ..preview.clone()
+    };
+    preview_token(card_id, &shorter)
+        .map(|token| {
+            shorter.preview = token;
+            plan.reason.clone_from(&shorter.reason);
+            *preview = shorter;
+        })
+        .is_some()
+}
+
 /// The card status for a plan verdict.
 pub(crate) fn plan_status(v: Verdict) -> CardStatus {
     match v {
@@ -385,6 +445,7 @@ mod tests {
             tainted: false,
             moves_folder: false,
             always_asks: false,
+            critical: false,
             auto_allow: false,
             auto_run: None,
             content: None,
@@ -688,3 +749,6 @@ mod tests {
 
 #[cfg(test)]
 mod rest_tests;
+
+#[cfg(test)]
+mod capped_tests;

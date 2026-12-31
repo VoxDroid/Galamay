@@ -1,18 +1,20 @@
 <script lang="ts">
-  // One tool card. Its content comes from the user's computer, the engine and
-  // the AI: it is rendered only as text, with hidden and direction-changing
-  // characters shown as marked escapes, never as HTML.
+  // One step. A finished one is one line (glyph, short words, what it was
+  // about) that opens on click; running, failed, blocked, denied and asking
+  // ones start open. Its content comes from the user's computer, the engine
+  // and the AI: it is rendered only as text, with hidden and
+  // direction-changing characters shown as marked escapes, never as HTML.
   import type { Card } from '../../shared/protocol.ts';
   import { CARD_LOOK, diffLines, skipCause, toolInfo } from '../lib/text.ts';
   import { allowedByModeText } from '../../shared/approval-modes.ts';
-  import { nativePathsIn, proseParts, rawParts } from '../lib/visible.ts';
+  import { baseName, commonFolder, nativePath, nativePathsIn, proseParts, rawParts } from '../lib/visible.ts';
   import Chip from './Chip.svelte';
   import Glyph from './Glyph.svelte';
   import PathText from './PathText.svelte';
   import Pieces from './Pieces.svelte';
   import RawText from './RawText.svelte';
   import SafeText from './SafeText.svelte';
-  import { say, sayFirstLine, tr } from '../../generated/i18n/tr.ts';
+  import { say, sayFirstLine, tr, trn } from '../../generated/i18n/tr.ts';
 
   /**
    * `paths`: the paths the app named for this task. They are used only when
@@ -52,6 +54,19 @@
     return detail?.kind === 'text' && (nothingRan || FILE_CHANGES.test(card.tool)) ? say(own) : own;
   });
   let showRaw = $state(false);
+  /** The steps that start open: what runs, asks or went wrong. */
+  const OPEN = ['running', 'needs_approval', 'failed', 'blocked', 'denied'];
+  const startsOpen = $derived(OPEN.includes(card.status));
+  // The line names the files of a file tool; any other step is named by its summary.
+  const FILE_TOOLS = /^(fs\.|notebook\.|git\.worktree)/;
+  const about = $derived.by(() => {
+    const own = card.paths ?? [];
+    if (!FILE_TOOLS.test(card.tool) || own.length === 0) return nativePathsIn(say(card.summary), named);
+    const names = own.slice(0, 2).map(baseName).join(', ');
+    return own.length > 2 ? `${names}, ${trn(own.length - 2, '{n} more', '{n} more')}` : names;
+  });
+  // A list of whole paths names the folder they share once.
+  const folder = $derived(detail?.kind === 'list' && (detail.items ?? []).every((i) => /^([A-Za-z]:)?[\\/]/.test(i)) ? commonFolder(detail.items ?? []) : null);
   // A call the approval mode let go ahead without asking says so, once: not when the app's own detail already does.
   const byMode = $derived(
     card.allowed_by_mode !== undefined && !(card.detail?.text ?? '').includes('Allowed without asking') ? allowedByModeText(card.allowed_by_mode) : null,
@@ -59,66 +74,88 @@
 </script>
 
 <li class="card reach" data-palette={look.palette} data-testid="card" data-card-id={card.id} data-status={card.status} data-paths-from={named === paths ? 'task' : 'card'}>
-  <header class="head">
-    <span class="tool-glyph"><Glyph name={tool.glyph} size={16} /></span>
-    <span class="strong sm tool untrusted"><Pieces pieces={proseParts(tool.words, true)} /></span>
-    <span class="spacer"></span>
-    <Chip {look} testid="card-status" />
-    {#if stopCall && card.status === 'running' && card.tool.startsWith('mcp.')}
-      <button type="button" class="btn btn-outline" data-testid="stop-call" onclick={stopCall}>{tr('Stop')}</button>
-    {/if}
-  </header>
+  <details open={startsOpen}>
+    <summary class="line">
+      <span class="tool-glyph"><Glyph name={tool.glyph} size={16} /></span>
+      <span class="strong sm tool untrusted"><Pieces pieces={proseParts(tool.words, true)} /></span>
+      <span class="sm about muted"><SafeText value={about} max={160} oneLine testid="card-about" /></span>
+      {#if card.status === 'done'}
+        <span class="visually-hidden" data-testid="card-status">{look.word}</span>
+      {:else}
+        <Chip {look} testid="card-status" />
+      {/if}
+    </summary>
+    <div class="body">
+      {#if stopCall && card.status === 'running' && card.tool.startsWith('mcp.')}
+        <button type="button" class="btn btn-outline stop-call" data-testid="stop-call" onclick={stopCall}>{tr('Stop')}</button>
+      {/if}
 
-  <p class="sm summary"><SafeText value={nativePathsIn(say(card.summary), named)} max={400} testid="card-summary" /></p>
-  {#if byMode}<p class="sm by-mode" data-testid="card-by-mode" data-mode={card.allowed_by_mode}>{byMode}</p>{/if}
-  {#if cause}
-    <p class="sm" data-testid="card-skipped-after" data-after={cause.callId}>
-      {`${cause.words} `}{#if cause.summary !== null}<SafeText value={nativePathsIn(say(cause.summary), named)} max={400} />{:else}<SafeText value={cause.callId} max={64} />{/if}
-    </p>
-  {/if}
+      <p class="sm summary"><SafeText value={nativePathsIn(say(card.summary), named)} max={400} testid="card-summary" /></p>
+      {#if byMode}<p class="sm by-mode" data-testid="card-by-mode" data-mode={card.allowed_by_mode}>{byMode}</p>{/if}
+      {#if cause}
+        <p class="sm" data-testid="card-skipped-after" data-after={cause.callId}>
+          {`${cause.words} `}{#if cause.summary !== null}<SafeText value={nativePathsIn(say(cause.summary), named)} max={400} />{:else}<SafeText value={cause.callId} max={64} />{/if}
+        </p>
+      {/if}
 
-  {#if detail}
-    {#if detail.kind === 'error'}
-      <p class="sm error" data-testid="card-detail"><Glyph name="failed" size={16} /><SafeText value={nativePathsIn(text, named)} max={800} /></p>
-    {:else if detail.kind === 'diff'}
-      <pre class="mono well block diff" data-testid="card-detail">{#each diffLines(detail.text ?? '') as d, i (i)}<span
-            class={`diff-${d.kind}`}><Pieces pieces={rawParts(d.line)} />
+      {#if detail}
+        {#if detail.kind === 'error'}
+          <p class="sm error" data-testid="card-detail"><Glyph name="failed" size={16} /><SafeText value={nativePathsIn(text, named)} max={800} /></p>
+        {:else if detail.kind === 'diff'}
+          <pre class="mono well block diff" data-testid="card-detail">{#each diffLines(detail.text ?? '') as d, i (i)}<span
+                class={`diff-${d.kind}`}><Pieces pieces={rawParts(d.line)} />
 </span>{/each}</pre>
-    {:else if detail.kind === 'list'}
-      {#if detail.text}<p class="sm" data-testid="card-detail"><SafeText value={nativePathsIn(text, [...named, ...(detail.items ?? [])])} max={400} /></p>{/if}
-      <ul class="plain well items" data-testid="card-items">
-        {#each detail.items ?? [] as item, i (i)}
-          <li><PathText value={item} /></li>
-        {/each}
-      </ul>
-    {:else}
-      <RawText value={text} testid="card-detail" />
-    {/if}
-  {/if}
+        {:else if detail.kind === 'list'}
+          {#if detail.text}<p class="sm" data-testid="card-detail"><SafeText value={nativePathsIn(text, [...named, ...(detail.items ?? [])])} max={400} /></p>{/if}
+          {#if folder}<p class="sm muted" data-testid="card-folder">{`${tr('In')} `}<PathText value={folder.folder} /></p>{/if}
+          <ul class="plain well items" data-testid="card-items">
+            {#each folder?.names ?? detail.items ?? [] as item, i (i)}
+              <li><PathText value={folder ? nativePath(item) : item} /></li>
+            {/each}
+          </ul>
+        {:else}
+          <RawText value={text} testid="card-detail" />
+        {/if}
+      {/if}
 
-  {#if card.raw}
-    <div class="raw-row">
-      <button type="button" class="text-btn sm" aria-expanded={showRaw} onclick={() => (showRaw = !showRaw)}
-        ><Glyph name="view-raw" size={16} />{showRaw ? tr('Hide raw') : tr('View raw')}</button
-      >
+      {#if card.raw}
+        <div class="raw-row">
+          <button type="button" class="text-btn sm" aria-expanded={showRaw} onclick={() => (showRaw = !showRaw)}
+            ><Glyph name="view-raw" size={16} />{showRaw ? tr('Hide raw') : tr('View raw')}</button
+          >
+        </div>
+        {#if showRaw}
+          <RawText value={card.raw} testid="card-raw" label={tr('The exact text exchanged with the chat')} />
+        {/if}
+      {/if}
     </div>
-    {#if showRaw}
-      <RawText value={card.raw} testid="card-raw" label={tr('The exact text exchanged with the chat')} />
-    {/if}
-  {/if}
+  </details>
 </li>
 
 <style>
   .card {
-    display: grid;
-    gap: var(--gm-space-3);
+    padding-top: var(--gm-space-2);
+    padding-bottom: var(--gm-space-2);
   }
 
-  .head {
+  .line {
     display: flex;
     align-items: center;
     gap: var(--gm-space-3);
     min-width: 0;
+    min-height: var(--gm-hit-min);
+    cursor: pointer;
+    list-style: none;
+  }
+
+  .line::-webkit-details-marker {
+    display: none;
+  }
+
+  .line:focus-visible {
+    outline: var(--gm-border-key) solid var(--gm-keyline);
+    outline-offset: var(--gm-focus-offset);
+    border-radius: var(--gm-radius-sm);
   }
 
   .tool-glyph {
@@ -126,13 +163,47 @@
     display: inline-flex;
   }
 
+  /* The words stay whole: what it was about gives up its room first. */
   .tool {
-    min-width: 0;
+    flex: 0 0 auto;
+    max-width: 65%;
     overflow-wrap: anywhere;
   }
 
-  .spacer {
-    flex: 1;
+  /* What it was about: one line, the rest cut with an ellipsis; the whole of it is inside. */
+  .about {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .about > :global(.safe) {
+    display: block;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .about > :global(button) {
+    display: none;
+  }
+
+  /* An open step says what it was about inside. */
+  details[open] > .line > .about {
+    visibility: hidden;
+  }
+
+  .body {
+    display: grid;
+    gap: var(--gm-space-3);
+    padding: var(--gm-space-2) 0;
+    min-width: 0;
+  }
+
+  .stop-call {
+    justify-self: start;
   }
 
   .summary {

@@ -39,21 +39,24 @@ engine.stop().await;                         // releases the data folder
 | `start_warnings()` | Warnings from the start: a damaged pairing record, a pairing record from an earlier version (the extension must pair again), a damaged task record, lines of the record of handled replies that could not be read, or that record not readable or writable at all (then no reply from the AI is acted on in this run). |
 | `subscribe()` | A new receiver of `EngineEvent`s. Events emitted before the call are not delivered. |
 | `status()` | Port, whether the extension is connected (and its version), the paired origin, whether a code is active, the lock after wrong codes, the details of the pairing, the number of open tasks, the path style, the approval mode, the access level of new chats and how many chats are in plan mode. |
-| `mode()` / `set_mode(mode)` | The approval mode (`ApprovalMode`: `Manual`, `AcceptEdits`, `Auto`, `Bypass`; `docs/protocol.md` section 7, "Approval modes") / sets it, returning the mode in force. The app may set any mode. A raise applies at once to calls waiting for approval; a lowering takes back what the mode decided in batches that have not started running and offers those calls again (the user's own decisions stay). `bypass` is never kept across a restart, and a change by the extension never raises the mode a restart starts in. A raise that cannot be saved is refused (`EngineError::Refused`); a lowering is set anyway, with a warning. Emits `ModeChanged` and sends `mode` to the extension when the mode changes. |
+| `mode()` / `set_mode(mode)` | The approval mode (`ApprovalMode`: `Manual`, `AcceptEdits`, `Auto`, `Bypass`; `docs/protocol.md` section 7, "Approval modes") / sets it, returning the mode in force. The app may set any mode. A raise applies at once to calls waiting for approval; a lowering takes back what the mode decided in batches that have not started running and offers those calls again (the user's own decisions stay). Every mode is kept across a restart, `bypass` too, and a change by the extension never raises the mode a restart starts in. A raise that cannot be saved is refused (`EngineError::Refused`); a lowering is set anyway, with a warning. Emits `ModeChanged` and sends `mode` to the extension when the mode changes. |
 | `would_run_without_asking(mode)` | How many calls waiting for approval now a raise to `mode` would let run, counted with the same rule the raise uses; 0 at or below the mode in force. Changes nothing; the count can be out of date by the time the user confirms, and the raise decides from what it finds then. |
 | `start_pairing()` / `cancel_pairing()` | Opens a new code (voiding any earlier one) / voids it. |
 | `unpair()` | Forgets the paired extension and closes every connection. |
 | `scopes()`, `add_scope(path, access)`, `remove_scope(path)` | Granted folders. A change sends the instruction block again to every chat tab. A folder that would make the block longer than 100,000 characters is not granted (`EngineError::Refused`; earlier grants are unchanged). `remove_scope` returns whether anything was granted there. |
 | `scope_removal(path)` | What removing that grant would change, for the user to confirm first; changes nothing. A `ScopeRemoval`: `changes`, each `removed` (`listed`, `access`, `folder` when found, `after`: `none`, `read`/`read_write` with `through`, or `unknown` with `why`) or `relisted` (`listed`, `now`, `access`), and a plain `message`. Warns when removing a read-only grant inside a read and write one makes the folder writable (`docs/protocol.md` section 7 item 2). |
 | `remove_scope_report(path)` | Removes like `remove_scope` and returns a `ScopeRemoval` saying what is true now, read from the grants as the removal left them. |
-| `tasks()` | `TaskSummary` for every task, newest first: id, goal, latest state and reason, tab, start and update times (milliseconds), and the journal's `TaskInfo` when the journal has the task. Goal and state come from the task record and survive a restart. |
+| `tasks()` | `TaskSummary` for every task, newest first: id, goal, latest state and reason, tab, start and update times (milliseconds), and the journal's `TaskInfo` when the journal has the task (its `undoable` counts the done steps undo can reverse), and `todo { done, total }` when the AI wrote a task list. Goal and state come from the task record and survive a restart. |
+| `task_todo(task)` | The AI's task list as that task last wrote it, or `None` (`docs/protocol.md` section 6, "Task list"). |
 | `journal(task)` | The task's journal entries; each says who let it run in `allowed_by` (`user`, `user_for_task`, `remembered`, or `mode` with the mode; absent for rows from before this was recorded). |
 | `live_tasks()` | Tasks that are not ended, with state, goal and step count. |
 | `pending_approvals()` | Calls waiting for a decision, per task; each `CallPreview` carries its `preview` token and, for a folder, its `contents`. |
 | `decide(task, calls, allow, remember)` | Approves or denies calls, exactly like the extension's `decision`. `calls` are `DecidedCall { call_id, preview }`; a preview that is not the one of the call now waiting gives `EngineError::PreviewMismatch` and decides nothing; a call decided already (here or in the extension) gives `EngineError::Refused` and decides nothing. When calls are left undecided, the extension gets an `approval` with only those calls and `ApprovalPending` is emitted with the same calls; the same happens after a `decision` from the extension. |
 | `stop_task(task)` | Like the extension's stop button. The stop holds: no reply in that conversation starts a task until there is a new request there (`docs/protocol.md` section 9, "Stop"). |
 | `undo(task, step)` | Undoes a task or one step; an open task is stopped first. |
+| `listed_scope(path)` | The grant the folder at `path` has of its own, however the path is spelled; changes nothing |
 | `set_commands(path, on)` | Turns commands on or off for a granted read and write folder (`docs/protocol.md` section 6, "Commands"); sends the instruction block again. Processes already running go on. |
+| `set_scope_write(path, on)` | Makes a granted folder read and write with commands on or off in one step, so that no other level is ever in force in between; sends the instruction block again. A change that would make the block longer than its limit is taken back, as for a grant. |
 | `processes()` | `ProcessInfo` for each of the AI's processes: this run's, running first, then commands earlier runs left open (`earlier: true`, from the journal, for example "left running when Galamay quit; Galamay can no longer stop it", with `pid` and `log`). |
 | `process_output(id, from, max)` | Up to `max` (at most 2,000) lines of a process's output from line `from`, as an `OutputPage`; `gap` says when older lines were removed. |
 | `stop_process(id)`, `more_time(id, secs)`, `to_background(id)`, `set_process_limit(id, secs)` | Stop a process and all it started; give a command waiting in the foreground more time; move it to the background now (its result goes to the AI with status `running`); set or remove a time limit counted from its start. |
@@ -70,7 +73,10 @@ engine.stop().await;                         // releases the data folder
 `EngineConfig` holds the data folder, the port (`None` scans 47615 to 47624,
 `Some(p)` uses `p`, `Some(0)` lets the system choose), the clock (`SystemClock`
 or `ManualClock` for tests), the real-time tick on which deadlines are checked,
-the `Limits`, the node's options and the version reported in `welcome`.
+the `Limits`, the node's options, the version reported in `welcome` and
+`first_mode`, the approval mode of a data folder never used before. Of the
+node's options, `commands_with_write` (off by default, set by the desktop app)
+turns commands on in each new read and write grant.
 
 **Start events.** Node recovery and start warnings happen inside
 `Engine::start`, before anyone can call `subscribe()`, so they never arrive as
@@ -109,11 +115,13 @@ too, nothing more is written and no further reply is acted on in that run.
 `engine-mode.json` (`MODE_FILE`) holds the approval mode the engine starts
 in: `{"version": 1, "mode": "auto"}`, written to a temporary file of a name
 no other write uses and renamed, and read through one handle with a bounded
-read. Choosing `bypass` writes `manual`; a change by the extension is kept as
-the lower of its mode and the record already kept. A missing record starts
-the engine in `manual`; an unusable one (unreadable, not a file, too large,
-damaged, another version, or naming `bypass`) does too, with a start
-warning, until a mode is chosen in the app, which rewrites it.
+read. A change by the extension is kept as the lower of its mode and the
+record already kept. A missing record starts the engine in `manual`; an
+unusable one (unreadable, not a file, too large, damaged or another version)
+does too, with a start warning, until a mode is chosen in the app, which
+rewrites it. Only a data folder never used (no `journal.db` in it) takes
+`EngineConfig::first_mode` instead, written to the record at once: `Manual`
+by default and in `galamayd`, `Bypass` from the desktop app.
 
 ## galamayd
 
@@ -158,9 +166,9 @@ Then the engine's events, as they happen:
 | `reply_ignored` | `tab`, `turn`, `reason` |
 | `reply_too_large` | `tab`, `turn`, `chars`, `limit` (UTF-16 code units; the reply was not read, the AI was told, and it counts as a format error) |
 | `mode_changed` | `mode`, `previous`, `by`: `app` or `extension` (the extension can only lower it) |
-| `process_started`, `process_changed` | `info`: a `ProcessInfo` (id, chat, tab, task, step, card id, program, args, line, folder, background, running, state, exit code, start, run time, last output, time left, who stopped it, lines and bytes, log, pid, detached) |
+| `process_started`, `process_changed` | `info`: a `ProcessInfo` (id, chat, tab, task, step, card id, program, args, line, folder, background, running, state, exit code, start, run time, last output, time left, who stopped it, lines and bytes, log, pid, detached, and `ended`: `ok`, `failed` or `stopped`) |
 | `process_output` | `id`, `lines` (lines so far; at most four of these a second; `process_output` reads them) |
-| `process_notice` | `id`, `what`: a process failed or was stopped at its limit or for too much output |
+| `process_notice` | `id`, `what`: a background process failed (exit code other than 0, a signal, or too much output) |
 | `servers_changed`, `chats_changed` | a connected server, or a chat tab or site, changed |
 | `probe_report` | the extension's answer to a site check |
 | `access_changed`, `default_access_changed` | the access level or plan switch of a chat, or the level of new chats, changed |
@@ -261,6 +269,10 @@ details are noted.
   first message after `welcome`. A lowering takes back the mode's decisions
   in batches not yet running: `mode`, then `cards` with those calls at
   `needs_approval` without `allowed_by_mode`, then `approval` with them.
+  `bypass` counts as `auto` for a program, a chat answering another chat's
+  question, and a chat Galamay or a control client wrote into until the user
+  writes there. A critical command (`Planned::critical`) is never allowed by
+  a mode or a rule.
 - **Batch order.** After a change that does not succeed, the changes after
   it are `skipped`, with `skipped_after` on their cards; reads always run.
   A user message before a batch starts running cancels it in every mode.

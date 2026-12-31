@@ -69,6 +69,8 @@ export interface TodoItem {
 /** The AI's task list of one chat (galamay-engine TodoList). */
 export interface TodoList {
   chat: ChatLabel;
+  /** The task that wrote it last, when the engine knows. */
+  task?: string | null;
   items: TodoItem[];
 }
 
@@ -299,7 +301,10 @@ export interface ServerTool {
   enabled: boolean;
   allow: boolean;
   read_only: boolean;
+  /** It may destroy something: it does not only read, and the server did not say it destroys nothing. */
   destructive: boolean;
+  /** The server itself says it may destroy something; only this is told as its words. */
+  says_destructive: boolean;
 }
 
 /** How the sign-in to a tool server stands. It never holds a token. */
@@ -548,6 +553,8 @@ export interface ProcessInfo {
   running: boolean;
   /** Its state in plain words. */
   state: string;
+  /** How it ended; absent while it runs, and for an earlier run's that may still run. */
+  ended?: 'ok' | 'failed' | 'stopped' | null;
   exit_code: number | null;
   /** Milliseconds since 1970. */
   started_at: number;
@@ -612,6 +619,10 @@ export interface PendingApproval {
   calls: CallPreview[];
   /** For each of `calls`, what the approval may offer to remember in the Auto allow-list. */
   offers?: RuleOffers[];
+  /** For each of `calls`, whether it needs an answer every time, so that it cannot be allowed for the task. */
+  every_time?: boolean[];
+  /** For each of `calls`, how many later changes of the reply do not run when it is denied, unlisted ones included. */
+  later?: number[];
   /** What the user wrote last in that chat, when it is not the request that started the task. */
   asked?: string | null;
   /** The chat it came from. */
@@ -756,6 +767,15 @@ export interface HistoryRow {
   tab?: number | null;
   /** What Galamay is doing for it now, while it is open. */
   activity?: Activity | null;
+  /** How far the AI's own task list of this task is, when it wrote one. */
+  todo?: TodoCount | null;
+  /** How many of its steps can still be undone. */
+  undoable?: number;
+}
+
+export interface TodoCount {
+  done: number;
+  total: number;
 }
 
 /** What Galamay is doing for a task now (protocol section 3, `Activity`). */
@@ -866,6 +886,8 @@ export interface UndoFailure {
   step: number;
   path: string;
   reason: string;
+  /** What a command or another program did: it stays, and is no failure. */
+  kept?: boolean;
 }
 
 export interface UndoReport {
@@ -903,6 +925,18 @@ export interface NativeWords {
   modes: Record<string, string>;
   process: string;
   schedule: string;
+  /** The tray's entry that stops every task and every program of the AI. */
+  stop_all: string;
+  /** Said once, the first time the window closes into the tray. */
+  still_here: string;
+  /** The tray's line while the AI works. */
+  working: string;
+  /** The notification that a long task ended. */
+  finished: string;
+  /** The notification that a long task failed. */
+  stopped_early: string;
+  /** The notification that a task paused. */
+  paused: string;
 }
 
 export interface Look {
@@ -926,6 +960,14 @@ export type UpdateView =
   | { state: 'installing'; version: string }
   | { state: 'failed'; message: string };
 
+/** What a new copy set up by itself when its first browser paired. */
+export interface FirstSetup {
+  /** The folder it made and granted. */
+  folder: string | null;
+  /** Whether it starts with the computer now, hidden in the tray. */
+  starts_with_computer: boolean;
+}
+
 export interface Snapshot {
   engine: EngineView;
   data_dir: string;
@@ -942,9 +984,15 @@ export interface Snapshot {
   notify_when_hidden: boolean;
   look: Look;
   look_for_updates: boolean;
-  /** Bypass was on when Galamay last quit; the mode is back to Manual. */
-  bypass_ended: boolean;
+  /** A copy set up before 0.5 still asks: offer once to let it work without asking. */
+  open_offer: boolean;
+  /** Null on a copy used before, and once seen. */
+  first_setup: FirstSetup | null;
   path_style: PathStyle;
+  /** The folder a browser loads the extension from; null in a build that carries none. */
+  extension_folder: string | null;
+  /** Why that folder could not be written, when it could not. */
+  extension_problem: string | null;
   processes: ProcessInfo[];
   process_settings: ProcessSettings | null;
   attachment_settings: AttachmentSettings | null;
@@ -1119,8 +1167,13 @@ export type UiEvent =
   | { kind: 'engine_state'; engine: EngineView }
   | { kind: 'close_requested' }
   | { kind: 'show_approvals' }
-  | { kind: 'show_processes' }
+  /** A notification about a process was clicked; `id` names it. */
+  | { kind: 'show_processes'; id?: string }
   | { kind: 'show_schedules' }
+  /** A notification that a task ended or paused was clicked. */
+  | { kind: 'show_home' }
+  /** The user dropped something on the window: its full path, not yet checked. */
+  | { kind: 'dropped'; path: string }
   | { kind: 'quit_requested' }
   | { kind: 'update'; update: UpdateView };
 

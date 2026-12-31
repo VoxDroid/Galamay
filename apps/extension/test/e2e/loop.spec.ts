@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { test, expect, pair, openChat, openPanel, userSends, galamayBlock, INSTRUCTIONS, MOCK_URL, readChanges } from './fixtures.ts';
+import { unfold, test, expect, pair, openChat, openPanel, userSends, galamayBlock, INSTRUCTIONS, MOCK_URL, readChanges } from './fixtures.ts';
 import type { FakeEngine } from './fake-engine.ts';
 
 type Mock = {
@@ -258,6 +258,7 @@ test.describe('the full loop', () => {
       ],
     });
     await expect(card).toHaveAttribute('data-status', 'done');
+    await unfold(card);
     await expect(card.locator('.diff-add')).toHaveText('+new line\n');
     await expect(panel.locator('[data-card-id="k2"]').getByTestId('card-detail')).toHaveText('Folder not found');
     await card.getByText('View raw').click();
@@ -324,7 +325,7 @@ test.describe('the full loop', () => {
     for (const state of ['signed_out', 'captcha', 'message_cap', 'needs_user', 'error'] as const) {
       await page.evaluate((s) => (window as unknown as Mock).mockChat.setBanner(s), state);
       await engine.waitFor('chat_ready', (m) => m.tab === tab && m.state === state);
-      await expect(panel.getByTestId('chat-state')).toHaveAttribute('data-state', state);
+      await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-chat', state);
     }
     const since = engine.mark();
     await page.evaluate(() => (window as unknown as Mock).mockChat.setBanner(null));

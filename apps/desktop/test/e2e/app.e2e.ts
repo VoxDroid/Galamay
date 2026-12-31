@@ -65,6 +65,13 @@ function nodeCopy(root: string): string {
   return fwd(to);
 }
 
+/** Adds the folder at `dir` by typing its location: it is granted at once. */
+async function addByPath(b: Browser, dir: string): Promise<void> {
+  if (!(await b.$('[data-testid="typed-path"]').isExisting())) await clickTestId(b, 'type-path');
+  await (await byTestId(b, 'typed-path')).setValue(dir);
+  await clickTestId(b, 'typed-add');
+}
+
 describe('Galamay, from first start to undo', () => {
   const dirs = tempDirs();
   let app: App;
@@ -156,18 +163,11 @@ describe('Galamay, from first start to undo', () => {
     await untilText(b, 'status-headline', 'Connected. Now grant a folder.');
   });
 
-  it('grants a folder read and write', async () => {
+  it('adds a folder at once', async () => {
     await tab(b, 'folders');
-    await (await byTestId(b, 'typed-path')).setValue(fwd(dirs.root));
-    await clickTestId(b, 'typed-next');
-    await byTestId(b, 'grant-panel');
-    expect(await (await byTestId(b, 'grant')).isEnabled()).toBe(false);
-    await shots(b, '08-folders-grant-panel');
-    await b.$('input[value="read_write"]').click();
-    expect(await textOf(b, 'grant')).toBe('Grant read and write');
-    await clickTestId(b, 'grant');
+    await addByPath(b, fwd(dirs.root));
     await byTestId(b, 'folder-row');
-    expect(await textOf(b, 'folder-access')).toBe('Read and write');
+    expect(await (await byTestId(b, 'folder-level')).getValue()).toBe('everything');
     await shots(b, '09-folders-granted');
     await tab(b, 'status');
     await untilText(b, 'status-headline', 'All clear');
@@ -209,11 +209,11 @@ describe('Galamay, from first start to undo', () => {
     await shots(b, '12-approvals-two-calls');
 
     // A ticked box shows the drawn check at 16 px; unticked again before answering.
-    const box = g.$('[data-call="c2"] [data-testid="remember-task"]');
+    const box = g.$('[data-testid="remember-all"]');
     await box.click();
     expect(await box.isSelected()).toBe(true);
     const tick = await b.execute(() => {
-      const el = document.querySelector('[data-call="c2"] [data-testid="remember-task"]');
+      const el = document.querySelector('[data-testid="remember-all"]');
       if (!el) return null;
       const s = getComputedStyle(el, '::before');
       return { width: s.width, height: s.height, mask: s.maskImage.endsWith('/glyphs/approve-16.svg")') };
@@ -333,22 +333,13 @@ describe('Galamay, from first start to undo', () => {
     const g = await groupFor(b, 'Remove the two look-alike files');
     const one = g.$('[data-call="c1"]');
     const two = g.$('[data-call="c2"]');
-    await one.$('[data-testid="approval-summary"]').waitForExist({ timeout: WAIT });
-    const s1 = await one.$('[data-testid="approval-summary"]').getText();
-    const s2 = await two.$('[data-testid="approval-summary"]').getText();
+    await one.$('[data-testid="effects"]').waitForExist({ timeout: WAIT });
+    const s1 = await one.$('[data-testid="effects"]').getText();
+    const s2 = await two.$('[data-testid="effects"]').getText();
     expect(s1).toContain(`spelled\\${literal}`);
     expect(s2).toContain(`spelled\\${real}`);
-    expect(s1).not.toBe(s2);
     expect(await one.$('[data-testid="effects"] .esc').getText()).toBe('\\u{5C}');
     expect(await two.$('[data-testid="effects"] .esc').getText()).toBe('\\u{202E}');
-    // The summary lines mark the same escapes as the path boxes.
-    const inSummary: string[][] = [];
-    for (const c of [one, two]) {
-      const marks: string[] = [];
-      for (const m of await c.$$('[data-testid="approval-summary"] .esc')) marks.push(await m.getText());
-      inSummary.push(marks);
-    }
-    expect(inSummary).toEqual([['\\u{5C}'], ['\\u{202E}']]);
     await one.scrollIntoView({ block: 'start' });
     await shots(b, '17e-approvals-escape-in-summary');
     for (const id of ['c1', 'c2']) await (await armed(g, id, 'deny')).click();
@@ -638,10 +629,7 @@ describe('Galamay, from first start to undo', () => {
     const gone = path.join(path.dirname(dirs.root), 'will-vanish');
     mkdirSync(gone);
     await tab(b, 'folders');
-    await (await byTestId(b, 'typed-path')).setValue(fwd(gone));
-    await clickTestId(b, 'typed-next');
-    await b.$('input[value="read"]').click();
-    await clickTestId(b, 'grant');
+    await addByPath(b, fwd(gone));
     await until('two folders', async () => (await b.$$('[data-testid="folder-row"]')).length === 2);
     rmSync(gone, { recursive: true });
     await tab(b, 'status');
@@ -663,13 +651,12 @@ describe('Galamay, from first start to undo', () => {
     ext.calls(16, 1, [{ id: 'm1', tool: 'fs.write', args: { path: at('plan.txt'), content: 'plan' } }]);
     await tab(b, 'approvals');
     await groupFor(b, 'Write a plan');
-    expect(await textOf(b, 'mode-line')).toContain('Approval mode: Manual.');
 
     // Auto asks first, says what waits, and starts on Cancel; Escape changes nothing.
-    await tab(b, 'settings');
+    await tab(b, 'privacy');
     await clickTestId(b, 'mode-auto');
     await byTestId(b, 'mode-confirm');
-    await untilText(b, 'mode-confirm-waiting', '1 change waits for your answer now. It will run at once, without asking.');
+    await untilText(b, 'mode-confirm-waiting', '1 change waits for your answer now. It runs at once.');
     expect(await b.execute(() => document.activeElement?.getAttribute('data-testid'))).toBe('mode-confirm-cancel');
     await shots(b, '28-mode-raise-question');
     await b.keys('Escape');
@@ -680,15 +667,13 @@ describe('Galamay, from first start to undo', () => {
 
     // With a change waiting, Accept edits asks too; confirmed, the waiting new file runs.
     await clickTestId(b, 'mode-accept_edits');
-    await untilText(b, 'mode-confirm-waiting', '1 change waits for your answer now. It will run at once, without asking.');
+    await untilText(b, 'mode-confirm-waiting', '1 change waits for your answer now. It runs at once.');
     expect(await b.execute(() => document.activeElement?.getAttribute('data-testid'))).toBe('mode-confirm-cancel');
     await clickTestId(b, 'mode-confirm-yes');
     expect(await ext.deliverNext(16)).toContain('status=ok');
     await until('the file', () => existsSync(path.join(dirs.root, 'plan.txt')));
     ext.send({ type: 'assistant_done', tab: 16, chat: 'chat16', turn: 2, text: 'Done.', complete: true });
-    await tab(b, 'approvals');
-    expect(await textOf(b, 'mode-line')).toContain('Approval mode: Accept edits.');
-    await shots(b, '28b-approvals-mode-line');
+    expect(await (await byTestId(b, 'mode-accept_edits')).isSelected()).toBe(true);
 
     // History says the mode let it run.
     await tab(b, 'history');
@@ -699,45 +684,17 @@ describe('Galamay, from first start to undo', () => {
       return (await w.isExisting()) && (await w.getText()) === '. Allowed without asking: Accept edits.';
     });
 
-    await tab(b, 'approvals');
+    await tab(b, 'privacy');
 
     // The side panel lowers it; the window follows at once.
     ext.send({ type: 'set_mode', mode: 'manual' });
-    await until('the window to show Manual', async () => (await textOf(b, 'mode-line')).includes('Approval mode: Manual.'));
-    expect(await textOf(b, 'mode-note')).toBe('The browser extension changed the approval mode to Manual.');
+    await until('the window to show Manual', async () => (await byTestId(b, 'mode-manual')).isSelected());
+    expect(await textOf(b, 'settings-mode-note')).toBe('The browser extension changed the approval mode to Manual.');
     // And it cannot raise it.
     const id = ext.send({ type: 'set_mode', mode: 'bypass' });
     const refused = await ext.expect('mode_refused', (m) => m['re'] === id);
     expect(refused['code']).toBe('mode_refused');
-    expect(await textOf(b, 'mode-line')).toContain('Approval mode: Manual.');
-  });
-
-  it('keeps the arm on Home under the bar that says Bypass is on', async () => {
-    await viewport(b, { width: 1000, height: 560 });
-    await tab(b, 'settings');
-    await clickTestId(b, 'mode-bypass');
-    await clickTestId(b, 'mode-confirm-yes');
-    await byTestId(b, 'bypass-band');
-    await tab(b, 'status');
-    // The part of the arm's picture that shows begins where the page does, below the bar.
-    const gap = (): Promise<number> =>
-      b.execute(() => {
-        const stage = document.querySelector<HTMLElement>('[data-testid="stage"]');
-        const page = document.querySelector('main')?.getBoundingClientRect();
-        const bar = document.querySelector('[data-testid="bypass-band"]')?.getBoundingClientRect();
-        const cut = /inset\(([\d.]+)px/.exec(stage?.style.clipPath ?? '')?.[1];
-        if (!stage || !page || !bar || cut === undefined) return 999;
-        const from = stage.getBoundingClientRect().top + Number(cut);
-        return from < bar.bottom ? 998 : Math.abs(from - page.top);
-      });
-    await until('the arm to begin below the bar', async () => (await gap()) < 1);
-    await b.execute(() => document.querySelector('main')?.scrollTo({ top: 90 }));
-    await sleep(1500);
-    expect(await gap()).toBeLessThan(1);
-    await shots(b, '28c-home-bypass-scrolled');
-    await clickTestId(b, 'bypass-off');
-    await until('the bar to go', async () => !(await b.$('[data-testid="bypass-band"]').isExisting()));
-    await viewport(b, null);
+    expect(await (await byTestId(b, 'mode-manual')).isSelected()).toBe(true);
   });
 
   it('unpairs once however fast it is confirmed', async () => {
@@ -841,10 +798,7 @@ describe('History after the app restarts', () => {
     const ext = await Extension.connect(port);
     await ext.hello(linkKey);
     await tab(b, 'folders');
-    await (await byTestId(b, 'typed-path')).setValue(fwd(dirs.root));
-    await clickTestId(b, 'typed-next');
-    await b.$('input[value="read_write"]').click();
-    await clickTestId(b, 'grant');
+    await addByPath(b, fwd(dirs.root));
     await byTestId(b, 'folder-row');
 
     // One task that finishes, one left waiting for an answer.
@@ -1017,12 +971,18 @@ describe('Closing the window', () => {
     const f = path.join(dirs.data, 'desktop-prefs.json');
     return existsSync(f) ? readFileSync(f, 'utf8') : null;
   };
-  /** The prefs file as Galamay writes it, with the other settings at their defaults. */
+  /**
+   * The prefs file as Galamay writes it, with the other settings at their
+   * defaults, for a copy that was used before: it asks before it closes, and
+   * was told once that it goes on in the tray.
+   */
   const saved = (value: 'ask' | 'tray' | 'quit'): string =>
-    `{"close_window":"${value}","start_in_tray":false,"notify_when_hidden":true,"bypass_on":false,"look":{"style":"lively","text":"medium","theme":"system","spacing":"roomy"},"language":null,"look_for_updates":true}`;
+    `{"close_window":"${value}","start_in_tray":false,"notify_when_hidden":true,"open_offered":true,"look":{"style":"lively","text":"medium","theme":"system","spacing":"roomy"},"language":null,"look_for_updates":true,"setup_due":false,"folder_granted":false,"start_chosen":false,"tray_notice_seen":true,"first_setup":null}`;
   let app: App;
 
   beforeAll(async () => {
+    mkdirSync(dirs.data, { recursive: true });
+    writeFileSync(path.join(dirs.data, 'desktop-prefs.json'), saved('ask'));
     app = await launch(dirs.data);
   });
 
@@ -1076,7 +1036,7 @@ describe('Closing the window', () => {
     await gone(b);
     await sleep(500);
     expect(windowShown(dirs.data)).toBe(true);
-    expect(prefs()).toBeNull();
+    expect(prefs()).toBe(saved('ask'));
     expect(await listening(port)).toBe(true);
 
     // The box starts unticked the next time.
@@ -1093,7 +1053,7 @@ describe('Closing the window', () => {
     await clickTestId(b, 'close-hide');
     await until('the window to hide', () => !windowShown(dirs.data));
     expect(await listening(port)).toBe(true);
-    expect(prefs()).toBeNull();
+    expect(prefs()).toBe(saved('ask'));
     await showAgain(dirs.data);
     await ask(b);
     expect(await asked(b)).toBe(true);
@@ -1234,22 +1194,16 @@ describe('Copying, keys and settings', () => {
     await until('Settings', async () => (await b.$('h1').getText()) === 'Settings');
   });
 
-  it('closes the grant panel with Escape, back on its button, and asks before removing a folder', async () => {
+  it('never changes a listed folder, copies its path, and asks before removing it', async () => {
     const b = app.browser;
     await tab(b, 'folders');
-    await (await byTestId(b, 'typed-path')).setValue(fwd(dirs.root));
-    await clickTestId(b, 'typed-next');
-    await byTestId(b, 'grant-panel');
-    expect(await b.execute(() => (document.activeElement as HTMLInputElement | null)?.type)).toBe('radio');
-    await b.keys('Escape');
-    await until('the panel to close', async () => !(await b.$('[data-testid="grant-panel"]').isExisting()));
-    expect(await b.execute(() => document.activeElement?.getAttribute('data-testid'))).toBe('pick-folder');
-
-    await (await byTestId(b, 'typed-path')).setValue(fwd(dirs.root));
-    await clickTestId(b, 'typed-next');
-    await b.$('input[value="read"]').click();
-    await clickTestId(b, 'grant');
+    await addByPath(b, fwd(dirs.root));
     await byTestId(b, 'folder-row');
+    await (await byTestId(b, 'folder-level')).selectByAttribute('value', 'look');
+    await until('look only', async () => (await (await byTestId(b, 'folder-level')).getValue()) === 'look');
+    await addByPath(b, fwd(dirs.root));
+    await byTestId(b, 'folder-here');
+    expect(await (await byTestId(b, 'folder-level')).getValue()).toBe('look');
     await recordCopies(b);
     await clickTestId(b, 'folder-copy');
     await untilText(b, 'folder-copy-said', 'Copied');
@@ -1289,11 +1243,12 @@ describe('Copying, keys and settings', () => {
 
   it('copies the data folder and turns the settings on and off', async () => {
     const b = app.browser;
-    await tab(b, 'general');
+    await tab(b, 'about');
     await recordCopies(b);
-    await clickTestId(b, 'data-dir-copy');
-    await untilText(b, 'data-dir-copy-said', 'Copied');
+    await clickTestId(b, 'about-data-dir-copy');
+    await untilText(b, 'about-data-dir-copy-said', 'Copied');
     expect(fwd((await copied(b)).at(-1) ?? '').toLowerCase()).toBe(fwd(dirs.data).toLowerCase());
+    await tab(b, 'general');
 
     expect(runValue(dirs.data)).toBeNull();
     await clickTestId(b, 'start-at-login');
@@ -1313,26 +1268,13 @@ describe('Copying, keys and settings', () => {
     await until('notifications on in the file', () => prefs()['notify_when_hidden'] === true);
   });
 
-  it('warns on every screen while Bypass is on, and keeps only Manual for the next start', async () => {
+  it('keeps Bypass for the next start', async () => {
     const b = app.browser;
     await tab(b, 'settings');
     await clickTestId(b, 'mode-bypass');
-    await byTestId(b, 'mode-confirm');
-    expect(await textOf(b, 'mode-confirm')).toContain('Bypass lasts until Galamay quits');
-    await shots(b, '28c-mode-bypass-question');
     await clickTestId(b, 'mode-confirm-yes');
-    await byTestId(b, 'bypass-band');
-    for (const t of ['status', 'pairing', 'folders', 'approvals', 'history']) {
-      await tab(b, t);
-      expect(await textOf(b, 'bypass-band')).toContain('Bypass is on: every change runs without asking.');
-    }
-    await shots(b, '28d-bypass-band');
-    await until('Bypass noted for the next start', () => prefs()['bypass_on'] === true);
-    // Bypass is never kept: the engine's record, if any, says Manual.
     const record = path.join(dirs.data, 'engine-mode.json');
-    if (existsSync(record)) {
-      expect((JSON.parse(readFileSync(record, 'utf8')) as Record<string, unknown>)['mode']).toBe('manual');
-    }
+    await until('Bypass in the record', () => readFileSync(record, 'utf8').includes('"bypass"'));
   });
 
   it('stays in the tray when started with Windows and that is the setting', async () => {
@@ -1345,13 +1287,9 @@ describe('Copying, keys and settings', () => {
     expect(windowShown(dirs.data)).toBe(false);
     await showAgain(dirs.data);
     expect(windowShown(dirs.data)).toBe(true);
-    // Bypass did not outlive the last run, and the window says so once.
-    await byTestId(b, 'bypass-ended');
-    expect(await b.$('[data-testid="bypass-band"]').isExisting()).toBe(false);
-    expect(prefs()['bypass_on']).toBe(false);
-    await shots(b, '28e-bypass-ended');
-    await clickTestId(b, 'bypass-ended-dismiss');
-    await until('the notice to go', async () => !(await b.$('[data-testid="bypass-ended"]').isExisting()));
+    // Bypass outlived the last run.
+    await tab(b, 'settings');
+    expect(await (await byTestId(b, 'mode-bypass')).isSelected()).toBe(true);
   });
 
   it('shows the window when started any other way', async () => {
@@ -1359,9 +1297,8 @@ describe('Copying, keys and settings', () => {
     await until('the app to be gone', () => !appRunning(dirs.data));
     app = await launch(dirs.data);
     await until('the window', () => windowShown(dirs.data));
-    expect(await app.browser.$('[data-testid="bypass-ended"]').isExisting()).toBe(false);
-    await tab(app.browser, 'approvals');
-    expect(await textOf(app.browser, 'mode-line')).toContain('Approval mode: Manual.');
+    await tab(app.browser, 'settings');
+    expect(await (await byTestId(app.browser, 'mode-bypass')).isSelected()).toBe(true);
   });
 });
 
@@ -1397,10 +1334,7 @@ describe('Commands, processes, About and Help', () => {
     await ext.hello(linkKey);
     await byTestId(b, 'paired');
     await tab(b, 'folders');
-    await (await byTestId(b, 'typed-path')).setValue(fwd(dirs.root));
-    await clickTestId(b, 'typed-next');
-    await b.$('input[value="read_write"]').click();
-    await clickTestId(b, 'grant');
+    await addByPath(b, fwd(dirs.root));
     await byTestId(b, 'folder-row');
   });
 
@@ -1425,20 +1359,10 @@ describe('Commands, processes, About and Help', () => {
     ext.send({ type: 'assistant_done', tab: 1, chat: 'chat1', turn: 2, text: 'Done.', complete: true });
   });
 
-  it('turns commands on for a folder only after asking', async () => {
+  it('has a new folder with commands on', async () => {
     await tab(b, 'folders');
-    const box = await byTestId(b, 'commands-switch');
-    expect(await box.isSelected()).toBe(false);
-    await box.click();
-    await byTestId(b, 'commands-on-confirm');
-    expect(await box.isSelected()).toBe(false);
-    await shots(b, '30-folders-commands-question');
-    await b.keys('Escape');
-    await until('the question to close', async () => !(await b.$('[data-testid="commands-on-confirm"]').isExisting()));
-    expect(await (await byTestId(b, 'commands-switch')).isSelected()).toBe(false);
-    await clickTestId(b, 'commands-switch');
-    await clickTestId(b, 'commands-on-confirm-yes');
-    await until('commands to be on', async () => (await byTestId(b, 'commands-switch')).isSelected());
+    expect(await (await byTestId(b, 'folder-level')).getValue()).toBe('everything');
+    await shots(b, '30-folders-commands');
   });
 
   it('asks before a command, with all of it, and shows its process and live output', async () => {
@@ -1490,7 +1414,7 @@ describe('Commands, processes, About and Help', () => {
     await sleep(300);
     closeWindowLikeUser(dirs.data);
     await byTestId(b, 'quit-notice');
-    expect(await textOf(b, 'quit-running')).toBe('1 process started by the AI is still running. Quitting Galamay stops them.');
+    expect(await textOf(b, 'quit-running')).toBe('Quitting stops 1 program the AI started.');
     expect(await b.execute(() => document.activeElement?.getAttribute('data-testid'))).toBe('quit-cancel');
     await shots(b, '33-quit-question');
     await b.keys('Escape');
@@ -1499,16 +1423,14 @@ describe('Commands, processes, About and Help', () => {
     await clickTestId(b, 'close-window-ask');
   });
 
-  it('stops the process only after asking', async () => {
+  it('stops the program with one press', async () => {
     await tab(b, 'processes');
     const row = await byTestId(b, 'process-row');
     if (!(await b.$('[data-testid="process-detail"]').isExisting())) await row.$('.row-btn').click();
-    await clickTestId(b, 'process-tell');
+    await b.$('[data-testid="process-more"] summary').click();
     await (await byTestId(b, 'process-tell-form')).scrollIntoView({ block: 'center' });
     await shots(b, '32b-processes-tell');
     await clickTestId(b, 'process-stop');
-    await byTestId(b, 'process-stop-confirm');
-    await clickTestId(b, 'process-stop-confirm-yes');
     await until('it to stop', async () => (await row.getAttribute('data-running')) === 'false');
     await until('the menu to say nothing runs', async () => !(await b.$('[data-testid="menu-running"]').isExisting()));
   });
@@ -1561,13 +1483,14 @@ describe('Commands, processes, About and Help', () => {
 
   it('turns commands off at once when nothing runs there', async () => {
     await tab(b, 'folders');
-    await clickTestId(b, 'commands-switch');
-    await until('commands to be off', async () => !(await (await byTestId(b, 'commands-switch')).isSelected()));
-    expect(await b.$('[data-testid="commands-off-confirm"]').isExisting()).toBe(false);
+    await (await byTestId(b, 'folder-level')).selectByAttribute('value', 'files');
+    await until('commands to be off', async () => (await (await byTestId(b, 'folder-level')).getValue()) === 'files');
+    expect(await b.$('[data-testid="level-confirm"]').isExisting()).toBe(false);
   });
 
   it('keeps the settings for commands with the engine', async () => {
-    await tab(b, 'commands');
+    await tab(b, 'developers');
+    await clickTestId(b, 'fold-programs');
     await clickTestId(b, 'on-quit-leave');
     await until('the setting to be kept', () => {
       const f = path.join(dirs.data, 'process-settings.json');
@@ -1653,30 +1576,32 @@ describe('Tool servers and attachments', () => {
     dirs.cleanup();
   });
 
-  /** Opens an empty form for a new server, whatever an earlier test left open. */
-  async function openServerForm(): Promise<void> {
-    const cancel = await b.$('[data-testid="server-cancel"]');
-    if (await cancel.isExisting()) await cancel.click();
-    await clickTestId(b, 'server-add');
+  /** The card of a saved server. */
+  const card = (name: string) => b.$(`[data-testid="server-row"][data-name="${name}"]`);
+
+  async function stateOf(name: string): Promise<string | null> {
+    const r = await card(name);
+    return (await r.isExisting()) ? r.getAttribute('data-state') : null;
   }
 
-  it('adds a program as a tool server only after saying it starts with your rights, then connects', async () => {
+  /** Pastes a text into the box for adding another and asks for it to be read. */
+  async function paste(text: string): Promise<void> {
+    await fill('paste-text', text);
+    await clickTestId(b, 'paste-add');
+  }
+
+  it('adds a pasted program only after showing its whole command line, then connects', async () => {
     await tab(b, 'servers');
-    await byTestId(b, 'servers-empty');
-    await clickTestId(b, 'server-add');
-    await fill('server-name', 'echo');
-    await fill('server-program', NODE);
-    await fill('server-args', fwd(script));
-    await clickTestId(b, 'server-save');
-    expect(await textOf(b, 'server-start-sentence')).toBe('Galamay will start this program with your rights each time it runs.');
+    await paste(JSON.stringify({ mcpServers: { echo: { command: NODE, args: [fwd(script)] } } }));
+    const question = await textOf(b, 'paste-confirm');
+    expect(question).toContain('echo-server.cjs');
+    expect(await textOf(b, 'paste-rights')).toContain('Galamay will start this program with your rights each time it runs.');
     await shots(b, '37-servers-start-question');
-    await clickTestId(b, 'server-start-confirm-yes');
-    await until('it to connect', async () => {
-      const r = await b.$('[data-testid="server-row"]');
-      return (await r.isExisting()) && (await r.getAttribute('data-state')) === 'ready';
-    });
-    expect(await textOf(b, 'server-tool-count')).toBe('1 tool');
-    await clickTestId(b, 'server-tools-toggle');
+    await clickTestId(b, 'paste-confirm-yes');
+    await until('it to connect', async () => (await stateOf('echo')) === 'ready');
+    const echo = await card('echo');
+    expect(await (await echo.$('[data-testid="server-state"]')).getText()).toBe('Connected, 1 tool.');
+    await (await echo.$('[data-testid="server-details"]')).click();
     expect(await textOf(b, 'server-tool')).toContain('The server says: Says the text back. <b>not bold</b>');
     await shots(b, '38-servers-list');
   });
@@ -1708,59 +1633,40 @@ describe('Tool servers and attachments', () => {
     expect(await ext.deliverNext(1)).toContain('echo: hello there');
   });
 
-  it('finds a program typed by name alone, shows where it is and fills it in only when accepted', async () => {
+  it('looks up a program pasted by name alone, and says when there is none', async () => {
     await tab(b, 'servers');
-    await openServerForm();
-    await fill('server-name', 'found');
-    // Not a name of any program: said plainly, and the field stays as typed.
-    await fill('server-program', 'galamay-no-such-program-here');
-    await clickTestId(b, 'server-find-it');
-    expect(await textOf(b, 'server-not-found')).toBe(
-      'No program named galamay-no-such-program-here was found in the folders of PATH. Type its full path.',
-    );
-    expect(await (await byTestId(b, 'server-program')).getValue()).toBe('galamay-no-such-program-here');
+    await paste('galamay-no-such-program-here');
+    expect(await textOf(b, 'paste-error')).toContain('No program named galamay-no-such-program-here was found on this computer.');
     // The command prompt is part of Windows, so where it is says nothing about who runs the test.
-    await fill('server-program', 'cmd');
-    await clickTestId(b, 'server-find-it');
-    const found = (await textOf(b, 'server-found')).replace(/\s+/gu, ' ');
-    expect(found).toMatch(/^cmd was found here: [A-Z]:.*cmd\.exe$/iu);
-    expect(await (await byTestId(b, 'server-program')).getValue()).toBe('cmd');
-    expect(await b.$('[data-testid="server-start-sentence"]').isExisting()).toBe(false);
-    await (await byTestId(b, 'server-program')).scrollIntoView({ block: 'center' });
+    await paste('cmd /c ver');
+    const question = (await textOf(b, 'paste-server')).replace(/\s+/gu, ' ');
+    expect(question).toMatch(/[A-Z]:.*cmd\.exe/iu);
     await shots(b, '39b-servers-program-found');
-    await clickTestId(b, 'server-found-use');
-    const filled = await (await byTestId(b, 'server-program')).getValue();
-    // The whole path is in the field; on screen a long path may be shown shortened.
-    expect(filled).toMatch(/^[A-Z]:.*cmd\.exe$/iu);
-    expect(filled).not.toBe('cmd');
-    expect(await b.$('[data-testid="server-find"]').isExisting()).toBe(false);
+    await b.keys('Escape');
+    await until('the question to close', async () => !(await b.$('[data-testid="paste-confirm"]').isExisting()));
     // Nothing was saved: no server of that name is listed.
-    await clickTestId(b, 'server-cancel');
-    expect(await b.$('[data-testid="server-row"][data-name="found"]').isExisting()).toBe(false);
+    expect(await (await card('cmd')).isExisting()).toBe(false);
   });
 
   it('shows a server that cannot start as failed, with its reason and Try again', async () => {
     await tab(b, 'servers');
-    await openServerForm();
-    await fill('server-name', 'missing');
-    await fill('server-program', `${fwd(dirs.root)}/no-such-server.exe`);
-    await clickTestId(b, 'server-save');
-    await clickTestId(b, 'server-start-confirm-yes');
-    await until('it to fail', async () => {
-      const r = await b.$('[data-testid="server-row"][data-name="missing"]');
-      return (await r.isExisting()) && (await r.getAttribute('data-state')) === 'failed';
-    });
-    const row = await b.$('[data-testid="server-row"][data-name="missing"]');
-    expect(await (await row.$('[data-testid="server-state"]')).getText()).toMatch(/^Failed: ./u);
+    await paste(JSON.stringify({ mcpServers: { missing: { command: `${fwd(dirs.root)}/no-such-server.exe` } } }));
+    await clickTestId(b, 'paste-confirm-yes');
+    await until('it to fail', async () => (await stateOf('missing')) === 'failed');
+    const row = await card('missing');
+    expect(await (await row.$('[data-testid="server-state"]')).getText()).toBe('Not connected.');
     expect(await row.$('[data-testid="server-retry"]').isExisting()).toBe(true);
+    await (await row.$('[data-testid="server-details"]')).click();
+    expect(await (await row.$('[data-testid="server-why"]')).getText()).toMatch(/^What went wrong: ./u);
     await shots(b, '40-servers-failed');
     await (await row.$('[data-testid="server-remove"]')).click();
     await clickTestId(b, 'server-remove-confirm-yes');
-    await until('it to go', async () => !(await b.$('[data-testid="server-row"][data-name="missing"]').isExisting()));
+    await until('it to go', async () => !(await (await card('missing')).isExisting()));
   });
 
   it('keeps the attachment settings with the engine', async () => {
-    await tab(b, 'privacy');
+    await tab(b, 'developers');
+    await clickTestId(b, 'fold-results');
     expect(await (await byTestId(b, 'long-results-as-file')).isSelected()).toBe(false);
     expect(await (await byTestId(b, 'ai-attachments')).isSelected()).toBe(true);
     await clickTestId(b, 'long-results-as-file');
@@ -1799,10 +1705,7 @@ describe('Chats on several sites, the paired browser and the task list', () => {
     await ext.hello(linkKey, { browser: 'Chrome', browser_version: '131', platform: 'Windows' });
     await byTestId(b, 'paired');
     await tab(b, 'folders');
-    await (await byTestId(b, 'typed-path')).setValue(fwd(dirs.root));
-    await clickTestId(b, 'typed-next');
-    await b.$('input[value="read_write"]').click();
-    await clickTestId(b, 'grant');
+    await addByPath(b, fwd(dirs.root));
     await byTestId(b, 'folder-row');
   });
 
@@ -2198,6 +2101,7 @@ describe('Safety and the control server', () => {
 
   it('keeps the control server off until it is turned on after a question, then shows the address with the token hidden', async () => {
     await tab(b, 'developers');
+    await clickTestId(b, 'fold-control');
     const group = await byTestId(b, 'control-settings');
     await group.scrollIntoView({ block: 'end' });
     expect(await (await byTestId(b, 'control-server')).isSelected()).toBe(false);

@@ -142,9 +142,11 @@ impl Inner {
             failed: Vec::new(),
         };
         for row in targets {
-            // A note records something that changed nothing: there is
-            // nothing to undo, and it is no failure.
-            if matches!(row.record, OpRecord::Note { .. }) {
+            // A note records something that changed nothing, as does reading
+            // a page: there is nothing to undo, and it is no failure.
+            let read_only = matches!(&row.record, OpRecord::External { server, tool, .. }
+                if server == crate::web::WEB_SERVER && ["fetch", "search"].contains(&tool.as_str()));
+            if read_only || matches!(row.record, OpRecord::Note { .. }) {
                 continue;
             }
             if row.status != StepStatus::Done {
@@ -159,6 +161,7 @@ impl Inner {
                         }
                         _ => "This step is not finished, so it cannot be undone now.".into(),
                     },
+                    kept: false,
                 });
                 continue;
             }
@@ -169,6 +172,7 @@ impl Inner {
                     step: row.step,
                     path: String::new(),
                     reason: "A question to another chat cannot be taken back.".into(),
+                    kept: true,
                 });
                 continue;
             }
@@ -181,6 +185,7 @@ impl Inner {
                         crate::text::quote(tool, 64),
                         crate::text::quote(server, 32)
                     ),
+                    kept: true,
                 });
                 continue;
             }
@@ -193,6 +198,7 @@ impl Inner {
                         crate::text::quote(line, 200),
                         display(Path::new(cwd))
                     ),
+                    kept: true,
                 });
                 continue;
             }
@@ -201,6 +207,7 @@ impl Inner {
                     step: row.step,
                     path: row.record.paths().first().map(|p| display(Path::new(p))).unwrap_or_default(),
                     reason: format!("Galamay could not record an earlier undo in its journal, so it did not undo this step. {e}"),
+                    kept: false,
                 });
                 continue;
             }
@@ -238,6 +245,7 @@ impl Inner {
                                 .map(|p| display(Path::new(p)))
                                 .unwrap_or_default(),
                             reason,
+                            kept: false,
                         });
                     }
                 }
@@ -253,6 +261,7 @@ impl Inner {
                         step: row.step,
                         path,
                         reason: format!("{}.", first_upper(&reason)),
+                        kept: false,
                     });
                 }
             }

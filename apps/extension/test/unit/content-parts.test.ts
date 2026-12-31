@@ -133,21 +133,6 @@ describe('the status chip', () => {
     Reflect.deleteProperty(document, 'fonts');
   });
 
-  it('is not faded out by the end of an animation of one of its parts', () => {
-    const roots = captureRoots();
-    const chip = new StatusChip(window);
-    chip.show('idle');
-    const listen = vi.spyOn(window, 'addEventListener');
-    const pointer = (): number => listen.mock.calls.filter(([type]) => type === 'pointermove').length;
-    inRoot(roots, '.glyph').dispatchEvent(new Event('animationend', { bubbles: true }));
-    expect(pointer()).toBe(0);
-    // Its own fade, ending twice, is watched once.
-    inRoot(roots, '.chip').dispatchEvent(new Event('animationend'));
-    inRoot(roots, '.chip').dispatchEvent(new Event('animationend'));
-    expect(pointer()).toBe(1);
-    chip.dispose();
-  });
-
   it('stops fighting a page that removes it again and again, and tries again later', async () => {
     const chip = new StatusChip(window);
     chip.show('idle');

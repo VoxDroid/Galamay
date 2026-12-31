@@ -74,7 +74,7 @@ const PICTURES = {
       <div style="position:absolute;left:56px;top:34px;width:620px">
         <h1 class="display" style="font-size:100px;line-height:104px">Galamay</h1>
         <p style="font-size:27px;line-height:35px;font-weight:600;margin-top:16px">Turn web AI chats like ChatGPT and<br>Gemini into agents on your computer.</p>
-        <p class="muted" style="font-size:20px;line-height:28px;margin-top:10px">Files, commands, Blender, Roblox Studio, the web, and any MCP<br>server. No API key, and it asks you first.</p>
+        <p class="muted" style="font-size:20px;line-height:28px;margin-top:10px">Files, commands, Blender, Roblox Studio, the web, and any MCP<br>server. No API key.</p>
       </div><canvas class="back"></canvas>${tag('t', 220, '', 'Add a table to your Blender scene?')}<canvas class="front"></canvas>`,
     arms: [{ holds: 't', at: [770, 88], from: [WIDTH + 24, 262], enter: 560 }],
   },
@@ -92,7 +92,7 @@ const PICTURES = {
       <canvas class="front"></canvas>
       <div class="card" style="right:8px;top:58px;width:330px;height:228px">
         <h2 class="display">On your computer</h2>
-        <p>The app checks every call against the folders you granted, asks you, does it, and writes down how to undo it.</p>
+        <p>The app checks every call against the folders you granted, does it, and writes down how to undo it.</p>
         <p class="muted" style="margin-top:10px">It decides everything.</p></div>`,
     arms: [{ holds: 't', at: [500, 50], from: [706, 196] }],
   },
@@ -107,7 +107,7 @@ const PICTURES = {
         <p class="display" style="font-size:24px;line-height:28px;color:var(--gm-accent)">Galamay</p>
         <h1 class="display" style="white-space:nowrap;font-size:28.5px;line-height:36px;margin-top:10px">Turn web AI chats like<br>ChatGPT and Gemini into<br>agents on your computer.</h1>
         <div class="can">${['Edit your files', 'Run commands', 'Control Blender', 'Use Roblox Studio', 'Browse the web', 'Any MCP server'].map((w) => `<span>${sucker}${w}</span>`).join('')}</div>
-        <p class="muted" style="font-size:17px;line-height:22px;margin-top:13px">No API key. It asks you first.</p>
+        <p class="muted" style="font-size:17px;line-height:22px;margin-top:13px">No API key.</p>
       </div><canvas class="back"></canvas>${tag('t', 198, '', `Add a table to your Blender scene?</span><span class="keys"><b>Allow</b><i>Deny</i>`)}<canvas class="front"></canvas>`,
     arms: [{ holds: 't', at: [500, 66], from: [690, 250] }],
   },

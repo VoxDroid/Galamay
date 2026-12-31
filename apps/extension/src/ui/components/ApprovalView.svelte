@@ -1,7 +1,8 @@
 <script lang="ts">
   // The calls waiting for the user's answer. What will change comes first,
   // in the engine's own words and paths, shown as text with hidden characters
-  // escaped. Deletes and replacements need a press and hold; nothing is
+  // escaped, and each fact once: a summary that only repeats the paths or the
+  // command line is left out. Deletes and replacements need a press and hold; nothing is
   // pre-selected except answering only this once. The app's newest request is
   // the whole offer: a call it leaves out is gone from here, and a call
   // answered from here shows as sent until the app settles it, never as
@@ -15,7 +16,6 @@
   import { partsMissing, type ApprovalView } from '../../shared/internal.ts';
   import {
     OP_WORDS,
-    RISK_WORDS,
     APP_ONLY_WORDS,
     BRIEF_FROM,
     SENT_LOOK,
@@ -29,6 +29,7 @@
     denyCascadeText,
     isBrief,
     needsHold,
+    saysMore,
     sentText,
     toolInfo,
   } from '../lib/text.ts';
@@ -65,7 +66,7 @@
   let alsoForTask = $state(false);
 
   /**
-   * "Also allow for this task" is offered only when every call shown creates
+   * Remembering the answer is offered only when every call shown creates
    * something (risk `write`) and none moves a whole folder (protocol section
    * 7 items 7 and 8, "Approval modes"), as in the desktop app. Otherwise
    * every answer counts for this time only.
@@ -132,10 +133,6 @@
 </script>
 
 <section use:still.watch class="approval" class:checking data-testid="approval" data-checking={checking} aria-label={tr('Waiting for your answer')} aria-busy={checking}>
-  <p class="sm muted">
-    {trn(approval.calls.length, '{n} change asks for your answer. Read what each one will change first.', '{n} changes ask for your answer. Read what each one will change first.')}
-  </p>
-
   {#if missing > 0 && approval.parts}
     <div class="offline sm" data-testid="approval-parts">
       <Glyph name="waiting" size={16} />
@@ -188,12 +185,12 @@
           <span class="tool-glyph"><Glyph name={tool.glyph} size={16} /></span>
           <span class="strong sm tool untrusted"><Pieces pieces={proseParts(tool.words, true)} /></span>
           <span class="spacer"></span>
-          <Chip look={sent ? SENT_LOOK : { palette: 'approval', glyph: 'needs-approval', word: tr('needs approval') }} />
+          {#if sent}<Chip look={SENT_LOOK} />{/if}
         </header>
         {/if}
 
         <div class="prompt" class:raised={!row}>
-          {#if !row}
+          {#if !row && saysMore(call)}
           <p class="lg question"><SafeText value={nativePathsIn(say(call.summary), effectPaths(call.effects))} max={400} testid="approval-summary" /></p>
           {/if}
 
@@ -238,15 +235,14 @@
           {/if}
 
           {#if !row}
+          {#if !call.reversible || call.reason}
           <dl class="facts sm">
-            <div>
-              <dt class="muted">{tr('Kind of change')}</dt>
-              <dd class="strong">{RISK_WORDS[call.risk]}</dd>
-            </div>
+            {#if !call.reversible}
             <div>
               <dt class="muted">{tr('Undo')}</dt>
-              <dd>{call.reversible ? tr('Can be undone: here while this panel lists the task, and from History in the Galamay app') : tr('Cannot be undone')}</dd>
+              <dd class="strong">{tr('Cannot be undone')}</dd>
             </div>
+            {/if}
             {#if call.reason}
               <div>
                 <dt class="muted">{tr('Why it asks')}</dt>
@@ -254,6 +250,7 @@
               </div>
             {/if}
           </dl>
+          {/if}
           {:else if call.reason && call.reason !== sharedReason}
             <p class="sm muted" data-testid="row-reason"><SafeText value={nativePathsIn(say(call.reason), effectPaths(call.effects))} max={400} /></p>
           {/if}

@@ -8,9 +8,14 @@
 //! - A program started from the macOS Dock or a Linux desktop may have a
 //!   `PATH` without the folders where people install tools, so those are
 //!   looked in last, when they exist.
+//! - Windows gives a running program no news of a `Path` that changed, so a
+//!   tool installed a moment ago is not in Galamay's own. The machine's and
+//!   the user's `Path` are read from the registry, and their folders that
+//!   are not in it yet are looked in last.
 //!
-//! On Windows nothing changes.
+//! On Windows the variables of a program Galamay starts are its own.
 
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
@@ -71,9 +76,102 @@ fn folders(path: &OsStr, without: Option<&Path>, more: Vec<PathBuf>) -> OsString
     std::env::join_paths(all).unwrap_or_else(|_| path.to_owned())
 }
 
-/// The folders programs are looked for in, as `PATH` holds them.
+/// The folders programs are looked for in: `PATH`, and what the system or
+/// the user has added since Galamay started.
 pub fn search_path() -> OsString {
-    search_path_on(cfg!(windows), &own_var)
+    search_path_on(cfg!(windows), &own_var, &stored_paths())
+}
+
+/// The machine's and the user's `Path` as the registry holds them now.
+#[cfg(windows)]
+fn stored_paths() -> Vec<OsString> {
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    read_paths(&[
+        (
+            HKEY_LOCAL_MACHINE,
+            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+        ),
+        (HKEY_CURRENT_USER, "Environment"),
+    ])
+}
+
+/// The `Path` value of each of these registry keys that has one.
+#[cfg(windows)]
+fn read_paths(keys: &[(winreg::HKEY, &str)]) -> Vec<OsString> {
+    keys.iter()
+        .filter_map(|(root, at)| {
+            winreg::RegKey::predef(*root)
+                .open_subkey(at)
+                .and_then(|key| key.get_value::<OsString, _>("Path"))
+                .ok()
+        })
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn stored_paths() -> Vec<OsString> {
+    Vec::new()
+}
+
+/// `value` with every `%NAME%` that `var` knows put in, as Windows does for
+/// a `Path` in the registry.
+fn expanded(value: &OsStr, var: &dyn Fn(&str) -> Option<OsString>) -> OsString {
+    let Some(text) = value.to_str() else {
+        return value.to_owned();
+    };
+    let mut out = OsString::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('%') {
+        out.push(before);
+        match after.split_once('%') {
+            Some((name, tail)) => match var(name) {
+                Some(v) => {
+                    out.push(v);
+                    rest = tail;
+                }
+                // Not a variable: the sign stays, and the next one may open one.
+                None => {
+                    out.push("%");
+                    rest = after;
+                }
+            },
+            None => {
+                out.push("%");
+                rest = after;
+            }
+        }
+    }
+    out.push(rest);
+    out
+}
+
+/// `path` followed by the folders of `stored` that are not in it. Windows
+/// takes no notice of the case of a letter or of a last separator.
+fn with_stored(
+    path: &OsStr,
+    stored: &[OsString],
+    var: &dyn Fn(&str) -> Option<OsString>,
+) -> OsString {
+    let key = |p: &Path| {
+        p.to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .to_lowercase()
+    };
+    let mut all: Vec<PathBuf> = std::env::split_paths(path).collect();
+    let mut seen: HashSet<String> = all.iter().map(|p| key(p)).collect();
+    let before = all.len();
+    for value in stored {
+        for p in std::env::split_paths(&expanded(value, var)) {
+            if p.is_absolute() && seen.insert(key(&p)) {
+                all.push(p);
+            }
+        }
+    }
+    if all.len() == before {
+        return path.to_owned();
+    }
+    // What was split apart can always be written as a list again.
+    std::env::join_paths(all).unwrap_or(path.to_owned())
 }
 
 /// A variable of Galamay's own.
@@ -82,11 +180,15 @@ fn own_var(name: &str) -> Option<OsString> {
 }
 
 /// [`search_path`] on a system that is Windows or not, with `var` for what
-/// Galamay's own variables hold.
-fn search_path_on(windows: bool, var: &dyn Fn(&str) -> Option<OsString>) -> OsString {
+/// Galamay's own variables hold and `stored` for the registry's `Path`s.
+fn search_path_on(
+    windows: bool,
+    var: &dyn Fn(&str) -> Option<OsString>,
+    stored: &[OsString],
+) -> OsString {
     let path = var("PATH").unwrap_or_default();
     if windows {
-        return path;
+        return with_stored(&path, stored, var);
     }
     let home = var("HOME").map(PathBuf::from);
     let more = usual_folders(home.as_deref())
@@ -139,7 +241,7 @@ fn changes_on(
             }
         }
     }
-    out.push(("PATH".into(), Some(search_path_on(windows, var))));
+    out.push(("PATH".into(), Some(search_path_on(windows, var, &[]))));
     out
 }
 
@@ -189,7 +291,59 @@ mod windows_tests {
     #[test]
     fn on_windows_nothing_changes_for_a_program_galamay_starts() {
         assert!(changes().is_empty());
-        assert_eq!(search_path(), std::env::var_os("PATH").unwrap_or_default());
+    }
+
+    #[test]
+    fn the_search_holds_the_own_path_first_and_then_the_folders_of_the_registry() {
+        let own = std::env::var_os("PATH").unwrap_or_default();
+        let found = search_path();
+        let mine: Vec<PathBuf> = std::env::split_paths(&own).collect();
+        let all: Vec<PathBuf> = std::env::split_paths(&found).collect();
+        assert_eq!(all[..mine.len()], mine[..]);
+        // The machine's own Path is there, whatever Galamay was started with.
+        let root = std::env::var("SystemRoot").unwrap().to_lowercase();
+        assert!(!stored_paths().is_empty());
+        assert!(
+            all.iter()
+                .any(|p| p.to_string_lossy().to_lowercase().starts_with(&root)),
+            "{all:?}"
+        );
+    }
+
+    #[test]
+    fn a_folder_of_the_registry_is_added_once_with_its_variables_put_in() {
+        let var = |name: &str| (name == "HERE").then(|| OsString::from(r"C:\here"));
+        let stored = [
+            OsString::from(r"c:\BIN\;%HERE%\tools;relative;%NONE%\x;C:\50%"),
+            OsString::from(r"C:\here\tools\;D:\more"),
+        ];
+        assert_eq!(
+            with_stored(OsStr::new(r"C:\bin"), &stored, &var),
+            r"C:\bin;C:\here\tools;C:\50%;D:\more"
+        );
+        // Nothing new: the list stays as it was written.
+        let same = [OsString::from(r"C:\bin\")];
+        assert_eq!(with_stored(OsStr::new(r"C:\bin;"), &same, &var), r"C:\bin;");
+        assert_eq!(expanded(OsStr::new("%%HERE%"), &var), r"%C:\here");
+        // A quoted folder with the sign that parts the list is quoted again.
+        let quoted = [OsString::from("\"C:\\a;b\"")];
+        assert_eq!(
+            with_stored(OsStr::new(r"C:\bin"), &quoted, &var),
+            "C:\\bin;\"C:\\a;b\""
+        );
+    }
+
+    #[test]
+    fn a_variable_that_is_no_unicode_stays_as_it_is() {
+        use std::os::windows::ffi::OsStringExt;
+        let odd = OsString::from_wide(&[0x43, 0x3a, 0xd800]);
+        assert_eq!(expanded(&odd, &|_| None), odd);
+    }
+
+    #[test]
+    fn a_key_without_a_path_adds_nothing() {
+        use winreg::enums::HKEY_CURRENT_USER;
+        assert!(read_paths(&[(HKEY_CURRENT_USER, r"Software\Galamay\no-such-key")]).is_empty());
     }
 
     // The parts below are what Linux and macOS are built from; they are
@@ -322,7 +476,7 @@ mod system_tests {
         let parts: Vec<PathBuf> = std::env::split_paths(out[0].1.as_ref().unwrap()).collect();
         assert_eq!(parts[..2], [mount.join("usr/bin"), other.clone()]);
         let var = |n: &str| env.get(OsStr::new(n)).cloned();
-        assert_eq!(search_path_on(true, &var), env[OsStr::new("PATH")]);
+        assert_eq!(search_path_on(true, &var, &[]), env[OsStr::new("PATH")]);
     }
 
     #[test]

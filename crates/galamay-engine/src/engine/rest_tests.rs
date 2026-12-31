@@ -303,3 +303,11 @@ async fn servers_that_change_are_not_announced_when_the_node_cannot_be_told() {
     }
     engine.stop().await;
 }
+
+#[test]
+fn a_server_program_gets_no_path_once_the_node_is_gone() {
+    assert_eq!(server_path(&std::sync::Weak::new()), None);
+    let data = tempfile::tempdir().unwrap();
+    let node = Arc::new(Node::open(data.path()).unwrap().0);
+    assert!(server_path(&Arc::downgrade(&node)).is_some());
+}

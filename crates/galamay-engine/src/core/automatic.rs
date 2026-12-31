@@ -3,8 +3,9 @@
 //! away.
 //!
 //! Both go out as a control client's message does (section 10): only into a
-//! chat that is there and free, never in Bypass, and under limits of their
-//! own. Only the desktop app makes a schedule or switches the updates on; no
+//! chat that is there and free, and under limits of their own. Whatever the
+//! approval mode, the answer runs as in Auto at most until the user writes
+//! in the chat again (see [`Core::mode_in`]). Only the desktop app makes a schedule or switches the updates on; no
 //! tool, no message of the extension and nothing of the control server
 //! reaches the calls below.
 
@@ -84,7 +85,13 @@ const OLD_EXTENSION: &str =
 const NO_CHAT_PAGE: &str = "a connected program has no chat to type into";
 const NOT_KNOWN: &str =
     "It is not known whether the message went. Look in the chat before sending it again.";
-const BYPASS: &str = "the approval mode is Bypass, and Galamay sends nothing by itself in it";
+/// Why Galamay before 0.5 missed a time of a schedule in Bypass. It sent
+/// nothing by itself in that mode, and three misses paused a schedule.
+const OLD_BYPASS: &str = "the approval mode is Bypass, and Galamay sends nothing by itself in it";
+const MAY_GO_ON: &str =
+    "the approval mode was Bypass; Galamay sends in Bypass now, so press Resume to go on";
+/// The name of the task a control client's message begins.
+const OTHERS_GOAL: &str = "Message from another program";
 const NOT_RUNNING: &str = "Galamay was not running, or the computer slept, at that time";
 const NOT_KEPT: &str = "the record of it could not be saved";
 
@@ -193,7 +200,7 @@ pub(crate) struct Auto {
     /// Chats whose page said it is busy, and until when they are left alone.
     held: HashMap<String, Duration>,
     /// Texts sent for control clients: their echo is not the user writing.
-    others: VecDeque<String>,
+    others: VecDeque<Typed>,
     ticks: u64,
 }
 
@@ -205,12 +212,23 @@ impl Auto {
         }
     }
 
-    pub(super) fn sent_for_another(&mut self, text: &str) {
+    fn sent_for_another(&mut self, typed: Typed) {
         if self.others.len() >= OTHERS_MAX {
             self.others.pop_front();
         }
-        self.others.push_back(squeeze(text));
+        self.others.push_back(typed);
     }
+}
+
+/// A text typed for a control client, and what it changed in the record.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Typed {
+    tab: TabId,
+    chat: String,
+    words: String,
+    /// What the chat was marked with before, to put back when nothing was
+    /// typed. `None` once another text went to the chat: then it stays.
+    was: Option<Option<String>>,
 }
 
 /// An ended process that waits to be told.
@@ -391,6 +409,13 @@ impl Core {
         self.confirmed(&chat);
     }
 
+    /// Whether a `say` to `chat` left something on it: it counts as one
+    /// Galamay wrote into, or a message to it may still go in.
+    pub(super) fn has_say_mark(&self, chat: &str) -> bool {
+        let data = &self.auto.store.data;
+        data.alone.contains_key(chat) || data.unconfirmed.contains(chat)
+    }
+
     /// The conversation `left` goes by `chat` now: what a `say` to it set,
     /// and one on its way, go with it.
     pub(super) fn carry_say(&mut self, left: &str, chat: &str) {
@@ -414,10 +439,15 @@ impl Core {
         }
     }
 
+    /// Whether a message to `chat` is on its way, and not yet seen there.
+    fn flying(&self, chat: &str) -> bool {
+        self.auto.flights.iter().any(|f| f.chat == chat && !f.heard)
+    }
+
     /// Nothing typed for `chat` is waited for any more, unless a message
     /// still on its way says otherwise.
     fn confirmed(&mut self, chat: &str) {
-        let out = self.auto.flights.iter().any(|f| f.chat == chat && !f.heard);
+        let out = self.flying(chat);
         if !out && self.auto.store.data.unconfirmed.remove(chat) {
             self.keep();
         }
@@ -489,8 +519,19 @@ impl Core {
         }
         self.free_chat(&chat);
         let words = squeeze(text);
-        if let Some(i) = self.auto.others.iter().position(|t| echoes(t, &words)) {
+        // In the chat it was typed into, which may have got its address since,
+        // or in the tab; the same words in another chat are the user's.
+        if let Some(i) = self
+            .auto
+            .others
+            .iter()
+            .position(|t| (t.tab == tab || t.chat == chat) && echoes(&t.words, &words))
+        {
             self.auto.others.remove(i);
+            // It arrived as typed, so the user's next message is theirs.
+            if !self.flying(&chat) && self.auto.store.data.unconfirmed.remove(&chat) {
+                self.keep();
+            }
             self.question_interrupted(tab, false, false);
             return false;
         }
@@ -541,6 +582,98 @@ impl Core {
             a.in_a_row = 0;
             self.keep();
             self.changed();
+        }
+    }
+
+    /// A message a control client types into the chat of `tab`. It is told
+    /// from the user's own, and the chat counts as one Galamay wrote into,
+    /// until the user writes there. Written to the record first; `None` when
+    /// that could not be done, and nothing may then be sent.
+    pub(super) fn typed_for_another(&mut self, tab: TabId, text: &str) -> Option<Typed> {
+        let chat = self.chat_id_of(tab);
+        let before = self.auto.store.data.clone();
+        let alone = &mut self.auto.store.data.alone;
+        let was = alone.insert(chat.clone(), OTHERS_GOAL.to_owned());
+        // As for a message of Galamay's own: if the page shows it as other
+        // words than were typed, those are not the user writing.
+        self.auto.store.data.unconfirmed.insert(chat.clone());
+        if self.auto.store.save().is_err() {
+            self.auto.store.data = before;
+            return None;
+        }
+        // An earlier one that turns out not typed no longer decides.
+        for t in self.auto.others.iter_mut().filter(|t| t.chat == chat) {
+            t.was = None;
+        }
+        let typed = Typed {
+            tab,
+            chat,
+            words: squeeze(text),
+            was: Some(was),
+        };
+        self.auto.sent_for_another(typed.clone());
+        Some(typed)
+    }
+
+    /// The page's answer to a control client's message: when it says for
+    /// certain that nothing went in, nothing of it is waited for, and what
+    /// the user writes next is theirs.
+    pub(super) fn answered_for_another(&mut self, typed: &Typed, code: Option<&str>) {
+        match code {
+            Some(c) if BEFORE_TYPING.contains(&c) => self.not_typed_for_another(typed),
+            // It stood in the message box, so the chat stays marked.
+            Some(c) if NOT_PRESSED.contains(&c) => self.not_waited_for(&typed.chat),
+            _ => {}
+        }
+    }
+
+    /// Nothing of `typed` went anywhere: the chat is as it was before.
+    pub(super) fn not_typed_for_another(&mut self, typed: &Typed) {
+        let same = |t: &Typed| (t.tab, &t.chat, &t.words) == (typed.tab, &typed.chat, &typed.words);
+        let entry = self.auto.others.iter().rposition(same);
+        let was = entry
+            .and_then(|i| self.auto.others.remove(i))
+            .and_then(|t| t.was);
+        let alone = &mut self.auto.store.data.alone;
+        if let Some(was) = was
+            && alone.get(&typed.chat).is_some_and(|g| g == OTHERS_GOAL)
+        {
+            match was {
+                Some(goal) => alone.insert(typed.chat.clone(), goal),
+                None => alone.remove(&typed.chat),
+            };
+            self.keep();
+        }
+        self.not_waited_for(&typed.chat);
+    }
+
+    fn not_waited_for(&mut self, chat: &str) {
+        let another = |s: &PendingSay| s.typed.as_ref().is_some_and(|t| t.chat == chat);
+        if !self.flying(chat)
+            && !self.says.values().any(another)
+            && self.auto.store.data.unconfirmed.remove(chat)
+        {
+            self.keep();
+        }
+    }
+
+    /// The schedules that Galamay before 0.5 paused because it sent nothing
+    /// in Bypass stay paused, since nobody asked for them now, and say that
+    /// they can go on.
+    pub(super) fn explain_missed_in_bypass(&mut self) {
+        let mut said = false;
+        for s in &mut self.auto.store.data.schedules {
+            let last = s.last.as_mut().filter(|_| s.paused);
+            if let Some(why) = last.and_then(|l| l.why.as_mut())
+                && why == OLD_BYPASS
+            {
+                MAY_GO_ON.clone_into(why);
+                said = true;
+            }
+        }
+        if said {
+            // Not saved, it is said again at the next start.
+            self.keep();
         }
     }
 
@@ -950,15 +1083,11 @@ impl Core {
             let _ = reply.send(Err(gone()));
             return;
         };
-        let tab = if self.mode == ApprovalMode::Bypass {
-            Err(BYPASS.to_owned())
-        } else {
-            self.free_tab(
-                Some(s.chat.site.as_deref().unwrap_or_default()),
-                &s.chat.chat,
-                self.wall(),
-            )
-        };
+        let tab = self.free_tab(
+            Some(s.chat.site.as_deref().unwrap_or_default()),
+            &s.chat.chat,
+            self.wall(),
+        );
         match tab.and_then(|tab| Ok((tab, self.words_of_schedule(&s, RUN_NOW_LINE)?))) {
             Err(why) => {
                 let _ = reply.send(Err(not_sent(&why)));
@@ -1030,11 +1159,6 @@ impl Core {
                     .remove(&id)
                     .unwrap_or_else(|| NOT_RUNNING.to_owned());
                 self.not_run(&id, Some(due), RunResult::Missed, why);
-                continue;
-            }
-            if self.mode == ApprovalMode::Bypass {
-                self.auto.waiting.remove(&id);
-                self.not_run(&id, Some(due), RunResult::Missed, BYPASS.to_owned());
                 continue;
             }
             let site = s.chat.site.clone().unwrap_or_default();
@@ -1177,7 +1301,7 @@ impl Core {
             }
         }
         let typed = heard || matches!(answer, Ok(SayOutcome::Sent));
-        let out = self.auto.flights.iter().any(|f| f.chat == chat && !f.heard);
+        let out = self.flying(&chat);
         // Nothing is waited for any more. Where it is not known whether the
         // text went in, the user's first message keeps what it set.
         if !out && (typed || not_typed && !earlier || spoke) {
@@ -1453,10 +1577,6 @@ impl Core {
 
     fn tell_of_ends(&mut self, chat: &str, now: Duration, wall: i64) {
         let all = self.ends_of(chat);
-        if self.mode == ApprovalMode::Bypass {
-            self.drop_ends(chat, &all, BYPASS);
-            return;
-        }
         let resting = self
             .auto
             .store
@@ -1513,6 +1633,7 @@ impl Core {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     mod flights;
+    mod open;
 
     use super::*;
 

@@ -1,30 +1,76 @@
-// The pages behind Settings: everything that is set once or looked up now and then.
+// Where every page is found: the menu's places, the pages behind them, and
+// the six rows of Settings.
 import type { GlyphName } from '../generated/glyphs.ts';
 import { tr } from '../generated/i18n/tr.ts';
+import type { ApprovalMode } from './types.ts';
 import type { Screen } from './state.svelte.ts';
 
 export interface Place {
   id: Screen;
   label: string;
-  detail: string;
   glyph: GlyphName;
 }
 
-export const SETTINGS_PLACES: Place[] = [
-  { id: 'help', label: tr('How to use Galamay'), detail: tr('First steps, things to ask, and short answers'), glyph: 'list' },
-  { id: 'look', label: tr('Look'), detail: tr('Language, movement, text size, colours and spacing'), glyph: 'read' },
-  { id: 'pairing', label: tr('Pairing'), detail: tr('Connect the browser extension, or cut the link'), glyph: 'pair' },
-  { id: 'sites', label: tr('Sites'), detail: tr('The chat sites Galamay works on'), glyph: 'chats' },
-  { id: 'privacy', label: tr('Privacy and web'), detail: tr('Passwords and keys, access for new chats, notes, web tools'), glyph: 'blocked' },
-  { id: 'commands', label: tr('Commands'), detail: tr('What may run, how long, and the logs'), glyph: 'settings' },
-  { id: 'processes', label: tr('Processes'), detail: tr('What runs now, with its output'), glyph: 'running' },
-  { id: 'schedules', label: tr('Scheduled messages'), detail: tr('Messages sent into a chat at a set time'), glyph: 'history' },
-  { id: 'servers', label: tr('Tool servers'), detail: tr('More tools for the AI'), glyph: 'tools' },
-  { id: 'skills', label: tr('Skills'), detail: tr('Skills, your prompts, roles and commands'), glyph: 'file' },
-  { id: 'general', label: tr('Window and startup'), detail: tr('Closing, the tray, notifications, keyboard'), glyph: 'home' },
-  { id: 'developers', label: tr('For developers'), detail: tr('Extra tools and the control server'), glyph: 'view-raw' },
-  { id: 'about', label: tr('About'), detail: tr('Version, licences and the data folder'), glyph: 'done' },
+/** A row of Settings: words alone, no picture would say more. */
+export interface Row extends Omit<Place, 'glyph'> {
+  detail: string;
+}
+
+const APPROVALS: Place = { id: 'approvals', label: tr('Approvals'), glyph: 'needs-approval' };
+
+/** The menu, top to bottom. */
+const MENU: readonly Place[] = [
+  { id: 'status', label: tr('Home'), glyph: 'home' },
+  { id: 'processes', label: tr('Running'), glyph: 'running' },
+  { id: 'history', label: tr('History'), glyph: 'history' },
+  { id: 'folders', label: tr('Folders'), glyph: 'folder' },
+  { id: 'servers', label: tr('Tools'), glyph: 'tools' },
+  { id: 'settings', label: tr('Settings'), glyph: 'settings' },
 ];
 
-/** Every page that belongs to Settings in the menu. */
-export const IN_SETTINGS: ReadonlySet<Screen> = new Set<Screen>(['settings', ...SETTINGS_PLACES.map((p) => p.id)]);
+/**
+ * The places shown now. While nothing asks, Approvals would be a page that is always empty: Home, the
+ * bar over the page and the arm lead there on the rare day something does ask.
+ */
+export function menuFor(mode: ApprovalMode | null, screen: Screen): readonly Place[] {
+  if (mode === 'bypass' && screen !== 'approvals') return MENU;
+  return [...MENU.slice(0, -1), APPROVALS, ...MENU.slice(-1)];
+}
+
+/** Ctrl and a number open a page. The first six are the menu, in its order. */
+export const KEYS: Readonly<Record<string, Screen | undefined>> = {
+  1: 'status',
+  2: 'processes',
+  3: 'history',
+  4: 'folders',
+  5: 'servers',
+  6: 'settings',
+  7: 'approvals',
+  8: 'help',
+  9: 'about',
+};
+
+export const SETTINGS_PLACES: readonly Row[] = [
+  { id: 'general', label: tr('General'), detail: tr('Language, look, starting and closing') },
+  { id: 'pairing', label: tr('Browser'), detail: tr('The connected browser and the chat sites') },
+  { id: 'privacy', label: tr('Permissions'), detail: tr('What the AI may do without asking, and on the web') },
+  { id: 'developers', label: tr('Advanced'), detail: tr('Limits, logs, notes, and other programs') },
+  { id: 'help', label: tr('Help'), detail: tr('First steps, things to ask, and keys') },
+  { id: 'about', label: tr('About'), detail: tr('Version, updates and licences') },
+];
+
+/** The place a page behind another belongs to. */
+const BEHIND: Partial<Record<Screen, Screen>> = {
+  schedules: 'processes',
+  skills: 'servers',
+  ...Object.fromEntries(SETTINGS_PLACES.map((p) => [p.id, 'settings'])),
+};
+
+export function placeOf(screen: Screen): Screen {
+  return BEHIND[screen] ?? screen;
+}
+
+/** The name of a menu place. */
+export function placeName(id: Screen): string {
+  return MENU.find((p) => p.id === id)?.label ?? APPROVALS.label;
+}

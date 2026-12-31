@@ -39,6 +39,9 @@ import {
   newerFirst,
   modeOn,
   needsConfirming,
+  taskActive,
+  todoCount,
+  type TodoCount,
   notTyped,
   unconfirmed,
   undoableChanges,
@@ -94,6 +97,10 @@ export interface TabRecord {
   processes?: { chat: string; list: ProcessEntry[]; at: number };
   /** What the app said the user lets a chat this tab showed do. */
   limits?: ChatLimits & { chat: string };
+  /** The task that had already ended when the user last wrote in this tab: the chip says no more about how it ended. */
+  endSeen?: string;
+  /** Why a program of this tab was not stopped from here. */
+  processNote?: { chat: string; process: string; text: string };
 }
 
 /**
@@ -208,8 +215,8 @@ export function sessionPart(s: PersistedState): SessionPart {
 /**
  * Settings as stored, keeping only well-formed parts; anything else is the
  * default. What the version with an on/off switch stored keeps its meaning:
- * on is "Every chat", off is off. Nothing stored means the default, "Only
- * when I ask".
+ * on is "Every chat", off is off. Nothing stored means the default, "Every
+ * chat".
  */
 export function reviveSettings(raw: unknown): Settings {
   const s = defaultSettings();
@@ -328,6 +335,7 @@ export function reviveState(raw: unknown): PersistedState {
         if (isObj(v.approval) && !Array.isArray(v.approval.calls)) v.approval = null;
         // A request stored without its sent answers has none.
         if (isObj(v.approval) && !isObj(v.approval.sent)) v.approval.sent = {};
+        if (v.todo !== undefined && !(Array.isArray(v.todo) && v.todo.every((i: unknown) => isObj(i) && typeof i['text'] === 'string' && typeof i['status'] === 'string'))) delete v.todo;
         s.tasks[k] = v;
       }
     }
@@ -641,6 +649,13 @@ export function applyTaskState(s: PersistedState, m: TaskStateMsg, now: number, 
   t.reason = m.reason ?? null;
   if (m.activity !== undefined) t.activity = m.activity;
   else delete t.activity;
+  // Sent only when there is something new: a state without it keeps the list.
+  if (m.todo !== undefined) {
+    if (m.todo.items.length > 0) t.todo = m.todo.items;
+    else delete t.todo;
+  }
+  if (taskActive(t)) delete t.endedAt;
+  else t.endedAt ??= now;
   // The task moved on (or the app restated it after reconnecting): the app's last answer
   // about it is over. "The request changed" stays only while its request is still open.
   if (!(m.state === 'waiting_approval' && t.errorCode === 'preview_mismatch')) clearTaskError(t);
@@ -677,10 +692,6 @@ export function markSent(s: PersistedState, task: string, callIds: string[], all
 }
 
 /**
- * The one word the in-page chip shows for a tab: from the tab's most recent
- * task, while the app has confirmed it in `session`.
- */
-/**
  * How many changes wait for the user's answer, over every tab: the offered
  * calls of tasks the app has confirmed in this session that this panel has
  * not answered yet. The toolbar badge shows it.
@@ -712,7 +723,14 @@ export function panelTasks(tasks: Record<string, TaskView>): TaskView[] {
   for (const list of byTab.values()) {
     list.sort(newerFirst);
     // The latest goes whole, the ones before it without their steps.
-    for (const [i, t] of list.slice(0, 1 + EARLIER_TASKS_SHOWN).entries()) out.push(i === 0 ? t : { ...t, cards: [], approval: null, paths: [], undoable: undoableChanges(t) });
+    for (const [i, t] of list.slice(0, 1 + EARLIER_TASKS_SHOWN).entries()) {
+      if (i === 0) out.push(t);
+      else {
+        const earlier: TaskView = { ...t, cards: [], approval: null, paths: [], undoable: undoableChanges(t) };
+        delete earlier.todo;
+        out.push(earlier);
+      }
+    }
   }
   return out;
 }
@@ -758,6 +776,11 @@ export function tabActivity(
   return deriveActivity({ state: t.state, reason: t.reason, cards: t.cards, runningSince: since, typing: now.typing, held: now.held, engine: t.activity, resend: now.resend });
 }
 
+/**
+ * The one word the in-page chip shows for a tab: from the tab's most recent
+ * task, while the app has confirmed it in `session`. How it ended is said
+ * until the user writes again, and only in the chat it belongs to.
+ */
 export function chipWord(s: PersistedState, tab: number, session: string | null = null): ChipWord {
   const page = s.tabs[String(tab)];
   if (page !== undefined) {
@@ -774,9 +797,25 @@ export function chipWord(s: PersistedState, tab: number, session: string | null 
       return 'needs approval';
     case 'paused':
       return 'paused';
+    case 'done':
+    case 'failed':
+      return endedHere(page, latest) ? latest.state : 'idle';
     default:
       return 'idle';
   }
+}
+
+/** Whether how `t` ended is still news on the page: its chat is shown, and the user has not written since. */
+function endedHere(page: TabRecord | undefined, t: TaskView): boolean {
+  return page !== undefined && page.endSeen !== t.task && (t.chat === undefined || t.chat === page.chat);
+}
+
+/** The counts of the to-do list the chip shows for a tab, or null: while its task goes on or its end is news. */
+export function chipCount(s: PersistedState, tab: number, session: string | null = null): TodoCount | null {
+  const latest = latestTask(s, tab, session);
+  if (latest === null) return null;
+  const word = chipWord(s, tab, session);
+  return word === 'idle' || word === 'off' || word === 'not in use' ? null : todoCount(latest.todo);
 }
 
 export function recordDelivered(t: TabRecord, chatId: string, hash: string): void {

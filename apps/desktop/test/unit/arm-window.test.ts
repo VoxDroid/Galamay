@@ -123,6 +123,13 @@ describe('Where the tag is', () => {
     expect(app.screen).toBe('status');
   });
 
+  it('stays out of a narrow window, where Home sets no room aside', async () => {
+    vi.stubGlobal('innerWidth', 860);
+    const { tag } = await open();
+    expect(tag().hidden).toBe(true);
+    vi.unstubAllGlobals();
+  });
+
   it('waits under the menu on other pages, when there is room there', async () => {
     const { tag } = await open([preview()], {}, 'history');
     expect(tag().hidden).toBe(false);

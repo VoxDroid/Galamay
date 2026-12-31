@@ -239,7 +239,7 @@ fn risk_on(windows: bool, program: &Path, args: &[String]) -> crate::risk::Risk 
             continue;
         }
         let other = crate::risk::classify(&step.to_string_lossy(), args);
-        if other.class > risk.class {
+        if other.class > risk.class || other.critical && !risk.critical {
             risk = other;
         }
     }
@@ -277,6 +277,30 @@ impl Inner {
     /// Whether `dir` is inside a read and write grant.
     fn in_write_grant(&self, dir: &Path) -> bool {
         matches!(self.scope_of(dir), Ok(Some((i, _))) if self.scopes[i].access == Access::ReadWrite)
+    }
+
+    /// Whether `dir`, there or not yet, is surely outside every read and
+    /// write grant. False when its place cannot be found out.
+    fn surely_outside(&self, dir: &Path) -> bool {
+        let place = dir
+            .to_str()
+            .and_then(|text| paths::parse(text, self.opts.home.as_deref()).ok())
+            .and_then(|parsed| paths::resolve(&parsed).ok());
+        // A folder that is not there yet is judged by the ones above it.
+        place.is_some_and(|res| match self.scope_of(&res.path) {
+            Ok(Some((i, _))) => self.scopes[i].access != Access::ReadWrite,
+            found => found.is_ok(),
+        })
+    }
+
+    /// `path_var` without its folders inside a read and write grant, without
+    /// those that are not full paths, and without those that cannot be
+    /// judged.
+    pub(crate) fn without_write_grants(&self, path_var: &OsStr) -> std::ffi::OsString {
+        let kept = std::env::split_paths(path_var)
+            .filter(|entry| entry.is_absolute() && self.surely_outside(entry));
+        // What was split apart can always be written as a list again.
+        std::env::join_paths(kept).unwrap_or_default()
     }
 
     /// Finds the program as section 7 item 15 says.
@@ -385,6 +409,7 @@ impl Inner {
             return crate::risk::Risk {
                 class: galamay_protocol::wire::CommandClass::Caution,
                 why: "the program is in a folder you gave the AI to change",
+                critical: false,
             };
         }
         risk
@@ -406,9 +431,20 @@ impl Inner {
             return crate::risk::Risk {
                 class: galamay_protocol::wire::CommandClass::Caution,
                 why: "earlier lines of this terminal changed its environment",
+                critical: false,
             };
         }
         risk
+    }
+
+    /// Whether `rm -rf *` run in `cwd` would delete the home folder.
+    fn is_critical_folder(&self, cwd: &Path) -> bool {
+        crate::critical::place(&cwd.to_string_lossy()) == crate::critical::Place::Critical
+            || self
+                .opts
+                .home
+                .as_deref()
+                .is_some_and(|home| paths::same_entry(home, cwd))
     }
 
     /// Plans `proc.write`: the text goes to a process that runs already, so
@@ -423,7 +459,7 @@ impl Inner {
         cwd: &Path,
         pending: &str,
         text: &str,
-    ) -> Result<CommandPreview, String> {
+    ) -> Result<(CommandPreview, bool), String> {
         let on = matches!(self.scope_of(cwd), Ok(Some((i, _))) if self.scopes[i].commands);
         if !on {
             return Err(format!(
@@ -455,8 +491,11 @@ impl Inner {
         } else {
             line
         };
-        let risk = crate::risk::classify_input(file_name(program), &whole);
-        Ok(CommandPreview {
+        let risk =
+            crate::risk::from_place(&cwd.to_string_lossy(), self.is_critical_folder(cwd), || {
+                crate::risk::classify_input(file_name(program), &whole)
+            });
+        let preview = CommandPreview {
             program: program_shown,
             args: Vec::new(),
             line,
@@ -468,7 +507,8 @@ impl Inner {
             class_why: Some(risk.why.to_string()),
             input: Some(id.to_string()),
             terminal: None,
-        })
+        };
+        Ok((preview, risk.critical))
     }
 
     /// Whether the program, or a step of where it leads, lies where the AI
@@ -505,15 +545,15 @@ impl Inner {
     }
 
     /// Plans `proc.run`: the working folder, the program and the command
-    /// line. Returns the real working folder and program, the line and the
-    /// preview of the command.
+    /// line. Returns the real working folder and program, the line, the
+    /// preview of the command and whether it is one that asks in every mode.
     pub(crate) fn plan_run(
         &self,
         a: &RunArgs,
         cwd: PathBuf,
         scope_index: usize,
         context: Option<&CallContext>,
-    ) -> Result<(PathBuf, String, CommandPreview), String> {
+    ) -> Result<(PathBuf, String, CommandPreview, bool), String> {
         let scope = &self.scopes[scope_index];
         if !scope.commands {
             return Err(format!(
@@ -613,7 +653,11 @@ impl Inner {
         }
         // The class is read from the program that will run (its resolved
         // file name) and the arguments exactly as given.
-        let risk = self.class_in(&program, &a.args, context);
+        let risk = crate::risk::from_place(
+            &cwd.to_string_lossy(),
+            self.is_critical_folder(&cwd),
+            || self.class_in(&program, &a.args, context),
+        );
         let preview = CommandPreview {
             program: program_shown,
             args: args_shown,
@@ -638,7 +682,7 @@ impl Inner {
                 _ => None,
             },
         };
-        Ok((program, line, preview))
+        Ok((program, line, preview, risk.critical))
     }
 }
 
@@ -654,7 +698,7 @@ fn rule_name(windows: bool, name: &str) -> String {
 
 fn not_found(program: &str) -> String {
     format!(
-        "No program named {} was found in the folders of PATH (Galamay never looks in the working folder, nor in PATH folders inside granted read and write folders). Give its full path, or install it and restart Galamay.",
+        "No program named {} was found in the folders of PATH (Galamay never looks in the working folder, nor in PATH folders inside granted read and write folders). Give its full path, or install it.",
         crate::text::quote(program, 64)
     )
 }
@@ -745,6 +789,32 @@ mod system_tests {
         assert_eq!(risk_on(false, &same, &a), crate::risk::classify("sub", &a));
     }
 
+    /// Both are dangerous by their class; only one of them always asks, and
+    /// whichever that is, the command does.
+    #[test]
+    fn a_link_to_a_program_that_always_asks_makes_the_command_ask() {
+        let d = tempfile::tempdir().unwrap();
+        let base = crate::git::plain(&d.path().canonicalize().unwrap());
+        std::fs::create_dir(base.join("diskpart")).unwrap();
+        let none = args(&[]);
+        assert!(!crate::risk::classify("shutdown", &none).critical);
+        for name in ["shutdown", "mkswap"] {
+            link_to(&base.join(name), &base.join("diskpart"));
+            let risk = risk_on(false, &base.join(name), &none);
+            assert!(risk.critical, "{name}: {risk:?}");
+        }
+    }
+
+    #[test]
+    fn a_command_that_runs_in_a_drive_s_root_runs_in_a_critical_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let (node, _) = Node::open(d.path()).unwrap();
+        let inner = node.lock().unwrap();
+        let root = if cfg!(windows) { r"C:\" } else { "/" };
+        assert!(inner.is_critical_folder(Path::new(root)));
+        assert!(!inner.is_critical_folder(d.path()));
+    }
+
     #[test]
     fn a_line_and_a_rule_name_are_written_as_the_system_has_them() {
         let a = args(&["a b"]);
@@ -791,6 +861,20 @@ mod system_tests {
         assert!(paths::same_entry(&found, &bin.join("git")), "{found:?}");
         let git = inner.find_git_on(false, &path).unwrap();
         assert_eq!(git, crate::git::plain(&found));
+        // What a connected server is started with holds no folder the AI may
+        // write to, there or not yet, and nothing that is not a full path.
+        let kept = inner.without_write_grants(
+            &std::env::join_paths([
+                Path::new("relative"),
+                &base.join("missing"),
+                &granted,
+                &granted.join("later"),
+                &bin,
+            ])
+            .unwrap(),
+        );
+        let kept: Vec<_> = std::env::split_paths(&kept).collect();
+        assert_eq!(kept, [base.join("missing"), bin.clone()]);
         // A path with folders in it is taken as it stands, below the working
         // folder.
         let named = inner
@@ -811,6 +895,34 @@ mod system_tests {
         assert!(not.starts_with("Git was not found"), "{not}");
         let not = inner.find_git_on(true, &only).unwrap_err();
         assert!(not.starts_with("Git was not found"), "{not}");
+    }
+
+    /// A folder that is not there yet counts as the one a link above it leads
+    /// to, and one that cannot be judged is left out.
+    #[test]
+    fn a_server_never_gets_a_folder_that_leads_to_one_the_ai_may_write_to() {
+        let d = tempfile::tempdir().unwrap();
+        let base = crate::git::plain(&d.path().canonicalize().unwrap());
+        let (granted, readable) = (base.join("granted"), base.join("readable"));
+        std::fs::create_dir(&granted).unwrap();
+        std::fs::create_dir(&readable).unwrap();
+        let link = base.join("link");
+        link_to(&link, &granted);
+        let (node, _) = Node::open(base.join("data")).unwrap();
+        for (dir, access) in [(&granted, Access::ReadWrite), (&readable, Access::Read)] {
+            node.add_scope(&display(dir), access).unwrap();
+        }
+        #[cfg(windows)]
+        let unclear = PathBuf::from("C:\\tools:stream");
+        #[cfg(unix)]
+        let unclear = {
+            use std::os::unix::ffi::OsStrExt;
+            base.join(OsStr::from_bytes(b"\xff"))
+        };
+        let path = std::env::join_paths([&link.join("later"), &unclear, &link, &readable]).unwrap();
+        let kept = node.lock().unwrap().without_write_grants(&path);
+        let kept: Vec<_> = std::env::split_paths(&kept).collect();
+        assert_eq!(kept, [readable]);
     }
 
     /// A link to nothing, and a program spelled another way than the disk

@@ -39,6 +39,12 @@ pub struct NodeOptions {
     /// Runs git for the git tools (section 6, "Git"); the node never starts
     /// a program itself. `None`: the git tools are blocked with a reason.
     pub git: Option<crate::git::GitRunner>,
+    /// A new read and write grant, and a raise from read only to read and
+    /// write, has commands on (section 6, "Commands"). A folder granted
+    /// again with the access it has keeps what the user chose, and no grant
+    /// changes until it is granted again. Off in the library; the desktop
+    /// app sets it.
+    pub commands_with_write: bool,
 }
 
 impl Default for NodeOptions {
@@ -48,6 +54,7 @@ impl Default for NodeOptions {
             force_copy_moves: false,
             checkpoint: None,
             git: None,
+            commands_with_write: false,
         }
     }
 }
@@ -59,6 +66,7 @@ impl fmt::Debug for NodeOptions {
             .field("force_copy_moves", &self.force_copy_moves)
             .field("checkpoint", &self.checkpoint.as_ref().map(|_| "set"))
             .field("git", &self.git.as_ref().map(|_| "set"))
+            .field("commands_with_write", &self.commands_with_write)
             .finish()
     }
 }
@@ -138,6 +146,8 @@ pub(crate) struct Inner {
     pub blocked_servers: Vec<String>,
     /// Connected servers that wait for the user to sign in.
     pub signin_servers: Vec<String>,
+    /// The connected servers that are not reached now.
+    pub failed_servers: Vec<String>,
     /// What the user set for the web tools.
     pub web: crate::web::WebPolicy,
     /// Which extra tools the user switched on.
@@ -337,6 +347,7 @@ impl Node {
             skill_roots: Vec::new(),
             blocked_servers: Vec::new(),
             signin_servers: Vec::new(),
+            failed_servers: Vec::new(),
             web: crate::web::WebPolicy::default(),
             extras: galamay_protocol::extras::ExtraTools::default(),
             elevated: true,
@@ -436,7 +447,8 @@ impl Node {
         {
             return Err(NodeError::Scope(inner.older_grant_refusal(&old, &shown)));
         }
-        let added_at = inner.db.grant_scope(&ident, &key, access)?;
+        let commands = inner.opts.commands_with_write;
+        let added_at = inner.db.grant_scope(&ident, &key, access, commands)?;
         inner.load_scopes()?;
         let commands = inner
             .scopes
@@ -522,10 +534,33 @@ impl Node {
             Some(notes.join(" "))
         })
     }
+    /// The grant of the very folder `path` names, however it is spelled: the
+    /// folder's identity decides, as for every grant (section 7 item 2).
+    /// `None` when that folder has no grant of its own, or cannot be read.
+    pub fn listed_scope(&self, path: &str) -> Option<Scope> {
+        let inner = self.lock().ok()?;
+        let ident = paths::parse(path, inner.opts.home.as_deref())
+            .and_then(|parsed| paths::resolve(&parsed))
+            .and_then(|res| paths::stable_identity(&res.path))
+            .ok()?;
+        inner
+            .scopes
+            .iter()
+            .find(|s| s.id.as_deref() == Some(ident.as_str()))
+            .map(|s| Scope {
+                path: display_full(&s.root),
+                access: s.access,
+                added_at: s.added_at,
+                commands: s.commands,
+            })
+    }
+
     /// The granted folders, each shown where it was last seen.
     pub fn scopes(&self) -> Result<Vec<Scope>, NodeError> {
         let mut inner = self.lock()?;
         inner.apply_scope_renames()?;
+        crate::fault::at("node.scopes", &inner.data_dir)
+            .map_err(|e| data_err(&inner.data_dir, &e))?;
         let mut v: Vec<Scope> = inner
             .scopes
             .iter()
@@ -898,6 +933,20 @@ impl Node {
         Ok(())
     }
 
+    /// Registers the servers that could not be reached, replacing the earlier
+    /// list. A call of one of their tools is refused with that reason.
+    pub fn set_failed_servers(&self, servers: Vec<String>) -> Result<(), NodeError> {
+        self.lock()?.failed_servers = servers;
+        Ok(())
+    }
+
+    /// The `PATH` a connected server is started with: the folders programs
+    /// are looked for in, without any the AI may write to.
+    pub fn server_path(&self) -> Result<std::ffi::OsString, NodeError> {
+        let path = crate::childenv::search_path();
+        Ok(self.lock()?.without_write_grants(&path))
+    }
+
     /// Sets what the user allows the web tools (section 6, "Web tools"),
     /// replacing the earlier policy. Until it is set, the tools are refused.
     pub fn set_web_policy(&self, policy: crate::web::WebPolicy) -> Result<(), NodeError> {
@@ -1084,6 +1133,7 @@ impl Node {
                 cwd: display_full(Path::new(&r.cwd)),
                 pid: r.pid,
                 log: r.log,
+                may_run: r.left_running || r.detached,
                 state: match (r.left_running, r.detached) {
                     (true, _) => "left running when Galamay quit; Galamay can no longer stop it".into(),
                     (false, true) => "Galamay stopped while it ran; it may still be running, and Galamay can no longer stop it".into(),
@@ -1114,20 +1164,7 @@ impl Node {
     /// `path` (section 7 item 15).
     pub fn set_commands(&self, path: &str, on: bool) -> Result<Scope, NodeError> {
         let mut inner = self.lock()?;
-        let parsed = paths::parse(path, inner.opts.home.as_deref()).map_err(NodeError::Scope)?;
-        let res = paths::resolve(&parsed).map_err(NodeError::Scope)?;
-        let ident = paths::stable_identity(&res.path).map_err(NodeError::Scope)?;
-        let Some(s) = inner
-            .scopes
-            .iter()
-            .find(|s| s.id.as_deref() == Some(ident.as_str()))
-            .cloned()
-        else {
-            return Err(NodeError::Scope(format!(
-                "{} is not a granted folder.",
-                display(&res.path)
-            )));
-        };
+        let s = inner.granted(path)?;
         if on && s.access != Access::ReadWrite {
             return Err(NodeError::Scope(format!(
                 "{} is granted for reading only. Commands can be switched on only for a read and write folder.",
@@ -1142,6 +1179,29 @@ impl Node {
             added_at: s.added_at,
             commands: on,
         })
+    }
+
+    /// Makes the granted folder at `path` read and write with commands on or
+    /// off, in one step, so that a folder looked at only never has commands
+    /// on unless they were asked for.
+    /// Returns the grant as it was and as it is now.
+    pub fn set_scope_write(&self, path: &str, commands: bool) -> Result<(Scope, Scope), NodeError> {
+        let mut inner = self.lock()?;
+        let s = inner.granted(path)?;
+        inner.db.set_scope_write(s.key, commands)?;
+        inner.load_scopes()?;
+        let was = Scope {
+            path: display_full(&s.root),
+            access: s.access,
+            added_at: s.added_at,
+            commands: s.commands,
+        };
+        let now = Scope {
+            access: Access::ReadWrite,
+            commands,
+            ..was.clone()
+        };
+        Ok((was, now))
     }
 
     /// Whether commands are on for some granted folder.
@@ -1305,6 +1365,7 @@ fn blocked_plan(r: &Request, reason: String) -> Planned {
         tainted: false,
         moves_folder: false,
         always_asks: false,
+        critical: false,
         auto_allow: false,
         auto_run: None,
         content: None,
@@ -1734,6 +1795,20 @@ impl Inner {
                 Some(s)
             }
         }
+    }
+
+    /// The grant of the folder at `path`, which must have one of its own.
+    fn granted(&self, path: &str) -> Result<ScopeEntry, NodeError> {
+        let parsed = paths::parse(path, self.opts.home.as_deref()).map_err(NodeError::Scope)?;
+        let res = paths::resolve(&parsed).map_err(NodeError::Scope)?;
+        let ident = paths::stable_identity(&res.path).map_err(NodeError::Scope)?;
+        self.scopes
+            .iter()
+            .find(|s| s.id.as_deref() == Some(ident.as_str()))
+            .cloned()
+            .ok_or_else(|| {
+                NodeError::Scope(format!("{} is not a granted folder.", display(&res.path)))
+            })
     }
 
     /// Why granting a folder at `shown` is refused while `old` is listed

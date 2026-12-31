@@ -143,6 +143,13 @@ pub struct PendingApproval {
     /// that is not a command, a dangerous command, or a program the AI
     /// could replace.
     pub offers: Vec<galamay_node::allow::Offers>,
+    /// For each of `calls`, whether it needs an answer every time, so that
+    /// it cannot be allowed for the rest of the task (section 7 item 7).
+    pub every_time: Vec<bool>,
+    /// For each of `calls`, how many later changes of its batch do not run
+    /// because it is denied (section 9, "Batch order"), decided ones and
+    /// ones the mode allowed included.
+    pub later: Vec<usize>,
     /// The other chat whose question these calls answer (section 13).
     pub asked_by: Option<String>,
 }
@@ -400,6 +407,10 @@ pub(crate) enum JobMsg {
     },
     /// A batch's `chat.*` call (section 13).
     Chat(Box<ChatCall>),
+    /// A batch's `todo.write` replaced the task's list.
+    TodoWritten {
+        task: String,
+    },
     /// The AI turned plan mode on in this chat.
     PlanEntered {
         chat: String,
@@ -607,6 +618,34 @@ struct BatchCall {
     outcome: Option<Outcome>,
     /// The user stopped this call only (`stop_call`).
     call_stop: Arc<AtomicBool>,
+}
+
+/// Whether an approval of this call can only be for this once: it does not
+/// create something, moves a whole folder, or asks every time.
+fn every_time(c: &BatchCall) -> bool {
+    c.preview.as_ref().is_some_and(|p| p.risk != Risk::Write)
+        || c.plan
+            .as_ref()
+            .is_some_and(|p| p.moves_folder || p.always_asks)
+}
+
+/// How many changes after `calls[at]` do not run because it is denied. After
+/// a change that does not run, the changes after it are skipped whatever is
+/// answered, so none is counted past one that is blocked or denied already,
+/// and none at all behind one.
+fn later_changes(calls: &[BatchCall], at: usize) -> usize {
+    let changes = |c: &BatchCall| !reads_only(&c.call.tool);
+    let stops = |c: &BatchCall| {
+        changes(c) && (c.refused.is_some() || matches!(c.decision, Some((false, _))))
+    };
+    let (before, rest) = calls.split_at(at);
+    let mut rest = rest.iter();
+    if !rest.next().is_some_and(changes) || before.iter().any(stops) {
+        return 0;
+    }
+    rest.take_while(|c| !stops(c))
+        .filter(|c| changes(c))
+        .count()
 }
 
 #[derive(Debug)]
@@ -819,6 +858,8 @@ struct PendingSay {
     tab: TabId,
     /// Who sent it, for the log.
     who: &'static str,
+    /// What a control client's message left in the record.
+    typed: Option<automatic::Typed>,
     sent: Duration,
     reply: oneshot::Sender<Result<SayOutcome, EngineError>>,
 }
@@ -955,6 +996,7 @@ impl Core {
     }
 
     pub(crate) async fn run(mut self) {
+        self.explain_missed_in_bypass();
         let mut interval = tokio::time::interval(self.tick.max(Duration::from_millis(1)));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let done = loop {
@@ -1127,6 +1169,7 @@ impl Core {
             by_user: is_users_stop(reason.as_deref()),
             reason,
             activity,
+            todo: None,
         });
     }
 
@@ -1159,6 +1202,22 @@ impl Core {
                     .filter(|c| c.offered && c.decision.is_none())
                     .filter_map(|c| c.preview.clone())
                     .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// For each of [`Self::undecided_previews`], whether it needs an answer
+    /// every time and how many later changes a denial of it holds back.
+    fn undecided_facts(task: &Task) -> (Vec<bool>, Vec<usize>) {
+        task.batch
+            .as_ref()
+            .map(|b| {
+                b.calls
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| c.offered && c.decision.is_none() && c.preview.is_some())
+                    .map(|(at, c)| (every_time(c), later_changes(&b.calls, at)))
+                    .unzip()
             })
             .unwrap_or_default()
     }
@@ -1510,6 +1569,9 @@ impl Core {
     fn on_delivery(&mut self, re: &MessageId, ok: bool, error: Option<String>) {
         if let Some(say) = self.says.remove(re.as_str()) {
             self.page_answered(re.as_str(), ok, error.as_deref());
+            if let Some(typed) = &say.typed {
+                self.answered_for_another(typed, error.as_deref());
+            }
             self.say_answered(say, ok, error);
             return;
         }
@@ -1739,6 +1801,7 @@ impl Core {
             reason: None,
             by_user: false,
             activity: None,
+            todo: None,
         });
         Some(id)
     }
@@ -2133,6 +2196,10 @@ impl Core {
             stop: Arc::new(AtomicBool::new(false)),
         });
         task.phase = Phase::Planning;
+        // A tool of a server that failed: it is tried again now.
+        for r in &requests {
+            self.mcp.wanted(&r.tool);
+        }
         let state = task.state;
         if state != TaskState::Running {
             self.set_state(task_id, TaskState::Running, None);
@@ -2174,6 +2241,8 @@ impl Core {
             .tasks
             .get(task_id)
             .map_or(self.mode, |t| self.mode_for(t.tab));
+        // A call that asks here says why although the mode is Bypass.
+        let capped = self.tasks.get(task_id).and_then(|t| self.why_capped(t.tab));
         let ceiling = self
             .tasks
             .get(task_id)
@@ -2285,7 +2354,7 @@ impl Core {
         let extras = self.extras.clone();
         let mut allowed_by_mode = 0usize;
         let rules = self.rules.clone();
-        for (c, p) in batch.calls.iter_mut().zip(plans) {
+        for (c, mut p) in batch.calls.iter_mut().zip(plans) {
             let mut card_update: Option<(CardStatus, Option<String>)> = None;
             let mut by_mode = false;
             let change = !reads_only(&c.call.tool);
@@ -2328,7 +2397,7 @@ impl Core {
                                 let held = change.then_some(c.call.id.as_str().to_owned());
                                 blocked_before = blocked_before.take().or(held);
                             }
-                            Ok(Some(pv)) => {
+                            Ok(Some(mut pv)) => {
                                 // Section 7, "Approval modes": a call the mode
                                 // allows is decided as allowed, once, as if the
                                 // user had allowed it; it runs with every check
@@ -2340,6 +2409,13 @@ impl Core {
                                     auto_rule(mode, &p, &rules)
                                 };
                                 by_mode = by_mode || rule.is_some();
+                                // Said only where Bypass would have run it.
+                                if let Some(why) = capped
+                                    && !by_mode
+                                    && mode_allows(ApprovalMode::Bypass, &pv, &p)
+                                {
+                                    mapping::say_why_capped(why, &c.card_id, &mut p, &mut pv);
+                                }
                                 c.preview = Some(pv);
                                 c.offered = true;
                                 if by_mode {
@@ -2405,6 +2481,9 @@ impl Core {
             return;
         }
         if any_offered {
+            // The list the AI put before its changes is shown while they
+            // wait for an answer.
+            self.write_planned_todo(task_id);
             self.tasks
                 .get_mut(task_id)
                 .into_iter()
@@ -2414,6 +2493,63 @@ impl Core {
         } else {
             self.start_run(task_id);
         }
+    }
+
+    /// Keeps and sends the task list of each `todo.write` that comes before
+    /// the first change of the planned batch. It changes nothing on the
+    /// computer, and the batch writes it once more when it runs.
+    fn write_planned_todo(&mut self, task_id: &str) {
+        let todos = &self.todos;
+        let written: Vec<String> = self
+            .tasks
+            .get(task_id)
+            .into_iter()
+            .flat_map(|task| {
+                let chat = self.chat_id_of(task.tab);
+                task.batch
+                    .iter()
+                    .flat_map(|batch| &batch.calls)
+                    .take_while(|c| reads_only(&c.call.tool))
+                    .filter(|c| c.call.tool == TODO_WRITE)
+                    .filter_map(move |c| {
+                        let args = serde_json::Value::Object(c.call.args.clone());
+                        let parsed = galamay_node::parse_proc_call(TODO_WRITE, &args);
+                        // One that was blocked, as one that cannot be read
+                        // is, writes nothing.
+                        match (&c.refused, parsed) {
+                            (None, Ok(ProcCall::TodoWrite { items, .. })) => {
+                                Some(todos.write(&chat, task_id, &task.chat, items))
+                            }
+                            _ => None,
+                        }
+                    })
+            })
+            .collect();
+        if !written.is_empty() {
+            self.send_todo(task_id);
+        }
+    }
+
+    /// Tells the extension the task's list: a `task_state` with its state as
+    /// it stands and `todo`.
+    fn send_todo(&mut self, task_id: &str) {
+        let todo = self.todos.for_wire(task_id, self.safety.mask_secrets);
+        self.tasks
+            .get(task_id)
+            .zip(todo)
+            .map(|(task, todo)| EngineMessage::TaskState {
+                tab: task.tab,
+                task: task_id.to_owned(),
+                state: task.state,
+                reason: task.reason.clone(),
+                by_user: false,
+                activity: task.activity.clone(),
+                todo: Some(todo),
+            })
+            .into_iter()
+            .for_each(|message| {
+                let _ = self.send(message);
+            });
     }
 
     /// The node could not plan: nothing ran; the AI is told so.
@@ -2548,12 +2684,7 @@ impl Core {
                     quoted(&d.call_id, 40)
                 )));
             }
-            let asks_every_time = offered.is_some_and(|p| p.risk != Risk::Write)
-                || open
-                    .plan
-                    .as_ref()
-                    .is_some_and(|p| p.moves_folder || p.always_asks);
-            if asks_every_time && not_creating.is_none() {
+            if every_time(open) && not_creating.is_none() {
                 not_creating = Some(d.call_id.clone());
             }
         }
@@ -2794,6 +2925,9 @@ impl Core {
             mode,
         });
         if mode > previous {
+            if mode == ApprovalMode::Bypass {
+                self.explain_capped();
+            }
             self.allow_waiting_by_mode();
         } else {
             self.take_back_by_mode();
@@ -2809,12 +2943,21 @@ impl Core {
     /// running is not touched.
     fn take_back_by_mode(&mut self) {
         let rules = self.rules.clone();
+        let below = self.mode < ApprovalMode::Bypass;
         for (task_id, tab) in self.approving_tasks() {
             let mode = self.mode_for(tab);
             let (again, ids) = self
                 .tasks
                 .get_mut(&task_id)
-                .map(|task| decide_again(task, mode, &rules))
+                .map(|task| {
+                    let (mut again, mut ids) = decide_again(task, mode, &rules);
+                    if below {
+                        let unsaid = unexplain_waiting(task);
+                        again |= !unsaid.is_empty();
+                        ids.extend(unsaid);
+                    }
+                    (again, ids)
+                })
                 .unwrap_or_default();
             if ids.is_empty() {
                 continue;
@@ -2824,6 +2967,41 @@ impl Core {
                 self.send_approval(&task_id);
             }
         }
+    }
+
+    /// After the mode was raised to Bypass: a call that waits in a chat
+    /// where it does not count, and still has to wait, now says why.
+    fn explain_capped(&mut self) {
+        let rules = self.rules.clone();
+        for (task_id, tab) in self.approving_tasks() {
+            let Some(why) = self.why_capped(tab) else {
+                continue;
+            };
+            let mode = self.mode_for(tab);
+            let ids = self
+                .tasks
+                .get_mut(&task_id)
+                .map(|task| explain_waiting(task, mode, why, &rules))
+                .unwrap_or_default();
+            if !ids.is_empty() {
+                self.send_cards(&task_id, &ids);
+                self.send_approval(&task_id);
+            }
+        }
+    }
+
+    /// Why a task of `tab` asks as in Auto although the mode is Bypass, if it
+    /// does.
+    fn why_capped(&self, tab: TabId) -> Option<&'static str> {
+        if self.mode != ApprovalMode::Bypass || self.mode_for(tab) == ApprovalMode::Bypass {
+            return None;
+        }
+        // A connected program has no page tab.
+        Some(if tab < 0 {
+            mapping::PROGRAM_WHY
+        } else {
+            mapping::CAPPED_WHY
+        })
     }
 
     /// The tasks with an approval open, in id order.
@@ -3745,6 +3923,7 @@ impl Core {
                 reason,
                 by_user: false,
                 activity,
+                todo: self.todos.for_wire(&id, self.safety.mask_secrets),
             });
             let Some(task) = self.tasks.get(&id) else {
                 continue;
@@ -4041,6 +4220,7 @@ impl Core {
                 reason,
                 by_user: false,
                 activity: Some(activity),
+                todo: None,
             });
         }
     }
@@ -4382,6 +4562,21 @@ impl Core {
                     self.reply_error(&re, code, e.to_string());
                 }
             }
+            ExtensionMessage::StopProcess { tab, process } => {
+                let chat = self
+                    .tabs
+                    .get(&tab)
+                    // A closed tab is never present.
+                    .filter(|t| t.present)
+                    .map(|t| t.chat.clone());
+                let Some(chat) = chat else {
+                    self.reply_error(&re, ErrorCode::UnknownTab, "That chat is not open.");
+                    return;
+                };
+                if let Err(why) = self.procs.stop_in_chat(&process, &chat) {
+                    self.reply_error(&re, ErrorCode::NotWaiting, why);
+                }
+            }
             ExtensionMessage::Stop { task } => {
                 if let Err(e) = self.stop_task(&task) {
                     self.reply_error(&re, ErrorCode::UnknownTask, e.to_string());
@@ -4674,8 +4869,15 @@ impl Core {
             )));
             return None;
         }
+        let mut typed = None;
         if who == BY_CONTROL {
-            self.auto.sent_for_another(&text);
+            typed = self.typed_for_another(tab, &text);
+            if typed.is_none() {
+                let _ = reply.send(Err(EngineError::Refused(
+                    "Galamay could not save its record of the message, so nothing was sent.".into(),
+                )));
+                return None;
+            }
         }
         let chars = text.chars().count();
         let sent = self.now();
@@ -4697,6 +4899,7 @@ impl Core {
                     PendingSay {
                         tab,
                         who,
+                        typed,
                         sent,
                         reply,
                     },
@@ -4704,6 +4907,9 @@ impl Core {
                 Some(id)
             }
             None => {
+                if let Some(typed) = typed {
+                    self.not_typed_for_another(&typed);
+                }
                 let _ = reply.send(Err(EngineError::Refused(
                     "Galamay could not queue the message for the extension, so nothing was sent."
                         .into(),
@@ -5167,7 +5373,10 @@ impl Core {
                     .tasks
                     .values()
                     .filter(|t| !t.ended() && t.phase == Phase::Approving)
-                    .map(|t| PendingApproval {
+                    .map(|t| (t, Self::undecided_facts(t)))
+                    .map(|(t, (every_time, later))| PendingApproval {
+                        every_time,
+                        later,
                         task: t.id.clone(),
                         tab: t.tab,
                         calls: Self::undecided_previews(t),
@@ -5250,6 +5459,7 @@ impl Core {
     fn on_job(&mut self, job: JobMsg) {
         match job {
             JobMsg::Chat(call) => self.on_chat_call(*call),
+            JobMsg::TodoWritten { task } => self.send_todo(&task),
             JobMsg::PlanEntered { chat } => {
                 self.send_instructions_to_chat(&chat);
                 self.enforce_access();
@@ -5510,6 +5720,55 @@ fn allow_waiting(
     ids
 }
 
+/// Adds to each call of `task` that `mode` leaves waiting why it waits
+/// although the mode is Bypass, and returns the ids of the cards that changed.
+fn explain_waiting(
+    task: &mut Task,
+    mode: ApprovalMode,
+    why: &str,
+    rules: &crate::rules::CommandRules,
+) -> Vec<String> {
+    let mut changed = Vec::new();
+    for c in task.batch.iter_mut().flat_map(|b| &mut b.calls) {
+        let waits = c.offered && c.decision.is_none() && mode_decides(mode, c, rules).is_none();
+        // As when the batch was offered: only where Bypass would have run it.
+        if let (true, Some(pv), Some(p)) = (waits, &mut c.preview, &mut c.plan)
+            && mode_allows(ApprovalMode::Bypass, pv, p)
+        {
+            mapping::say_why_capped(why, &c.card_id, p, pv);
+            changed.push((c.card_id.clone(), p.clone()));
+        }
+    }
+    for (id, plan) in &changed {
+        task.card_mut(id)
+            .into_iter()
+            .for_each(|card| mapping::apply_plan(card, plan));
+    }
+    changed.into_iter().map(|(id, _)| id).collect()
+}
+
+/// Takes the words of [`explain_waiting`] back out of each call of `task`
+/// that still waits, which are not true once the mode is below Bypass, and
+/// returns the ids of the cards that changed. A call already answered keeps
+/// the preview its answer names.
+fn unexplain_waiting(task: &mut Task) -> Vec<String> {
+    let mut changed = Vec::new();
+    for c in task.batch.iter_mut().flat_map(|b| &mut b.calls) {
+        let waits = c.offered && c.decision.is_none();
+        if let (true, Some(pv), Some(p)) = (waits, &mut c.preview, &mut c.plan)
+            && mapping::unsay_why_capped(&c.card_id, p, pv)
+        {
+            changed.push((c.card_id.clone(), p.clone()));
+        }
+    }
+    for (id, plan) in &changed {
+        task.card_mut(id)
+            .into_iter()
+            .for_each(|card| mapping::apply_plan(card, plan));
+    }
+    changed.into_iter().map(|(id, _)| id).collect()
+}
+
 /// Whether raising the mode to `mode` decides `c` as allowed: a call offered
 /// for approval, not decided and not refused, whose preview's risk and
 /// plan's taint the mode allows. The raise and [`Core::would_run`] both use
@@ -5562,8 +5821,10 @@ fn auto_rule(
 /// tainted task, only Bypass lets a change into an auto-run place go ahead.
 fn mode_allows(mode: ApprovalMode, preview: &CallPreview, plan: &Planned) -> bool {
     // The clipboard and screen tools ask in every mode, Bypass included
-    // (section 6, "Extra tools").
-    if galamay_protocol::extras::asks_always(&plan.tool) {
+    // (section 6, "Extra tools"), and so does a command that erases a disk,
+    // destroys restore points or boot data, or deletes a drive, the home
+    // folder or a system folder (section 6, "Commands").
+    if galamay_protocol::extras::asks_always(&plan.tool) || plan.critical {
         return false;
     }
     if (plan.always_asks || plan.tainted && plan.auto_run.is_some()) && mode != ApprovalMode::Bypass
@@ -5854,6 +6115,22 @@ fn node_outcomes(requests: &[Request], told: Result<Vec<Outcome>, NodeError>) ->
         .collect()
 }
 
+/// The tool that replaces the task list.
+const TODO_WRITE: &str = "todo.write";
+
+/// The outcome of a call left out because call `failed` of its batch, a
+/// change before it, did not succeed.
+fn left_out_outcome(req: &Request, failed: &str) -> Outcome {
+    let mut out = skipped_outcome(req, failed);
+    if req.tool == TODO_WRITE {
+        out.body = format!(
+            "The task list was not changed, because call {} did not succeed. Send it again with what is really done.",
+            quoted(failed, 32)
+        );
+    }
+    out
+}
+
 /// Runs a batch on a blocking thread, one group of calls at a time (see
 /// [`run_groups`]). Before each group the stop flag is checked: a stop lets
 /// the running call finish and starts no further call. After a call that did
@@ -5875,6 +6152,10 @@ fn run_batch(
     // The first change of the batch that did not succeed: the changes after
     // it are skipped; reads still run (section 9).
     let mut failed: Option<String> = None;
+    // The first change that did not happen, as one that only still runs
+    // may yet. The task list is not written after it: it would mark done
+    // what was not.
+    let mut not_done: Option<String> = None;
     let finish = |index: usize, outcome: Outcome| {
         let _ = tx.send(JobMsg::CallFinished {
             task: task.to_owned(),
@@ -5892,6 +6173,9 @@ fn run_batch(
         };
         if let Some(why) = blocked {
             let change = !reads_only(&first.tool);
+            if change {
+                not_done.get_or_insert_with(|| first.id.clone());
+            }
             match (&failed, change) {
                 (Some(id), true) => finish(group.start, skipped_outcome(first, id)),
                 _ => {
@@ -5926,6 +6210,9 @@ fn run_batch(
             }
             late.push(i);
             let change = !reads_only(&req.tool);
+            if change {
+                not_done.get_or_insert_with(|| req.id.clone());
+            }
             if change && failed.is_some() {
                 finish(
                     i,
@@ -5948,16 +6235,29 @@ fn run_batch(
                 },
             );
         }
-        // After a failed change, only the reads of a group run.
+        // After a failed change, only the reads of a group run, and the
+        // task list while no change before it is known not to have happened.
         let runs: Vec<usize> = group
             .clone()
             .filter(|i| !late.contains(i))
-            .filter(|&i| failed.is_none() || items.get(i).is_some_and(|(r, _)| reads_only(&r.tool)))
+            .filter(|&i| {
+                items.get(i).is_some_and(|(r, _)| {
+                    if r.tool == TODO_WRITE {
+                        not_done.is_none()
+                    } else {
+                        failed.is_none() || reads_only(&r.tool)
+                    }
+                })
+            })
             .collect();
-        let requests: Vec<Request> = runs
+        // The node takes the calls of a group in one go and has no way to
+        // run the task list: among other calls, the engine runs it below.
+        let own = |r: &Request| group.len() > 1 && r.tool.starts_with("todo.");
+        let (to_node, requests): (Vec<usize>, Vec<Request>) = runs
             .iter()
-            .filter_map(|&i| items.get(i).map(|(r, _)| r.clone()))
-            .collect();
+            .filter_map(|&i| items.get(i).map(|(r, _)| (i, r.clone())))
+            .filter(|(_, r)| !own(r))
+            .unzip();
         for &index in &runs {
             let _ = tx.send(JobMsg::CallStarted {
                 task: task.to_owned(),
@@ -6000,27 +6300,27 @@ fn run_batch(
             && server_call.is_none()
             && proc_call.is_none()
             && extra_call.is_none();
-        let single = |o: Outcome| vec![(runs[0], o)];
+        let single = |o: Outcome| vec![(to_node[0], o)];
         let outcomes: Vec<(usize, Outcome)> = if requests.is_empty() {
             Vec::new()
         } else if let Some(r) = chat_call {
             single(run_chat_call(
-                node, gate, ctx, task, runs[0], r, approvals, stop,
+                node, gate, ctx, task, to_node[0], r, approvals, stop,
             ))
         } else if let Some(r) = extra_call {
             single(run_extra_call(
-                node, gate, ctx, task, runs[0], r, approvals, stop,
+                node, gate, ctx, task, to_node[0], r, approvals, stop,
             ))
         } else if let Some(r) = server_call {
             single(run_server_call(
-                node, gate, ctx, task, runs[0], r, approvals, stop,
+                node, gate, ctx, task, to_node[0], r, approvals, stop,
             ))
         } else if let Some(r) = proc_call {
             single(run_proc_call(
-                node, gate, ctx, task, runs[0], r, approvals, stop,
+                node, gate, ctx, task, to_node[0], r, approvals, stop,
             ))
         } else {
-            run_group(node, gate, ctx, task, &runs, &requests, approvals, stop)
+            run_group(node, gate, ctx, task, &to_node, &requests, approvals, stop)
         };
         let mut ran = outcomes.into_iter().peekable();
         for index in group.clone() {
@@ -6030,7 +6330,7 @@ fn run_batch(
             let Some((req, _)) = items.get(index) else {
                 continue;
             };
-            let outcome = match ran.next_if(|(i, _)| *i == index) {
+            let mut outcome = match ran.next_if(|(i, _)| *i == index) {
                 // The call ran: the user's hooks for after it look at what
                 // came of it. Their words are added; the status is not
                 // touched.
@@ -6039,12 +6339,39 @@ fn run_batch(
                         .after(node, task, attach_node_files(node, ctx, task, index, o))
                 }
                 Some((_, o)) => ctx.hooks.after(node, task, o),
+                // The task list of a group, unless a change of the group
+                // turned out not to have happened.
+                None if own(req) && (req.tool != TODO_WRITE || not_done.is_none()) => {
+                    let o = run_proc_call(node, gate, ctx, task, index, req, approvals, stop);
+                    ctx.hooks.after(node, task, o)
+                }
                 // A call of the group with no outcome of its own was left
-                // out because of a change before it that failed.
-                None => skipped_outcome(req, failed.as_deref().unwrap_or_default()),
+                // out because of a change before it.
+                None => {
+                    let cause = if req.tool == TODO_WRITE {
+                        &not_done
+                    } else {
+                        &failed
+                    };
+                    left_out_outcome(req, cause.as_deref().unwrap_or_default())
+                }
             };
-            if outcome.status != Status::Ok && !reads_only(&outcome.tool) && failed.is_none() {
-                failed = Some(outcome.call_id.clone());
+            // A list written after a call that has not ended yet says so.
+            if let Some(id) = failed
+                .as_deref()
+                .filter(|_| req.tool == TODO_WRITE && outcome.status == Status::Ok)
+            {
+                outcome.body = format!(
+                    "Call {} still runs: mark its step done only once it has ended.\n{}",
+                    quoted(id, 32),
+                    outcome.body
+                );
+            }
+            if outcome.status != Status::Ok && !reads_only(&outcome.tool) {
+                failed.get_or_insert_with(|| outcome.call_id.clone());
+                if outcome.status != Status::Running {
+                    not_done.get_or_insert_with(|| outcome.call_id.clone());
+                }
             }
             finish(index, outcome);
         }
@@ -7093,11 +7420,17 @@ fn run_proc_call(
             Ok(body) => done(Status::Ok, body, None),
             Err(why) => done(Status::Blocked, why, None),
         },
-        ProcCall::TodoWrite { items } => done(
-            Status::Ok,
-            ctx.todos.write(&ctx.chat, &ctx.label, items),
-            None,
-        ),
+        ProcCall::TodoWrite { items, note } => {
+            let mut body = ctx.todos.write(&ctx.chat, task, &ctx.label, items);
+            if let Some(note) = note {
+                body = format!("{note}\n{body}");
+            }
+            // An engine that is stopping hears nothing more.
+            let _ = ctx.tx.send(JobMsg::TodoWritten {
+                task: task.to_owned(),
+            });
+            done(Status::Ok, body, None)
+        }
         ProcCall::TodoRead => done(Status::Ok, ctx.todos.read(&ctx.chat), None),
         ProcCall::ProjectInstructions { path } => {
             match ctx
@@ -7210,6 +7543,7 @@ mod tests {
             tainted: false,
             moves_folder: false,
             always_asks: false,
+            critical: false,
             auto_allow: false,
             auto_run: None,
             content: None,

@@ -57,11 +57,8 @@ async function fetchEdgeDriver(version: string): Promise<void> {
   if (!res.ok) throw new Error(`could not download the Edge WebDriver ${version}: HTTP ${String(res.status)}`);
   const zip = path.join(dir, 'edgedriver_win64.zip');
   writeFileSync(zip, Buffer.from(await res.arrayBuffer()));
-  execFileSync(
-    'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-Command', 'Expand-Archive -LiteralPath $env:GM_ZIP -DestinationPath $env:GM_DIR -Force'],
-    { env: { ...process.env, GM_ZIP: zip, GM_DIR: dir }, stdio: 'inherit' },
-  );
+  // Windows' own tar reads zip files, whichever PowerShell started this.
+  execFileSync(path.join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'tar.exe'), ['-xf', zip, '-C', dir], { stdio: 'inherit' });
   if (!existsSync(target)) throw new Error('the Edge WebDriver archive did not contain msedgedriver.exe');
 }
 

@@ -80,10 +80,11 @@ afterAll(() => {
 });
 
 describe('production build', () => {
-  it('manifest: the content script on exactly the supported chat sites, no other host access, least permissions', async () => {
+  it('manifest: the content script and host access on exactly the supported chat sites, least permissions', async () => {
     const manifest = JSON.parse(await readFile(path.join(prodDir, 'manifest.json'), 'utf8')) as Record<string, unknown>;
     expect(manifest['manifest_version']).toBe(3);
-    expect(manifest['host_permissions']).toBeUndefined();
+    // The same sites the content script runs on, so the panel can read the address of a chat tab; no warning is added.
+    expect(manifest['host_permissions']).toEqual(SITE_MATCHES);
     // Optional, for "Attach a page": asked at the click, one origin at a time, and given back.
     expect(manifest['optional_host_permissions']).toEqual(['http://*/*', 'https://*/*']);
     expect(manifest['optional_permissions']).toEqual(['tabs', 'scripting']);

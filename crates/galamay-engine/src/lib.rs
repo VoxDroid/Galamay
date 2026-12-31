@@ -143,7 +143,7 @@ pub use skills::{
     SkillSource,
 };
 pub use taskstore::{MAX_KEPT_TASKS, TASKS_FILE, TaskSummary};
-pub use todo::{TodoItem, TodoList};
+pub use todo::{TodoCount, TodoItem, TodoList};
 pub use toolserver::{
     ProgramInfo, TOOL_SERVER_CALLS, TOOL_SERVER_IDLE, TOOL_SERVER_REQUESTS, TOOL_SERVER_SESSIONS,
     TOOL_SERVER_SETTINGS_FILE, TOOL_SERVER_TOKEN_FILE, TOOL_SERVER_WAIT, ToolServerStatus,

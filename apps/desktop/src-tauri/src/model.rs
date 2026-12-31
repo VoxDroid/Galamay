@@ -4,12 +4,12 @@
 use galamay_engine::{
     Access, Activity, ApprovalMode, Card, ChatLabel, ControlEndpoint, EngineEvent, JournalEntry,
     PairingDetails, PathStyle, PendingApproval, ProbeReport, RecoveryReport, Remember, Risk,
-    SafetySettings, TabId, TaskState, TodoList, UndoReport, WatchInfo,
+    SafetySettings, TabId, TaskState, TodoCount, TodoList, UndoReport, WatchInfo,
 };
 use galamay_engine::{AccessLevel, ChatAccess, PendingPlan, SiteSize};
 use serde::{Deserialize, Serialize};
 
-use crate::store::{CloseWindow, Look};
+use crate::store::{CloseWindow, FirstSetup, Look};
 
 /// Why the engine could not start, sorted so the window can say what to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -161,6 +161,11 @@ pub struct HistoryRow {
     pub done: u32,
     /// Rows that were undone.
     pub undone: u32,
+    /// Steps that can still be undone.
+    pub undoable: u32,
+    /// How far the AI's own task list of this task is, when it wrote one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub todo: Option<TodoCount>,
     /// Whether file content was shown to the AI in this task.
     pub tainted: bool,
     /// Whether recovery found an interrupted step in it at start.
@@ -207,9 +212,17 @@ pub struct Snapshot {
     pub look: Look,
     /// Whether Galamay looks for updates by itself.
     pub look_for_updates: bool,
-    /// Bypass was on when Galamay last quit; the mode is back to Manual. Shown
-    /// once, until the window says it was seen.
-    pub bypass_ended: bool,
+    /// What a new copy set up by itself when its first browser paired: null
+    /// on a copy used before, and once seen.
+    pub first_setup: Option<FirstSetup>,
+    /// A copy set up before 0.5 still asks: offer once to let it work without
+    /// asking (`take_open_defaults`, `dismiss_open_offer`).
+    pub open_offer: bool,
+    /// The folder a browser loads the extension from, kept up to date by the
+    /// app; null in a build that carries no extension.
+    pub extension_folder: Option<String>,
+    /// Why that folder could not be written, when it could not.
+    pub extension_problem: Option<String>,
     /// The AI's processes, while the engine runs.
     pub processes: Vec<galamay_engine::ProcessInfo>,
     /// The process settings, while the engine runs.
@@ -360,11 +373,24 @@ pub enum UiEvent {
     /// the window opens Approvals.
     ShowApprovals,
     /// The user clicked a notification about a process: the window opens
-    /// Processes.
-    ShowProcesses,
+    /// Processes, at that process.
+    ShowProcesses {
+        /// The process, when the notification is about one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
     /// The user clicked a notification about a message Galamay did not send
     /// by itself: the window opens Scheduled messages.
     ShowSchedules,
+    /// The user clicked a notification that a task ended or paused: the
+    /// window opens Home.
+    ShowHome,
+    /// The user dropped something on the window: the full path of the first
+    /// item. Nothing was read of it and nothing is granted.
+    Dropped {
+        /// The path, not yet checked.
+        path: String,
+    },
     /// The user asked to quit while the AI's processes run: the window asks
     /// first.
     QuitRequested,

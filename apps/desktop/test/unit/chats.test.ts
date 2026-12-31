@@ -13,7 +13,7 @@ import TodoListView from '../../src/lib/components/TodoListView.svelte';
 import { CHAT_TITLE_SHOWN, NO_SITE, chatKey, chatWords, groupByChat, siteKey, sitesIn, todoListFor } from '../../src/lib/chat.ts';
 import { ANY_SITE, filterHistory } from '../../src/lib/history.ts';
 import { REFRESH_DELAY_MS } from '../../src/lib/state.svelte.ts';
-import { browserText, todoLook, whenMs } from '../../src/lib/text.ts';
+import { browserText, whenMs } from '../../src/lib/text.ts';
 import {
   HOSTILE,
   allByTestId,
@@ -122,13 +122,6 @@ describe('The words for a chat', () => {
     expect(todoListFor([todoList({ items: [] })], chatLabel())).toBeNull();
   });
 
-  it('gives each status of a task list item a word and the glyph of that state', () => {
-    expect(todoLook('todo')).toEqual({ palette: 'waiting', glyph: 'waiting', word: 'to do' });
-    expect(todoLook('doing')).toEqual({ palette: 'running', glyph: 'running', word: 'in progress' });
-    expect(todoLook('done')).toEqual({ palette: 'done', glyph: 'done', word: 'done' });
-    expect(todoLook('later-status').word).toBe('to do');
-  });
-
   it('says which browser is paired from what the extension reported', () => {
     expect(browserText({ browser: 'Chrome', browser_version: '131', platform: 'Windows' })).toBe('Chrome 131 on Windows');
     expect(browserText({ browser: 'Edge' })).toBe('Edge');
@@ -178,7 +171,7 @@ describe('Chats on Status', () => {
       }),
     );
     const { target } = render(StatusScreen, { app, go: vi.fn() });
-    expect(byTestId(target, 'live-chats-count').textContent).toBe('2 chats are working at the same time. Each is listed with its own tasks.');
+    expect(byTestId(target, 'status-headline').textContent).toBe('2 chats are working');
     const groups = allByTestId(target, 'live-chat');
     expect(groups).toHaveLength(2);
     expect(byTestId(groups[0] as HTMLElement, 'chat-name').textContent).toBe('Grok: Fix the importer');
@@ -192,7 +185,7 @@ describe('Chats on Status', () => {
     expect(byTestId(target, 'lately').textContent).not.toContain('Fix the date column');
   });
 
-  it('puts two tasks of one chat under one heading, without the note about several chats', async () => {
+  it('puts two tasks of one chat in one card, and counts them as one chat', async () => {
     const { app } = await started(
       snapshot({
         history: [
@@ -204,7 +197,7 @@ describe('Chats on Status', () => {
     const { target } = render(StatusScreen, { app, go: vi.fn() });
     expect(allByTestId(target, 'live-chat')).toHaveLength(1);
     expect(allByTestId(target, 'live-task')).toHaveLength(2);
-    expect(target.querySelector('[data-testid="live-chats-count"]')).toBeNull();
+    expect(byTestId(target, 'status-headline').textContent).toBe('Working');
   });
 
   it('names a task whose chat the engine did not record by its tab', async () => {
@@ -227,28 +220,13 @@ describe('Chats on Status', () => {
     const groups = allByTestId(target, 'live-chat');
     const list = byTestId(groups[0] as HTMLElement, 'todo-list');
     expect(allByTestId(list, 'todo-item').map((i) => i.textContent.replace(/\s+/g, ' ').trim())).toEqual([
-      'done Read the importer',
-      'in progress Fix the date column',
-      'to do Run the tests',
+      'Read the importer, done',
+      'Fix the date column, in progress',
+      'Run the tests, to do',
     ]);
-    expect(byTestId(list, 'todo-count').textContent.replace(/\s+/g, ' ').trim()).toBe(
-      '1 of 3 items done. The AI writes this list for itself; it cannot be changed here.',
-    );
+    expect(byTestId(list, 'todo-count').textContent.replace(/\s+/g, ' ').trim()).toBe('1 of 3 done on the to-do list of the AI');
     expect(list.querySelectorAll('input, button, select, textarea')).toHaveLength(0);
     expect(groups[1]?.querySelector('[data-testid="todo-list"]')).toBeNull();
-  });
-
-  it('says who is paired by the name the user gave, with the browser', async () => {
-    const { app } = await started(snapshot({ status: status({ paired: pairingDetails({ name: 'Work laptop' }) }) }));
-    const { target } = render(StatusScreen, { app, go: vi.fn() });
-    expect(byTestId(target, 'status-paired-with').textContent).toBe('Paired with Work laptop');
-    expect(target.textContent).toContain('Chrome 131 on Windows');
-    const plain = await started(snapshot({ status: status({ paired: pairingDetails() }) }));
-    const second = render(StatusScreen, { app: plain.app, go: vi.fn() });
-    expect(byTestId(second.target, 'status-paired-with').textContent).toBe('Paired with the extension in Chrome 131 on Windows');
-    const bare = await started();
-    const third = render(StatusScreen, { app: bare.app, go: vi.fn() });
-    expect(byTestId(third.target, 'status-paired-with').textContent).toBe('Paired with the extension');
   });
 });
 
@@ -259,7 +237,7 @@ describe('The task list on screen', () => {
     const item = byTestId(target, 'todo-item');
     expect(item.textContent).toContain('<img src=x');
     expect(item.textContent).toContain('to do');
-    expect(byTestId(target, 'todo-count').textContent).toContain('0 of 1 item done.');
+    expect(byTestId(target, 'todo-count').textContent).toContain('0 of 1');
   });
 });
 
@@ -336,6 +314,7 @@ describe('Chats in History', () => {
   it("names the chat in the opened task and shows the AI's task list for it", async () => {
     const { app, backend } = await started(snapshot({ history: rows, todo_lists: [todoList()] }));
     backend.journal.mockResolvedValue([entry()]);
+    backend.taskTodo.mockResolvedValue(todoList());
     const { target } = render(HistoryScreen, { app });
     click(allByTestId(target, 'history-row')[0]?.querySelector('.row-btn') as Element);
     await settle();
@@ -356,21 +335,26 @@ describe('Chats in History', () => {
 });
 
 describe('Chats on Processes', () => {
-  it('names the site and the chat of a process, in the row and in its details', async () => {
-    const { app } = await started(snapshot({ processes: [proc({ chat: 'chat2', tab: 2, chat_label: GEMINI })] }));
-    const { target } = render(ProcessesScreen, { app });
-    expect(byTestId(target, 'process-chat').textContent).toBe('Gemini: Plan the release');
-    click(target.querySelector('.row-btn') as Element);
-    await settle();
-    expect(byTestId(target, 'process-chat-full').textContent).toBe('Gemini: Plan the release');
-  });
-
-  it('names a process of an earlier run, or without a label, by its chat and tab', async () => {
+  it('names the site and the chat of each program when several chats have programs', async () => {
     const { app } = await started(
-      snapshot({ processes: [proc({ chat: 'chat2', tab: 2 }), proc({ id: '', task: 't0', step: 2, chat: 'chat5', tab: null, chat_label: { chat: '' }, running: false, earlier: true })] }),
+      snapshot({ processes: [proc({ chat: 'chat2', tab: 2, chat_label: GEMINI }), proc({ id: 'p2', task: 't2', chat: 'chat3', tab: 3 })] }),
     );
     const { target } = render(ProcessesScreen, { app });
-    expect(allByTestId(target, 'process-chat').map((c) => c.textContent)).toEqual(['chat2, tab 2', 'chat5']);
+    expect(allByTestId(target, 'process-chat').map((c) => c.textContent)).toEqual(['Gemini: Plan the release', 'chat3, tab 3']);
+  });
+
+  it('names a chat without a label by its id, and none of an earlier run', async () => {
+    const { app } = await started(
+      snapshot({
+        processes: [
+          proc({ chat: '', tab: 2 }),
+          proc({ id: 'p2', task: 't2', chat: 'chat5', tab: null, chat_label: { chat: '' } }),
+          proc({ id: '', task: 't0', step: 2, chat: 'chat9', running: false, earlier: true }),
+        ],
+      }),
+    );
+    const { target } = render(ProcessesScreen, { app });
+    expect(allByTestId(target, 'process-chat').map((c) => c.textContent)).toEqual(['tab 2', 'chat5']);
   });
 });
 

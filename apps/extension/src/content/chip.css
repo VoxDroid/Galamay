@@ -8,13 +8,16 @@
  * with its own edge and the design's one shadow, so text under it cannot
  * show through and it reads the same on a light or a dark chat page.
  *
+ * The chip is the only thing of Galamay's on the page that takes the pointer:
+ * its button opens the side panel, and Stop stops this tab's task. At rest it
+ * holds only the mark.
+ *
  * After 4 s with no change of its word it fades to 55 percent, so the text
  * of a site that has no bar of its own at the top shows a little more. It
- * comes back to full on a change of word, and while the pointer is over it
- * (the chip lets clicks through, so CSS cannot see the pointer: chip.ts sets
- * `data-hover`). Two twin animations, a and b, so a change of word can start
- * the fade again without a timer or a reflow. With reduced motion there is no
- * fade: the chip is full, then at 4 s it is at 55 percent.
+ * comes back to full on a change of word, and while the pointer or the
+ * keyboard is on it. Two twin animations, a and b, so a change of word can
+ * start the fade again without a timer or a reflow. With reduced motion there
+ * is no fade: the chip is full, then at 4 s it is at 55 percent.
  *
  * Declarations on :host are !important: for important rules the shadow
  * tree's own styles win over the page's, even over a page's !important.
@@ -43,8 +46,8 @@
   --chip-font: 'Galamay Chip Text', 'Segoe UI', system-ui, sans-serif;
   all: initial;
   /* Top centre: chat pages keep their composer and send button at the
-     bottom and their own controls in the top corners. The chip lets clicks
-     through, but it should not sit over them. */
+     bottom and their own controls in the top corners, which the chip, taking
+     the pointer, should not sit over. */
   position: fixed;
   /* --gm-chip-top is set inline by the chip for a site whose own header would sit under it. */
   top: var(--gm-chip-top, var(--gm-space-4));
@@ -55,7 +58,7 @@
   align-items: center;
   gap: var(--gm-space-2);
   height: var(--gm-chip-height);
-  padding: 0 var(--gm-space-3) 0 var(--gm-space-2);
+  padding: 0;
   border: var(--gm-border-hair) solid var(--gm-line-strong);
   border-radius: var(--gm-radius-sm);
   background: var(--st-bg);
@@ -70,11 +73,84 @@
   text-transform: none;
   white-space: nowrap;
   direction: ltr;
-  pointer-events: none;
+  pointer-events: auto;
   user-select: none;
   transition:
     background-color var(--gm-dur-tap) var(--gm-ease-reach),
     color var(--gm-dur-tap) var(--gm-ease-reach);
+}
+
+.chip[hidden] {
+  display: none;
+}
+
+.open,
+.stop {
+  all: initial;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  border-radius: var(--gm-radius-sm);
+}
+
+.open {
+  gap: var(--gm-space-2);
+  padding: 0 var(--gm-space-3) 0 var(--gm-space-2);
+}
+
+/* At rest: the mark alone, square. */
+.chip[data-rest] .open {
+  gap: 0;
+  padding: 0 var(--gm-space-2);
+}
+
+.stop {
+  padding: 0 var(--gm-space-3);
+  border-left: var(--gm-border-hair) solid currentColor;
+  border-radius: 0 var(--gm-radius-sm) var(--gm-radius-sm) 0;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.stop:hover {
+  text-decoration-thickness: 2px;
+}
+
+.open:focus-visible,
+.stop:focus-visible {
+  outline: var(--gm-border-key) solid var(--gm-keyline);
+  outline-offset: 1px;
+}
+
+/* Said, not drawn. */
+.name,
+.chip[data-rest] .word {
+  all: initial;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.chip[data-rest] .glyph {
+  display: none;
+}
+
+/* The counts of the to-do list. */
+.count {
+  all: initial;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  color: inherit;
+  white-space: nowrap;
+  padding-left: var(--gm-space-2);
+  border-left: var(--gm-border-hair) solid currentColor;
 }
 
 /* The Galamay mark (the app icon): a fixed 16 px box, so nothing moves when it loads. */
@@ -85,8 +161,6 @@
   width: 16px;
   height: 16px;
   object-fit: contain;
-  /* `all: initial` gives each part pointer events again: the chip lets clicks through, every part of it too. */
-  pointer-events: none;
 }
 
 .glyph {
@@ -98,7 +172,6 @@
   /* `all: initial` resets the colour too: the glyph takes the chip's status colour, as the word does. */
   color: inherit;
   fill: currentColor;
-  pointer-events: none;
 }
 
 .word {
@@ -106,7 +179,6 @@
   font: inherit;
   color: inherit;
   white-space: nowrap;
-  pointer-events: none;
 }
 
 .chip[data-palette='waiting'] {
@@ -146,37 +218,11 @@
   max-width: 48ch;
   padding-left: var(--gm-space-2);
   border-left: var(--gm-border-hair) solid currentColor;
-  pointer-events: none;
-}
-
-/* While a call runs: the user can wait, or send a message. Under the chip, never over the composer. */
-.note {
-  all: initial;
-  position: absolute;
-  top: calc(100% + var(--gm-space-2));
-  left: 50%;
-  transform: translateX(-50%);
-  box-sizing: border-box;
-  width: max-content;
-  max-width: min(480px, calc(100vw - 2 * var(--gm-space-4)));
-  padding: var(--gm-space-1) var(--gm-space-3);
-  border: var(--gm-border-hair) solid var(--gm-line-strong);
-  border-radius: var(--gm-radius-sm);
-  background: var(--gm-surface);
-  color: var(--gm-text);
-  font-weight: var(--gm-weight-regular);
-  font-family: var(--chip-font);
-  font-size: var(--gm-size-xs);
-  line-height: var(--gm-leading-xs);
-  white-space: normal;
-  text-align: center;
-  direction: ltr;
-  pointer-events: none;
-  user-select: none;
 }
 
 .live[hidden],
-.note[hidden] {
+.count[hidden],
+.stop[hidden] {
   display: none;
 }
 
@@ -209,8 +255,9 @@
   }
 }
 
-/* The pointer is over the chip: full strength, no fade, until it leaves. */
-.chip[data-fade][data-hover] {
+/* The pointer or the keyboard is on the chip: full strength until it leaves. */
+.chip[data-fade]:hover,
+.chip[data-fade]:focus-within {
   animation: none;
   opacity: 1;
 }
@@ -223,10 +270,6 @@
 
   .chip[data-fade='b'] {
     animation: gm-chip-fade-b 4000ms step-end forwards;
-  }
-
-  .chip[data-fade][data-hover] {
-    animation: none;
   }
 
   @keyframes gm-chip-fade-a {

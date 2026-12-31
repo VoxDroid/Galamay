@@ -17,20 +17,22 @@ use galamay_engine::{
     JournalEntry, LiveTask, McpConfig, NodeError, NodeOptions, OutputPage, PAIRING_CODE_TTL,
     PROCESS_LOG_FOLDER, PathStyle, PendingApproval, ProbeReport, ProcessInfo, ProcessSettings,
     RecoveryReport, Remember, Risk, RuleDraft, SafetySettings, ScopeRemoval, ServerStatus,
-    SignInPlan, TabId, TaskSummary, TodoList, WatchInfo,
+    SignInPlan, TabId, TaskState, TaskSummary, TodoList, WatchInfo,
 };
 use galamay_engine::{AccessLevel, ChatAccess, PendingPlan, SiteSize, ToolGroup};
 use galamay_engine::{ChatInstructions, SkillInfo, USER_FILE_MAX_CHARS, WorkStyleSettings};
 use galamay_engine::{ExtraBackends, ExtraTools, WindowChoice};
 use tokio::sync::{RwLock, RwLockReadGuard, broadcast};
 
+use crate::detect;
 use crate::error::AppError;
+use crate::extension_copy::{self, ExtensionCopy};
 use crate::model::{
     ControlStatus, DecideInput, EngineView, FailureKind, HistoryRow, HistoryState, PairingView,
     ScopeView, Snapshot, StatusView, ToolServerView, UiEvent, UndoOutcome,
 };
 use crate::notify::NativeWords;
-use crate::store::{CloseWindow, Look, PrefsFile};
+use crate::store::{CloseWindow, FirstSetup, Look, PrefsFile};
 use crate::validate;
 use crate::validate::MAX_PATH_CHARS;
 
@@ -55,6 +57,27 @@ pub struct CoreOptions {
     /// Where the extra tools reach the clipboard, the screens and the
     /// machine. `None` reaches nothing (tests); the app sets the real ones.
     pub extras: Option<ExtraBackends>,
+    /// The desktop shows no tray icon (some Linux desktops), so nothing
+    /// hides there without the user knowing how to get back.
+    pub no_tray: bool,
+    /// What a new copy may set up by itself once its first browser pairs;
+    /// `None` sets up nothing (tests, a build of a developer, a data folder
+    /// that was given).
+    pub first_run: Option<FirstRun>,
+    /// The approval mode of a data folder never used before. `Manual`
+    /// (tests); the app sets `Bypass`.
+    pub first_mode: ApprovalMode,
+    /// Where the packages put the browser extension; `None` copies nothing.
+    pub extension_source: Option<PathBuf>,
+}
+
+/// What a new copy may set up by itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FirstRun {
+    /// The user's home folder, where the folder `Galamay` is made.
+    pub home: PathBuf,
+    /// Whether it may start with the computer: not a portable copy.
+    pub at_sign_in: bool,
 }
 
 enum Slot {
@@ -161,6 +184,8 @@ fn history_row(t: &TaskSummary, recovered: bool) -> HistoryRow {
         steps: journal.map_or(0, |j| j.steps),
         done: journal.map_or(0, |j| j.done),
         undone: journal.map_or(0, |j| j.undone),
+        undoable: journal.map_or(0, |j| j.undoable),
+        todo: t.todo,
         tainted: journal.is_some_and(|j| j.tainted),
         recovered,
         chat: t.chat.clone().filter(|c| !c.chat.is_empty()),
@@ -222,9 +247,10 @@ pub struct AppCore {
     undoing: Mutex<HashSet<String>>,
     unpairing: AtomicBool,
     quitting: AtomicBool,
-    /// Bypass was on when Galamay last quit, and the window has not said
-    /// that the notice was seen.
-    bypass_ended: AtomicBool,
+    /// Whether the tray's menu has "Stop everything" now.
+    tray_stop: AtomicBool,
+    /// The extension's folder in the data folder, as the last start left it.
+    extension: Mutex<ExtensionCopy>,
     events: broadcast::Sender<UiEvent>,
 }
 
@@ -241,8 +267,12 @@ impl AppCore {
     pub fn new(data_dir: impl Into<PathBuf>, opts: CoreOptions) -> Arc<Self> {
         let data_dir = data_dir.into();
         let (events, _) = broadcast::channel(1024);
+        let mut prefs = PrefsFile::open(&data_dir);
+        if opts.no_tray {
+            prefs.ask_in_a_new_copy();
+        }
         Arc::new(Self {
-            prefs: Mutex::new(PrefsFile::open(&data_dir)),
+            prefs: Mutex::new(prefs),
             shown_language: Mutex::new(None),
             data_dir,
             opts,
@@ -252,7 +282,8 @@ impl AppCore {
             undoing: Mutex::new(HashSet::new()),
             unpairing: AtomicBool::new(false),
             quitting: AtomicBool::new(false),
-            bypass_ended: AtomicBool::new(false),
+            tray_stop: AtomicBool::new(false),
+            extension: Mutex::default(),
             events,
         })
     }
@@ -267,7 +298,7 @@ impl AppCore {
         self.events.subscribe()
     }
 
-    fn emit(&self, e: UiEvent) {
+    pub(crate) fn emit(&self, e: UiEvent) {
         let _ = self.events.send(e);
     }
 
@@ -291,21 +322,16 @@ impl AppCore {
         cfg.port = self.opts.port;
         cfg.node_options = self.opts.node_options.clone();
         cfg.elevated = self.opts.elevated;
+        cfg.first_mode = self.opts.first_mode;
         if let Some(extras) = &self.opts.extras {
             cfg.extras = extras.clone();
         }
         cfg.app_version = env!("CARGO_PKG_VERSION").to_owned();
+        // Before the engine listens, so that its first `welcome` is true.
+        cfg.extension_version = self.copy_extension().await;
         let result = match Engine::start(cfg).await {
             Ok(engine) => {
-                // Bypass never outlives the engine: it starts in Manual.
-                {
-                    let mut p = lock(&self.prefs);
-                    if p.prefs.bypass_on {
-                        p.prefs.bypass_on = false;
-                        let _ = p.save();
-                        self.bypass_ended.store(true, Ordering::SeqCst);
-                    }
-                }
+                self.keep_old_bypass(&engine).await;
                 let language = lock(&self.shown_language).as_ref().map(|(c, _)| c.clone());
                 if language.is_some() {
                     let _ = engine.set_language(language).await;
@@ -326,10 +352,34 @@ impl AppCore {
                 Err(AppError::EngineDown(message))
             }
         };
+        // A new copy's data folder is there only now.
+        lock(&self.prefs).write_if_missing();
         self.emit(UiEvent::EngineState {
             engine: slot.view(),
         });
         result
+    }
+
+    /// Puts the packaged extension into the data folder and returns the
+    /// version that lies there. What fails is kept for the window.
+    async fn copy_extension(&self) -> Option<String> {
+        let source = self.opts.extension_source.clone()?;
+        let data_dir = self.data_dir.clone();
+        let done = tokio::task::spawn_blocking(move || extension_copy::sync(&source, &data_dir));
+        // The task ends early only if it panicked: then there is no copy.
+        let copy = done.await.unwrap_or_default();
+        let version = copy.version.clone();
+        *lock(&self.extension) = copy;
+        version
+    }
+
+    /// The folder to load in a browser, when there is one.
+    pub fn extension_folder(&self) -> Result<PathBuf, AppError> {
+        lock(&self.extension)
+            .folder
+            .clone()
+            .filter(|f| std::fs::symlink_metadata(f).is_ok_and(|m| m.is_dir()))
+            .ok_or_else(|| AppError::Failed("The browser extension's folder is not there.".into()))
     }
 
     /// Stops the engine and waits until its data folder is released. Safe to
@@ -489,6 +539,7 @@ impl AppCore {
     pub async fn snapshot(&self) -> Snapshot {
         let engine = self.engine_view().await;
         let running = engine == EngineView::Running;
+        let extension = lock(&self.extension).clone();
         let (warnings, recovery, path_style) = match self.engine().await {
             Ok(e) => (
                 e.start_warnings().to_vec(),
@@ -600,7 +651,10 @@ impl AppCore {
             notify_when_hidden: self.notify_when_hidden(),
             look: self.look(),
             look_for_updates: self.look_for_updates(),
-            bypass_ended: self.bypass_ended.load(Ordering::SeqCst),
+            first_setup: self.first_setup(),
+            open_offer: running && !lock(&self.prefs).prefs.open_offered,
+            extension_folder: extension.folder.map(|f| f.display().to_string()),
+            extension_problem: extension.problem.then(|| extension_copy::PROBLEM.into()),
             // Filled in by the command, which can ask Windows.
             start_at_login: false,
             path_style,
@@ -695,7 +749,13 @@ impl AppCore {
     pub async fn add_folder(&self, path: &str, access: Access) -> Result<ScopeView, AppError> {
         let path = validate::folder_path(path)?;
         let engine = self.engine().await?;
+        // A folder that has a grant keeps what was chosen for it, so picking or
+        // dropping it again changes neither its access nor its commands; one
+        // that was moved is listed where it is now.
+        let listed = engine.listed_scope(&path).await;
+        let access = listed.map_or(access, |s| s.access);
         let s = engine.add_scope(&path, access).await?;
+        self.note_grant();
         Ok(ScopeView {
             exists: true,
             path: s.path,
@@ -725,13 +785,7 @@ impl AppCore {
         path: &str,
         access: Access,
     ) -> Result<ScopeView, AppError> {
-        let engine = self.engine().await?;
-        self.listed(&engine, path).await?;
-        if !Path::new(path).is_dir() {
-            return Err(AppError::Refused(
-                "This folder is no longer there, so its access cannot be changed. Remove it from the list, or put the folder back and try again.".into(),
-            ));
-        }
+        let engine = self.listed_there(path).await?;
         let added = engine.add_scope(path, access).await;
         added
             .map(|s| ScopeView {
@@ -742,6 +796,39 @@ impl AppCore {
                 commands: s.commands,
             })
             .map_err(Into::into)
+    }
+
+    /// Makes a granted folder read and write with commands on or off, in one
+    /// step: nothing else is ever in force in between.
+    pub async fn set_folder_write(
+        &self,
+        path: &str,
+        commands: bool,
+    ) -> Result<ScopeView, AppError> {
+        let engine = self.listed_there(path).await?;
+        let s = engine.set_scope_write(path, commands).await?;
+        Ok(ScopeView {
+            exists: true,
+            path: s.path,
+            access: s.access,
+            added_at: s.added_at,
+            commands: s.commands,
+        })
+    }
+
+    /// The engine, once `path` is a folder of the list that is still there.
+    async fn listed_there(&self, path: &str) -> Result<RwLockReadGuard<'_, Engine>, AppError> {
+        let engine = self.engine().await?;
+        self.listed(&engine, path).await?;
+        // The folder that stands there now has to be the listed one, and not
+        // a link to another folder of the list.
+        let there = engine.listed_scope(path).await;
+        if there.is_none_or(|s| s.path != path) {
+            return Err(AppError::Refused(
+                "This folder is no longer there, so its access cannot be changed. Remove it from the list, or put the folder back and try again.".into(),
+            ));
+        }
+        Ok(engine)
     }
 
     /// What removing a granted folder would change, in plain words, for the
@@ -757,7 +844,11 @@ impl AppCore {
     pub async fn remove_folder(&self, path: &str) -> Result<ScopeRemoval, AppError> {
         let engine = self.engine().await?;
         self.listed(&engine, path).await?;
-        engine.remove_scope_report(path).await.map_err(Into::into)
+        engine
+            .remove_scope_report(path)
+            .await
+            .inspect(|_| self.forget_folder_made(path))
+            .map_err(Into::into)
     }
 
     // ------------------------------------------------------------------
@@ -924,6 +1015,29 @@ impl AppCore {
         self.engine().await?.todo_lists().await.map_err(Into::into)
     }
 
+    /// The AI's task list as one task left it (`todo.write`).
+    pub async fn task_todo(&self, task: &str) -> Result<Option<TodoList>, AppError> {
+        let task = validate::task_id(task)?;
+        Ok(self.engine().await?.task_todo(task))
+    }
+
+    /// The address of the page on `port`, for a port that a running program
+    /// of the AI listens on now; no other port is opened.
+    pub async fn port_address(&self, port: u16) -> Result<String, AppError> {
+        let listens = self
+            .processes()
+            .await?
+            .iter()
+            .any(|p| p.running && p.ports.iter().any(|l| l.port == port));
+        if listens {
+            Ok(format!("http://localhost:{port}/"))
+        } else {
+            Err(AppError::Changed(
+                "No program the AI started listens on that port now.".into(),
+            ))
+        }
+    }
+
     /// The AI's running watches on files and folders (`fs.watch`).
     pub async fn watches(&self) -> Result<Vec<WatchInfo>, AppError> {
         self.engine().await?.watches().await.map_err(Into::into)
@@ -965,11 +1079,79 @@ impl AppCore {
             .map_err(Into::into)
     }
 
+    /// Which of the programs behind the ready-made connections are on this
+    /// computer, by the connection's id. Only what exists is looked at;
+    /// nothing is started.
+    pub async fn detect_programs(&self) -> Result<HashMap<String, bool>, AppError> {
+        let engine = self.engine().await?;
+        let mut looked = Vec::new();
+        for name in detect::PROGRAMS {
+            // Only a hint: a look-up that fails reads as not there.
+            let there = matches!(engine.find_program(name).await, Ok(Some(_)));
+            looked.push((name, there));
+        }
+        Ok(detect::Look {
+            os: detect::Os::this(),
+            var: &|name| std::env::var_os(name),
+            root: Path::new("/"),
+            on_path: &|name| looked.contains(&(name, true)),
+        }
+        .programs())
+    }
+
     /// Stops an open task.
     pub async fn stop_task(&self, task: &str) -> Result<(), AppError> {
         let task = validate::task_id(task)?;
         let engine = self.engine().await?;
         Ok(engine.stop_task(task).await?)
+    }
+
+    /// Stops every open task, then every program the AI runs. One that cannot
+    /// be stopped does not keep the others going; the first failure is told.
+    pub async fn stop_all(&self) -> Result<(), AppError> {
+        let engine = self.engine().await?;
+        let mut all = Ok(());
+        let tasks = engine.live_tasks().await;
+        for task in tasks.iter().flatten() {
+            all = all.and(engine.stop_task(&task.task).await);
+        }
+        let processes = engine.processes().await;
+        // Those of earlier runs never count as running.
+        for p in processes.iter().flatten().filter(|p| p.running) {
+            all = all.and(engine.stop_process(&p.id).await);
+        }
+        // What could not be listed was not stopped either.
+        all.and(tasks.map(drop))
+            .and(processes.map(drop))
+            .map_err(Into::into)
+    }
+
+    /// Whether there is something to stop (a task that is open or a program
+    /// that runs), and whether the AI works on a task now.
+    pub(crate) async fn at_work(&self) -> (bool, bool) {
+        let tasks = match self.engine().await {
+            Ok(engine) => engine.live_tasks().await.unwrap_or_default(),
+            Err(_) => Vec::new(),
+        };
+        let working = tasks.iter().any(|t| t.state == TaskState::Running);
+        let open = !tasks.is_empty() || self.running_processes().await > 0;
+        (open, working)
+    }
+
+    /// What the tray's menu offers now.
+    pub(crate) fn tray_stop(&self) -> bool {
+        self.tray_stop.load(Ordering::SeqCst)
+    }
+
+    /// Holds the engine as a start does, for a test of what has to wait.
+    #[cfg(test)]
+    pub(crate) async fn hold_engine(&self) -> impl Sized + '_ {
+        self.slot.write().await
+    }
+
+    /// Records what the tray's menu offers; says whether that is new.
+    pub(crate) fn tray_offers_stop(&self, on: bool) -> bool {
+        self.tray_stop.swap(on, Ordering::SeqCst) != on
     }
 
     /// Continue on a paused task: it goes on as after a message in the chat,
@@ -1054,7 +1236,9 @@ impl AppCore {
     /// cannot save is refused and changes nothing.
     pub async fn set_mode(&self, mode: ApprovalMode) -> Result<ApprovalMode, AppError> {
         let now = self.engine().await?.set_mode(mode).await?;
-        self.note_mode(now);
+        if now == ApprovalMode::Bypass {
+            self.dismiss_open_offer();
+        }
         Ok(now)
     }
 
@@ -1070,23 +1254,199 @@ impl AppCore {
             .map_err(Into::into)
     }
 
-    /// Records whether the mode is Bypass, for the notice after a restart.
-    /// Called for every change, the extension's too.
-    pub fn note_mode(&self, mode: ApprovalMode) {
-        let on = mode == ApprovalMode::Bypass;
-        let mut p = lock(&self.prefs);
-        if p.prefs.bypass_on != on {
-            p.prefs.bypass_on = on;
-            let _ = p.save();
-        }
-        if on {
-            self.bypass_ended.store(false, Ordering::SeqCst);
+    /// Before 0.5, Bypass ended when Galamay quit, and the preferences kept
+    /// that it was on. It goes on now, once: the preference is cleared
+    /// first, and nothing is raised when that cannot be saved.
+    async fn keep_old_bypass(&self, engine: &Engine) {
+        let cleared = {
+            let mut p = lock(&self.prefs);
+            std::mem::take(&mut p.prefs.old_bypass_on) && {
+                let offered = std::mem::replace(&mut p.prefs.open_offered, true);
+                let saved = p.save();
+                if !saved {
+                    // So that nothing is lost: it is done at the next start.
+                    p.prefs.old_bypass_on = true;
+                    p.prefs.open_offered = offered;
+                }
+                saved
+            }
+        };
+        if cleared {
+            // A mode that cannot be saved stays as it was.
+            let _ = engine.set_mode(ApprovalMode::Bypass).await;
         }
     }
 
-    /// The window has shown that the mode is back to Manual after Bypass.
-    pub fn dismiss_bypass_ended(&self) {
-        self.bypass_ended.store(false, Ordering::SeqCst);
+    /// Yes to the offer made to a copy that was set up before 0.5 (see
+    /// [`Snapshot::open_offer`]): nothing asks from now on, and commands are
+    /// on in every folder that is there and may be read and changed. Returns
+    /// the mode in force. A folder where commands could not be turned on
+    /// does not stop the others, and is named in the error.
+    pub async fn take_open_defaults(&self) -> Result<ApprovalMode, AppError> {
+        let engine = self.engine().await?;
+        let now = engine.set_mode(ApprovalMode::Bypass).await?;
+        self.dismiss_open_offer();
+        let mut failed = Vec::new();
+        let scopes = engine.scopes().await.map_err(|_| {
+            AppError::Failed(
+                "Galamay no longer asks, but commands could not be turned on. You can switch them on in Folders."
+                    .into(),
+            )
+        })?;
+        for s in scopes {
+            // Never where another folder of the list stands in its place.
+            let there = engine.listed_scope(&s.path).await;
+            let its_own = there.is_some_and(|t| t.path == s.path);
+            if s.access == Access::ReadWrite
+                && !s.commands
+                && Path::new(&s.path).is_dir()
+                && !(its_own && engine.set_commands(&s.path, true).await.is_ok())
+            {
+                failed.push(s.path);
+            }
+        }
+        if failed.is_empty() {
+            return Ok(now);
+        }
+        Err(AppError::Failed(format!(
+            "Galamay no longer asks, but commands could not be turned on in {}. You can switch them on in Folders.",
+            failed.join(", ")
+        )))
+    }
+
+    /// No to that offer, or it was answered: it is not made again.
+    pub fn dismiss_open_offer(&self) {
+        let mut p = lock(&self.prefs);
+        if !p.prefs.open_offered {
+            p.prefs.open_offered = true;
+            // Not saved, it is made once more after a restart.
+            let _ = p.save();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // A new copy, and the first time in the tray
+
+    /// Once ever, when the first browser of a new copy has paired: makes and
+    /// grants the folder `Galamay` in the home folder unless a folder was
+    /// granted before, and starts with the computer, hidden in the tray,
+    /// with `start_with_computer`. What cannot be done is left out, without a
+    /// word. Returns whether anything was done.
+    pub async fn set_up_new_copy(&self, start_with_computer: impl FnOnce() -> bool + Send) -> bool {
+        let granted = {
+            let mut p = lock(&self.prefs);
+            // Not saved, it would be done again after a restart.
+            if !std::mem::take(&mut p.prefs.setup_due) || !p.save() {
+                return false;
+            }
+            p.prefs.folder_granted
+        };
+        let Some(first) = &self.opts.first_run else {
+            return false;
+        };
+        let folder = if granted {
+            None
+        } else {
+            self.first_folder(&first.home).await
+        };
+        // What the user chose with the switch stays as they left it.
+        let chosen = lock(&self.prefs).prefs.start_chosen;
+        let starts = first.at_sign_in && !self.opts.no_tray && !chosen && start_with_computer();
+        let done = FirstSetup {
+            folder,
+            starts_with_computer: starts,
+        };
+        let Some(done) = done.still() else {
+            return false;
+        };
+        let mut p = lock(&self.prefs);
+        p.prefs.start_in_tray |= starts;
+        p.prefs.first_setup = Some(done);
+        p.save();
+        true
+    }
+
+    /// Makes `<home>/Galamay` and grants it read and write, with commands on.
+    /// A folder of that name that holds anything is the user's own and is left
+    /// alone, as is a link.
+    async fn first_folder(&self, home: &Path) -> Option<String> {
+        let engine = self.engine().await.ok()?;
+        // Granted before, although the note of it was not saved.
+        if !engine
+            .scopes()
+            .await
+            .is_ok_and(|granted| granted.is_empty())
+        {
+            return None;
+        }
+        let folder = home.join("Galamay");
+        let empty = std::fs::create_dir(&folder).is_ok()
+            || (std::fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir())
+                && std::fs::read_dir(&folder).is_ok_and(|mut held| held.next().is_none()));
+        if !empty {
+            return None;
+        }
+        let granted = engine
+            .add_scope(&folder.to_string_lossy(), Access::ReadWrite)
+            .await;
+        let scope = granted.ok()?;
+        // Where commands cannot be switched on, it stays a folder for files.
+        let _ = engine.set_commands(&scope.path, true).await;
+        Some(scope.path)
+    }
+
+    /// A folder was granted by the user: a new copy makes none of its own.
+    fn note_grant(&self) {
+        let mut p = lock(&self.prefs);
+        if p.prefs.setup_due && !p.prefs.folder_granted {
+            p.prefs.folder_granted = true;
+            p.save();
+        }
+    }
+
+    /// The user used the switch for starting at sign-in: a new copy that has
+    /// yet to be set up leaves it as it is.
+    pub fn note_start_choice(&self) {
+        let mut p = lock(&self.prefs);
+        if !p.prefs.start_chosen {
+            p.prefs.start_chosen = true;
+            p.save();
+        }
+    }
+
+    /// A folder that is no longer granted is not told as set up.
+    fn forget_folder_made(&self, path: &str) {
+        let mut p = lock(&self.prefs);
+        let Some(mut done) = p.prefs.first_setup.take() else {
+            return;
+        };
+        done.folder = done.folder.filter(|made| made != path);
+        p.prefs.first_setup = done.still();
+        p.save();
+    }
+
+    /// What was set up by itself and not yet seen.
+    pub fn first_setup(&self) -> Option<FirstSetup> {
+        lock(&self.prefs).prefs.first_setup.clone()
+    }
+
+    /// The window has shown what was set up.
+    pub fn dismiss_first_setup(&self) {
+        let mut p = lock(&self.prefs);
+        p.prefs.first_setup = None;
+        p.save();
+    }
+
+    /// Whether this is the first time ever the window goes to the tray, where
+    /// there is one; from then on it is not.
+    pub(crate) fn first_time_in_tray(&self) -> bool {
+        let mut p = lock(&self.prefs);
+        if self.opts.no_tray || p.prefs.tray_notice_seen {
+            return false;
+        }
+        p.prefs.tray_notice_seen = true;
+        p.save();
+        true
     }
 
     /// Whether a Windows notification says, while the window is hidden, how
@@ -1917,6 +2277,7 @@ mod tests {
             started_at,
             updated_at: Some(started_at),
             journal: None,
+            todo: None,
         }
     }
 

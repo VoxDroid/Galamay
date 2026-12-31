@@ -56,6 +56,7 @@ import {
   type Outgoing,
   type PathStyle,
   type SiteEntry,
+  type WelcomeMsg,
 } from '../shared/protocol.ts';
 import { isBadVersionAnswer, parseEngineMessage, utf8Length } from '../shared/validate.ts';
 import {
@@ -214,7 +215,7 @@ export type PairResult = { ok: true } | ({ ok: false } & Failure);
 export interface LinkEvents {
   status?: (s: LinkStatus) => void;
   /** Called once per session right after `welcome`, before the outbox is flushed. */
-  welcome?: (info: { port: number; appVersion: string; pathStyle: PathStyle; generation: number }) => void;
+  welcome?: (info: { port: number; appVersion: string; pathStyle: PathStyle; generation: number; extensionVersion?: string }) => void;
   /** Validated engine messages received after `welcome` (`pong` excluded). */
   message?: (m: SessionMessage) => void;
   /** A frame that failed validation, or came at the wrong time, and was dropped. */
@@ -390,7 +391,7 @@ export class Reader {
  * `not_paired`, or its proof is right under none of them).
  */
 type SessionOutcome =
-  | { kind: 'welcome'; appVersion: string; pathStyle: PathStyle }
+  | { kind: 'welcome'; welcome: WelcomeMsg }
   | { kind: 'next'; why: string; saw?: Saw; noKey?: true }
   | { kind: 'superseded' };
 
@@ -405,7 +406,7 @@ type PairOutcome =
 
 /** The session exchange with a new key right after `paired` (section 2, pairing steps 8 and 9). */
 type ConfirmOutcome =
-  | { kind: 'welcome'; appVersion: string; pathStyle: PathStyle }
+  | { kind: 'welcome'; welcome: WelcomeMsg }
   | { kind: 'failed'; why: string; error?: string; notSaved?: string }
   | { kind: 'superseded' };
 
@@ -918,7 +919,7 @@ export class LinkClient {
     const welcome = await this.answer(reader, proveId);
     if (this.socket !== socket) return { kind: 'superseded' };
     if (!('type' in welcome)) return next(welcome.why, welcome.saw);
-    if (welcome.type === 'welcome') return { kind: 'welcome', appVersion: welcome.app_version, pathStyle: welcome.path_style };
+    if (welcome.type === 'welcome') return { kind: 'welcome', welcome };
     if (welcome.type === 'error') return next(`error ${welcome.code}`, 'stranger');
     return next(`unexpected ${welcome.type}`, 'stranger');
   }
@@ -1034,7 +1035,7 @@ export class LinkClient {
         this.o.log(`could not store the new pairing: ${String(e)}`);
       }
       if (this.socket !== socket) return { kind: 'superseded' };
-      return { kind: 'welcome', appVersion: welcome.app_version, pathStyle: welcome.path_style };
+      return { kind: 'welcome', welcome };
     }
     if ('type' in welcome && welcome.type === 'error' && (welcome.code === 'unauthorized' || welcome.code === 'pairing_closed')) {
       // The engine dropped its pending pairing: it did not keep the new key.
@@ -1169,7 +1170,7 @@ export class LinkClient {
         const conf = await this.confirmPairing(socket, reader, port, out.key);
         if (conf.kind === 'superseded' || this.socket !== socket) return superseded(socket);
         if (conf.kind === 'welcome') {
-          this.opened(socket, reader, port, conf.appVersion, conf.pathStyle);
+          this.opened(socket, reader, port, conf.welcome);
           onPair?.({ ok: true });
           return;
         }
@@ -1188,7 +1189,7 @@ export class LinkClient {
       const out = await this.session(socket, reader, port, mode.keys);
       if (out.kind === 'superseded' || this.socket !== socket) return superseded(socket);
       if (out.kind === 'welcome') {
-        this.opened(socket, reader, port, out.appVersion, out.pathStyle);
+        this.opened(socket, reader, port, out.welcome);
         return;
       }
       this.o.log(`port ${port}: ${out.why}`);
@@ -1234,7 +1235,8 @@ export class LinkClient {
     }, this.o.pingIntervalMs);
   }
 
-  private opened(socket: SocketLike, reader: Reader, port: number, appVersion: string, pathStyle: PathStyle): void {
+  private opened(socket: SocketLike, reader: Reader, port: number, welcome: WelcomeMsg): void {
+    const { app_version: appVersion, path_style: pathStyle, extension_version: extensionVersion } = welcome;
     this.ready = true;
     this.synced = false;
     this.port = port;
@@ -1266,7 +1268,7 @@ export class LinkClient {
     const kept = this.keptAfterCut;
     this.keptAfterCut = false;
     this.setStatus(kept ? { kind: 'connected', port, appVersion, pathStyle, keptAfterCut: true } : { kind: 'connected', port, appVersion, pathStyle });
-    this.events.welcome?.({ port, appVersion, pathStyle, generation: this.generation });
+    this.events.welcome?.({ port, appVersion, pathStyle, generation: this.generation, ...(extensionVersion === undefined ? {} : { extensionVersion }) });
     this.flush();
     // Frames that came right behind `welcome`, while it was being handled.
     for (const item of reader.queue.splice(0)) {

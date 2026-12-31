@@ -16,6 +16,9 @@ use crate::common::{self, Env};
 use crate::fakes::{self, Asked, Fakes, Mock, options, until};
 use crate::model::{DecideInput, ShownCall};
 
+#[path = "shell_next_tests.rs"]
+mod next;
+
 fn show() -> Vec<Asked> {
     [WindowAsk::Show, WindowAsk::Unminimize, WindowAsk::Focus]
         .map(Asked::Window)
@@ -83,7 +86,9 @@ fn a_test_window_is_shown_without_taking_the_focus() {
     // It is moved out before it is ever shown.
     assert_eq!(fakes.asked(), [Asked::Window(WindowAsk::MoveAway)]);
     app.manage(Hub::default());
-    app.manage(AppCore::new(PathBuf::from("unused"), options()));
+    // The app records a new installation in its data folder.
+    let data = tempfile::tempdir().unwrap();
+    app.manage(AppCore::new(data.path(), options()));
     tauri::async_runtime::block_on(handle).unwrap();
     fakes.take();
     show_main(app.handle());
@@ -232,7 +237,7 @@ fn the_tray_menu_is_in_the_windows_language() {
     use tauri::menu::MenuItemKind;
     let m = Mock::new();
     let entries = |words: Option<&NativeWords>| {
-        tray_menu(m.app.handle(), words)
+        tray_menu(m.app.handle(), words, false)
             .unwrap()
             .items()
             .unwrap()
@@ -267,7 +272,10 @@ fn the_tray_menu_is_in_the_windows_language() {
 fn without_a_tray_icon_nothing_is_made_of_what_is_asked_of_it() {
     let m = Mock::new();
     for ask in [
-        TrayAsk::Menu(None),
+        TrayAsk::Menu {
+            words: None,
+            stop: false,
+        },
         TrayAsk::Tooltip("Galamay".into()),
         TrayAsk::Hide,
     ] {
@@ -286,7 +294,8 @@ fn the_tray_icon_is_made_on_a_real_desktop_and_takes_words_and_a_tooltip() -> Re
     let m = Mock::new();
     let app = m.app.handle();
     build_tray(app).map_err(|e| e.to_string())?;
-    ask_tray(app, TrayAsk::Menu(Some(crate::notify::tests::words())));
+    let words = Some(Box::new(crate::notify::tests::words()));
+    ask_tray(app, TrayAsk::Menu { words, stop: true });
     ask_tray(app, TrayAsk::Tooltip("Galamay".into()));
     ask_tray(app, TrayAsk::Hide);
     assert!(app.tray_by_id(TRAY).is_some());
@@ -303,7 +312,11 @@ fn the_tray_follows_the_language_of_the_window() {
         tray_words(m.app.handle()).await;
     });
     let asked = m.fakes.take();
-    assert_eq!(asked[0], Asked::Tray(TrayAsk::Menu(Some(words.clone()))));
+    let menu = TrayAsk::Menu {
+        words: Some(Box::new(words.clone())),
+        stop: false,
+    };
+    assert_eq!(asked[0], Asked::Tray(menu));
     let tip = notify::tray_tip(
         0,
         Some(galamay_engine::ApprovalMode::Manual),
@@ -327,6 +340,7 @@ fn notice_of_a_process() -> UiEvent {
     UiEvent::Engine {
         event: galamay_engine::EngineEvent::ProcessNotice {
             id: "p1".into(),
+            name: "p1".into(),
             what: "It ended.".into(),
         },
     }
@@ -615,12 +629,19 @@ fn the_updater_is_there_only_in_a_build_with_its_key() {
 
 /// An app with what `begin` finds in its state.
 fn before_setup(fakes: &Fakes, offscreen: bool) -> tauri::App<MockRuntime> {
-    mock_builder()
-        .manage(fakes.clone())
-        .manage(System {
+    before_setup_on(
+        fakes,
+        System {
             offscreen,
             ..fakes::system::<MockRuntime>()
-        })
+        },
+    )
+}
+
+fn before_setup_on(fakes: &Fakes, system: System<MockRuntime>) -> tauri::App<MockRuntime> {
+    mock_builder()
+        .manage(fakes.clone())
+        .manage(system)
         .manage(Hub::default())
         .manage(Updates::new(false))
         .manage(Notified::default())
@@ -671,6 +692,17 @@ fn a_start_makes_the_window_and_the_tray_icon_and_starts_the_engine() {
         assert!(!fakes.asked().contains(&Asked::BuildTray));
         tauri::async_runtime::block_on(app.state::<Arc<AppCore>>().shutdown());
     }
+
+    // Where no icon would show, it does not start out of sight.
+    let system = System {
+        offscreen: true,
+        tray_there: || false,
+        ..fakes::system::<MockRuntime>()
+    };
+    let app = before_setup_on(&fakes, system);
+    set_up(&app, data.path(), true).unwrap();
+    assert!(!app.state::<StartHidden>().0.load(Ordering::SeqCst));
+    tauri::async_runtime::block_on(app.state::<Arc<AppCore>>().shutdown());
 }
 
 #[test]

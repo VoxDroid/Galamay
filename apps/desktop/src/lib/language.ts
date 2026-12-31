@@ -28,7 +28,7 @@ export function nativeWords(): NativeWords {
     quit: tr('Quit Galamay'),
     waiting: each((n, v) => trn(n, '{n} request waits for your answer.', '{n} requests wait for your answer.', v)),
     tip: each((n, v) => trn(n, 'Galamay: {n} request needs your answer', 'Galamay: {n} requests need your answer', v)),
-    running: each((n, v) => trn(n, '{n} process running', '{n} processes running', v)),
+    running: each((n, v) => trn(n, '{n} program running', '{n} programs running', v)),
     modes: {
       manual: tr('Approval mode: Manual'),
       accept_edits: tr('Approval mode: Accept edits'),
@@ -37,6 +37,12 @@ export function nativeWords(): NativeWords {
     },
     process: tr('There is news about a process the AI started. Open Galamay to see it.'),
     schedule: tr('There is news about a message Galamay sends by itself. Open Galamay to see it.'),
+    stop_all: tr('Stop everything'),
+    still_here: tr('Galamay is still running here. Quit it from this icon.'),
+    working: tr('The AI is working'),
+    finished: tr('The AI finished a task.'),
+    stopped_early: tr('A task of the AI stopped early.'),
+    paused: tr('A task of the AI is paused. Open Galamay to see why.'),
   };
 }
 

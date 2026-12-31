@@ -98,7 +98,7 @@ async fn first_start_shows_an_empty_unpaired_app() {
     assert!(s.approvals.is_empty());
     assert!(s.history.is_empty());
     assert!(s.recovery.steps.is_empty());
-    assert_eq!(s.close_window, CloseWindow::Ask);
+    assert_eq!(s.close_window, CloseWindow::Tray);
     env.stop().await;
 }
 
@@ -1226,7 +1226,7 @@ async fn five_hundred_history_entries_come_newest_first() {
 #[tokio::test(flavor = "multi_thread")]
 async fn what_closing_the_window_does_is_kept_across_a_restart() {
     let env = Env::new().await;
-    assert_eq!(env.core.close_window(), CloseWindow::Ask);
+    assert_eq!(env.core.close_window(), CloseWindow::Tray);
     env.core.set_close_window(CloseWindow::Quit).unwrap();
     assert_eq!(env.core.snapshot().await.close_window, CloseWindow::Quit);
     let dir = env.data.path().to_owned();
@@ -1238,7 +1238,7 @@ async fn what_closing_the_window_does_is_kept_across_a_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_mode_is_counted_set_and_bypass_is_noted_for_the_next_start() {
+async fn the_mode_is_counted_set_and_kept_for_the_next_start() {
     let mut env = Env::new().await;
     env.grant(Access::ReadWrite).await;
     assert_eq!(env.core.status().await.unwrap().mode, ApprovalMode::Manual);
@@ -1271,32 +1271,14 @@ async fn the_mode_is_counted_set_and_bypass_is_noted_for_the_next_start() {
     c.deliver_next(1).await;
     assert!(env.core.approvals().await.unwrap().is_empty());
     assert_eq!(env.core.status().await.unwrap().mode, ApprovalMode::Bypass);
-    assert!(!env.core.snapshot().await.bypass_ended);
     c.close().await;
 
     let dir = env.data.path().to_owned();
     env.core.shutdown().await;
     let again = core_at(&dir);
     again.start().await.unwrap();
-    let s = again.snapshot().await;
-    assert!(s.bypass_ended, "the window says once that Bypass ended");
-    assert_eq!(s.status.unwrap().mode, ApprovalMode::Manual);
-    again.dismiss_bypass_ended();
-    assert!(!again.snapshot().await.bypass_ended);
+    assert_eq!(again.status().await.unwrap().mode, ApprovalMode::Bypass);
     again.shutdown().await;
-
-    let third = core_at(&dir);
-    third.start().await.unwrap();
-    assert!(!third.snapshot().await.bypass_ended, "only once");
-    // A mode below Bypass is kept by the engine, and says nothing.
-    third.set_mode(ApprovalMode::Auto).await.unwrap();
-    third.shutdown().await;
-    let fourth = core_at(&dir);
-    fourth.start().await.unwrap();
-    let s = fourth.snapshot().await;
-    assert!(!s.bypass_ended);
-    assert_eq!(s.status.unwrap().mode, ApprovalMode::Auto);
-    fourth.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1327,10 +1309,13 @@ async fn commands_turn_on_for_a_read_and_write_folder_and_the_process_settings_a
     env.grant(Access::Read).await;
     // A read-only grant never has commands.
     assert!(env.core.set_commands(&env.dir(), true).await.is_err());
-    env.grant(Access::ReadWrite).await;
     // The folder as the list names it, which is what the window passes: where the temp folder has a short
     // 8.3 name (as on a CI runner) the list holds the long one.
     let listed = env.core.scopes().await.unwrap()[0].path.clone();
+    env.core
+        .set_folder_access(&listed, Access::ReadWrite)
+        .await
+        .unwrap();
     let on = env.core.set_commands(&listed, true).await.unwrap();
     assert!(on.commands);
     assert!(env.core.scopes().await.unwrap()[0].commands);

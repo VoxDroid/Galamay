@@ -28,7 +28,7 @@ MPL-2.0 is accepted. Its terms work per file: if a file of such a package is cha
 | selectors | 0.41.0 | MPL-2.0 | Rust, ships in the programs |
 | lightningcss | 1.33.0 | MPL-2.0 | JavaScript, development tool |
 
-## Rust crates that ship in the programs (586)
+## Rust crates that ship in the programs (587)
 
 Reached from the desktop app and the engine through normal dependencies, for any platform. Source: the crate's repository field, or its page on crates.io.
 
@@ -584,6 +584,7 @@ Reached from the desktop app and the engine through normal dependencies, for any
 | windows-version | 0.1.7 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | winnow | 0.7.15 | MIT | https://github.com/winnow-rs/winnow |
 | winnow | 1.0.5 | MIT | https://github.com/winnow-rs/winnow |
+| winreg | 0.56.0 | MIT | https://github.com/gentoo90/winreg-rs |
 | wit-bindgen | 0.46.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/wit-bindgen |
 | writeable | 0.6.4 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | wry | 0.58.2 | Apache-2.0 OR MIT | https://github.com/tauri-apps/wry |
@@ -690,10 +691,10 @@ Shipped with the desktop app. Each folder under `design/fonts` keeps the upstrea
 
 ## Used only to build or test (not shipped)
 
-### Rust build-time crates (39)
+### Rust build-time crates (38)
 
 - MIT OR Apache-2.0 (18): annotate-snippets 0.11.5, anstyle 1.0.15, cc 1.13.0, cfg-expr 0.20.11, either 1.19.0, find-msvc-tools 0.1.17, itertools 0.13.0, minimal-lexical 0.2.1, pkg-config 0.3.34, rustc_version 0.4.1, shlex 1.3.0, shlex 2.0.1, string_cache_codegen 0.11.2, system-deps 7.0.8, system-deps 9.0.1, unicode-width 0.2.3, vcpkg 0.2.15, version_check 0.9.5
-- MIT (10): cfg_aliases 0.2.2, embed-resource 3.0.12, nom 7.1.3, phf_codegen 0.14.0, tauri-winres 0.3.7, version-compare 0.2.1, vswhom 0.1.0, vswhom-sys 0.1.3, winreg 0.56.0, xml-rs 0.8.29
+- MIT (9): cfg_aliases 0.2.2, embed-resource 3.0.12, nom 7.1.3, phf_codegen 0.14.0, tauri-winres 0.3.7, version-compare 0.2.1, vswhom 0.1.0, vswhom-sys 0.1.3, xml-rs 0.8.29
 - Apache-2.0 OR MIT (5): autocfg 1.5.1, cargo_toml 1.0.1, cexpr 0.6.0, tauri-build 2.8.0, tauri-plugin 2.8.0
 - Apache-2.0 (3): clang-sys 1.9.1, gl_generator 0.14.0, khronos_api 3.1.0
 - Apache-2.0 WITH LLVM-exception (1): target-lexicon 0.13.5

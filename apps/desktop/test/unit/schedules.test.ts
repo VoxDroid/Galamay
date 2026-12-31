@@ -5,7 +5,7 @@ import SchedulesScreen from '../../src/screens/SchedulesScreen.svelte';
 import StatusScreen from '../../src/screens/StatusScreen.svelte';
 import { lastRunWords, scheduleWords } from '../../src/lib/text.ts';
 import type { ChatAccess, ScheduleInfo, Unattended } from '../../src/lib/types.ts';
-import { HOSTILE, allByTestId, buttonByText, byTestId, chatLabel, click, injected, render, settle, snapshot, started } from './helpers.ts';
+import { HOSTILE, allByTestId, buttonByText, byTestId, chatLabel, click, injected, render, scope, settle, snapshot, started } from './helpers.ts';
 
 const chat = (over: Partial<ChatAccess> = {}): ChatAccess => ({
   chat: chatLabel(),
@@ -171,7 +171,7 @@ describe('an extension too old for the messages Galamay sends by itself', () => 
     const fine = await screen(state());
     expect(fine.target.querySelector('[data-testid="schedules-update-extension"]')).toBeNull();
 
-    const { app, backend: fake } = await started(snapshot({ chat_access: [chat()] }));
+    const { app, backend: fake } = await started(snapshot({ scopes: [scope()], chat_access: [chat()] }));
     fake.unattended.mockResolvedValue(state({ update_extension: true, away: [{ chat: id, resting: false }] }));
     const { target } = render(StatusScreen, { app, go: () => undefined });
     await settle();
@@ -194,7 +194,7 @@ describe('a program connected to the tool server', () => {
 
 describe('each chat, on Home: word of ended processes', () => {
   it('is off unless the user switched it on, and says when it rests', async () => {
-    const { app, backend: fake } = await started(snapshot({ chat_access: [chat()] }));
+    const { app, backend: fake } = await started(snapshot({ scopes: [scope()], chat_access: [chat()] }));
     const id = chatLabel().chat;
     fake.unattended.mockResolvedValue(state());
     const { target } = render(StatusScreen, { app, go: () => undefined });

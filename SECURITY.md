@@ -40,26 +40,56 @@ The rules are written down in [docs/protocol.md](docs/protocol.md); this is
 the short version.
 
 - **Nothing the AI writes is trusted.** Every reply, and everything a tool
-  reads, is data. Tool calls run only inside folders you granted, each
+  reads, is data. Tool calls run only inside granted folders, each
   granted read-only or read-write (protocol
-  [section 7](docs/protocol.md#7-scopes-and-permissions)).
+  [section 7](docs/protocol.md#7-scopes-and-permissions)). You grant them,
+  with one exception: when the first browser of a new copy pairs, the desktop
+  app makes `Galamay` in your home folder and grants it read and write, with
+  commands on, unless you had granted a folder already.
 - **Protected paths.** Keys and credentials (`.ssh`, `.gnupg`, `.aws`,
   `.env` files, `id_rsa` and others), browser profile folders and Galamay's
   own data folder are blocked even inside a granted folder.
-- **Approval for changes.** In Manual mode, the default, writes need your
-  approval unless you allowed that tool for the task; deletes and overwrites
-  need it every time, and so does every change once the task has read a file's
-  content. Accept edits, Auto and Bypass let more go ahead without asking, up
-  to everything but the clipboard and the screen in Bypass. Only you can turn
-  them on, in the desktop app, and Bypass ends when Galamay quits (protocol
-  [section 7, "Approval modes"](docs/protocol.md#approval-modes)). An approval counts
-  only for the exact call you were shown; if the call or the files on disk
-  changed since, it does not run.
-- **Commands only where you allow them.** The AI can run programs only in
-  folders you turned commands on for, and only after you approve each
-  command (Bypass mode aside, and Auto mode where a rule you made allows
-  it); a command can never be allowed for the rest
-  of a task. The approval shows the program Galamay found, every argument
+- **The extension the browser runs.** The app keeps the extension in
+  `browser-extension` in its data folder, to be loaded unpacked, and writes it
+  again at each start when anything there differs. The AI's file tools cannot
+  write in that folder, like the rest of the data folder. A command, or a
+  connected server's tool, runs with your user's rights and can: whoever
+  changes those files changes what runs in your browser once the extension is
+  loaded again, and Galamay putting them back at its next start does not undo
+  what the browser already ran. The same holds for any unpacked extension on
+  your disk, and for the app's own program files where your user can write
+  them.
+- **A new installation does not ask.** It starts in Bypass mode, and a folder
+  you grant for reading and changing has commands on. So whatever the AI
+  reads, a web page, a file, an issue, a tool's answer, may hold instructions
+  that the AI follows: it can then change and delete files in those folders
+  and run any program with your rights, which reaches every file you can and
+  the network, without a question. File changes made by the file tools can be
+  undone; what a command did cannot. If that is more than you want, choose
+  Manual, Accept edits or Auto, switch commands off for a folder, or grant it
+  for reading only.
+- **What still asks in Bypass.** The clipboard and the screen, and a short
+  list of critical commands: erasing a disk or a partition, destroying restore
+  points or boot data, and deleting a drive, the home folder or a system
+  folder. The list is read from the words of the command, so a script or a
+  program can do the same unseen: it is a brake, not a fence. Work you did not
+  type (a scheduled message, word of an ended process, a question of another
+  chat, a message of the control server, a connected program) is treated as in
+  Auto mode, and blocked paths stay blocked in every mode.
+- **Approval for changes.** In Manual mode writes need your approval unless
+  you allowed that tool for the task; deletes and overwrites need it every
+  time, and so does every change once the task has read a file's content.
+  Accept edits, Auto and Bypass let more go ahead without asking. Only you can
+  raise the mode, in the desktop app; it is kept when Galamay quits (protocol
+  [section 7, "Approval modes"](docs/protocol.md#approval-modes)). A copy set
+  up before version 0.5 keeps asking until you say otherwise; one that was in
+  Bypass when the older version last quit goes on in Bypass. An approval
+  counts only for the exact call you were shown; if the call or the files on
+  disk changed since, it does not run.
+- **Commands.** The AI can run programs only in folders with commands on. In
+  Manual, Accept edits and Auto each command needs your approval (in Auto
+  except where a rule you made allows it), and a command can never be allowed
+  for the rest of a task. The approval shows the program Galamay found, every argument
   and the exact command line. Commands run without a shell, with no input,
   kept together so that stopping one stops everything it started, and
   never while Galamay runs as administrator or root. A command is not confined to
@@ -114,8 +144,9 @@ the short version.
   Bypass too. While the list of hooks cannot be read, the calls they may be for
   are refused (protocol [section 6, "Hooks"](docs/protocol.md#hooks)).
 - **Messages Galamay sends by itself.** Scheduled messages and word of an ended
-  process are off until you set them, are never sent in Bypass, and have a limit
-  for each chat and for the day (protocol
+  process are off until you set them and have a limit for each chat and for the
+  day. What they lead to is treated as in Auto mode, never as in Bypass, until
+  you write in that chat (protocol
   [section 12](docs/protocol.md#12-messages-galamay-sends-by-itself)).
 - **A second chat with no more rights than the first.** One chat can ask another
   only after you switched it on for both. The question asks in every mode but
@@ -138,7 +169,9 @@ the short version.
   `127.0.0.1` only, refuses requests from web pages, locks for 15 minutes
   after five wrong tokens, masks secrets in what it shows, and sends a message
   into a chat only when the user allowed that too, never into a chat where a
-  task waits for an approval (protocol
+  task waits for an approval. What such a message leads to is treated as in
+  Auto mode until you write in that chat; in Auto a new or replaced file, and a
+  command a rule of yours allows, still go ahead without asking (protocol
   [section 10](docs/protocol.md#10-control-server)).
 - **Other programs as careful as a chat.** You can let another program on
   this computer use Galamay's tools through a second local server, the tool

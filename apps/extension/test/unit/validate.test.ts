@@ -442,6 +442,12 @@ describe('frame-size bounds (section 3)', () => {
     const r = parseEngineMessage(ur({ more_failed: 148 }));
     expect(r.ok, r.ok ? '' : r.error).toBe(true);
     if (r.ok && r.value.type === 'undo_report') expect(r.value.more_failed).toBe(148);
+    // What a command did stays: only a plain yes marks it.
+    const kept = (v: unknown): unknown => {
+      const k = parseEngineMessage(ur({ failed: [{ ...failure, kept: v }] }));
+      return k.ok && k.value.type === 'undo_report' ? k.value.failed[0]?.kept : 'refused';
+    };
+    expect([kept(true), kept(false), kept('yes')]).toEqual([true, undefined, undefined]);
     expect(parseEngineMessage(ur({ more_failed: 0 })).ok).toBe(false);
     expect(parseEngineMessage(ur({ more_failed: -1 })).ok).toBe(false);
     expect(parseEngineMessage(ur({ failed: Array.from({ length: 100 }, () => failure) })).ok).toBe(true);

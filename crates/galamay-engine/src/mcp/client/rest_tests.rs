@@ -176,7 +176,7 @@ async fn answers_that_are_not_what_was_asked_for_say_why() {
     assert!(why.unwrap_err().contains("without a result"));
     let why = ping(|_| http("403 Forbidden", "", "")).await.unwrap_err();
     assert!(
-        why.contains("HTTP 403") && why.contains("check the headers"),
+        why.contains("HTTP 403") && why.contains("check its token on the Tools page"),
         "{why}"
     );
     let why = ping(|_| http("500 Broken", "", "")).await.unwrap_err();
@@ -956,7 +956,7 @@ async fn a_request_that_cannot_be_built_or_secured_is_not_sent() {
     )
     .unwrap();
     let why = http.authorized(|_| Err("no request".into())).await;
-    assert_eq!(why.err(), Some("no request".to_owned()));
+    assert_eq!(why.unwrap_err().why, "no request");
 
     let why = Http::new(
         "https://example.com/",
