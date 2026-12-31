@@ -53,7 +53,8 @@ test.describe('Kimi', () => {
     const panel = await openPanel(context, extensionId, tab);
     await expect(panel.getByTestId('sidepanel')).toHaveAttribute('data-chat', 'ready');
 
-    await page.locator('.chat-input-editor[data-lexical-editor="true"]').click();
+    // The saved page has no styles, so its message box lies at the top, under the chip: beside it, then.
+    await page.locator('.chat-input-editor[data-lexical-editor="true"]').click({ position: { x: 20, y: 8 } });
     await page.keyboard.insertText('List my downloads');
     await page.keyboard.press('Enter');
     const um = await engine.waitFor('user_message');
