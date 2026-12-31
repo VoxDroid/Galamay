@@ -2520,6 +2520,7 @@
  "Type a number of minutes, such as 30.": "Ketik jumlah menit, misalnya 30.",
  "Type a path": "Ketik jalur",
  "Type a whole number from {min} to {max}.": "Ketik bilangan bulat dari {min} sampai {max}.",
+ "Type another code": "Ketik kode lain",
  "Type into a command": "Ketik ke sebuah perintah",
  "Type into a running command.": "Ketik ke perintah yang sedang berjalan.",
  "Type into process {id}": "Ketik ke proses {id}",

@@ -2588,6 +2588,7 @@
  "Type a number of minutes, such as 30.": "Scrivi un numero di minuti, ad esempio 30.",
  "Type a path": "Digita un percorso",
  "Type a whole number from {min} to {max}.": "Scrivi un numero intero da {min} a {max}.",
+ "Type another code": "Digita un altro codice",
  "Type into a command": "Digitare in un comando",
  "Type into a running command.": "Digita in un comando in esecuzione.",
  "Type into process {id}": "Digita nel processo {id}",

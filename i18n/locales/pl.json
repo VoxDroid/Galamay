@@ -2622,6 +2622,7 @@
  "Type a number of minutes, such as 30.": "Wpisz liczbę minut, na przykład 30.",
  "Type a path": "Wpisz ścieżkę",
  "Type a whole number from {min} to {max}.": "Wpisz liczbę całkowitą od {min} do {max}.",
+ "Type another code": "Wpisz inny kod",
  "Type into a command": "Wpisz tekst do polecenia",
  "Type into a running command.": "Wpisanie tekstu do działającego polecenia.",
  "Type into process {id}": "Wpisz tekst do procesu {id}",

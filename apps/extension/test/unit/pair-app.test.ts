@@ -75,6 +75,25 @@ function result(b: PanelBrowser, req: number, r: PairResult): void {
 const shownResult = (): HTMLElement | null => one('pair-result');
 
 describe('the code', () => {
+  it('can be typed again: at once when another app answers, and on request when this browser is paired', async () => {
+    const other = await paired({ kind: 'app_not_found', retryInMs: 1000, found: 'other_app' });
+    expect(one('pair-code')).not.toBeNull();
+    expect(one('pair-another')).toBeNull();
+    show(other, { kind: 'app_not_found', retryInMs: 1000, found: 'nothing' } as LinkStatus);
+    expect(one('pair-code')).toBeNull();
+    show(other, connected);
+    expect(one('pair-code')).toBeNull();
+    (one('pair-another') as HTMLButtonElement).click();
+    flushSync();
+    expect(one('pair-another')).toBeNull();
+    type('123456');
+    expect(other.sent().at(-1)).toMatchObject({ k: 'pair', code: '123456' });
+    result(other, 1, { ok: true });
+    expect(shownResult()?.dataset['ok']).toBe('true');
+    expect(one('pair-code')).toBeNull();
+    expect(one('pair-another')).toBeNull();
+  });
+
   it('takes digits only, six at most, and sends itself at the sixth', async () => {
     const b = await paired();
     type('12a 3-4');

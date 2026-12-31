@@ -2554,6 +2554,7 @@
  "Type a number of minutes, such as 30.": "30 gibi bir dakika sayısı yazın.",
  "Type a path": "Bir yol yazın",
  "Type a whole number from {min} to {max}.": "{min} ile {max} arasında bir tam sayı yazın.",
+ "Type another code": "Başka bir kod yaz",
  "Type into a command": "Bir komuta yazı yaz",
  "Type into a running command.": "Çalışan bir komuta yaz.",
  "Type into process {id}": "{id} işlemine yaz",

@@ -4,7 +4,7 @@
  * hostile text, stalled replies and a user who types at the wrong moment.
  */
 import type { Page } from '@playwright/test';
-import {
+import { unfold,
   test,
   expect,
   pair,
@@ -347,6 +347,7 @@ test.describe('break it', () => {
       cards: [{ id: 'r', call_id: 'c1', tool: 'fs.read', summary: 'Read invoice\u{202E}fdp.exe', status: 'done', reversible: false, raw }],
     });
     const card = panel.locator('[data-card-id="r"]');
+    await unfold(card);
     await card.getByText('View raw').click();
     const shown = card.getByTestId('card-raw');
     await expect(shown).toBeVisible();
@@ -454,7 +455,8 @@ test.describe('break it', () => {
     expect(engine.all('delivery')).toHaveLength(1);
   });
 
-  test('the side panel without a chat tab says what to do', async ({ context, extensionId }) => {
+  test('the side panel without a chat tab says what to do', async ({ context, extensionId, engine }) => {
+    await pair(context, extensionId, engine);
     const page = await context.newPage();
     await page.goto(pageUrl(extensionId, 'sidepanel', 424242));
     await expect(page.getByTestId('not-a-chat')).toContainText('Open a chat page to use Galamay here.');

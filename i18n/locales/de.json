@@ -2554,6 +2554,7 @@
  "Type a number of minutes, such as 30.": "Gib eine Zahl von Minuten ein, etwa 30.",
  "Type a path": "Pfad eingeben",
  "Type a whole number from {min} to {max}.": "Gib eine ganze Zahl von {min} bis {max} ein.",
+ "Type another code": "Einen anderen Code eingeben",
  "Type into a command": "In einen Befehl tippen",
  "Type into a running command.": "In einen laufenden Befehl tippen.",
  "Type into process {id}": "In Prozess {id} tippen",

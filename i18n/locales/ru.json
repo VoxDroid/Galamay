@@ -2622,6 +2622,7 @@
  "Type a number of minutes, such as 30.": "Введите число минут, например 30.",
  "Type a path": "Введите путь",
  "Type a whole number from {min} to {max}.": "Введите целое число от {min} до {max}.",
+ "Type another code": "Ввести другой код",
  "Type into a command": "Ввести текст в команду",
  "Type into a running command.": "Ввод в выполняющуюся команду.",
  "Type into process {id}": "Ввести в процесс {id}",

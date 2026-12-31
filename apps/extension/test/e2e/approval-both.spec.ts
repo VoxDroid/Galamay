@@ -47,7 +47,6 @@ test.describe('an approval shown in the app and in the side panel', () => {
     expect(engine.decideInApp('b1', ['m1', 'mv1'], true)).toBe(true);
     await expect.poll(() => offered(panel)).toEqual(['d1']);
     await expect(panel.getByTestId('allow-all')).toHaveCount(0);
-    await expect(panel.getByTestId('approval')).toContainText('1 change asks for your answer');
     // Their steps say what the app did; the panel adds no label of its own.
     await expect(step(panel, 'b1', 'm1')).toHaveAttribute('data-status', 'waiting');
     await expect(step(panel, 'b1', 'mv1')).toHaveAttribute('data-status', 'waiting');

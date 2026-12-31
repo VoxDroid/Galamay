@@ -2520,6 +2520,7 @@
  "Type a number of minutes, such as 30.": "30처럼 분 단위 숫자를 입력하세요.",
  "Type a path": "경로 입력",
  "Type a whole number from {min} to {max}.": "{min}에서 {max} 사이의 정수를 입력하세요.",
+ "Type another code": "다른 코드 입력",
  "Type into a command": "명령에 입력",
  "Type into a running command.": "실행 중인 명령에 입력합니다.",
  "Type into process {id}": "프로세스 {id}에 입력",

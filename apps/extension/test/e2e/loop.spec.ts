@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { test, expect, pair, openChat, openPanel, userSends, galamayBlock, INSTRUCTIONS, MOCK_URL, readChanges } from './fixtures.ts';
+import { unfold, test, expect, pair, openChat, openPanel, userSends, galamayBlock, INSTRUCTIONS, MOCK_URL, readChanges } from './fixtures.ts';
 import type { FakeEngine } from './fake-engine.ts';
 
 type Mock = {
@@ -258,6 +258,7 @@ test.describe('the full loop', () => {
       ],
     });
     await expect(card).toHaveAttribute('data-status', 'done');
+    await unfold(card);
     await expect(card.locator('.diff-add')).toHaveText('+new line\n');
     await expect(panel.locator('[data-card-id="k2"]').getByTestId('card-detail')).toHaveText('Folder not found');
     await card.getByText('View raw').click();

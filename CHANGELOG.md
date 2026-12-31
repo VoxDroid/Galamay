@@ -40,7 +40,8 @@ Less to set up, less to read, and the AI's work in the middle.
 - A folder is added with one press and is Everything, Files only or Look only.
 - The side panel has the work in the middle: Stop, the to-do list, running programs and
   steps of one line. A new installation of the extension works in every chat, opens
-  its pairing page by itself, and sends the code at its sixth digit.
+  its pairing page by itself, and sends the code at its sixth digit. A browser that is
+  paired can type another code there.
 - The chip on the chat page shows how far the list is, stops the task, and opens the
   side panel (Chrome and Edge).
 - Closing the window of a new copy keeps Galamay in the tray, and says so once.

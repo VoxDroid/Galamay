@@ -9,7 +9,7 @@
  * the `tab` parameter, which the extension also uses for its per-tab panels.
  * Headless Chromium has no side panel UI to click.
  */
-import { test as base, chromium, expect, type BrowserContext, type Page, type Worker } from '@playwright/test';
+import { test as base, chromium, expect, type BrowserContext, type Locator, type Page, type Worker } from '@playwright/test';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FakeEngine } from './fake-engine.ts';
@@ -85,12 +85,28 @@ export function pageUrl(extensionId: string, page: 'sidepanel' | 'pair', tab?: n
  * works in the side panel: "Every chat", where a new install starts, unless a
  * test asks for another position.
  */
+/** Shows the field for the code: a browser that is paired already asks for another one first. */
+export async function codeField(page: Page): Promise<void> {
+  const another = page.getByTestId('pair-another');
+  await expect(page.getByTestId('pair-code').or(another)).toBeVisible();
+  if (await another.isVisible()) await another.click();
+}
+
+/** Opens every fold around and inside a step, as someone who looks closer does. */
+export async function unfold(step: Locator): Promise<void> {
+  await step.evaluate((e) => {
+    for (const d of e.querySelectorAll('details')) d.open = true;
+    for (let d = e.closest('details'); d; d = d.parentElement?.closest('details') ?? null) d.open = true;
+  });
+}
+
 export async function pair(context: BrowserContext, extensionId: string, engine: FakeEngine, mode: 'every' | 'ask' | 'off' = 'every'): Promise<void> {
   const code = engine.openPairing();
   const before = engine.mark();
   const page = await context.newPage();
   await page.goto(pageUrl(extensionId, 'pair'));
   // The sixth digit sends the code.
+  await codeField(page);
   await page.getByTestId('pair-code').fill(code);
   await expect(page.getByTestId('pair-result')).toHaveAttribute('data-ok', 'true');
   await engine.waitSession(before);

@@ -194,11 +194,12 @@ export class Harness {
     const code = await this.engine.pairingCode();
     const page = await this.ctx.newPage();
     await page.goto(this.pageUrl('pair'));
+    // The sixth digit sends the code.
     await page.getByTestId('pair-code').fill(code);
-    await page.getByTestId('pair-submit').click();
     await expect(page.getByTestId('pair-result')).toHaveAttribute('data-ok', 'true', { timeout: 20_000 });
     await this.waitConnected();
     await page.goto(this.pageUrl('sidepanel'));
+    await page.getByTestId('open-settings').click();
     const radio = page.getByTestId(`mode-${mode}`);
     await radio.check();
     await expect(page.getByTestId('switches')).toHaveAttribute('data-mode', mode);

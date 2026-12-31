@@ -274,13 +274,15 @@ test.describe('status chip', () => {
 
   test('its font loads from the extension, and nothing of the extension is reachable at a fixed address', async ({ context, extensionId, engine }) => {
     await pair(context, extensionId, engine);
-    const { page } = await openChat(context, engine);
+    const { page, tab } = await openChat(context, engine);
     await expect.poll(() => chipText(page)).toBe('idle');
     // The chip registers the one exposed font under its own family name, and it loads.
     await expect
       .poll(() => page.evaluate(() => Array.from(document.fonts).filter((f) => f.family.replace(/"/g, '') === 'Galamay Chip Text').map((f) => f.status)))
       .toEqual(['loaded']);
-    // The word is drawn with it.
+    // The word is drawn with it, while there is one: at rest it is only said.
+    engine.send({ type: 'task_state', tab, task: 'font', state: 'running' });
+    await expect.poll(() => chipText(page)).toContain('working');
     const used = await withCdp(page, async (cdp) => {
       const { root } = (await cdp.send('DOM.getDocument', { depth: -1, pierce: true })) as { root: CdpNode };
       let word: number | null = null;

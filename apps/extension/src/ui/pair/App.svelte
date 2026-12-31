@@ -48,12 +48,15 @@
 
   const valid = $derived(/^\d{6}$/.test(code));
   const keptAfterCut = $derived(!busy && snapshot?.link.kind === 'connected' && snapshot.link.keptAfterCut === true);
-  /** Paired, whether the app answers now or not: the code has nothing left to do. */
+  /** The user wants to pair although this browser is paired: with an app that was installed again, say. */
+  let again = $state(false);
+  /** Paired, whether the app answers now or not, and no other app is there instead: the code has nothing left to do. */
   const done = $derived.by(() => {
     if (result?.ok === true || keptAfterCut) return true;
+    if (again) return false;
     const link = snapshot?.link;
     if (link === undefined || linkNeedsPairing(link)) return false;
-    return link.kind === 'connected' || ((link.kind === 'app_not_found' || link.kind === 'disconnected') && link.unconfirmed !== true);
+    return link.kind === 'connected' || ((link.kind === 'app_not_found' || link.kind === 'disconnected') && link.unconfirmed !== true && link.found !== 'other_app');
   });
   /** Up to six sites a new chat can be opened on. */
   const newChats = (providers: Snapshot['providers']) => providers.flatMap((p) => (p.url === undefined ? [] : [{ id: p.id, name: p.name, url: p.url }])).slice(0, 6);
@@ -223,6 +226,7 @@
 
   {#if isPaired(snapshot)}
     <p class="forget">
+      {#if done && result?.ok !== true}<button type="button" class="text-btn sm" data-testid="pair-another" onclick={() => (again = true)}>{tr('Type another code')}</button>{/if}
       <button type="button" class="text-btn sm" data-testid="unpair" onclick={() => bg?.post({ k: 'unpair' })}>{tr('Forget this pairing')}</button>
     </p>
   {/if}

@@ -2520,6 +2520,7 @@
  "Type a number of minutes, such as 30.": "30のように、分数を入力してください。",
  "Type a path": "パスを入力",
  "Type a whole number from {min} to {max}.": "{min}から{max}までの整数を入力してください。",
+ "Type another code": "別のコードを入力",
  "Type into a command": "コマンドに入力",
  "Type into a running command.": "実行中のコマンドに入力します。",
  "Type into process {id}": "プロセス{id}に入力",

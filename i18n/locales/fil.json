@@ -2554,6 +2554,7 @@
  "Type a number of minutes, such as 30.": "Mag-type ng bilang ng minuto, gaya ng 30.",
  "Type a path": "I-type ang path",
  "Type a whole number from {min} to {max}.": "Mag-type ng buong numero mula {min} hanggang {max}.",
+ "Type another code": "Mag-type ng ibang code",
  "Type into a command": "Mag-type sa command",
  "Type into a running command.": "Mag-type sa tumatakbong command.",
  "Type into process {id}": "Mag-type sa process {id}",

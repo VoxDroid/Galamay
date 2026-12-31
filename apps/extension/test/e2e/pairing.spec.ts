@@ -1,7 +1,7 @@
 import type { BrowserContext, Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { FakeEngine } from './fake-engine.ts';
-import { test, expect, pair, pageUrl, openChat, openPanel, stopServiceWorker, userSends, MOCK_URL } from './fixtures.ts';
+import { codeField, test, expect, pair, pageUrl, openChat, openPanel, stopServiceWorker, userSends, MOCK_URL } from './fixtures.ts';
 
 const { version: VERSION } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string };
 
@@ -356,6 +356,7 @@ async function pairAgainUntilProve(context: BrowserContext, extensionId: string,
   const before = engine.mark();
   const page = await context.newPage();
   await page.goto(pageUrl(extensionId, 'pair'));
+  await codeField(page);
   await page.getByTestId('pair-code').fill(code);
   await engine.waitFor('prove', () => true, 10_000, before);
   return page;

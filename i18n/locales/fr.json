@@ -2588,6 +2588,7 @@
  "Type a number of minutes, such as 30.": "Saisissez un nombre de minutes, par exemple 30.",
  "Type a path": "Saisissez un chemin",
  "Type a whole number from {min} to {max}.": "Saisissez un nombre entier de {min} à {max}.",
+ "Type another code": "Saisir un autre code",
  "Type into a command": "Saisir dans une commande",
  "Type into a running command.": "Saisir dans une commande en cours d’exécution.",
  "Type into process {id}": "Saisir dans le processus {id}",

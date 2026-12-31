@@ -2520,6 +2520,7 @@
  "Type a number of minutes, such as 30.": "Nhập số phút, ví dụ 30.",
  "Type a path": "Gõ đường dẫn",
  "Type a whole number from {min} to {max}.": "Nhập một số nguyên từ {min} đến {max}.",
+ "Type another code": "Nhập mã khác",
  "Type into a command": "Gõ vào một lệnh",
  "Type into a running command.": "Gõ vào một lệnh đang chạy.",
  "Type into process {id}": "Gõ vào tiến trình {id}",
