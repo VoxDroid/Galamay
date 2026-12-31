@@ -79,7 +79,7 @@ describe('the code', () => {
     const other = await paired({ kind: 'app_not_found', retryInMs: 1000, found: 'other_app' });
     expect(one('pair-code')).not.toBeNull();
     expect(one('pair-another')).toBeNull();
-    show(other, { kind: 'app_not_found', retryInMs: 1000, found: 'nothing' } as LinkStatus);
+    show(other, { kind: 'app_not_found', retryInMs: 1000, found: 'nothing' });
     expect(one('pair-code')).toBeNull();
     show(other, connected);
     expect(one('pair-code')).toBeNull();

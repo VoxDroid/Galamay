@@ -103,7 +103,7 @@ The name is Filipino for tentacles. One of them brings you each question.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/app-home-dark.png" />
-  <img src="docs/images/app-home-light.png" alt="Galamay's Home page: the headline says One question for you, and the arm holds up a tag that asks to move tickets.pdf into Bookings" width="100%" />
+  <img src="docs/images/app-home-light.png" alt="Galamay's Home page while the AI works: its to-do list with an arm reaching to the step in progress, and two running programs, each with a Stop" width="100%" />
 </picture>
 
 <p align="center"><img src="docs/images/divider-left.png" alt="" width="100%" /></p>
@@ -119,7 +119,7 @@ replacing take a press that you hold, so a stray click does nothing.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/app-approvals-dark.png" />
-  <img src="docs/images/app-approvals-light.png" alt="The Approvals page: a request to edit plan.md, with the old line in red and the new line in green" width="100%" />
+  <img src="docs/images/app-approvals-light.png" alt="The Approvals page in Manual mode: a request to move a file and one to delete one, each with its paths, and a button to hold for the delete" width="100%" />
 </picture>
 
 ### Every file change can be taken back
@@ -129,7 +129,7 @@ after a restart. Deleted files wait in Galamay's own trash.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/app-history-dark.png" />
-  <img src="docs/images/app-history-light.png" alt="The History page: a finished task with its four steps, each with its own Undo, and one button that undoes all of them" width="100%" />
+  <img src="docs/images/app-history-light.png" alt="The History page: four tasks with how far the to-do list of each got, one running, one done, one stopped and one failed" width="100%" />
 </picture>
 
 ### It looks the way you like
@@ -137,11 +137,6 @@ after a restart. Deleted files wait in Galamay's own trash.
 Lively, still, or simple without any movement; three text sizes; light, dark
 or as your system is set; roomy or compact. And in fifteen languages: all but
 English were translated by a computer and not checked by native speakers.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/app-look-dark.png" />
-  <img src="docs/images/app-look-light.png" alt="The look settings: choices for language, movement, text size and colours" width="100%" />
-</picture>
 
 <p align="center"><img src="docs/images/divider-right.png" alt="" width="100%" /></p>
 

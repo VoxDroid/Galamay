@@ -235,7 +235,8 @@ test.describe('pairing', () => {
     const before = engine.mark();
     await pair(context, extensionId, engine);
     await engine.waitSession(before);
-    await expect(status).toHaveAttribute('data-kind', 'connected');
+    // Connected is not worth a line.
+    await expect(status).toHaveCount(0);
   });
 
   test('a Galamay app that is not paired, on a lower port, is passed over: the session is with the paired one', async ({ context, extensionId, engine }) => {
