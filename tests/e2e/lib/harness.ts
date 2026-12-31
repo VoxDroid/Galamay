@@ -209,7 +209,8 @@ export class Harness {
   /** "Use Galamay in this chat" in the side panel of the tab, as a user chooses a chat under "Only when I ask". */
   async useChat(panel: Page): Promise<void> {
     await panel.getByTestId('use-chat').click();
-    await expect(panel.getByTestId('in-use')).toBeVisible();
+    // Once it is chosen there is nothing left to offer.
+    await expect(panel.getByTestId('use-chat')).toHaveCount(0);
   }
 
   async waitConnected(timeoutMs = 30_000): Promise<void> {
