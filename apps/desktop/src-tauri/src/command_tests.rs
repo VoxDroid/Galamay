@@ -1184,10 +1184,15 @@ fn a_site_is_opened_at_the_address_the_extension_listed_for_it() {
     });
     let w = Window::around(env.core.clone(), tempfile::tempdir().unwrap());
     // The window names the site; an address of its own is not looked at.
-    w.get(
-        "open_site",
-        json!({"site": "chatgpt", "address": "https://evil.example/"}),
-    );
+    let named = json!({"site": "chatgpt", "address": "https://evil.example/"});
+    // The list may be taken in a moment after the pong.
+    for tries in 0.. {
+        if w.call("open_site", named.clone()).is_ok() {
+            break;
+        }
+        assert!(tries < 200, "the site never became known");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     assert_eq!(
         opened(&w),
         ("https://chatgpt.com/".to_owned(), "the page".to_owned())
